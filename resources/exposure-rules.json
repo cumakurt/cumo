@@ -1,0 +1,958 @@
+[
+  {
+    "category": "Network exposure",
+    "default_enabled": true,
+    "description": "The selected TCP port accepted a connection. A conventional port does not prove the named service or a vulnerability.",
+    "evidence_basis": "Observed TCP connection; service identity is unverified.",
+    "id": "exposure-ftp",
+    "matcher": {
+      "kind": "port",
+      "ports": [
+        21
+      ]
+    },
+    "name": "FTP service exposed",
+    "recommendation": "Prefer SFTP and review anonymous access separately.",
+    "severity": "low"
+  },
+  {
+    "category": "Network exposure",
+    "default_enabled": true,
+    "description": "The selected TCP port accepted a connection. A conventional port does not prove the named service or a vulnerability.",
+    "evidence_basis": "Observed TCP connection; service identity is unverified.",
+    "id": "exposure-telnet",
+    "matcher": {
+      "kind": "port",
+      "ports": [
+        23
+      ]
+    },
+    "name": "Telnet service exposed",
+    "recommendation": "Replace Telnet with SSH and restrict management access.",
+    "severity": "medium"
+  },
+  {
+    "category": "Network exposure",
+    "default_enabled": true,
+    "description": "The selected TCP port accepted a connection. A conventional port does not prove the named service or a vulnerability.",
+    "evidence_basis": "Observed TCP connection; service identity is unverified.",
+    "id": "exposure-docker",
+    "matcher": {
+      "kind": "port",
+      "ports": [
+        2375
+      ]
+    },
+    "name": "Docker convention port exposed",
+    "recommendation": "Verify authentication and restrict the Docker API to a trusted network.",
+    "severity": "medium"
+  },
+  {
+    "category": "Network exposure",
+    "default_enabled": true,
+    "description": "The selected TCP port accepted a connection. A conventional port does not prove the named service or a vulnerability.",
+    "evidence_basis": "Observed TCP connection; service identity is unverified.",
+    "id": "exposure-rdp",
+    "matcher": {
+      "kind": "port",
+      "ports": [
+        3389
+      ]
+    },
+    "name": "Remote desktop port exposed",
+    "recommendation": "Restrict access and verify Network Level Authentication.",
+    "severity": "info"
+  },
+  {
+    "category": "Network exposure",
+    "default_enabled": true,
+    "description": "The selected TCP port accepted a connection. A conventional port does not prove the named service or a vulnerability.",
+    "evidence_basis": "Observed TCP connection; service identity is unverified.",
+    "id": "exposure-redis",
+    "matcher": {
+      "kind": "port",
+      "ports": [
+        6379
+      ]
+    },
+    "name": "Redis convention port exposed",
+    "recommendation": "Verify authentication, bind addresses and network policy.",
+    "severity": "low"
+  },
+  {
+    "category": "Network exposure",
+    "default_enabled": true,
+    "description": "The selected TCP port accepted a connection. A conventional port does not prove the named service or a vulnerability.",
+    "evidence_basis": "Observed TCP connection; service identity is unverified.",
+    "id": "exposure-ssh",
+    "matcher": {
+      "kind": "port",
+      "ports": [
+        22
+      ]
+    },
+    "name": "SSH convention port exposed",
+    "recommendation": "Restrict administrative access and review authentication policy.",
+    "severity": "info"
+  },
+  {
+    "category": "Network exposure",
+    "default_enabled": true,
+    "description": "The selected TCP port accepted a connection. A conventional port does not prove the named service or a vulnerability.",
+    "evidence_basis": "Observed TCP connection; service identity is unverified.",
+    "id": "exposure-smb",
+    "matcher": {
+      "kind": "port",
+      "ports": [
+        445
+      ]
+    },
+    "name": "SMB convention port exposed",
+    "recommendation": "Restrict file-sharing access and review SMB signing and protocol policy.",
+    "severity": "info"
+  },
+  {
+    "category": "Network exposure",
+    "default_enabled": true,
+    "description": "The selected TCP port accepted a connection. A conventional port does not prove the named service or a vulnerability.",
+    "evidence_basis": "Observed TCP connection; service identity is unverified.",
+    "id": "exposure-mssql",
+    "matcher": {
+      "kind": "port",
+      "ports": [
+        1433
+      ]
+    },
+    "name": "Microsoft SQL Server convention port exposed",
+    "recommendation": "Restrict database access and verify authentication and encryption.",
+    "severity": "info"
+  },
+  {
+    "category": "Network exposure",
+    "default_enabled": true,
+    "description": "The selected TCP port accepted a connection. A conventional port does not prove the named service or a vulnerability.",
+    "evidence_basis": "Observed TCP connection; service identity is unverified.",
+    "id": "exposure-mysql",
+    "matcher": {
+      "kind": "port",
+      "ports": [
+        3306
+      ]
+    },
+    "name": "MySQL convention port exposed",
+    "recommendation": "Restrict database access and verify authentication and encryption.",
+    "severity": "info"
+  },
+  {
+    "category": "Network exposure",
+    "default_enabled": true,
+    "description": "The selected TCP port accepted a connection. A conventional port does not prove the named service or a vulnerability.",
+    "evidence_basis": "Observed TCP connection; service identity is unverified.",
+    "id": "exposure-postgres",
+    "matcher": {
+      "kind": "port",
+      "ports": [
+        5432
+      ]
+    },
+    "name": "PostgreSQL convention port exposed",
+    "recommendation": "Restrict database access and review pg_hba.conf and TLS policy.",
+    "severity": "info"
+  },
+  {
+    "category": "Network exposure",
+    "default_enabled": true,
+    "description": "The selected TCP port accepted a connection. A conventional port does not prove the named service or a vulnerability.",
+    "evidence_basis": "Observed TCP connection; service identity is unverified.",
+    "id": "exposure-mongodb",
+    "matcher": {
+      "kind": "port",
+      "ports": [
+        27017
+      ]
+    },
+    "name": "MongoDB convention port exposed",
+    "recommendation": "Verify authentication and restrict database network access.",
+    "severity": "low"
+  },
+  {
+    "category": "Network exposure",
+    "default_enabled": true,
+    "description": "The selected TCP port accepted a connection. A conventional port does not prove the named service or a vulnerability.",
+    "evidence_basis": "Observed TCP connection; service identity is unverified.",
+    "id": "exposure-elasticsearch",
+    "matcher": {
+      "kind": "port",
+      "ports": [
+        9200
+      ]
+    },
+    "name": "Elasticsearch convention port exposed",
+    "recommendation": "Verify API authentication and restrict network access.",
+    "severity": "low"
+  },
+  {
+    "category": "Network exposure",
+    "default_enabled": true,
+    "description": "The selected TCP port accepted a connection. A conventional port does not prove the named service or a vulnerability.",
+    "evidence_basis": "Observed TCP connection; service identity is unverified.",
+    "id": "exposure-memcached",
+    "matcher": {
+      "kind": "port",
+      "ports": [
+        11211
+      ]
+    },
+    "name": "Memcached convention port exposed",
+    "recommendation": "Restrict cache network access and review supported authentication controls.",
+    "severity": "low"
+  },
+  {
+    "category": "Network exposure",
+    "default_enabled": true,
+    "description": "The selected TCP port accepted a connection. A conventional port does not prove the named service or a vulnerability.",
+    "evidence_basis": "Observed TCP connection; service identity is unverified.",
+    "id": "exposure-vnc",
+    "matcher": {
+      "kind": "port",
+      "ports": [
+        5900
+      ]
+    },
+    "name": "VNC convention port exposed",
+    "recommendation": "Restrict remote display access and require a secure transport.",
+    "severity": "info"
+  },
+  {
+    "category": "Network exposure",
+    "default_enabled": true,
+    "description": "The selected TCP port accepted a connection. A conventional port does not prove the named service or a vulnerability.",
+    "evidence_basis": "Observed TCP connection; service identity is unverified.",
+    "id": "exposure-kubernetes",
+    "matcher": {
+      "kind": "port",
+      "ports": [
+        6443
+      ]
+    },
+    "name": "Kubernetes API convention port exposed",
+    "recommendation": "Review API authentication, authorization and network restrictions.",
+    "severity": "info"
+  },
+  {
+    "category": "Information disclosure",
+    "default_enabled": true,
+    "description": "A web response advertises technology or version information.",
+    "evidence_basis": "Observed protocol evidence; response-scoped configuration observation, not a confirmed CVE.",
+    "id": "web-version-disclosure",
+    "matcher": {
+      "kind": "version_header"
+    },
+    "name": "Software version disclosed in web headers",
+    "recommendation": "Review whether verbose technology and version headers are necessary.",
+    "severity": "info"
+  },
+  {
+    "category": "Web hardening",
+    "default_enabled": true,
+    "description": "The observed HTTPS root response omits Strict-Transport-Security; preload state is unknown.",
+    "evidence_basis": "Observed protocol evidence; response-scoped configuration observation, not a confirmed CVE.",
+    "id": "web-hsts-missing",
+    "matcher": {
+      "header": "strict-transport-security",
+      "html_only": false,
+      "https_only": true,
+      "kind": "header_missing"
+    },
+    "name": "HTTPS response does not advertise HSTS",
+    "recommendation": "Consider HSTS after verifying HTTPS coverage and subdomain behavior.",
+    "severity": "low"
+  },
+  {
+    "category": "Cookie configuration",
+    "default_enabled": true,
+    "description": "A response cookie omits HttpOnly; its purpose and sensitivity require review.",
+    "evidence_basis": "Observed protocol evidence; response-scoped configuration observation, not a confirmed CVE.",
+    "id": "web-cookie-httponly",
+    "matcher": {
+      "attribute": "httponly",
+      "https_only": false,
+      "kind": "cookie_missing"
+    },
+    "name": "Cookie without an HttpOnly attribute observed",
+    "recommendation": "Apply HttpOnly to sensitive cookies that do not need JavaScript access.",
+    "severity": "low"
+  },
+  {
+    "category": "Remote access",
+    "default_enabled": true,
+    "description": "RDP negotiation accepted standard RDP or TLS without NLA.",
+    "evidence_basis": "Observed protocol evidence; response-scoped configuration observation, not a confirmed CVE.",
+    "id": "rdp-nla-not-required",
+    "matcher": {
+      "kind": "rdp_non_nla"
+    },
+    "name": "RDP accepted a mode without Network Level Authentication",
+    "recommendation": "Require Network Level Authentication where supported.",
+    "severity": "medium"
+  },
+  {
+    "category": "Transport security",
+    "default_enabled": true,
+    "description": "The inventory probe successfully negotiated an obsolete TLS protocol.",
+    "evidence_basis": "Observed protocol evidence; response-scoped configuration observation, not a confirmed CVE.",
+    "id": "tls-legacy-negotiated",
+    "matcher": {
+      "kind": "legacy_tls"
+    },
+    "name": "Legacy TLS protocol was negotiated",
+    "recommendation": "Disable legacy TLS versions and use TLS 1.2 or later after compatibility testing.",
+    "severity": "medium"
+  },
+  {
+    "category": "Web hardening",
+    "default_enabled": true,
+    "description": "This observed HTML response does not contain the named header; application-wide coverage is unknown.",
+    "evidence_basis": "Observed protocol evidence; response-scoped configuration observation, not a confirmed CVE.",
+    "id": "web-csp-missing",
+    "matcher": {
+      "header": "content-security-policy",
+      "html_only": true,
+      "https_only": false,
+      "kind": "header_missing"
+    },
+    "name": "HTML response does not advertise CSP",
+    "recommendation": "Develop a Content-Security-Policy appropriate to this application; missing CSP does not establish XSS.",
+    "severity": "info"
+  },
+  {
+    "category": "Web hardening",
+    "default_enabled": true,
+    "description": "This observed HTML response does not contain the named header; application-wide coverage is unknown.",
+    "evidence_basis": "Observed protocol evidence; response-scoped configuration observation, not a confirmed CVE.",
+    "id": "web-nosniff-missing",
+    "matcher": {
+      "header": "x-content-type-options",
+      "html_only": true,
+      "https_only": false,
+      "kind": "header_missing"
+    },
+    "name": "HTML response omits MIME sniffing protection",
+    "recommendation": "Consider X-Content-Type-Options: nosniff with correct MIME types.",
+    "severity": "info"
+  },
+  {
+    "category": "Web hardening",
+    "default_enabled": true,
+    "description": "This observed HTML response does not contain the named header; application-wide coverage is unknown.",
+    "evidence_basis": "Observed protocol evidence; response-scoped configuration observation, not a confirmed CVE.",
+    "id": "web-referrer-missing",
+    "matcher": {
+      "header": "referrer-policy",
+      "html_only": true,
+      "https_only": false,
+      "kind": "header_missing"
+    },
+    "name": "HTML response omits an explicit Referrer-Policy",
+    "recommendation": "Review browser defaults and consider an explicit Referrer-Policy.",
+    "severity": "info"
+  },
+  {
+    "category": "Web hardening",
+    "default_enabled": true,
+    "description": "This observed HTML response does not contain the named header; application-wide coverage is unknown.",
+    "evidence_basis": "Observed protocol evidence; response-scoped configuration observation, not a confirmed CVE.",
+    "id": "web-permissions-missing",
+    "matcher": {
+      "header": "permissions-policy",
+      "html_only": true,
+      "https_only": false,
+      "kind": "header_missing"
+    },
+    "name": "HTML response omits an explicit Permissions-Policy",
+    "recommendation": "Consider restricting unused browser capabilities with Permissions-Policy.",
+    "severity": "info"
+  },
+  {
+    "category": "Web hardening",
+    "default_enabled": true,
+    "description": "No X-Frame-Options or CSP frame-ancestors directive was observed on this HTML response.",
+    "evidence_basis": "Observed protocol evidence; response-scoped configuration observation, not a confirmed CVE.",
+    "id": "web-framing-policy-missing",
+    "matcher": {
+      "kind": "framing_missing"
+    },
+    "name": "HTML response omits an explicit framing policy",
+    "recommendation": "Assess whether framing is required and configure CSP frame-ancestors when appropriate.",
+    "severity": "info"
+  },
+  {
+    "category": "Cookie configuration",
+    "default_enabled": true,
+    "description": "An HTTPS response sets a cookie without Secure; cookie sensitivity is unknown.",
+    "evidence_basis": "Observed protocol evidence; response-scoped configuration observation, not a confirmed CVE.",
+    "id": "web-cookie-secure",
+    "matcher": {
+      "attribute": "secure",
+      "https_only": true,
+      "kind": "cookie_missing"
+    },
+    "name": "HTTPS cookie without a Secure attribute observed",
+    "recommendation": "Apply Secure to sensitive cookies after verifying HTTPS deployment.",
+    "severity": "low"
+  },
+  {
+    "category": "Cookie configuration",
+    "default_enabled": true,
+    "description": "A response cookie has no SameSite attribute; browser defaults and cookie purpose affect risk.",
+    "evidence_basis": "Observed protocol evidence; response-scoped configuration observation, not a confirmed CVE.",
+    "id": "web-cookie-samesite",
+    "matcher": {
+      "attribute": "samesite",
+      "https_only": false,
+      "kind": "cookie_missing"
+    },
+    "name": "Cookie without an explicit SameSite attribute observed",
+    "recommendation": "Choose an explicit SameSite value appropriate to login and cross-site flows.",
+    "severity": "info"
+  },
+  {
+    "category": "Cookie configuration",
+    "default_enabled": true,
+    "description": "This cookie combination is rejected by many modern browsers; it is a configuration observation.",
+    "evidence_basis": "Observed protocol evidence; response-scoped configuration observation, not a confirmed CVE.",
+    "id": "web-cookie-none-insecure",
+    "matcher": {
+      "kind": "cookie_none_insecure"
+    },
+    "name": "SameSite=None cookie omits Secure",
+    "recommendation": "Set Secure for cookies requiring SameSite=None.",
+    "severity": "low"
+  },
+  {
+    "category": "Web hardening",
+    "default_enabled": true,
+    "description": "Access-Control-Allow-Origin permits wildcard origins. Public resources may intentionally allow this.",
+    "evidence_basis": "Observed protocol evidence; response-scoped configuration observation, not a confirmed CVE.",
+    "id": "web-cors-wildcard",
+    "matcher": {
+      "header": "access-control-allow-origin",
+      "kind": "header_equals",
+      "value": "*"
+    },
+    "name": "Wildcard CORS policy advertised",
+    "recommendation": "Review whether cross-origin public access is intended for this response.",
+    "severity": "info"
+  },
+  {
+    "category": "Web hardening",
+    "default_enabled": true,
+    "description": "An Allow header advertises a method requiring policy review; execution and authorization were not tested.",
+    "evidence_basis": "Observed protocol evidence; response-scoped configuration observation, not a confirmed CVE.",
+    "id": "web-methods-advertised",
+    "matcher": {
+      "header": "allow",
+      "kind": "header_tokens",
+      "tokens": [
+        "PUT",
+        "DELETE",
+        "TRACE",
+        "CONNECT"
+      ]
+    },
+    "name": "Potentially sensitive HTTP methods advertised",
+    "recommendation": "Verify authorization and disable methods that are unnecessary.",
+    "severity": "info"
+  },
+  {
+    "category": "Transport security",
+    "default_enabled": true,
+    "description": "A cleartext HTTP response advertises Basic authentication; no credential transmission is required to detect this.",
+    "evidence_basis": "Observed protocol evidence; response-scoped configuration observation, not a confirmed CVE.",
+    "id": "web-basic-cleartext",
+    "matcher": {
+      "kind": "basic_cleartext"
+    },
+    "name": "HTTP Basic authentication advertised over cleartext HTTP",
+    "recommendation": "Serve authentication only over HTTPS and review redirect behavior.",
+    "severity": "medium"
+  },
+  {
+    "category": "Transport security",
+    "default_enabled": true,
+    "description": "A server returned an HTTP response without TLS. Redirect-only endpoints may be intentional.",
+    "evidence_basis": "Observed protocol evidence; response-scoped configuration observation, not a confirmed CVE.",
+    "id": "web-cleartext-response",
+    "matcher": {
+      "kind": "cleartext_web"
+    },
+    "name": "Cleartext HTTP endpoint observed",
+    "recommendation": "Review whether this endpoint should redirect to HTTPS and avoid serving sensitive data.",
+    "severity": "info"
+  },
+  {
+    "category": "Transport security",
+    "default_enabled": true,
+    "description": "The SSH identification banner advertises protocol 1.x or compatibility 1.99.",
+    "evidence_basis": "Observed protocol evidence; response-scoped configuration observation, not a confirmed CVE.",
+    "id": "ssh-legacy-identification",
+    "matcher": {
+      "kind": "ssh_legacy"
+    },
+    "name": "SSH version 1 compatibility advertised",
+    "recommendation": "Require SSH protocol 2 and confirm server protocol configuration.",
+    "severity": "medium"
+  },
+  {
+    "category": "Transport security",
+    "default_enabled": true,
+    "description": "A complete unauthenticated SMTP EHLO response omits STARTTLS; implicit TLS and later behavior require separate review.",
+    "evidence_basis": "Observed protocol evidence; response-scoped configuration observation, not a confirmed CVE.",
+    "id": "smtp-starttls-not-advertised",
+    "matcher": {
+      "kind": "smtp_no_starttls"
+    },
+    "name": "Observed SMTP EHLO does not advertise STARTTLS",
+    "recommendation": "Review SMTP transport policy and advertise STARTTLS where appropriate.",
+    "severity": "low"
+  },
+  {
+    "category": "Transport security",
+    "default_enabled": true,
+    "description": "The FTP greeting and SYST probe used an unencrypted connection; AUTH TLS and authentication policy were not tested.",
+    "evidence_basis": "Observed protocol evidence; response-scoped configuration observation, not a confirmed CVE.",
+    "id": "ftp-cleartext-observed",
+    "matcher": {
+      "kind": "verified_service",
+      "service": "FTP"
+    },
+    "name": "FTP greeting observed on an unencrypted connection",
+    "recommendation": "Prefer SFTP or enforce explicit FTPS before accepting credentials.",
+    "severity": "info"
+  },
+  {
+    "category": "Information disclosure",
+    "default_enabled": true,
+    "description": "A web response advertises X-AspNet-Version.",
+    "evidence_basis": "Observed protocol evidence; response-scoped configuration observation, not a confirmed CVE.",
+    "id": "web-aspnet-version",
+    "matcher": {
+      "header": "x-aspnet-version",
+      "kind": "header_present"
+    },
+    "name": "ASP.NET version header disclosed",
+    "recommendation": "Consider removing unnecessary detailed framework version headers.",
+    "severity": "info"
+  },
+  {
+    "category": "Information disclosure",
+    "default_enabled": true,
+    "description": "A response advertises X-Debug-Token; this does not establish that profiler data is accessible.",
+    "evidence_basis": "Observed protocol evidence; response-scoped configuration observation, not a confirmed CVE.",
+    "id": "web-debug-token",
+    "matcher": {
+      "header": "x-debug-token",
+      "kind": "header_present"
+    },
+    "name": "Debug profiler token header disclosed",
+    "recommendation": "Disable development profiling on production systems or restrict profiler access.",
+    "severity": "low"
+  },
+  {
+    "category": "Access control inventory",
+    "default_enabled": true,
+    "description": "The observed root endpoint returned HTTP 401. This is an inventory fact rather than an authentication weakness.",
+    "evidence_basis": "Observed protocol evidence; response-scoped configuration observation, not a confirmed CVE.",
+    "id": "web-authentication-required",
+    "matcher": {
+      "kind": "http_status",
+      "statuses": [
+        401
+      ]
+    },
+    "name": "Web endpoint explicitly requires authentication",
+    "recommendation": "Verify intended authentication coverage across application routes.",
+    "severity": "info"
+  },
+  {
+    "category": "Access control inventory",
+    "default_enabled": true,
+    "description": "The observed root endpoint returned HTTP 403. This is an inventory fact, not an access-control bypass.",
+    "evidence_basis": "Observed protocol evidence; response-scoped configuration observation, not a confirmed CVE.",
+    "id": "web-access-denied",
+    "matcher": {
+      "kind": "http_status",
+      "statuses": [
+        403
+      ]
+    },
+    "name": "Web endpoint explicitly denied the probe",
+    "recommendation": "Review whether the endpoint access policy matches intended users.",
+    "severity": "info"
+  },
+  {
+    "category": "Information disclosure",
+    "default_enabled": true,
+    "description": "Observed HTML generator metadata identifies a content platform; a version may or may not be present.",
+    "evidence_basis": "Observed protocol evidence; response-scoped configuration observation, not a confirmed CVE.",
+    "id": "web-generator-disclosure",
+    "matcher": {
+      "kind": "evidence_prefix",
+      "prefix": "HTML meta generator: "
+    },
+    "name": "HTML generator metadata disclosed",
+    "recommendation": "Review whether generator metadata is required and keep the identified platform updated.",
+    "severity": "info"
+  },
+  {
+    "category": "Sensitive file exposure",
+    "default_enabled": true,
+    "description": "A GET of /.git/config returned the Git core section. This shows repository metadata is reachable; it does not copy the repository or prove a vulnerability identifier.",
+    "evidence_basis": "Unauthenticated GET matched a repository marker. The response body is not stored.",
+    "id": "exposure-git-metadata",
+    "matcher": {
+      "alternatives": [
+        {
+          "body_contains": [
+            "[core]"
+          ],
+          "body_hex_prefix": "",
+          "path": "/.git/config",
+          "statuses": [
+            200
+          ]
+        }
+      ],
+      "kind": "http_exposure"
+    },
+    "name": "Git repository metadata is publicly readable",
+    "recommendation": "Block public access to .git and confirm the directory is absent from the web root.",
+    "severity": "high"
+  },
+  {
+    "category": "Sensitive file exposure",
+    "default_enabled": true,
+    "description": "A GET of /.svn/entries returned a Subversion working-copy marker.",
+    "evidence_basis": "Unauthenticated GET matched a repository marker. The response body is not stored.",
+    "id": "exposure-svn-entries",
+    "matcher": {
+      "alternatives": [
+        {
+          "body_contains": [
+            "-props"
+          ],
+          "body_hex_prefix": "",
+          "path": "/.svn/entries",
+          "statuses": [
+            200
+          ]
+        }
+      ],
+      "kind": "http_exposure"
+    },
+    "name": "Subversion entries file is publicly readable",
+    "recommendation": "Remove Subversion metadata from the published web root.",
+    "severity": "high"
+  },
+  {
+    "category": "Sensitive file exposure",
+    "default_enabled": true,
+    "description": "A GET of /.idea/workspace.xml returned a JetBrains project marker.",
+    "evidence_basis": "Unauthenticated GET matched a project-file marker. The response body is not stored.",
+    "id": "exposure-idea-workspace",
+    "matcher": {
+      "alternatives": [
+        {
+          "body_contains": [
+            "<project version"
+          ],
+          "body_hex_prefix": "",
+          "path": "/.idea/workspace.xml",
+          "statuses": [
+            200
+          ]
+        }
+      ],
+      "kind": "http_exposure"
+    },
+    "name": "JetBrains project workspace is publicly readable",
+    "recommendation": "Keep IDE project directories out of the published web root.",
+    "severity": "medium"
+  },
+  {
+    "category": "Sensitive file exposure",
+    "default_enabled": true,
+    "description": "A GET of /.DS_Store returned the DS_Store file signature. Directory names inside the file were not retained.",
+    "evidence_basis": "Unauthenticated GET matched the DS_Store signature. The file body is not stored.",
+    "id": "exposure-ds-store",
+    "matcher": {
+      "alternatives": [
+        {
+          "body_contains": [],
+          "body_hex_prefix": "0000000142756431",
+          "path": "/.DS_Store",
+          "statuses": [
+            200
+          ]
+        }
+      ],
+      "kind": "http_exposure"
+    },
+    "name": "macOS DS_Store file is publicly readable",
+    "recommendation": "Stop publishing .DS_Store files and disable directory indexes if they are not required.",
+    "severity": "low"
+  },
+  {
+    "category": "Unauthenticated service",
+    "default_enabled": true,
+    "description": "GET /version returned a Docker API version marker. No container, image, or exec request is sent.",
+    "evidence_basis": "Unauthenticated GET matched a Docker API marker. The response body is not stored.",
+    "id": "exposure-docker-api",
+    "matcher": {
+      "alternatives": [
+        {
+          "body_contains": [
+            "ApiVersion"
+          ],
+          "body_hex_prefix": "",
+          "path": "/version",
+          "statuses": [
+            200
+          ]
+        }
+      ],
+      "kind": "http_exposure"
+    },
+    "name": "Docker Engine API version is readable without authentication",
+    "recommendation": "Require authentication for the Docker API and do not expose it on an untrusted network.",
+    "severity": "high"
+  },
+  {
+    "category": "Unauthenticated service",
+    "default_enabled": true,
+    "description": "GET /_cat returned the Elasticsearch cat index. Index contents and mappings are not requested.",
+    "evidence_basis": "Unauthenticated GET matched an Elasticsearch cat marker. The response body is not stored.",
+    "id": "exposure-elasticsearch-cat",
+    "matcher": {
+      "alternatives": [
+        {
+          "body_contains": [
+            "/_cat/master"
+          ],
+          "body_hex_prefix": "",
+          "path": "/_cat",
+          "statuses": [
+            200
+          ]
+        }
+      ],
+      "kind": "http_exposure"
+    },
+    "name": "Elasticsearch cat API is readable without authentication",
+    "recommendation": "Require authentication for Elasticsearch and restrict the HTTP API to trusted clients.",
+    "severity": "high"
+  },
+  {
+    "category": "Unauthenticated service",
+    "default_enabled": true,
+    "description": "GET /druid/basic.json returned an Alibaba Druid marker. Datasource secrets are not retained.",
+    "evidence_basis": "Unauthenticated GET matched a Druid marker. The response body is not stored.",
+    "id": "exposure-druid-console",
+    "matcher": {
+      "alternatives": [
+        {
+          "body_contains": [
+            "com.alibaba.druid"
+          ],
+          "body_hex_prefix": "",
+          "path": "/druid/basic.json",
+          "statuses": []
+        }
+      ],
+      "kind": "http_exposure"
+    },
+    "name": "Druid monitoring JSON is readable without authentication",
+    "recommendation": "Disable the public Druid console or require authentication in front of it.",
+    "severity": "medium"
+  },
+  {
+    "category": "Unauthenticated service",
+    "default_enabled": true,
+    "description": "GET /status returned Kong process metrics. This is an exposure observation, not confirmation of a CVE.",
+    "evidence_basis": "Unauthenticated GET matched a Kong status marker. The response body is not stored.",
+    "id": "exposure-kong-status",
+    "matcher": {
+      "alternatives": [
+        {
+          "body_contains": [
+            "kong_process_events"
+          ],
+          "body_hex_prefix": "",
+          "path": "/status",
+          "statuses": [
+            200
+          ]
+        }
+      ],
+      "kind": "http_exposure"
+    },
+    "name": "Kong status endpoint is readable without authentication",
+    "recommendation": "Restrict the Kong status endpoint to administrators.",
+    "severity": "medium"
+  },
+  {
+    "category": "Unauthenticated service",
+    "default_enabled": true,
+    "description": "GET /secure/popups/UserPickerBrowser.jspa returned the Jira user-picker marker. Account lists are not stored.",
+    "evidence_basis": "Unauthenticated GET matched a Jira user-picker marker. The response body is not stored.",
+    "id": "exposure-jira-user-picker",
+    "matcher": {
+      "alternatives": [
+        {
+          "body_contains": [
+            "user-picker"
+          ],
+          "body_hex_prefix": "",
+          "path": "/secure/popups/UserPickerBrowser.jspa",
+          "statuses": [
+            200
+          ]
+        }
+      ],
+      "kind": "http_exposure"
+    },
+    "name": "Jira user picker is reachable without authentication",
+    "recommendation": "Require authentication for Jira user lookup pages.",
+    "severity": "medium"
+  },
+  {
+    "category": "Unauthenticated service",
+    "default_enabled": true,
+    "description": "The site root contained both Spring Boot Admin markers. No actuator mutation or credential use is performed.",
+    "evidence_basis": "Unauthenticated GET matched Spring Boot Admin markers. The response body is not stored.",
+    "id": "exposure-spring-boot-admin",
+    "matcher": {
+      "alternatives": [
+        {
+          "body_contains": [
+            "Spring Boot Admin",
+            "view.state"
+          ],
+          "body_hex_prefix": "",
+          "path": "/",
+          "statuses": []
+        }
+      ],
+      "kind": "http_exposure"
+    },
+    "name": "Spring Boot Admin interface is readable without authentication",
+    "recommendation": "Require authentication for Spring Boot Admin and limit it to an administrative network.",
+    "severity": "medium"
+  },
+  {
+    "category": "Information disclosure",
+    "default_enabled": true,
+    "description": "A request for a nonexistent path returned Django's debug 404 text. Settings and source excerpts are not retained.",
+    "evidence_basis": "Unauthenticated GET of a nonexistent path matched Django debug markers. The response body is not stored.",
+    "id": "exposure-django-debug",
+    "matcher": {
+      "alternatives": [
+        {
+          "body_contains": [
+            "URLconf defined",
+            "Page not found"
+          ],
+          "body_hex_prefix": "",
+          "path": "/cumo-exposure-not-found",
+          "statuses": [
+            404
+          ]
+        }
+      ],
+      "kind": "http_exposure"
+    },
+    "name": "Django debug page is enabled",
+    "recommendation": "Disable Django DEBUG on deployed systems.",
+    "severity": "low"
+  },
+  {
+    "category": "Unauthenticated service",
+    "default_enabled": true,
+    "description": "The service accepted the Redis INFO command and returned a version marker. Configuration and keyspace details are not retained, and no write command is sent. The probe runs on TCP 6379 or when the service name is Redis.",
+    "evidence_basis": "Unauthenticated Redis INFO contained redis_version. The reply body is not stored.",
+    "id": "exposure-redis-unauthenticated",
+    "matcher": {
+      "kind": "tcp_exposure",
+      "probe": "redis_info"
+    },
+    "name": "Redis answered an unauthenticated INFO status probe",
+    "recommendation": "Require Redis authentication and bind the service to a trusted network.",
+    "severity": "high"
+  },
+  {
+    "category": "Unauthenticated service",
+    "default_enabled": true,
+    "description": "The service accepted the Memcached stats command and returned a version line. Cached values are not requested. The probe runs on TCP 11211 or when the service name is Memcached.",
+    "evidence_basis": "Unauthenticated Memcached stats contained STAT version. The reply body is not stored.",
+    "id": "exposure-memcached-unauthenticated",
+    "matcher": {
+      "kind": "tcp_exposure",
+      "probe": "memcached_stats"
+    },
+    "name": "Memcached answered an unauthenticated stats probe",
+    "recommendation": "Require SASL or a network control that prevents anonymous Memcached access.",
+    "severity": "medium"
+  },
+  {
+    "category": "Unauthenticated service",
+    "default_enabled": true,
+    "description": "An unauthenticated GET to /server-status returned HTTP 200 with Apache status and uptime markers. This establishes readable operational metadata, not remote code execution or a CVE.",
+    "evidence_basis": "Unauthenticated status response contained both product-specific markers. Response bodies and client/request details are not retained.",
+    "id": "exposure-apache-server-status",
+    "matcher": {
+      "alternatives": [
+        {
+          "body_contains": [
+            "Apache Server Status",
+            "Server uptime"
+          ],
+          "body_hex_prefix": "",
+          "path": "/server-status",
+          "statuses": [
+            200
+          ]
+        }
+      ],
+      "kind": "http_exposure"
+    },
+    "name": "Apache server status is readable without authentication",
+    "recommendation": "Restrict the mod_status handler to authorized monitoring clients with Apache access controls. Review whether client/request details are exposed.",
+    "severity": "medium"
+  },
+  {
+    "category": "Unauthenticated service",
+    "default_enabled": true,
+    "description": "An unauthenticated GET to /actuator/env returned HTTP 200 with environment profile and property-source markers. Values may be sanitized by Spring; this check does not claim that credentials were disclosed.",
+    "evidence_basis": "Unauthenticated environment response contained both schema markers. Property names, values and response bodies are not retained.",
+    "id": "exposure-spring-actuator-env",
+    "matcher": {
+      "alternatives": [
+        {
+          "body_contains": [
+            "\"activeProfiles\"",
+            "\"propertySources\""
+          ],
+          "body_hex_prefix": "",
+          "path": "/actuator/env",
+          "statuses": [
+            200
+          ]
+        }
+      ],
+      "kind": "http_exposure"
+    },
+    "name": "Spring environment metadata is readable without authentication",
+    "recommendation": "Restrict the Actuator env endpoint to authenticated administrators and a trusted management network. Review endpoint exposure and value-sanitization configuration.",
+    "severity": "medium"
+  }
+]

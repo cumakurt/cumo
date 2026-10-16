@@ -1,0 +1,336 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Exercise rendered views and export escaping without a browser or network.
+const fs = require('node:fs');
+const vm = require('node:vm');
+const assert = require('node:assert/strict');
+const path = require('node:path');
+const root = path.resolve(__dirname, '..');
+const nodes = new Map();
+const listeners = new Map();
+(async()=>{
+function node(id) {
+  if (!nodes.has(id)) nodes.set(id, {
+    content: 'test-session', innerHTML: '', textContent: '', value: '',
+    classList: {toggle(){},add(){},remove(){}},
+    querySelector(){return null;}, querySelectorAll(){return [];},
+    focus(){},setSelectionRange(){},click(){},remove(){},addEventListener(){}, append(){}, close(){this.open=false;},
+    showModal(){this.open=true;},
+  });
+  return nodes.get(id);
+}
+const sandbox = {
+  console, URL, Blob, AbortSignal, Date, JSON, Map, Set,
+  localStorage:{values:new Map(),getItem(key){return this.values.get(key)||null;},setItem(key,value){this.values.set(key,String(value));}},
+  location:{hash:'#overview'}, setTimeout(){},clearTimeout(){},setInterval(){},
+  matchMedia(){return {matches:false,addEventListener(){}};},
+  document:{querySelector:node,querySelectorAll(){return [];},getElementById:node,
+    addEventListener(type,handler){listeners.set(type,handler);},createElement:node,documentElement:{dataset:{}},body:{append(){},classList:{remove(){},toggle(){}}}},
+  window:{addEventListener(){},scrollTo(){}},
+};
+vm.createContext(sandbox);
+vm.runInContext('const technologyIconCatalog='+fs.readFileSync(path.join(root,'ui/catalog/brands.json'),'utf8')+';',sandbox);
+vm.runInContext(fs.readFileSync(path.join(root,'ui/technology-icons.js'),'utf8'),sandbox);
+const source=fs.readFileSync(path.join(root,'ui/app.js'),'utf8');
+// Leave initialization to a real browser; test the same view/export functions directly.
+vm.runInContext(source.replace('hydrateIcons();refresh();setInterval(', 'hydrateIcons();setInterval('),sandbox);
+const run = code => vm.runInContext(code,sandbox);
+let checks=0;
+for(const view of ['iconCatalogView','overviewView','assetsView','findingsView','nvdView','accountsView','tasksView','networkView','webView','rulesView','reportsView','activityView','settingsView','capabilitiesView','connectedServicesView','aboutView']) {
+  const html=run(`${view}()`);assert.ok(html.includes('<h1>'),view);assert.ok(!html.includes('undefined'),view);checks++;
+}
+const fixture=JSON.parse(fs.readFileSync(path.join(root,'examples/sample-tasks.json'),'utf8'));
+fixture.tasks[0].name='<img src=x onerror=alert(1)>';
+fixture.tasks[0].assets[0].notes='</textarea><script>alert(1)</script>';
+fixture.tasks[0].assets[0].tags='=HYPERLINK("bad")';
+sandbox.fixture=fixture;
+run('state.tasks=fixture.tasks;state.events=[{timestamp:1,message:"<script>bad</script>"}];');
+for(const view of ['iconCatalogView','overviewView','assetsView','findingsView','tasksView','networkView','webView','activityView']) {
+  const html=run(`${view}()`);assert.ok(!html.includes('<img src=x'),view);assert.ok(!html.includes('<script>'),view);assert.ok(!html.includes('undefined'),view);checks++;
+}
+run('assetDetail(state.tasks[0].id,state.tasks[0].assets[0].host)');
+assert.ok(!nodes.get('dialog-content').innerHTML.includes('<script>'));
+assert.ok(nodes.get('dialog-content').innerHTML.includes('&lt;/textarea&gt;'));
+assert.equal(run('csvCell("=SUM(A1:A3)")'),'"\'=SUM(A1:A3)"');
+assert.equal(run('csvCell("  +cmd")'),'"\'  +cmd"');
+run('globalThis.downloaded=null;download=(filename,mime,text)=>{globalThis.downloaded={filename,mime,text};};exportCsv();');
+assert.ok(sandbox.downloaded.text.includes("'=HYPERLINK"));
+// Report links now call the backend document renderer with the selected task scope.
+sandbox.fetch=async url=>{sandbox.reportUrl=url;return {ok:true,blob:async()=>new Blob(['report'])};};
+await run("downloadReport('html')");
+assert.ok(sandbox.reportUrl.startsWith('/api/report.html?tasks='));
+run('query="no-match"');assert.ok(run('assetsView()').includes('No matching assets'));
+run('query="";taskFilter="sample-offline"');assert.equal(run('assets().length'),2);
+// CSS syntax parsing is intentionally separate from browser layout assertions.
+run("newScan('All')");assert.ok(nodes.get('dialog-content').innerHTML.includes('value="1-65535"'));
+assert.ok(nodes.get('dialog-content').innerHTML.includes('Credential auditing / brute force'));
+assert.ok(nodes.get('dialog-content').innerHTML.includes('name="audit_safety_profile"'));
+assert.ok(nodes.get('dialog-content').innerHTML.includes('value="conservative" selected'));
+assert.ok(nodes.get('dialog-content').innerHTML.includes('name="audit_attempts" type="number" min="1" max="3" value="3"'));
+assert.ok(nodes.get('dialog-content').innerHTML.includes('name="audit_delay" type="number" min="2000"'));
+assert.ok(nodes.get('dialog-content').innerHTML.includes('name="assessments" checked'));
+assert.ok(nodes.get('dialog-content').innerHTML.includes('When enabled, all supported built-in checks'));
+assert.ok(!nodes.get('dialog-content').innerHTML.includes('All supported evidence checks and passive workspace rules run on every scan.'));
+assert.ok(!nodes.get('dialog-content').innerHTML.includes('name="rule_ids"'));assert.ok(!run('aboutView()').includes('Download source'));assert.ok(!run('overviewView()').includes('LESS NOISE. MORE VISIBILITY.'));
+assert.ok(run('aboutView()').includes('AGPL-3.0-only'));
+assert.ok(run('aboutView()').includes('Cumo · Attack Surface Mapping'));
+assert.ok(fs.readFileSync(path.join(root,'ui/index.html'),'utf8').includes('Attack Surface Mapping'));
+assert.ok(run('aboutView()').includes('cumakurt@gmail.com'));assert.ok(run('accountsView()').includes('Accepted account checks'));assert.ok(run('rulesView()').includes('Unified rule catalog'));assert.ok(run('rulesView()').includes('Rust vulnerability checks · all when enabled'));assert.ok(!run('rulesView()').includes('rule-toggle'));
+assert.ok(run('tasksView()').includes('data-action="compare-scans"'));
+run('compareDialog()');assert.ok(nodes.get('dialog-content').innerHTML.includes('id="comparison-form"'));assert.ok(nodes.get('dialog-content').innerHTML.includes('baseline'));
+sandbox.comparisonFixture={same_scope:false,baseline_name:'<script>baseline</script>',current_name:'Current',added_hosts:[],missing_hosts:[],added_services:[],missing_services:[],changed_services:[],finding_changes:[]};
+assert.ok(!run('comparisonView(comparisonFixture)').includes('<script>'));assert.ok(run('comparisonView(comparisonFixture)').includes('The scan scope or completed coverage differs'));
+sandbox.comparisonFixture.added_services=[{host:'fixture',port:53,protocol:'UDP',name:'DNS'}];
+assert.ok(run('comparisonView(comparisonFixture)').includes('fixture:53/UDP'));
+assert.ok(run('reportsView()').includes('remediation-export'));
+for (const control of ['Version-based CVE intelligence','vulnerability-import-nvd','vulnerability-update-nvd','vulnerability-search','nvd-live-update']) {
+  assert.ok(!run('findingsView()').includes(control));
+  assert.ok(run('nvdView()').includes(control));
+}
+sandbox.remediationFinding={id:'finding-fixture',host:'203.0.113.10',port:443,title:'CVE fixture',rule_id:'intel-cve-2024-12345',finding_type:'version_match_candidate',confidence:'product_and_version_match',vulnerability_id:'CVE-2024-12345',cvss_score:9.8,known_exploited:true,references:['https://vendor.example/advisory','javascript:alert(1)'],severity:'high',status:'open',evidence:'Observed evidence',recommendation:'=HYPERLINK("bad")',taskId:'sample-offline',taskName:'Fixture task'};
+run('state.tasks[0].findings=[remediationFinding];globalThis.downloaded=null;download=(filename,mime,text)=>{globalThis.downloaded={filename,mime,text};};exportRemediationPlan()');
+assert.equal(sandbox.downloaded.filename,'cumo-remediation-plan.csv');assert.ok(sandbox.downloaded.text.includes("'=HYPERLINK"));assert.ok(sandbox.downloaded.text.includes('Recommended action'));assert.ok(sandbox.downloaded.text.includes('CVE-2024-12345'));assert.ok(sandbox.downloaded.text.includes('Known exploited (CISA KEV)'));
+assert.ok(run('findingsView()').includes('CVE fixture'));
+run("findingDetail('sample-offline',remediationFinding.id)");assert.ok(nodes.get('dialog-content').innerHTML.includes('Evidence timeline'));assert.ok(nodes.get('dialog-content').innerHTML.includes('Observed'));assert.ok(nodes.get('dialog-content').innerHTML.includes('CVE-2024-12345'));assert.ok(nodes.get('dialog-content').innerHTML.includes('https://vendor.example/advisory'));assert.ok(!nodes.get('dialog-content').innerHTML.includes('href="javascript:'));
+const summaryTask={id:'summary-fixture',status:'completed',assets:[{services:[{audit:{matches:[{}],errors:[]},web_probe_error:null}],discovery:{}}],findings:[{severity:'high'},{severity:'low'}],error:null};sandbox.summaryTask=summaryTask;
+assert.deepEqual(JSON.parse(JSON.stringify(run('taskSummary(summaryTask)'))),{assets:1,services:1,findings:2,severities:{critical:0,high:1,medium:0,low:1,info:0},acceptedAccounts:1,errors:0});
+class NotificationMock{static permission='granted';static requestPermission=async()=> 'granted';constructor(title,options){sandbox.lastNotification={title,options};}}
+sandbox.Notification=NotificationMock;sandbox.transitionBefore={tasks:[{id:'summary-fixture',status:'running'}]};sandbox.transitionAfter={tasks:[summaryTask]};
+await run('configureDesktopNotifications({checked:true})');assert.equal(sandbox.localStorage.getItem('cumo.desktopNotifications'),'true');
+run("toast=message=>{globalThis.lastToast=message};notifyTaskCompletions(transitionBefore,transitionAfter)");assert.equal(sandbox.lastNotification.title,'Scan completed');assert.ok(sandbox.lastToast.includes('2 findings'));
+assert.ok(run('capabilitiesView()').includes('The default-on scan option runs all 55 supported built-in evidence checks'));assert.ok(run('capabilitiesView()').includes('accepted accounts separately'));assert.ok(run('capabilitiesView()').includes('Safe Rust PoC tooling is available'));
+assert.ok(run('capabilitiesView()').includes('Open Rust PoC workbench'));
+assert.ok(run('settingsView()').includes('value="tr"'));
+assert.ok(run('settingsView()').includes('id="desktop-notifications"'));
+assert.ok(!run('settingsView()').includes('Interface quality check'));
+assert.ok(!run('settingsView()').includes('ui-quality'));
+assert.ok(!source.includes('auditUiQuality'));
+assert.ok(run('navigation.some(item=>item?.[0]==="nvd"&&item[2]==="NVD catalog")'));
+assert.equal(run('pageNames.nvd'),'NVD catalog');
+run('page="nvd";render()');
+assert.ok(node('content').innerHTML.includes('vulnerability-update-nvd'));
+assert.ok(node('content').innerHTML.includes('NVD update log'));
+assert.ok(node('navigation').innerHTML.includes('href="#nvd" aria-current="page"'));
+assert.equal(node('breadcrumb').textContent,'NVD catalog');
+assert.equal(sandbox.document.title,'NVD catalog · Cumo · Attack Surface Mapping');
+assert.ok(run('findingsView()').includes('data-action="go-nvd"'));
+assert.ok(run('settingsView()').includes('data-action="go-nvd"'));
+run('page="overview"');
+summaryTask.finished_at=10;sandbox.summaryTask=summaryTask;assert.ok(run('taskSummaryPanel(summaryTask)').includes('Scan summary'));
+run("state.settings.language='tr'");assert.equal(run("tr('Settings')"),'Ayarlar');assert.equal(run("tr('Turkish')"),'Türkçe');
+for(const [english,turkish] of [['Vulnerability scan','Zafiyet taraması'],['Scan scope','Tarama kapsamı'],['Advanced discovery','Gelişmiş keşif'],['FOFA search and subdomains','FOFA araması ve alt alan adları'],['Local workspace','Yerel çalışma alanı'],['Task history & queue','Görev geçmişi ve kuyruğu'],['Compare scans','Taramaları karşılaştır'],['Added hosts','Eklenen sunucular'],['Remediation plan','Düzeltme planı'],['Audit safety profile','Kimlik denetimi güvenlik profili'],['Conservative · 3 attempts/service, 2 s delay','Temkinli · servis başına 3 deneme, 2 sn bekleme']]){sandbox.english=english;sandbox.turkish=turkish;assert.equal(run('tr(english)'),turkish);}
+assert.equal(run("tr('NVD catalog')"),'NVD kataloğu');
+assert.equal(run("tr('Attack Surface Mapping')"),'Saldırı Yüzeyi Haritalama');
+assert.equal(run("tr('NVD catalog & updates')"),'NVD kataloğu ve güncellemeler');
+run('page="nvd";render()');assert.equal(node('breadcrumb').textContent,'NVD kataloğu');assert.ok(node('navigation').innerHTML.includes('NVD kataloğu'));run('page="overview"');
+run("state.settings.language='en'");
+assert.ok(run('connectedServicesView()').includes('FOFA search and subdomains'));
+assert.ok(run('connectedServicesView()').includes('Credentials are sent to fofa.info over HTTPS and are not saved'));
+node('fofa-domain').value='example.com';
+await listeners.get('click')({target:{closest:()=>({dataset:{action:'fofa-subdomains'}})}});
+assert.equal(run('fofaQuery'),'domain="example.com"');
+// Local PoC debug targets remain literal loopback HTTP fixture URLs.
+assert.equal(run("localFixtureTarget('http://127.0.0.1:8080')"),'http://127.0.0.1:8080/');
+assert.equal(run("localFixtureTarget('http://[::1]:8080/test')"),'http://[::1]:8080/test');
+for(const target of ['https://example.com','file:///tmp/test','http://127.0.0.1.example.com','http://user:password@127.0.0.1','http://127.0.0.1/#fragment']){
+  sandbox.unsafeTarget=target;assert.throws(()=>run('localFixtureTarget(unsafeTarget)'));
+}
+// The real reference endpoint returns an object wrapper, including metadata and rules.
+sandbox.catalog=JSON.parse(fs.readFileSync(path.join(root,'resources/goby-windows-rules.json'),'utf8'));
+run('acceptReferenceCatalog(catalog)');
+assert.equal(run('referenceRules.length'),sandbox.catalog.rules.length);
+assert.equal((run('referenceView()').match(/data-action="reference-rule-detail"/g)||[]).length,25);
+assert.ok(run('rulesView()').includes('every recovered source record'));
+run("referencePage=1");assert.ok(run('referenceView()').includes('Page 2'));
+run("referenceQuery='absolutely-no-such-rule'");assert.ok(run('referenceView()').includes('No matching reference rules'));
+run("referenceQuery='';referenceMode='exploit'");assert.ok(run('referenceSelection().every(({rule})=>rule.HasExp||rule.ExploitSteps)'));
+assert.throws(()=>run('acceptReferenceCatalog([])'),/rules array/);
+// Source inventory includes opaque/Go records that cannot be shown as rule structures.
+sandbox.inventory=JSON.parse(fs.readFileSync(path.join(root,'docs/reference/goby-windows-inventory.json'),'utf8'));
+run('referenceInventory=inventory');
+assert.ok(run('referenceView()').includes('Complete source inventory'));
+assert.ok(run('referenceInventorySummary()').includes(String(sandbox.inventory.summary.source_records)));
+const indexed=sandbox.inventory.examples.find(record=>Number.isInteger(record.catalog_index));
+sandbox.inventoryIndex=indexed.catalog_index;
+run('referenceDetail(inventoryIndex)');
+assert.ok(nodes.get('dialog-content').innerHTML.includes(indexed.status));
+assert.ok(nodes.get('dialog-content').innerHTML.includes('Original execution verified'));
+assert.ok(nodes.get('dialog-content').innerHTML.includes('does not confirm execution'));
+run("referenceRules=[{Name:'Typed CVE fixture',CVEIDs:'CVE-2026-0000'},{Name:'Object fixture',CVEIDs:{id:'CVE-2026-0001'}}];referenceMode='all';referenceQuery='CVE-2026'");
+assert.equal(run('referenceSelection().length'),2);
+assert.ok(run('referenceView()').includes('CVE-2026-0000'));
+// Defaults apply once; an explicit user inclusion survives subsequent state refreshes.
+run("initializeRuleSelection([{id:'custom-disabled',default_enabled:false},{id:'custom-enabled',default_enabled:true}])");
+assert.ok(run("excludedRules.has('custom-disabled')"));
+assert.ok(!run("excludedRules.has('custom-enabled')"));
+run("excludedRules.delete('custom-disabled');initializeRuleSelection([{id:'custom-disabled',default_enabled:false}])");
+assert.ok(!run("excludedRules.has('custom-disabled')"));
+run("referenceQuery=''");
+
+run('referenceRules=[{Name:"<script>bad</script>",Product:"<img src=x onerror=bad>",Description:"</textarea><script>bad</script>",ScanSteps:["<script>"],ExploitSteps:null}];referencePage=0;referenceMode="all"');
+assert.ok(!run('referenceView()').includes('<script>'));
+run('referenceDetail(0)');assert.ok(!nodes.get('dialog-content').innerHTML.includes('<script>'));
+assert.ok(nodes.get('dialog-content').innerHTML.includes('Source inspection'));
+run('state.custom_rules=[sampleCustomRule()];state.custom_rules[0].description="</textarea><script>bad</script>";customRuleEditor()');
+assert.ok(nodes.get('dialog-content').innerHTML.includes('Save custom library'));
+assert.ok(!nodes.get('dialog-content').innerHTML.includes('<script>'));
+assert.ok(nodes.get('dialog-content').innerHTML.includes('&lt;/textarea&gt;'));
+assert.ok(run("button('custom-rules-validate','Validate','check')").includes('type="button"'));
+node('custom-rules-json').value=JSON.stringify({version:1,rules:[run('sampleCustomRule()')]});
+assert.equal(run('customDraft().rules[0].id'),'custom-web-port');
+node('custom-rule-index').value='0';node('custom-rule-host').value='127.0.0.1';
+node('custom-rule-service').value=JSON.stringify({port:8080,protocol:'tcp',name:'unknown',evidence:'offline',basis:'port'});
+sandbox.fetch=async(url,request)=>{sandbox.validationRequest={url,body:JSON.parse(request.body)};return {ok:true,json:async()=>({valid:true,findings:[],message:'<script>not markup</script>'})};};
+await listeners.get('click')({target:{closest:()=>({dataset:{action:'custom-rules-validate'}})}});
+assert.equal(sandbox.validationRequest.url,'/api/rules/validate');
+assert.equal(sandbox.validationRequest.body.rule.id,'custom-web-port');
+assert.equal(sandbox.validationRequest.body.service.port,8080);
+assert.ok(node('custom-rule-result').textContent.includes('not markup'));
+ sandbox.fetch=async url=>({ok:true,json:async()=>({version:1,tasks:[],custom_rules:[run('sampleCustomRule()')],vulnerability_intel:[],kev_ids:[]})});
+await listeners.get('click')({target:{closest:()=>({dataset:{action:'json-export'}})}});
+const taskBackup=JSON.parse(sandbox.downloaded.text);
+assert.equal(taskBackup.version,1);
+assert.equal(taskBackup.custom_rules[0].id,'custom-web-port');
+assert.ok(Array.isArray(taskBackup.tasks));
+assert.ok(Array.isArray(taskBackup.vulnerability_intel));
+node('custom-rules-json').value='{}';assert.throws(()=>run('customDraft()'),/version 1/);
+// Rust capability metadata drives supported phases; opening a runner sends no requests.
+sandbox.pocCatalog={language:'rust',total:2,execution_scope:'explicit-loopback-fixture',rules:[{index:0,id:'cumo-poc-0',name:'<script>sample</script>',disabled:false,scan_supported:true,exploit_supported:false,scan_issues:[],exploit_issues:['native callback <script>'],scan_steps:1,exploit_steps:1},{index:1,id:'cumo-poc-1',name:'Unsupported',disabled:false,scan_supported:false,exploit_supported:false,scan_issues:['unknown DSL'],exploit_issues:['Go runtime'],scan_steps:0,exploit_steps:0}]};
+run('acceptPocCatalog(pocCatalog)');
+assert.ok(run('pocRuntimeView()').includes('Rust supported'));
+assert.ok(!run('pocRuntimeView()').includes('<script>'));
+run("pocFilter='supported'");assert.equal(run('pocFiltered().length'),1);
+run("pocFilter='all';pocDebug(0)");
+assert.ok(nodes.get('dialog-content').innerHTML.includes('No requests sent.'));
+assert.ok(nodes.get('dialog-content').innerHTML.includes('value="exploit" disabled'));
+assert.ok(!nodes.get('dialog-content').innerHTML.includes('<script>'));
+run('pocDebug(1)');assert.ok(nodes.get('dialog-content').innerHTML.includes('type="submit" disabled'));
+sandbox.FormData=class {constructor(form){this.values=form.values;}get(key){return this.values[key];}};
+sandbox.calls=[];
+sandbox.fetch=async(url,request)=>{sandbox.calls.push({url,body:JSON.parse(request.body)});return {ok:true,json:async()=>({status:'matched',matched:true,steps:[{index:0,method:'GET',path:'/',status_code:200,matched:true,duration_ms:1}]})};};
+run('refresh=async()=>{}');
+const runForm={id:'poc-run-form',dataset:{index:'0'},values:{phase:'scan',target:'http://127.0.0.1:8080'},querySelector(){return {disabled:false,isConnected:true};}};
+await listeners.get('submit')({preventDefault(){},target:runForm});
+assert.equal(sandbox.calls.length,1);assert.equal(sandbox.calls[0].url,'/api/poc-rules/run');
+assert.equal(sandbox.calls[0].body.phase,'scan');assert.equal(sandbox.calls[0].body.target,'http://127.0.0.1:8080/');
+assert.ok(node('poc-run-result').textContent.includes('matched'));
+runForm.values.phase='exploit';
+await listeners.get('submit')({preventDefault(){},target:runForm});
+assert.equal(sandbox.calls.length,1);assert.ok(node('poc-run-error').textContent.includes('unsupported'));
+// Advanced options serialize independently; UDP-only evidence remains visible and escaped.
+run("newScan('Minimal')");
+for (const key of ['tcp','udp','icmp_ping','mdns','upnp','os_fingerprinting','fid','cdn_waf']) {
+  assert.ok(nodes.get('dialog-content').innerHTML.includes(`name="advanced_${key}"`));
+}
+sandbox.FormData=class {
+  constructor(form){this.values=form.values;}
+  get(key){return this.values[key]??null;}
+  has(key){return Object.hasOwn(this.values,key);}
+  getAll(key){return this.has(key)?[this.values[key]]:[];}
+};
+sandbox.calls=[];
+const scanForm={id:'scan-form',values:{name:'IPv6 fixture',targets:'::1',ports:'80',advanced_udp:'on',advanced_icmp_ping:'on',advanced_mdns:'on',advanced_upnp:'on',advanced_udp_ports:'53,123'},querySelector(){return {disabled:false,isConnected:true};}};
+await listeners.get('submit')({preventDefault(){},target:scanForm});
+assert.equal(sandbox.calls.length,1);
+assert.equal(sandbox.calls[0].url,'/api/tasks');
+assert.equal(sandbox.calls[0].body.advanced.tcp,false);
+assert.equal(sandbox.calls[0].body.advanced.udp,true);
+assert.equal(sandbox.calls[0].body.advanced.icmp_ping,true);
+assert.equal(sandbox.calls[0].body.advanced.udp_ports,'53,123');
+sandbox.udpAsset={host:'::1',services:[],notes:'</textarea><script>bad</script>',tags:'fixture',discovery:{address:'::1',ping:{status:'unknown',evidence:'no reply'},udp:[{port:1900,status:'responded',protocol:'SSDP / UPnP',evidence:'<script>bad</script>',records:[{kind:'SSDP',name:'server',value:'<img src=x>'}]}]}};
+run('state.tasks[0].assets.push(udpAsset);taskFilter="all";query="";assetDetail(state.tasks[0].id,"::1")');
+assert.ok(nodes.get('dialog-content').innerHTML.includes('SSDP / UPnP'));
+assert.ok(!nodes.get('dialog-content').innerHTML.includes('<script>'));
+assert.ok(nodes.get('dialog-content').innerHTML.includes('&lt;img src=x&gt;'));
+assert.equal(run('discoveryResponded(udpAsset)'),true);
+assert.equal(run('discoveryResponded({services:[],discovery:{udp:[{status:"unknown"}]}})'),false);
+run('exportCsv()');assert.ok(sandbox.downloaded.text.includes('"::1","UDP","1900","SSDP / UPnP","responded"'));
+sandbox.edgeFixture={fingerprint:{os_hints:[{family:'Linux',confidence:'banner_hint_unverified',evidence:'<script>bad</script>'}],edge_services:[{name:'Cloudflare',kind:'CDN',confidence:'observed_header_claim',evidence:'server: cloudflare'}],web_fids:{'http://[::1]:80/':'cumo-fid-v1:fixture'}}};
+const advancedIdentity=run('fingerprintPanel(edgeFixture)');
+assert.ok(advancedIdentity.includes('Cloudflare'));assert.ok(advancedIdentity.includes('cumo-fid-v1:fixture'));assert.ok(!advancedIdentity.includes('<script>'));
+// Full-mirror controls display byte-based download progress, source/detector counts and escaped live diagnostics.
+sandbox.nvdFixture={running:true,phase:'downloading',current_year:2026,total_years:25,checked_years:3,cached_years:3,received_bytes:5*1048576,expected_bytes:10*1048576,source_cves:45000,indexed_cves:12000,ranges:40000,catalog_complete:false,log:[{phase:'downloading',year:2026,timestamp:1792108800,detail:'<script>bad</script>'}],errors:[]};
+run('state.vulnerability_intel_status={mirror:nvdFixture};state.settings.language="en"');
+const nvdView=run('nvdMirrorView()');
+assert.ok(nvdView.includes('data-action="vulnerability-update-nvd" disabled'));
+assert.ok(nvdView.includes('50%'));assert.ok(nvdView.includes('aria-valuenow="50"'));
+assert.ok(nvdView.includes('CVEs with supported detectors'));assert.ok(nvdView.includes('NVD update log'));
+assert.ok(!nvdView.includes('<script>'));assert.ok(nvdView.includes('&lt;script&gt;'));
+assert.equal(run('JSON.stringify(stateWithoutMirror({tasks:[],vulnerability_intel_status:{mirror:{received_bytes:1}}}))'),run('JSON.stringify(stateWithoutMirror({tasks:[],vulnerability_intel_status:{mirror:{received_bytes:2}}}))'),'live progress alone must not replace forms or focused inputs');
+run('updateNvdLive()');assert.ok(node('nvd-live-update').innerHTML.includes('50%'));
+run('state.settings.language="tr"');assert.equal(run("tr('Update NVD now')"),'NVD’yi şimdi güncelle');assert.equal(run("tr(nvdPhases.downloading)"),'Yıllık dosya indiriliyor');
+run('state.settings.language="en";state.vulnerability_intel_status.mirror.phase="partial";state.vulnerability_intel_status.mirror.running=false;state.vulnerability_intel_status.mirror.errors=["<img src=x onerror=bad>"]');
+assert.ok(run('nvdMirrorView()').includes('NVD update needs attention'));assert.ok(!run('nvdMirrorView()').includes('<img src=x'));
+sandbox.calls=[];
+sandbox.fetch=async(url,request)=>{sandbox.calls.push({url,body:JSON.parse(request.body)});return {ok:true,json:async()=>({ok:true,started:true})};};
+const nvdButton={dataset:{action:'vulnerability-update-nvd'},disabled:false,isConnected:true};
+await listeners.get('click')({target:{closest:()=>nvdButton}});
+assert.equal(sandbox.calls.length,1);assert.equal(sandbox.calls[0].url,'/api/vulnerability-intel/nvd/update');assert.deepEqual(sandbox.calls[0].body,{});
+// Exercise the actual local catalog, identity boundaries and every rendering path.
+assert.equal(run("technologyBrand('FortiGate-100F')"),'fortinet');
+for(const value of ['Fortinet','FortiOS 7.4.1','FortiGate/7.2','Fortinet, Inc.'])assert.equal(run(`technologyBrand(${JSON.stringify(value)})`),'fortinet');
+for(const [value,key]of [['WordPress 6.7','wordpress'],['PHP/8.3','php'],['Apache/2.4.57','apache'],['Dahua','dahua'],['Microsoft-IIS','microsoft'],['Hikvision','hikvision'],['Traefik','traefik']])assert.equal(run(`technologyBrand(${JSON.stringify(value)})`),key);
+for(const value of ['443','unknown','notfortinet','fortinet.evil.example','<img src=x onerror=bad>','nginxcorp invented'])assert.equal(run(`technologyBrand(${JSON.stringify(value)})`),null);
+assert.ok(run("technologyIcon('HTTP',{brand:false})").includes('data-protocol="web"'));
+assert.ok(run("technologyIcon('SSH',{brand:false})").includes('data-protocol="terminal"'));
+assert.ok(!run("serviceIdentityIcon({name:'HTTP',port:443,evidence:'Fortinet'})").includes('data-brand='));
+assert.ok(run("serviceIdentityIcon({name:'HTTP',fingerprint:{vendor:'Fortinet'}})").includes('data-brand="fortinet"'));
+assert.ok(run("serviceTechnologyBadges({fingerprint:{product:'WordPress',vendor:'WordPress',technologies:[{name:'PHP'}]}})").match(/data-brand=/g).length===2);
+assert.ok(!run('technologyIcon("<img src=x onerror=bad>")').includes('<img src=x'));
+assert.ok(run("fingerprintPanel({fingerprint:{vendor:'Fortinet',product:'FortiGate',technologies:[{name:'PHP'}],edge_services:[{name:'Cloudflare',kind:'cdn'}]}})").includes('data-brand="fortinet"'));
+assert.ok(run("fingerprintPanel({fingerprint:{technologies:[{name:'WordPress'}]}})").includes('data-brand="wordpress"'));
+run('state.settings.language="tr"');assert.equal(run("tr('Technology icon catalog')"),'Teknoloji ikon kataloğu');assert.equal(run("tr('Protocol symbols')"),'Protokol simgeleri');run('state.settings.language="en"');
+const manifest=JSON.parse(fs.readFileSync(path.join(root,'ui/catalog/brands.json'),'utf8'));
+assert.equal(Object.keys(manifest.icons).length,309);
+for(const [key,record]of Object.entries(manifest.icons)){
+ assert.match(key,/^[a-z0-9-]+$/);assert.ok(record.aliases.length);assert.match(record.source,/^https:\/\//);
+ if(record.png){const bytes=Buffer.from(record.png,'base64');assert.equal(bytes.subarray(0,8).toString('hex'),'89504e470d0a1a0a');assert.ok(bytes.length<200000);}
+ else{assert.match(record.hex,/^[0-9A-F]{6}$/i);assert.match(record.path,/^[a-zA-Z0-9\s.,+\-]+$/);}
+ assert.ok(run(`technologyLogo(${JSON.stringify(key)})`).includes('data-brand="'+key+'"'));
+}
+run('query="FortiGate"');assert.ok(run('iconCatalogView()').includes('data-brand="fortinet"'));assert.ok(!run('iconCatalogView()').includes('data-brand="wordpress"'));run('query=""');
+const htmlSource=fs.readFileSync(path.join(root,'ui/index.html'),'utf8');assert.ok(htmlSource.indexOf('/icon-catalog.js')<htmlSource.indexOf('/technology-icons.js'));assert.ok(htmlSource.indexOf('/technology-icons.js')<htmlSource.indexOf('/app.js'));
+run('state.tasks=fixture.tasks;query="";taskFilter="all";state.tasks[0].assets[0].services[0].fingerprint={vendor:"Fortinet",product:"FortiGate",technologies:[{name:"PHP"},{name:"WordPress"}]}');
+assert.ok(run('assetsView()').includes('data-brand="fortinet"'));
+assert.ok(run('networkView()').includes('data-brand="fortinet"'));
+run('assetDetail(state.tasks[0].id,state.tasks[0].assets[0].host)');assert.ok(nodes.get('dialog-content').innerHTML.includes('data-brand="fortinet"'));assert.ok(nodes.get('dialog-content').innerHTML.includes('data-brand="wordpress"'));
+assert.ok(run('screenshotCard({url:"https://example.com/",status_code:200},state.tasks[0].id,state.tasks[0].assets[0].host,state.tasks[0].assets[0].services[0].port)').includes('data-brand="php"'));
+run('newScan()');assert.ok(nodes.get('dialog-content').innerHTML.includes('65,536 targets after exclusions'));assert.ok(!nodes.get('dialog-content').innerHTML.includes('/24–/32'));
+// Factory matches are accepted-account records, with a visible and localized source.
+sandbox.factoryCatalog={profiles:[{id:'rabbitmq-factory-guest',product:'RabbitMQ Management',protocols:['http-basic','https-basic'],reference:'https://www.rabbitmq.com/docs/access-control',condition:'Default guest access is normally loopback-only. Read-only management API; no AMQP session or configuration change.'}]};
+run('state.factory_credentials=factoryCatalog;state.tasks=fixture.tasks;taskFilter="all";query="";state.tasks[0].assets[0].services[0].audit={attempts:1,matches:[{username:"guest",protocol:"http-basic",password_index:0,factory_profile:"rabbitmq-factory-guest"}],errors:[]}');
+assert.ok(run('accountsView()').includes('Factory default'));assert.ok(run('accountsView()').includes('RabbitMQ Management'));assert.ok(run('accountsView()').includes('Documented factory credential profiles'));assert.ok(!run('accountsView()').includes('password:"guest"'));
+run('state.settings.language="tr"');assert.equal(run("tr('Factory default')"),'Fabrika varsayılanı');assert.equal(run("tr('Manufacturer documentation')"),'Üretici dokümantasyonu');run('state.settings.language="en"');
+run('query="rabbitmq-factory-guest"');assert.ok(run('accountsView()').includes('RabbitMQ Management'));run('query=""');
+// Nuclei controls, default task selection, live status and translated evidence.
+assert.ok(run('settingsView()').includes('id="nuclei-settings-form"'));
+assert.ok(run('settingsView()').includes('/usr/local/cumo/nuclei/nuclei'));
+assert.ok(run('settingsView()').includes('data-action="nuclei-update"'));
+run('newScan()');assert.ok(nodes.get('dialog-content').innerHTML.includes('name="nuclei_enabled" type="checkbox" checked'));
+run('state.settings.nuclei={enabled:false}');run('newScan()');assert.ok(!nodes.get('dialog-content').innerHTML.includes('name="nuclei_enabled" type="checkbox" checked'));
+run('state.settings.nuclei=undefined;state.nuclei_status={binary_present:true,templates_present:true,update:{running:true,phase:"Downloading official Nuclei templates",log:["<script>bad</script>"]}}');
+assert.ok(run('nucleiStatusContents()').includes('disabled'));
+assert.ok(!run('nucleiStatusContents()').includes('<script>'));
+run('updateNucleiLive()');assert.ok(node('nuclei-update-live').innerHTML.includes('Updating templates'));
+run('state.settings.language="tr"');assert.equal(run("tr('Nuclei web assessment')"),'Nuclei web zafiyet taraması');assert.equal(run("tr('Save Nuclei settings')"),'Nuclei ayarlarını kaydet');run('state.settings.language="en"');
+assert.ok(run('nucleiTaskContents({nuclei:{},nuclei_report:{status:"failed",targets:2,matches:1,requests:3,error:"<script>bad</script>"}})').includes('&lt;script&gt;'));
+// Sidebar count tracks running scans, including settings refreshes without a page render.
+run('state.tasks=[{id:"running-log",name:"<script>log</script>",status:"running",checked:1,total:10,assets:[],findings:[],targets:"192.0.2.1",created_at:1},{id:"waiting-log",status:"queued",assets:[],findings:[]},{id:"paused-log",status:"paused",assets:[],findings:[]}];page="overview"');
+assert.equal(run('runningTaskCount()'),1);assert.ok(run('runningTaskBadge()').includes('>1</span>'));
+run('state.tasks=state.tasks.map(t=>({name:t.id,targets:"192.0.2.1",checked:0,total:10,created_at:1,...t}));render()');assert.ok(node('navigation').innerHTML.includes('id="running-task-count"'));
+run('updateRunningTaskCount()');assert.equal(node('running-task-count').textContent,'1');assert.equal(node('running-task-count').hidden,false);
+run('state.tasks[0].status="completed";updateRunningTaskCount()');assert.equal(node('running-task-count').hidden,true);
+run('state.tasks[0].status="running"');
+run('state.tasks=state.tasks.map(t=>({name:t.id,targets:"192.0.2.1",checked:0,total:10,created_at:1,...t}))');
+assert.ok(run('tasksView()').includes('data-action="task-live-log"'));
+node('task-log-console').dataset={task:'running-log'};
+sandbox.logReplies=[{task:{id:'running-log',name:'Log fixture',status:'running',phase:'service analysis',checked:2,total:10,asset_count:1,finding_count:0},entries:[{sequence:1,timestamp:1,message:'First <script>stage</script>'}],reset:true,generation:0,cursor:1,dropped:0,limit:1000},{task:{id:'running-log',name:'Log fixture',status:'completed',phase:'finished',checked:10,total:10},entries:[{sequence:2,timestamp:2,message:'Completed'}],reset:false,generation:0,cursor:2,dropped:0,limit:1000}];
+sandbox.logCalls=[];sandbox.fetch=async url=>{sandbox.logCalls.push(url);return {ok:true,json:async()=>sandbox.logReplies.shift()};};
+await run('openTaskLog("running-log")');assert.equal(run('taskLogSession.entries.length'),1);assert.ok(node('task-log-entries').innerHTML.includes('&lt;script&gt;'));assert.ok(!node('dialog-content').innerHTML.includes('<script>log'));
+node('task-log-entries').scrollTop=25;run('taskLogSession.follow=false');
+await run('pollTaskLog()');assert.equal(run('taskLogSession.entries.length'),2);assert.equal(node('task-log-entries').scrollTop,25);assert.ok(sandbox.logCalls[1].includes('after=1&generation=0'));assert.ok(node('task-log-summary').innerHTML.includes('completed'));
+run('taskLogSession.paused=true');await run('pollTaskLog()');assert.equal(sandbox.logCalls.length,2);
+await listeners.get('input')({target:{id:'task-log-filter',value:'completed'}});assert.ok(!node('task-log-entries').innerHTML.includes('First'));assert.ok(node('task-log-entries').innerHTML.includes('Completed'));
+run('state.settings.language="tr"');assert.equal(run("tr('Live logs')"),'Canlı loglar');assert.equal(run("tr('Running scans')"),'Çalışan taramalar');run('state.settings.language="en";taskLogSession=null');
+const postcss=require('postcss');postcss.parse(fs.readFileSync(path.join(root,'ui/style.css'),'utf8'));
+console.log(`UI contracts passed: ${checks} empty/populated views, reference wrapper/paging/filters, custom editor/offline validation, XSS escaping, CSV/report flow and CSS syntax.`);
+})().catch(error=>{console.error(error);process.exitCode=1;});

@@ -1,0 +1,6 @@
+/target/
+/workspace/
+/lan-workspace/
+*.tmp
+__pycache__/
+*.py[cod]

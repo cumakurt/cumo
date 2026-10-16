@@ -1,0 +1,8 @@
+{
+  "method": "Windows distribution copied to /tmp; Wine launch without scan actions",
+  "status": "exited",
+  "exit_code": -31,
+  "output": "",
+  "gui_observed": false,
+  "scans_or_pocs_invoked": false
+}

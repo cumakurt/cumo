@@ -1,0 +1,166 @@
+{
+  "commit": "6d31345986eba2067a63eb41c1a5a87d4e8e850a",
+  "icons": {
+    "sophos": {
+      "title": "Sophos",
+      "category": "security",
+      "aliases": [
+        "Sophos",
+        "sophos",
+        "sophos firewall",
+        "sophos xg",
+        "sophos utm"
+      ]
+    },
+    "hikvision": {
+      "title": "Hikvision",
+      "category": "hardware",
+      "aliases": [
+        "Hikvision",
+        "hikvision",
+        "hikvision digital technology"
+      ]
+    },
+    "dahua": {
+      "title": "Dahua",
+      "category": "hardware",
+      "aliases": [
+        "Dahua",
+        "dahua",
+        "dahua technology"
+      ]
+    },
+    "aruba": {
+      "title": "Aruba",
+      "category": "network",
+      "aliases": [
+        "Aruba",
+        "aruba",
+        "aruba networks",
+        "hpe aruba",
+        "aruba instant on"
+      ]
+    },
+    "d-link": {
+      "title": "D-Link",
+      "category": "network",
+      "aliases": [
+        "D-Link",
+        "d-link",
+        "dlink"
+      ]
+    },
+    "zabbix": {
+      "title": "Zabbix",
+      "category": "monitoring",
+      "aliases": [
+        "Zabbix",
+        "zabbix"
+      ]
+    },
+    "haproxy": {
+      "title": "HAProxy",
+      "category": "web",
+      "aliases": [
+        "HAProxy",
+        "haproxy"
+      ]
+    },
+    "traefik": {
+      "title": "Traefik",
+      "category": "web",
+      "aliases": [
+        "Traefik",
+        "traefik"
+      ]
+    },
+    "samba-server": {
+      "title": "Samba",
+      "category": "applications",
+      "aliases": [
+        "Samba",
+        "samba-server",
+        "samba smbd",
+        "samba server"
+      ]
+    },
+    "openldap": {
+      "title": "OpenLDAP",
+      "category": "applications",
+      "aliases": [
+        "OpenLDAP",
+        "openldap",
+        "open ldap"
+      ]
+    },
+    "zimbra": {
+      "title": "Zimbra",
+      "category": "applications",
+      "aliases": [
+        "Zimbra",
+        "zimbra"
+      ]
+    },
+    "java": {
+      "title": "Java",
+      "category": "runtime",
+      "aliases": [
+        "Java",
+        "java"
+      ]
+    },
+    "mosquitto": {
+      "title": "Mosquitto",
+      "category": "infrastructure",
+      "aliases": [
+        "Mosquitto",
+        "mosquitto",
+        "eclipse mosquitto"
+      ]
+    },
+    "nagios": {
+      "title": "Nagios",
+      "category": "monitoring",
+      "aliases": [
+        "Nagios",
+        "nagios"
+      ]
+    },
+    "axis": {
+      "title": "Axis Communications",
+      "category": "hardware",
+      "aliases": [
+        "Axis Communications",
+        "axis",
+        "axis",
+        "axis communications ab"
+      ]
+    },
+    "brother": {
+      "title": "Brother",
+      "category": "hardware",
+      "aliases": [
+        "Brother",
+        "brother",
+        "brother industries"
+      ]
+    },
+    "wazuh": {
+      "title": "Wazuh",
+      "category": "security",
+      "aliases": [
+        "Wazuh",
+        "wazuh"
+      ]
+    },
+    "alertmanager": {
+      "title": "Alertmanager",
+      "category": "monitoring",
+      "aliases": [
+        "Alertmanager",
+        "alertmanager",
+        "prometheus alertmanager"
+      ]
+    }
+  }
+}

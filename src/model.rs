@@ -1,0 +1,524 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, BTreeSet};
+
+#[derive(Clone, Serialize, Deserialize, Debug)]
+pub struct Service {
+    pub port: u16,
+    pub protocol: String,
+    pub name: String,
+    pub evidence: String,
+    pub basis: String,
+    #[serde(default)]
+    pub web_pages: Vec<WebPage>,
+    #[serde(default)]
+    pub web_probe_error: Option<String>,
+    #[serde(default)]
+    pub fingerprint: crate::fingerprint::Fingerprint,
+    #[serde(default)]
+    pub audit: crate::auth::AuditReport,
+    /// Positive exposure-probe hits. Response bodies are not retained.
+    #[serde(default)]
+    pub exposure_observations: Vec<ExposureObservation>,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ExposureObservation {
+    pub kind: String,
+    pub scheme: String,
+    pub path: String,
+    pub status_code: u16,
+    pub markers: Vec<String>,
+    pub hex_prefix: String,
+    pub probe: String,
+}
+
+#[derive(Clone, Serialize, Deserialize, Debug)]
+pub struct WebPage {
+    pub url: String,
+    pub scheme: String,
+    pub status_code: u16,
+    pub content_type: String,
+    #[serde(default)]
+    pub title: String,
+    #[serde(default)]
+    pub screenshot: Option<String>,
+    #[serde(default)]
+    pub screenshot_error: Option<String>,
+}
+
+#[derive(Clone, Serialize, Deserialize, Debug)]
+pub struct Asset {
+    pub host: String,
+    pub services: Vec<Service>,
+    #[serde(default)]
+    pub notes: String,
+    #[serde(default)]
+    pub tags: String,
+    #[serde(default)]
+    pub discovery: crate::advanced::Report,
+}
+
+#[derive(Clone, Serialize, Deserialize, Debug)]
+pub struct Finding {
+    pub id: String,
+    pub host: String,
+    pub port: u16,
+    pub title: String,
+    pub severity: String,
+    pub evidence: String,
+    pub recommendation: String,
+    pub rule_id: String,
+    pub status: String,
+    #[serde(default)]
+    pub history: Vec<FindingEvent>,
+    /// exposure observations, version matched CVE candidates, or independently verified issue.
+    #[serde(default = "default_finding_type")]
+    pub finding_type: String,
+    /// Describes evidence strength; a version match alone is never a confirmed CVE.
+    #[serde(default = "default_finding_confidence")]
+    pub confidence: String,
+    #[serde(default)]
+    pub vulnerability_id: Option<String>,
+    #[serde(default)]
+    pub cvss_score: Option<f32>,
+    #[serde(default)]
+    pub known_exploited: bool,
+    #[serde(default)]
+    pub references: Vec<String>,
+}
+
+fn default_finding_type() -> String {
+    "exposure_observation".into()
+}
+fn default_finding_confidence() -> String {
+    "observed".into()
+}
+
+#[derive(Clone, Serialize, Deserialize, Debug)]
+#[serde(default)]
+pub struct FindingEvent {
+    pub timestamp: u64,
+    pub action: String,
+    pub status: String,
+    pub evidence: String,
+}
+
+impl Default for FindingEvent {
+    fn default() -> Self {
+        Self {
+            timestamp: 0,
+            action: String::new(),
+            status: "open".into(),
+            evidence: String::new(),
+        }
+    }
+}
+
+#[derive(Clone, Serialize, Deserialize, Debug)]
+pub struct Task {
+    /// Local configuration snapshot; absent on historical/imported tasks.
+    #[serde(default)]
+    pub nuclei: Option<crate::nuclei::Config>,
+    #[serde(default)]
+    pub nuclei_report: crate::nuclei::Report,
+    pub id: String,
+    pub name: String,
+    pub targets: String,
+    pub exclusions: String,
+    pub ports: String,
+    pub status: String,
+    pub created_at: u64,
+    pub scheduled_at: u64,
+    pub finished_at: Option<u64>,
+    pub checked: usize,
+    pub total: usize,
+    pub assets: Vec<Asset>,
+    pub findings: Vec<Finding>,
+    pub error: Option<String>,
+    #[serde(default = "enabled")]
+    pub assessments: bool,
+    #[serde(default)]
+    pub advanced: crate::advanced::Options,
+    #[serde(default)]
+    pub rule_ids: Option<Vec<String>>,
+    /// Immutable custom definitions used by this task, including future reruns.
+    #[serde(default)]
+    pub custom_rule_snapshot: Vec<crate::vulnerability::ExposureRule>,
+    #[serde(default)]
+    pub phase: String,
+    /// `pcap` or `socket` once discovery starts. Empty while the task is queued.
+    #[serde(default)]
+    pub discovery_mode: String,
+    /// Copied from settings when the task is created. Historical tasks scanned in sorted order.
+    #[serde(default)]
+    pub random_scan_ip: bool,
+    /// Copied from settings when the task is created. Historical tasks always identified services.
+    #[serde(default = "default_true")]
+    pub deep_analysis: bool,
+    #[serde(default)]
+    pub audit: crate::auth::AuditConfig,
+}
+
+fn default_scan_mode() -> String {
+    "pcap".into()
+}
+fn default_language() -> String {
+    "en".into()
+}
+fn default_scan_rate() -> u32 {
+    2000
+}
+fn default_socket_concurrency() -> usize {
+    256
+}
+fn default_true() -> bool {
+    true
+}
+
+#[derive(Clone, Serialize, Deserialize, Debug)]
+#[serde(default)]
+pub struct Settings {
+    pub nuclei: crate::nuclei::Config,
+    pub timeout_ms: u64,
+    pub workers: usize,
+    pub theme: String,
+    /// Interface language: English by default or Turkish.
+    #[serde(default = "default_language")]
+    pub language: String,
+    /// `pcap` sends rate-limited SYN probes. `socket` uses concurrent TCP connections.
+    #[serde(default = "default_scan_mode")]
+    pub scan_mode: String,
+    /// Packets per second. Used by pcap mode; retained while socket mode is selected.
+    #[serde(default = "default_scan_rate")]
+    pub scan_rate: u32,
+    /// In-flight TCP connections for socket mode and for the pcap fallback.
+    #[serde(default = "default_socket_concurrency")]
+    pub socket_concurrency: usize,
+    /// Shuffle resolved targets before discovery. Off keeps sorted target order.
+    #[serde(default = "default_true")]
+    pub random_scan_ip: bool,
+    /// Identify services, check exposures and capture web pages after a port is open.
+    #[serde(default = "default_true")]
+    pub deep_analysis: bool,
+}
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            nuclei: Default::default(),
+            timeout_ms: 600,
+            workers: 16,
+            theme: "light".into(),
+            language: default_language(),
+            scan_mode: default_scan_mode(),
+            scan_rate: default_scan_rate(),
+            socket_concurrency: default_socket_concurrency(),
+            random_scan_ip: true,
+            deep_analysis: true,
+        }
+    }
+}
+
+pub fn validate_settings(settings: &Settings) -> Result<(), String> {
+    if !(100..=5000).contains(&settings.timeout_ms) || !(1..=32).contains(&settings.workers) {
+        return Err("Use a 100–5000 ms timeout and 1–32 workers".into());
+    }
+    validate_presentation_settings(settings)?;
+    validate_scan_settings(settings)
+}
+
+pub fn validate_persisted_settings(settings: &Settings) -> Result<(), String> {
+    if !(100..=5000).contains(&settings.timeout_ms) || !(1..=32).contains(&settings.workers) {
+        return Err("invalid timeout or workers".into());
+    }
+    validate_presentation_settings(settings)?;
+    validate_scan_settings(settings)
+}
+
+fn validate_presentation_settings(settings: &Settings) -> Result<(), String> {
+    if !["light", "dark", "system"].contains(&settings.theme.as_str()) {
+        return Err("Theme must be light, dark or system".into());
+    }
+    if !["en", "tr"].contains(&settings.language.as_str()) {
+        return Err("Language must be en or tr".into());
+    }
+    Ok(())
+}
+
+fn validate_scan_settings(settings: &Settings) -> Result<(), String> {
+    crate::nuclei::validate(&settings.nuclei)?;
+    if settings.scan_mode != "pcap" && settings.scan_mode != "socket" {
+        return Err("Scan mode must be pcap or socket".into());
+    }
+    if !(100..=20_000).contains(&settings.scan_rate) {
+        return Err("Pcap scan rate must be between 100 and 20000 packets per second".into());
+    }
+    if !(16..=1024).contains(&settings.socket_concurrency) {
+        return Err("Socket concurrency must be between 16 and 1024".into());
+    }
+    Ok(())
+}
+
+#[derive(Clone, Serialize, Deserialize, Debug)]
+pub struct Event {
+    pub timestamp: u64,
+    pub message: String,
+}
+
+#[derive(Clone, Default, Serialize, Deserialize, Debug)]
+#[serde(default)]
+pub struct Workspace {
+    pub version: u32,
+    pub settings: Settings,
+    pub tasks: Vec<Task>,
+    pub events: Vec<Event>,
+    pub task_logs: BTreeMap<String, crate::task_log::Log>,
+    /// Workspace-local passive rules. Missing in older version-1 workspaces.
+    #[serde(default)]
+    pub custom_rules: Vec<crate::vulnerability::ExposureRule>,
+    /// Profile id to canonical dictionary text. Absent profiles use the shipped file.
+    #[serde(default)]
+    pub dictionary_overrides: BTreeMap<String, String>,
+    /// NVD version-range records imported by the operator.
+    #[serde(default)]
+    pub vulnerability_intel: Vec<crate::vuln_intel::VulnerabilityRecord>,
+    #[serde(default)]
+    pub nvd_imported_at: Option<u64>,
+    /// CVE IDs from the CISA Known Exploited Vulnerabilities catalog.
+    #[serde(default)]
+    pub kev_ids: BTreeSet<String>,
+    #[serde(default)]
+    pub kev_imported_at: Option<u64>,
+}
+
+#[derive(Deserialize)]
+pub struct NewTask {
+    #[serde(default)]
+    pub nuclei: Option<bool>,
+    pub name: String,
+    pub targets: String,
+    #[serde(default)]
+    pub ports: String,
+    #[serde(default)]
+    pub exclusions: String,
+    #[serde(default)]
+    pub scheduled_at: u64,
+    #[serde(default = "enabled")]
+    pub assessments: bool,
+    #[serde(default)]
+    pub advanced: crate::advanced::Options,
+    #[serde(default)]
+    pub rule_ids: Option<Vec<String>>,
+    #[serde(default)]
+    pub audit: crate::auth::AuditConfig,
+}
+fn enabled() -> bool {
+    true
+}
+
+pub fn parse_ports(input: &str) -> Result<Vec<u16>, String> {
+    let mut ports = BTreeSet::new();
+    for part in input.split([',', ' ', '\n']).filter(|s| !s.is_empty()) {
+        let (start, end) = match part.split_once('-') {
+            Some((a, b)) => (a.parse::<u16>(), b.parse::<u16>()),
+            None => (part.parse::<u16>(), part.parse::<u16>()),
+        };
+        let (start, end) = (
+            start.map_err(|_| "Invalid TCP port or range")?,
+            end.map_err(|_| "Invalid TCP port or range")?,
+        );
+        if start == 0 || start > end {
+            return Err("TCP ports must be between 1 and 65535, with ascending ranges".into());
+        }
+        ports.extend(start..=end);
+    }
+    if ports.is_empty() {
+        return Err("Enter at least one TCP port".into());
+    }
+    Ok(ports.into_iter().collect())
+}
+
+pub fn parse_targets(input: &str) -> Result<Vec<String>, String> {
+    crate::targets::expand(input)
+}
+
+pub fn total_endpoints(request: &NewTask, hosts: &[String], ports: &[u16]) -> usize {
+    hosts
+        .iter()
+        .map(|host| {
+            if request.advanced.tcp {
+                crate::targets::port_count(host, ports)
+            } else {
+                0
+            }
+        })
+        .sum::<usize>()
+        + hosts.len() * crate::advanced::probe_count(&request.advanced)
+}
+
+pub fn task_endpoints(request: &NewTask) -> Result<(Vec<String>, Vec<u16>), String> {
+    crate::advanced::validate(&request.advanced)?;
+    let hosts = crate::targets::expand_with_exclusions(&request.targets, &request.exclusions)?;
+    let ports = if request.advanced.tcp {
+        parse_ports(&request.ports)?
+    } else {
+        Vec::new()
+    };
+    if hosts.is_empty() {
+        return Err("Exclusions remove every target".into());
+    }
+    let tcp_count = hosts
+        .iter()
+        .map(|host| crate::targets::port_count(host, &ports))
+        .sum::<usize>();
+    tcp_count
+        .checked_add(hosts.len() * crate::advanced::probe_count(&request.advanced))
+        .ok_or("Task endpoint count exceeds platform capacity")?;
+    Ok((hosts, ports))
+}
+
+pub fn service_name(port: u16) -> &'static str {
+    match port {
+        21 => "FTP",
+        22 => "SSH",
+        23 => "Telnet",
+        25 | 465 | 587 => "SMTP",
+        53 => "DNS",
+        80 | 8000 | 8080 | 8081 | 8888 => "HTTP",
+        110 => "POP3",
+        135 => "RPC",
+        139 | 445 => "SMB",
+        143 => "IMAP",
+        161 => "SNMP",
+        389 | 636 => "LDAP",
+        443 | 8443 => "HTTPS",
+        1433 => "MSSQL",
+        1521 => "Oracle",
+        1883 | 8883 => "MQTT",
+        2375 => "Docker",
+        3306 => "MySQL",
+        3389 => "RDP",
+        5432 => "PostgreSQL",
+        5900 => "VNC",
+        6379 => "Redis",
+        9200 => "Elasticsearch",
+        27017 => "MongoDB",
+        _ => "Unknown",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn legacy_findings_without_timeline_deserialize_cleanly() {
+        let finding: Finding = serde_json::from_str(
+            r#"{"id":"f","host":"192.0.2.1","port":80,"title":"Old","severity":"low","evidence":"fixture","recommendation":"review","rule_id":"old-rule","status":"open"}"#,
+        )
+        .unwrap();
+        assert!(finding.history.is_empty());
+    }
+
+    #[test]
+    fn ports_are_validated_and_deduplicated() {
+        let all = parse_ports("1-65535").unwrap();
+        assert_eq!(all.len(), 65535);
+        assert_eq!((all[0], all[65534]), (1, 65535));
+        assert_eq!(
+            parse_ports("80,22,80,8000-8002").unwrap(),
+            vec![22, 80, 8000, 8001, 8002]
+        );
+        for invalid in ["", "0", "65536", "90-80", "U:53"] {
+            assert!(parse_ports(invalid).is_err(), "{invalid}");
+        }
+    }
+    #[test]
+    fn networks_ranges_and_domains() {
+        assert_eq!(
+            parse_targets("192.0.2.0/30").unwrap(),
+            vec!["192.0.2.1", "192.0.2.2"]
+        );
+        assert_eq!(parse_targets("192.0.2.1-3").unwrap().len(), 3);
+        assert_eq!(parse_targets("192.0.2.0/31").unwrap().len(), 2);
+        assert_eq!(
+            parse_targets("EXAMPLE.COM example.com").unwrap(),
+            vec!["example.com"]
+        );
+        for invalid in [
+            "",
+            "999.1.1.1",
+            "192.0.0.0/8",
+            "a;id",
+            "-flag",
+            "example..com",
+        ] {
+            assert!(parse_targets(invalid).is_err(), "{invalid}");
+        }
+    }
+    #[test]
+    fn exclusions_and_attempt_limits() {
+        let request = NewTask {
+            nuclei: Some(false),
+            name: "Test".into(),
+            targets: "192.0.2.1-3".into(),
+            exclusions: "192.0.2.2".into(),
+            ports: "80".into(),
+            scheduled_at: 0,
+            assessments: true,
+            rule_ids: None,
+            advanced: Default::default(),
+            audit: Default::default(),
+        };
+        assert_eq!(
+            task_endpoints(&request).unwrap().0,
+            vec!["192.0.2.1", "192.0.2.3"]
+        );
+    }
+    #[test]
+    fn scan_settings_default_to_pcap_and_reject_invalid_ranges() {
+        let settings: Settings =
+            serde_json::from_str(r#"{"timeout_ms":600,"workers":16,"theme":"light"}"#).unwrap();
+        assert_eq!(settings.scan_mode, "pcap");
+        assert_eq!(settings.language, "en");
+        assert_eq!(settings.scan_rate, 2000);
+        assert_eq!(settings.socket_concurrency, 256);
+        assert!(settings.random_scan_ip);
+        assert!(settings.deep_analysis);
+        validate_settings(&settings).unwrap();
+        let disabled: Settings = serde_json::from_str(
+            r#"{"timeout_ms":600,"workers":16,"theme":"light","random_scan_ip":false,"deep_analysis":false}"#,
+        )
+        .unwrap();
+        assert!(!disabled.random_scan_ip);
+        assert!(!disabled.deep_analysis);
+        let turkish: Settings = serde_json::from_str(
+            r#"{"timeout_ms":600,"workers":16,"theme":"light","language":"tr"}"#,
+        )
+        .unwrap();
+        validate_settings(&turkish).unwrap();
+        let invalid_language = Settings {
+            language: "xx".into(),
+            ..Settings::default()
+        };
+        assert!(validate_settings(&invalid_language).is_err());
+        assert!(validate_persisted_settings(&invalid_language).is_err());
+        let invalid_theme = Settings {
+            theme: "neon".into(),
+            ..Settings::default()
+        };
+        assert!(validate_settings(&invalid_theme).is_err());
+        assert!(validate_persisted_settings(&invalid_theme).is_err());
+        assert!(validate_persisted_settings(&turkish).is_ok());
+        validate_settings(&disabled).unwrap();
+        let mut invalid = settings.clone();
+        invalid.scan_mode = "syn".into();
+        assert!(validate_settings(&invalid).is_err());
+        invalid.scan_mode = "socket".into();
+        invalid.scan_rate = 50;
+        assert!(validate_settings(&invalid).is_err());
+        invalid.scan_rate = 2000;
+        invalid.socket_concurrency = 8;
+        assert!(validate_settings(&invalid).is_err());
+    }
+}

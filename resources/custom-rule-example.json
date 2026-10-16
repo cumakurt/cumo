@@ -1,0 +1,33 @@
+{
+  "version": 1,
+  "rules": [
+    {
+      "id": "custom-authentication-inventory",
+      "name": "Authentication required at observed web root",
+      "severity": "info",
+      "category": "Custom inventory",
+      "description": "The recorded web endpoint returned HTTP 401. This records an authentication requirement; it does not establish a weakness.",
+      "recommendation": "Review whether authentication is required on every intended application route.",
+      "matcher": {
+        "kind": "http_status",
+        "statuses": [401]
+      },
+      "evidence_basis": "Previously recorded HTTP response status; no extra requests are sent by this rule.",
+      "default_enabled": true
+    },
+    {
+      "id": "custom-aspnet-version-inventory",
+      "name": "ASP.NET version response header inventory",
+      "severity": "info",
+      "category": "Custom inventory",
+      "description": "A recorded HTTP response includes an ASP.NET version header. This is an inventory observation.",
+      "recommendation": "Review unnecessary version disclosure and keep the framework updated.",
+      "matcher": {
+        "kind": "header_present",
+        "header": "x-aspnet-version"
+      },
+      "evidence_basis": "Previously recorded root response header; no extra requests are sent by this rule.",
+      "default_enabled": false
+    }
+  ]
+}

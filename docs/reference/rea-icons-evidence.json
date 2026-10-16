@@ -1,0 +1,313 @@
+{
+  "inventory_parent": "ev_a468e9ce30914473fb294a29ecc990fe258fdaef075dbcd59008999b9e8511a6",
+  "inventory_view": "ev_b5ead344ccefa8a7ba83350e65c85aa9e259cb3fb0cdad326f1d61a890fc83cd",
+  "renderer_attempt": {
+    "content": [
+      {
+        "type": "text",
+        "text": "{\"error\":{\"code\":\"provider_timeout\",\"category\":\"timeout\",\"message\":\"Analysis took too long. Try a smaller request, then run `rea doctor` if it continues.\",\"retryable\":true,\"remediation\":{\"action\":\"Analysis took too long. Try a smaller request, then run `rea doctor` if it continues.\"},\"details\":{\"operation\":\"analyze_javascript_application\",\"timeout_ms\":30000,\"captured_output\":{\"stdout\":\"\",\"stderr\":\"\",\"truncated\":false,\"stderr_bytes\":0,\"exit_code\":null,\"signal\":null},\"partial_observation\":{\"kind\":\"retained-evidence\",\"evidence_id\":\"ev_6db0dba3c38f86b1e2c61cdc2fda864fa78267f31b6374b7ec82224c2384e56a\"}}}}"
+      }
+    ],
+    "isError": true
+  },
+  "renderer_partial_summary": {
+    "content": [
+      {
+        "type": "text",
+        "text": "{\"evidence_id\":\"ev_77b60a5e793cab2524476c99fbaaa51ed0512b1e2810713a0179661197c219b7\",\"subject\":{\"name\":\"app.asar\",\"digest\":{\"sha256\":\"793ac855d30694a5d1f3c618634218aaa8b9967d0bd98c068e69a4a66872e4e1\"},\"local_path\":\"/depo/cuma/projelerim/test/goby/resources/app.asar\",\"format\":\"asar\",\"architecture\":null},\"provider\":{\"id\":\"rea-analysis-view\",\"name\":\"REA analysis view projection\",\"version\":\"1\"},\"analysis_profile\":null,\"predicate_type\":\"rea.analysis-view\",\"operation\":\"inspect_analysis_view\",\"parameters\":{\"parent_evidence_id\":\"ev_6db0dba3c38f86b1e2c61cdc2fda864fa78267f31b6374b7ec82224c2384e56a\",\"view\":{\"kind\":\"summary\"}},\"raw_result\":null,\"normalized_result\":{\"kind\":\"summary\",\"view\":{\"kind\":\"summary\"},\"parent_evidence_id\":\"ev_6db0dba3c38f86b1e2c61cdc2fda864fa78267f31b6374b7ec82224c2384e56a\",\"parent_operation\":\"analyze_javascript_application\",\"parent_digest\":\"6db0dba3c38f86b1e2c61cdc2fda864fa78267f31b6374b7ec82224c2384e56a\",\"view_digest\":\"162e34bd5cd840ad022669723a6ca3f6e6cb26570713d9d1153d1061e01f25b3\",\"artifact\":{\"path\":\"/depo/cuma/projelerim/test/goby/resources/app.asar\",\"sha256\":\"793ac855d30694a5d1f3c618634218aaa8b9967d0bd98c068e69a4a66872e4e1\"},\"coverage\":{\"status\":\"complete-within-view\",\"examined\":13056,\"total\":51724,\"next_offset\":null,\"exhausted\":true},\"limitations\":[\"Boundary extraction covers unshadowed JSON/global coercions plus parse and validation method candidates.\",\"Caller-selected source analysis leaves 17860 inventoried files outside analysis scope. Inventory identity covers the complete artifact; relationships through unselected sources remain unknown.\",\"Child-process extraction covers asynchronous node:child_process creation, literal argv/env/stdio options, exit/error listeners, and kill signals.\",\"CommonJS and ESM binding relationships were recovered from inert syntax and resolved only within the inventoried artifact container.\",\"Configuration extraction covers process.env, process.argv, node:fs reads, and direct logical defaults.\",\"Electron API identity follows proven lexical module aliases and structurally verified module-namespace interop. Other reassignments, dynamic selections, and visibly overwritten namespace members are unresolved; missing findings do not establish absence. Arbitrary call side effects and runtime registration are not evaluated.\",\"Event extraction covers EventEmitter-style literal registrations, removals, and dispatch candidates; dynamic names remain unknown.\",\"Function fingerprints are static candidates; equal digests can remain ambiguous and do not prove behavioral equivalence.\",\"Graph coverage is incomplete; unavailable facts remain explicit and must not be read as absence.\",\"JavaScript and HTML were parsed as inert text; bundle bootstrap code was never executed.\",\"Local data flow does not claim control-flow-sensitive reaching definitions or arbitrary dynamic property resolution.\",\"Promise ownership covers explicit unshadowed Promise construction, static factories, aggregation, chaining, and await syntax only.\",\"Request extraction covers fetch, WebSocket, node:http/node:https construction, direct option fields, and exact local response consumers.\",\"Resource extraction covers built-in filesystem/network acquisition and exact local close/destroy/end handles.\",\"Static imports, entrypoints, workers, endpoints, and storage relationships do not prove runtime execution.\",\"Static paths and relationships may remain unresolved when expressions are dynamic or obfuscated.\",\"The semantic graph contains static syntax observations and conservative relationship candidates; it does not claim runtime execution.\",\"Timer extraction covers global or node:timers scheduling and exact local-handle cancellation.\",\"Webpack/Rspack factories were recovered from AST literals; REA did not invoke push handlers or bundle bootstrap code.\",\"dist/electron/js/renderer.js: Analysis operation timed out after 30000ms: analyze_javascript_application\"],\"unknowns\":[\"169392 semantic graph unknowns remain in the parent Evidence.\",\"17861 application graph unknowns remain in the parent Evidence.\",\"Boundary extraction covers unshadowed JSON/global coercions plus parse and validation method candidates.\",\"Caller-selected source analysis leaves 17860 inventoried files outside analysis scope. Inventory identity covers the complete artifact; relationships through unselected sources remain unknown.\",\"Child-process extraction covers asynchronous node:child_process creation, literal argv/env/stdio options, exit/error listeners, and kill signals.\",\"CommonJS and ESM binding relationships were recovered from inert syntax and resolved only within the inventoried artifact container.\",\"Configuration extraction covers process.env, process.argv, node:fs reads, and direct logical defaults.\",\"Electron API identity follows proven lexical module aliases and structurally verified module-namespace interop. Other reassignments, dynamic selections, and visibly overwritten namespace members are unresolved; missing findings do not establish absence. Arbitrary call side effects and runtime registration are not evaluated.\",\"Event extraction covers EventEmitter-style literal registrations, removals, and dispatch candidates; dynamic names remain unknown.\",\"Function fingerprints are static candidates; equal digests can remain ambiguous and do not prove behavioral equivalence.\",\"Graph coverage is incomplete; unavailable facts remain explicit and must not be read as absence.\",\"JavaScript and HTML were parsed as inert text; bundle bootstrap code was never executed.\",\"Local data flow does not claim control-flow-sensitive reaching definitions or arbitrary dynamic property resolution.\",\"Promise ownership covers explicit unshadowed Promise construction, static factories, aggregation, chaining, and await syntax only.\",\"Request extraction covers fetch, WebSocket, node:http/node:https construction, direct option fields, and exact local response consumers.\",\"Resource extraction covers built-in filesystem/network acquisition and exact local close/destroy/end handles.\",\"Static imports, entrypoints, workers, endpoints, and storage relationships do not prove runtime execution.\",\"Static paths and relationships may remain unresolved when expressions are dynamic or obfuscated.\",\"The semantic graph contains static syntax observations and conservative relationship candidates; it does not claim runtime execution.\",\"Timer extraction covers global or node:timers scheduling and exact local-handle cancellation.\",\"Webpack/Rspack factories were recovered from AST literals; REA did not invoke push handlers or bundle bootstrap code.\",\"dist/electron/js/renderer.js: Analysis operation timed out after 30000ms: analyze_javascript_application\",\"graph.coverage.status is partial\",\"semantic_graph.coverage.status is partial\"],\"summary\":{\"input_path\":\"/depo/cuma/projelerim/test/goby/resources/app.asar\",\"format\":\"asar\",\"root_artifact_sha256\":\"793ac855d30694a5d1f3c618634218aaa8b9967d0bd98c068e69a4a66872e4e1\",\"source_selection\":{\"requested_paths\":[\"dist/electron/js/renderer.js\"],\"unselected_files\":17860},\"statistics\":{\"relevant_files\":17861,\"nested_asar_containers\":0,\"text_bytes_read\":4316366,\"invalid_utf8_files\":0,\"parsed_javascript_files\":1,\"visited_ast_nodes\":940563,\"findings\":224,\"modules\":0,\"parse_failures\":0},\"electron\":{\"browser_windows\":0,\"explicit_web_preferences\":0,\"preload_entrypoints\":0,\"context_bridge_apis\":0,\"exposed_api_members\":0,\"ipc\":{\"operations\":0,\"literal_channels\":0,\"dynamic_channel_operations\":0,\"renderer_transmissions\":0,\"renderer_listeners\":0,\"main_handlers\":0,\"paired_renderer_transmissions\":0,\"ambiguous_renderer_transmissions\":0,\"unpaired_literal_renderer_transmissions\":0},\"sender_validation_observations\":0,\"utility_processes\":0,\"resolved_utility_entrypoints\":0,\"native_addon_bindings\":0,\"resolved_native_addon_bindings\":0},\"coverage\":{\"application\":{\"status\":\"partial\",\"truncated\":false,\"omitted_count\":null,\"limits\":[{\"name\":\"javascript_analysis_worker_timeout_ms\",\"value\":30000,\"unit\":\"milliseconds\"}]},\"semantic\":{\"status\":\"partial\",\"truncated\":true,\"omitted_nodes\":null,\"omitted_relations\":null,\"limits\":[{\"name\":\"javascript_analysis_worker_timeout_ms\",\"value\":30000,\"unit\":\"milliseconds\"}],\"families\":[{\"family\":\"boundary\",\"status\":\"partial\",\"retained_relations\":0,\"omitted_relations\":null,\"unknown_count\":14116},{\"family\":\"call-flow\",\"status\":\"partial\",\"retained_relations\":0,\"omitted_relations\":null,\"unknown_count\":14116},{\"family\":\"child-process\",\"status\":\"partial\",\"retained_relations\":0,\"omitted_relations\":null,\"unknown_count\":14116},{\"family\":\"closure\",\"status\":\"partial\",\"retained_relations\":0,\"omitted_relations\":null,\"unknown_count\":14116},{\"family\":\"configuration\",\"status\":\"partial\",\"retained_relations\":0,\"omitted_relations\":null,\"unknown_count\":14116},{\"family\":\"data-flow\",\"status\":\"partial\",\"retained_relations\":0,\"omitted_relations\":null,\"unknown_count\":14116},{\"family\":\"event\",\"status\":\"partial\",\"retained_relations\":0,\"omitted_relations\":null,\"unknown_count\":14116},{\"family\":\"object-flow\",\"status\":\"partial\",\"retained_relations\":0,\"omitted_relations\":null,\"unknown_count\":14116},{\"family\":\"promise-ownership\",\"status\":\"partial\",\"retained_relations\":0,\"omitted_relations\":null,\"unknown_count\":14116},{\"family\":\"request\",\"status\":\"partial\",\"retained_relations\":0,\"omitted_relations\":null,\"unknown_count\":14116},{\"family\":\"resource-lifecycle\",\"status\":\"partial\",\"retained_relations\":0,\"omitted_relations\":null,\"unknown_count\":14116},{\"family\":\"timer\",\"status\":\"partial\",\"retained_relations\":0,\"omitted_relations\":null,\"unknown_count\":14116}]},\"application_unknowns\":17861,\"semantic_unknowns\":169392},\"limitation_count\":9}},\"confidence\":\"derived\",\"authority\":\"shipped-artifact\",\"environment\":null,\"limitations\":[\"Boundary extraction covers unshadowed JSON/global coercions plus parse and validation method candidates.\",\"Caller-selected source analysis leaves 17860 inventoried files outside analysis scope. Inventory identity covers the complete artifact; relationships through unselected sources remain unknown.\",\"Child-process extraction covers asynchronous node:child_process creation, literal argv/env/stdio options, exit/error listeners, and kill signals.\",\"CommonJS and ESM binding relationships were recovered from inert syntax and resolved only within the inventoried artifact container.\",\"Configuration extraction covers process.env, process.argv, node:fs reads, and direct logical defaults.\",\"Electron API identity follows proven lexical module aliases and structurally verified module-namespace interop. Other reassignments, dynamic selections, and visibly overwritten namespace members are unresolved; missing findings do not establish absence. Arbitrary call side effects and runtime registration are not evaluated.\",\"Event extraction covers EventEmitter-style literal registrations, removals, and dispatch candidates; dynamic names remain unknown.\",\"Function fingerprints are static candidates; equal digests can remain ambiguous and do not prove behavioral equivalence.\",\"Graph coverage is incomplete; unavailable facts remain explicit and must not be read as absence.\",\"JavaScript and HTML were parsed as inert text; bundle bootstrap code was never executed.\",\"Local data flow does not claim control-flow-sensitive reaching definitions or arbitrary dynamic property resolution.\",\"Promise ownership covers explicit unshadowed Promise construction, static factories, aggregation, chaining, and await syntax only.\",\"Request extraction covers fetch, WebSocket, node:http/node:https construction, direct option fields, and exact local response consumers.\",\"Resource extraction covers built-in filesystem/network acquisition and exact local close/destroy/end handles.\",\"Static imports, entrypoints, workers, endpoints, and storage relationships do not prove runtime execution.\",\"Static paths and relationships may remain unresolved when expressions are dynamic or obfuscated.\",\"The semantic graph contains static syntax observations and conservative relationship candidates; it does not claim runtime execution.\",\"Timer extraction covers global or node:timers scheduling and exact local-handle cancellation.\",\"Webpack/Rspack factories were recovered from AST literals; REA did not invoke push handlers or bundle bootstrap code.\",\"dist/electron/js/renderer.js: Analysis operation timed out after 30000ms: analyze_javascript_application\"],\"relationship_coverage\":null,\"locations\":[{\"kind\":\"artifact-path\",\"path\":\"/depo/cuma/projelerim/test/goby/resources/app.asar\"}],\"evidence_links\":[\"ev_6db0dba3c38f86b1e2c61cdc2fda864fa78267f31b6374b7ec82224c2384e56a\"]}"
+      }
+    ],
+    "structuredContent": {
+      "evidence_id": "ev_77b60a5e793cab2524476c99fbaaa51ed0512b1e2810713a0179661197c219b7",
+      "subject": {
+        "name": "app.asar",
+        "digest": {
+          "sha256": "793ac855d30694a5d1f3c618634218aaa8b9967d0bd98c068e69a4a66872e4e1"
+        },
+        "local_path": "/depo/cuma/projelerim/test/goby/resources/app.asar",
+        "format": "asar",
+        "architecture": null
+      },
+      "provider": {
+        "id": "rea-analysis-view",
+        "name": "REA analysis view projection",
+        "version": "1"
+      },
+      "analysis_profile": null,
+      "predicate_type": "rea.analysis-view",
+      "operation": "inspect_analysis_view",
+      "parameters": {
+        "parent_evidence_id": "ev_6db0dba3c38f86b1e2c61cdc2fda864fa78267f31b6374b7ec82224c2384e56a",
+        "view": {
+          "kind": "summary"
+        }
+      },
+      "raw_result": null,
+      "normalized_result": {
+        "kind": "summary",
+        "view": {
+          "kind": "summary"
+        },
+        "parent_evidence_id": "ev_6db0dba3c38f86b1e2c61cdc2fda864fa78267f31b6374b7ec82224c2384e56a",
+        "parent_operation": "analyze_javascript_application",
+        "parent_digest": "6db0dba3c38f86b1e2c61cdc2fda864fa78267f31b6374b7ec82224c2384e56a",
+        "view_digest": "162e34bd5cd840ad022669723a6ca3f6e6cb26570713d9d1153d1061e01f25b3",
+        "artifact": {
+          "path": "/depo/cuma/projelerim/test/goby/resources/app.asar",
+          "sha256": "793ac855d30694a5d1f3c618634218aaa8b9967d0bd98c068e69a4a66872e4e1"
+        },
+        "coverage": {
+          "status": "complete-within-view",
+          "examined": 13056,
+          "total": 51724,
+          "next_offset": null,
+          "exhausted": true
+        },
+        "limitations": [
+          "Boundary extraction covers unshadowed JSON/global coercions plus parse and validation method candidates.",
+          "Caller-selected source analysis leaves 17860 inventoried files outside analysis scope. Inventory identity covers the complete artifact; relationships through unselected sources remain unknown.",
+          "Child-process extraction covers asynchronous node:child_process creation, literal argv/env/stdio options, exit/error listeners, and kill signals.",
+          "CommonJS and ESM binding relationships were recovered from inert syntax and resolved only within the inventoried artifact container.",
+          "Configuration extraction covers process.env, process.argv, node:fs reads, and direct logical defaults.",
+          "Electron API identity follows proven lexical module aliases and structurally verified module-namespace interop. Other reassignments, dynamic selections, and visibly overwritten namespace members are unresolved; missing findings do not establish absence. Arbitrary call side effects and runtime registration are not evaluated.",
+          "Event extraction covers EventEmitter-style literal registrations, removals, and dispatch candidates; dynamic names remain unknown.",
+          "Function fingerprints are static candidates; equal digests can remain ambiguous and do not prove behavioral equivalence.",
+          "Graph coverage is incomplete; unavailable facts remain explicit and must not be read as absence.",
+          "JavaScript and HTML were parsed as inert text; bundle bootstrap code was never executed.",
+          "Local data flow does not claim control-flow-sensitive reaching definitions or arbitrary dynamic property resolution.",
+          "Promise ownership covers explicit unshadowed Promise construction, static factories, aggregation, chaining, and await syntax only.",
+          "Request extraction covers fetch, WebSocket, node:http/node:https construction, direct option fields, and exact local response consumers.",
+          "Resource extraction covers built-in filesystem/network acquisition and exact local close/destroy/end handles.",
+          "Static imports, entrypoints, workers, endpoints, and storage relationships do not prove runtime execution.",
+          "Static paths and relationships may remain unresolved when expressions are dynamic or obfuscated.",
+          "The semantic graph contains static syntax observations and conservative relationship candidates; it does not claim runtime execution.",
+          "Timer extraction covers global or node:timers scheduling and exact local-handle cancellation.",
+          "Webpack/Rspack factories were recovered from AST literals; REA did not invoke push handlers or bundle bootstrap code.",
+          "dist/electron/js/renderer.js: Analysis operation timed out after 30000ms: analyze_javascript_application"
+        ],
+        "unknowns": [
+          "169392 semantic graph unknowns remain in the parent Evidence.",
+          "17861 application graph unknowns remain in the parent Evidence.",
+          "Boundary extraction covers unshadowed JSON/global coercions plus parse and validation method candidates.",
+          "Caller-selected source analysis leaves 17860 inventoried files outside analysis scope. Inventory identity covers the complete artifact; relationships through unselected sources remain unknown.",
+          "Child-process extraction covers asynchronous node:child_process creation, literal argv/env/stdio options, exit/error listeners, and kill signals.",
+          "CommonJS and ESM binding relationships were recovered from inert syntax and resolved only within the inventoried artifact container.",
+          "Configuration extraction covers process.env, process.argv, node:fs reads, and direct logical defaults.",
+          "Electron API identity follows proven lexical module aliases and structurally verified module-namespace interop. Other reassignments, dynamic selections, and visibly overwritten namespace members are unresolved; missing findings do not establish absence. Arbitrary call side effects and runtime registration are not evaluated.",
+          "Event extraction covers EventEmitter-style literal registrations, removals, and dispatch candidates; dynamic names remain unknown.",
+          "Function fingerprints are static candidates; equal digests can remain ambiguous and do not prove behavioral equivalence.",
+          "Graph coverage is incomplete; unavailable facts remain explicit and must not be read as absence.",
+          "JavaScript and HTML were parsed as inert text; bundle bootstrap code was never executed.",
+          "Local data flow does not claim control-flow-sensitive reaching definitions or arbitrary dynamic property resolution.",
+          "Promise ownership covers explicit unshadowed Promise construction, static factories, aggregation, chaining, and await syntax only.",
+          "Request extraction covers fetch, WebSocket, node:http/node:https construction, direct option fields, and exact local response consumers.",
+          "Resource extraction covers built-in filesystem/network acquisition and exact local close/destroy/end handles.",
+          "Static imports, entrypoints, workers, endpoints, and storage relationships do not prove runtime execution.",
+          "Static paths and relationships may remain unresolved when expressions are dynamic or obfuscated.",
+          "The semantic graph contains static syntax observations and conservative relationship candidates; it does not claim runtime execution.",
+          "Timer extraction covers global or node:timers scheduling and exact local-handle cancellation.",
+          "Webpack/Rspack factories were recovered from AST literals; REA did not invoke push handlers or bundle bootstrap code.",
+          "dist/electron/js/renderer.js: Analysis operation timed out after 30000ms: analyze_javascript_application",
+          "graph.coverage.status is partial",
+          "semantic_graph.coverage.status is partial"
+        ],
+        "summary": {
+          "input_path": "/depo/cuma/projelerim/test/goby/resources/app.asar",
+          "format": "asar",
+          "root_artifact_sha256": "793ac855d30694a5d1f3c618634218aaa8b9967d0bd98c068e69a4a66872e4e1",
+          "source_selection": {
+            "requested_paths": [
+              "dist/electron/js/renderer.js"
+            ],
+            "unselected_files": 17860
+          },
+          "statistics": {
+            "relevant_files": 17861,
+            "nested_asar_containers": 0,
+            "text_bytes_read": 4316366,
+            "invalid_utf8_files": 0,
+            "parsed_javascript_files": 1,
+            "visited_ast_nodes": 940563,
+            "findings": 224,
+            "modules": 0,
+            "parse_failures": 0
+          },
+          "electron": {
+            "browser_windows": 0,
+            "explicit_web_preferences": 0,
+            "preload_entrypoints": 0,
+            "context_bridge_apis": 0,
+            "exposed_api_members": 0,
+            "ipc": {
+              "operations": 0,
+              "literal_channels": 0,
+              "dynamic_channel_operations": 0,
+              "renderer_transmissions": 0,
+              "renderer_listeners": 0,
+              "main_handlers": 0,
+              "paired_renderer_transmissions": 0,
+              "ambiguous_renderer_transmissions": 0,
+              "unpaired_literal_renderer_transmissions": 0
+            },
+            "sender_validation_observations": 0,
+            "utility_processes": 0,
+            "resolved_utility_entrypoints": 0,
+            "native_addon_bindings": 0,
+            "resolved_native_addon_bindings": 0
+          },
+          "coverage": {
+            "application": {
+              "status": "partial",
+              "truncated": false,
+              "omitted_count": null,
+              "limits": [
+                {
+                  "name": "javascript_analysis_worker_timeout_ms",
+                  "value": 30000,
+                  "unit": "milliseconds"
+                }
+              ]
+            },
+            "semantic": {
+              "status": "partial",
+              "truncated": true,
+              "omitted_nodes": null,
+              "omitted_relations": null,
+              "limits": [
+                {
+                  "name": "javascript_analysis_worker_timeout_ms",
+                  "value": 30000,
+                  "unit": "milliseconds"
+                }
+              ],
+              "families": [
+                {
+                  "family": "boundary",
+                  "status": "partial",
+                  "retained_relations": 0,
+                  "omitted_relations": null,
+                  "unknown_count": 14116
+                },
+                {
+                  "family": "call-flow",
+                  "status": "partial",
+                  "retained_relations": 0,
+                  "omitted_relations": null,
+                  "unknown_count": 14116
+                },
+                {
+                  "family": "child-process",
+                  "status": "partial",
+                  "retained_relations": 0,
+                  "omitted_relations": null,
+                  "unknown_count": 14116
+                },
+                {
+                  "family": "closure",
+                  "status": "partial",
+                  "retained_relations": 0,
+                  "omitted_relations": null,
+                  "unknown_count": 14116
+                },
+                {
+                  "family": "configuration",
+                  "status": "partial",
+                  "retained_relations": 0,
+                  "omitted_relations": null,
+                  "unknown_count": 14116
+                },
+                {
+                  "family": "data-flow",
+                  "status": "partial",
+                  "retained_relations": 0,
+                  "omitted_relations": null,
+                  "unknown_count": 14116
+                },
+                {
+                  "family": "event",
+                  "status": "partial",
+                  "retained_relations": 0,
+                  "omitted_relations": null,
+                  "unknown_count": 14116
+                },
+                {
+                  "family": "object-flow",
+                  "status": "partial",
+                  "retained_relations": 0,
+                  "omitted_relations": null,
+                  "unknown_count": 14116
+                },
+                {
+                  "family": "promise-ownership",
+                  "status": "partial",
+                  "retained_relations": 0,
+                  "omitted_relations": null,
+                  "unknown_count": 14116
+                },
+                {
+                  "family": "request",
+                  "status": "partial",
+                  "retained_relations": 0,
+                  "omitted_relations": null,
+                  "unknown_count": 14116
+                },
+                {
+                  "family": "resource-lifecycle",
+                  "status": "partial",
+                  "retained_relations": 0,
+                  "omitted_relations": null,
+                  "unknown_count": 14116
+                },
+                {
+                  "family": "timer",
+                  "status": "partial",
+                  "retained_relations": 0,
+                  "omitted_relations": null,
+                  "unknown_count": 14116
+                }
+              ]
+            },
+            "application_unknowns": 17861,
+            "semantic_unknowns": 169392
+          },
+          "limitation_count": 9
+        }
+      },
+      "confidence": "derived",
+      "authority": "shipped-artifact",
+      "environment": null,
+      "limitations": [
+        "Boundary extraction covers unshadowed JSON/global coercions plus parse and validation method candidates.",
+        "Caller-selected source analysis leaves 17860 inventoried files outside analysis scope. Inventory identity covers the complete artifact; relationships through unselected sources remain unknown.",
+        "Child-process extraction covers asynchronous node:child_process creation, literal argv/env/stdio options, exit/error listeners, and kill signals.",
+        "CommonJS and ESM binding relationships were recovered from inert syntax and resolved only within the inventoried artifact container.",
+        "Configuration extraction covers process.env, process.argv, node:fs reads, and direct logical defaults.",
+        "Electron API identity follows proven lexical module aliases and structurally verified module-namespace interop. Other reassignments, dynamic selections, and visibly overwritten namespace members are unresolved; missing findings do not establish absence. Arbitrary call side effects and runtime registration are not evaluated.",
+        "Event extraction covers EventEmitter-style literal registrations, removals, and dispatch candidates; dynamic names remain unknown.",
+        "Function fingerprints are static candidates; equal digests can remain ambiguous and do not prove behavioral equivalence.",
+        "Graph coverage is incomplete; unavailable facts remain explicit and must not be read as absence.",
+        "JavaScript and HTML were parsed as inert text; bundle bootstrap code was never executed.",
+        "Local data flow does not claim control-flow-sensitive reaching definitions or arbitrary dynamic property resolution.",
+        "Promise ownership covers explicit unshadowed Promise construction, static factories, aggregation, chaining, and await syntax only.",
+        "Request extraction covers fetch, WebSocket, node:http/node:https construction, direct option fields, and exact local response consumers.",
+        "Resource extraction covers built-in filesystem/network acquisition and exact local close/destroy/end handles.",
+        "Static imports, entrypoints, workers, endpoints, and storage relationships do not prove runtime execution.",
+        "Static paths and relationships may remain unresolved when expressions are dynamic or obfuscated.",
+        "The semantic graph contains static syntax observations and conservative relationship candidates; it does not claim runtime execution.",
+        "Timer extraction covers global or node:timers scheduling and exact local-handle cancellation.",
+        "Webpack/Rspack factories were recovered from AST literals; REA did not invoke push handlers or bundle bootstrap code.",
+        "dist/electron/js/renderer.js: Analysis operation timed out after 30000ms: analyze_javascript_application"
+      ],
+      "relationship_coverage": null,
+      "locations": [
+        {
+          "kind": "artifact-path",
+          "path": "/depo/cuma/projelerim/test/goby/resources/app.asar"
+        }
+      ],
+      "evidence_links": [
+        "ev_6db0dba3c38f86b1e2c61cdc2fda864fa78267f31b6374b7ec82224c2384e56a"
+      ]
+    }
+  }
+}

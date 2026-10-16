@@ -1,0 +1,225 @@
+{
+  "method": "Read-only literal bytes/symbol strings and inert string-array rotation; not disassembly, not runtime",
+  "native_path": "goby-linux-x64-2.9.32/golib/goby-cmd-linux",
+  "native_sha256": "1d54602889b6efe322b3e77ef19175610b883ac2f8d7cf680ad5fe720470e420",
+  "matches": [
+    {
+      "file_offset": 53773675,
+      "text": "git.gobies.org/sutra/gosutra/rulengine.(*ProductManager).Clear"
+    },
+    {
+      "file_offset": 53773738,
+      "text": "git.gobies.org/sutra/gosutra/rulengine.(*ProductManager).Clear.func1"
+    },
+    {
+      "file_offset": 53773807,
+      "text": "git.gobies.org/sutra/gosutra/rulengine.(*ProductManager).Get"
+    },
+    {
+      "file_offset": 53773868,
+      "text": "git.gobies.org/sutra/gosutra/rulengine.(*ProductManager).AddProduct"
+    },
+    {
+      "file_offset": 53773936,
+      "text": "git.gobies.org/sutra/gosutra/rulengine.(*ProductManager).AddProduct.Println.func1"
+    },
+    {
+      "file_offset": 53774018,
+      "text": "git.gobies.org/sutra/gosutra/rulengine.(*ProductManager).AddProductLine"
+    },
+    {
+      "file_offset": 53774090,
+      "text": "git.gobies.org/sutra/gosutra/rulengine.(*ProductManager).LoadProducts"
+    },
+    {
+      "file_offset": 53774160,
+      "text": "git.gobies.org/sutra/gosutra/rulengine.(*ProductManager).LoadProducts.deferwrap1"
+    },
+    {
+      "file_offset": 53774241,
+      "text": "git.gobies.org/sutra/gosutra/rulengine.(*ProductManager).ProductsOfJson"
+    },
+    {
+      "file_offset": 53774313,
+      "text": "git.gobies.org/sutra/gosutra/rulengine.(*ProductManager).ProductsOfJson.Println.func1"
+    },
+    {
+      "file_offset": 53775045,
+      "text": "git.gobies.org/sutra/gosutra/rulengine.(*RuleT).stringEq"
+    },
+    {
+      "file_offset": 53775102,
+      "text": "git.gobies.org/sutra/gosutra/rulengine.(*RuleT).stringFullEq"
+    },
+    {
+      "file_offset": 53775163,
+      "text": "git.gobies.org/sutra/gosutra/rulengine.(*RuleT).regexMatches"
+    },
+    {
+      "file_offset": 53775485,
+      "text": "git.gobies.org/sutra/gosutra/rulengine.(*RuleT).Check"
+    },
+    {
+      "file_offset": 53776010,
+      "text": "git.gobies.org/sutra/gosutra/rulengine.(*RuleT).stringEq-fm"
+    },
+    {
+      "file_offset": 53776070,
+      "text": "git.gobies.org/sutra/gosutra/rulengine.(*RuleT).stringFullEq-fm"
+    },
+    {
+      "file_offset": 53776134,
+      "text": "git.gobies.org/sutra/gosutra/rulengine.(*RuleT).regexMatches-fm"
+    },
+    {
+      "file_offset": 53776260,
+      "text": "git.gobies.org/sutra/gosutra/rulengine.NewProductManager"
+    },
+    {
+      "file_offset": 54534671,
+      "text": "git.gobies.org/goby/bmhtags.ExtractProductVersionFromSNMPBanner"
+    },
+    {
+      "file_offset": 55505645,
+      "text": "git.gobies.org/goby/goscanner/jsonvul.(*ScanBruteForce).BuildScanUrl"
+    },
+    {
+      "file_offset": 55505934,
+      "text": "git.gobies.org/goby/goscanner/jsonvul.(*ScanBruteForce).loadUserPassPairs"
+    },
+    {
+      "file_offset": 55506058,
+      "text": "git.gobies.org/goby/goscanner/jsonvul.(*ScanBruteForce).loadUserPassPairs.Printf.func1"
+    },
+    {
+      "file_offset": 55506189,
+      "text": "git.gobies.org/goby/goscanner/jsonvul.(*ScanBruteForce).httpBasicCheck"
+    },
+    {
+      "file_offset": 55506260,
+      "text": "git.gobies.org/goby/goscanner/jsonvul.(*ScanBruteForce).httpFormCheck"
+    },
+    {
+      "file_offset": 55506330,
+      "text": "git.gobies.org/goby/goscanner/jsonvul.(*ScanBruteForce).bruteOne"
+    },
+    {
+      "file_offset": 55506395,
+      "text": "git.gobies.org/goby/goscanner/jsonvul.(*ScanBruteForce).BruteCheck"
+    },
+    {
+      "file_offset": 55506462,
+      "text": "git.gobies.org/goby/goscanner/jsonvul.(*ScanBruteForce).BruteCheck.gowrap1"
+    },
+    {
+      "file_offset": 55507770,
+      "text": "git.gobies.org/goby/goscanner/jsonvul.(*ScanBruteForce).GetRequest"
+    },
+    {
+      "file_offset": 55507837,
+      "text": "git.gobies.org/goby/goscanner/jsonvul.(*ScanBruteForce).GetResponseTest"
+    },
+    {
+      "file_offset": 55507909,
+      "text": "git.gobies.org/goby/goscanner/jsonvul.(*ScanBruteForce).GetSetVariable"
+    },
+    {
+      "file_offset": 55507980,
+      "text": "git.gobies.org/goby/goscanner/jsonvul.(*ScanBruteForce).genBruteForceFunc"
+    },
+    {
+      "file_offset": 55514803,
+      "text": "git.gobies.org/goby/goscanner/jsonvul.(*ScanBruteForce).genBruteForceFunc.func1"
+    },
+    {
+      "file_offset": 55514883,
+      "text": "git.gobies.org/goby/goscanner/jsonvul.(*ScanBruteForce).genBruteForceFunc.func2"
+    },
+    {
+      "file_offset": 55514963,
+      "text": "git.gobies.org/goby/goscanner/jsonvul.(*ScanBruteForce).genBruteForceFunc.func3"
+    },
+    {
+      "file_offset": 56176222,
+      "text": "git.gobies.org/sutra/gosutra/rulengine.(*ProductManager).RuleSize"
+    },
+    {
+      "file_offset": 56201381,
+      "text": "git.gobies.org/sutra/gosutra/rulengine.(*ProductManager).AllProducts"
+    },
+    {
+      "file_offset": 56255367,
+      "text": "git.gobies.org/sutra/gosutra/rulengine.(*ProductManager).Size"
+    },
+    {
+      "file_offset": 56277608,
+      "text": "git.gobies.org/fofa-backend/rawgrab/grab/internal/cert.EncodeX509ToText"
+    },
+    {
+      "file_offset": 56991438,
+      "text": "git.gobies.org/fofa-backend/rawgrab/probe.resolveBannerVersion"
+    },
+    {
+      "file_offset": 57018556,
+      "text": "git.gobies.org/fofa-backend/rawgrab/probe.SMTP"
+    },
+    {
+      "file_offset": 57018603,
+      "text": "git.gobies.org/fofa-backend/rawgrab/probe.SMTP.deferwrap3"
+    },
+    {
+      "file_offset": 57018661,
+      "text": "git.gobies.org/fofa-backend/rawgrab/probe.SMTP.deferwrap2"
+    },
+    {
+      "file_offset": 57018719,
+      "text": "git.gobies.org/fofa-backend/rawgrab/probe.SMTP.deferwrap1"
+    },
+    {
+      "file_offset": 57019281,
+      "text": "git.gobies.org/fofa-backend/rawgrab/probe.SMTPS"
+    },
+    {
+      "file_offset": 57019329,
+      "text": "git.gobies.org/fofa-backend/rawgrab/probe.SMTPS.deferwrap1"
+    },
+    {
+      "file_offset": 57021196,
+      "text": "git.gobies.org/fofa-backend/rawgrab/probe.extractSSHBanner"
+    },
+    {
+      "file_offset": 57021319,
+      "text": "git.gobies.org/fofa-backend/rawgrab/probe.extractSSHBanner.Println.func3"
+    },
+    {
+      "file_offset": 57021392,
+      "text": "git.gobies.org/fofa-backend/rawgrab/probe.extractSSHBanner.func2"
+    },
+    {
+      "file_offset": 57021457,
+      "text": "git.gobies.org/fofa-backend/rawgrab/probe.extractSSHBanner.func1"
+    }
+  ],
+  "selected_sources": [
+    {
+      "asar_member": "dist/electron/static/core/nodeJs/scan.js",
+      "sha256": "536d5798fb9d636dd3a21f6005ef7a14a64a7be1a473fdb49d011aff9a9ac58f",
+      "bytes": 56215
+    },
+    {
+      "asar_member": "dist/electron/static/core/nodeJs/poc.js",
+      "sha256": "3f8bc5e4217058748aea0f8fbb914a5d5211065d4229452f366d69d773e5755c",
+      "bytes": 20512
+    },
+    {
+      "asar_member": "dist/electron/js/8763.js",
+      "sha256": "ba99e68c882627537bd03f3df7e204e0a0e976c5c5d597f20dd0674fe9ce3170",
+      "bytes": 83358
+    }
+  ],
+  "limitations": [
+    "Function-like strings are candidates, not verified call edges. No execution or credential validation was performed.",
+    "Only named predicate matches retained; not an exhaustive native program analysis.",
+    "Decoder rotation used static index-to-known-string alignment; original JavaScript was never executed."
+  ]
+}

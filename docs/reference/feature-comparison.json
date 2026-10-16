@@ -1,0 +1,128 @@
+[
+  {
+    "feature": "Mimari / arayüz",
+    "goby": "Electron + Vue 2 / Element UI; ayrı Go motoru",
+    "cumo": "Rust HTTP sunucusu; mevcut HTML/CSS/JavaScript; kurulu browser",
+    "status": "Mevcut mimari korunuyor",
+    "evidence": "ASAR package.json; Cargo.toml, src/main.rs, ui/"
+  },
+  {
+    "feature": "Tarama ve görev akışı",
+    "goby": "Başlat/durdur/devam, görev geçmişi, kapsam ve port grupları yardımcıları",
+    "cumo": "TCP/Pcap + Socket tarama, kapsam/CIDR/hariç tutma, kuyruk, durdur/devam",
+    "status": "Kısmi; UDP/IPv6 keşif eşitliği yok",
+    "evidence": "scan.js; src/scanner.rs, pcap_scan.rs"
+  },
+  {
+    "feature": "Varlık / servis / web ayrıntısı",
+    "goby": "assetDetail, hostSearch, getWebList, screenshot",
+    "cumo": "Servis kanıtı, TLS, web PNG, notlar, port analizi, filtreler",
+    "status": "Mevcut; ürün veritabanı eşitliği yok",
+    "evidence": "scan.js; src/observe.rs, web.rs, ui/app.js"
+  },
+  {
+    "feature": "İçe / dışa aktarma",
+    "goby": "importAssets/exportAssets; Excel/PDF; kullanıcı PoC aktarımı",
+    "cumo": "JSON görev içe/dışa aktarım; CSV, HTML/PDF raporu; güncel inert PoC kataloğu",
+    "status": "Özgün Goby veri biçimi eşitliği yok",
+    "evidence": "scan.js; src/api.rs, report.rs"
+  },
+  {
+    "feature": "Yapılandırma",
+    "goby": "Sunucu, proxy, DNS, arayüz, port grupları, tema, keşif ayarları",
+    "cumo": "Yerel çalışma alanı, port/kapsam/preset, keşif ve kimlik denetimi ayarları",
+    "status": "Proxy/uzak motor yapılandırması uygulanmadı",
+    "evidence": "config/config.json keys; scan.js helpers"
+  },
+  {
+    "feature": "FOFA / entegrasyonlar",
+    "goby": "fofaQuery, fofaHttpGet, domain walker, eklenti ve güncelleme yardımcıları",
+    "cumo": "Yerel veri ve kanıta odaklı; tarayıcı/OpenSSL/SSH/FreeRDP araçları",
+    "status": "FOFA, eklenti pazarı, lisans/güncelleme servisi eşitliği yok",
+    "evidence": "scan.js/common.js; Cumo README"
+  },
+  {
+    "feature": "Kimlik tanımlama kuralları",
+    "goby": "Confirmed/unconfirmed rule CRUD; kullanıcı rule.json boş",
+    "cumo": "Bağımsız fingerprint ve servis kanıtları",
+    "status": "Taşınacak gerçek kullanıcı örneği bulunmadı",
+    "evidence": "golib/rules/user/rule.json; src/fingerprint.rs"
+  },
+  {
+    "feature": "Güncel PoC / rule kataloğu",
+    "goby": "353 gömülü JSON; 986 kullanıcı JSON; 70 Go; 113 opak POC",
+    "cumo": "1.096 tekil JSON tanımı typed Rust programına derlendi; 1.522 kaynak kaydı ve faz bazında durum",
+    "status": "566 scan +56 exploit fazı taşınabilir; 530 scan /1040 exploit fazı gerekçeli engelli; tam eşitlik yok",
+    "evidence": "rust-phase-coverage.json; goby-windows-inventory.json; src/poc_rules/"
+  },
+  {
+    "feature": "Güvenli bağımsız kontroller",
+    "goby": "Git/SVN/IDE/Docker/Redis vb. mevcut özgün örnekler",
+    "cumo": "17 kaynak kaydı için sınırlı bağımsız Cumo probe eşleştirmesi",
+    "status": "Kısmi; özgün CVE/PoC çalıştırılmadı; fixture sonucu ayrı",
+    "evidence": "cumo_rule_ids; src/vulnerability.rs"
+  },
+  {
+    "feature": "Kimlik bilgisi denetimi",
+    "goby": "BruteForce tanımları, sözlükler, motor/protokol bağımlılıkları",
+    "cumo": "Açık opt-in, limitli auth-only adaptörler, kaynak sözlükler",
+    "status": "HTTP form vb. ve tüm örnek semantiği eşit değil",
+    "evidence": "inventory dependencies; src/dictionary.rs, auth_attempt.rs"
+  },
+  {
+    "feature": "Özel pasif rule kütüphanesi",
+    "goby": "JSON/Go PoC editörü, rule metadata ve native yürütme",
+    "cumo": "Rust version-1 doğrulama, en çok128 rule, JSON içe/dışa aktarım, düzenleme, offline sample eval, görev seçimi/persist ve aktif görev koruması",
+    "status": "Yeni özellik; yalnız kaydedilmiş kanıt üstünde pasif değerlendirme; genel exploit eşitliği yok",
+    "evidence": "Cumo custom-rule API ve entegrasyon testleri"
+  },
+  {
+    "feature": "PoC editör / debug / çalıştırma",
+    "goby": "savePoc, savePocBaseGo, syncVis/syncEditor, debugPoc/debugExp",
+    "cumo": "Rust typed scan/exploit programları; preflight, plan, offline response evaluator ve sınırlandırılmış transport API",
+    "status": "31 fixed native Go scan callback Rust tanımına çevrildi; variable/SetVariable/dinamik Go/OOB gibi engeller faz bazında belirtilir",
+    "evidence": "src/poc.rs; GO-CALLBACKS.md; goby-go-callback-analysis.json"
+  },
+  {
+    "feature": "Opak .poc örnekleri",
+    "goby": "113 sistem dosyası; POC magic; kapalı biçim",
+    "cumo": "Ad/boyut/hash ve bağımlılık kaydı",
+    "status": "Çözümlenmedi / yürütülmedi / taşınamadı",
+    "evidence": "goby-windows-inventory.json kind=opaque_poc"
+  },
+  {
+    "feature": "Geçersiz Go metadata örneği",
+    "goby": "Apache Solr Log4j JNDI RCE.go expJson sonda virgül",
+    "cumo": "Kaynak hash/envanter korunur; JSON kataloğuna alınmaz",
+    "status": "parse_failed; özgün örnek çalıştırılmadı",
+    "evidence": "inventory parse_error"
+  },
+  {
+    "feature": "Goby dosya bütünlüğü",
+    "goby": "Kullanıcının referans dağıtımı",
+    "cumo": "Tüm kaynakların önce/sonra SHA256 manifesti",
+    "status": "Envanter sırasında değişiklik yok; test ile doğrulandı",
+    "evidence": "goby-windows-manifest.json"
+  },
+  {
+    "feature": "Güvenli doğrulama",
+    "goby": "Özgün exploit doğrulaması yapılmadı",
+    "cumo": "10 kaynak/envanter testi geçti; Rust622 faz için bağımsız evaluator karşılaştırması2488 geçti;31 native callback Rust testinin tümü geçti (gerçek hedef denenmedi)",
+    "status": "Tam runtime doğrulaması bloklu: TCP EPERM, Chromium pipe/PDF; özgün PoC çalıştırılmadı",
+    "evidence": "tools/test_*inventory*.py; rust-phase-coverage.json; src/poc_callback_tests.rs; ../VALIDATION.md"
+  },
+  {
+    "feature": "Goby canlı ekran doğrulaması",
+    "goby": "Tam geçici dağıtım kopyası Wine ile pasif başlatıldı",
+    "cumo": "Uygulama kaynaklarından akış analizi; gerçek Goby ekranı gözlemlenemedi",
+    "status": "Wine SIGSYS (-31), çıktı ve GUI yok; tarama istenmedi",
+    "evidence": "current-runtime-attempt.json; WINDOWS-ANALYSIS.md"
+  },
+  {
+    "feature": "Kaynak Go callback davranışları",
+    "goby": "70 Go kaynak:30 nil scan kayıt,31 fixed HTTP scan,9 dinamik/bozuk scan;39native exploit callback",
+    "cumo": "31 fixed scan gerçek HTTP method/URI/body/status/marker typed Rust tanımına çevrildi; kaynak placeholderları override edildi",
+    "status": "28 exploit runtime parameter kullanır;7exploit noop; parametre/output/dinamik faz eşitliği tamamlanmadı",
+    "evidence": "GO-CALLBACKS.md; goby-go-callback-analysis.json"
+  }
+]

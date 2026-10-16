@@ -1,0 +1,1150 @@
+{
+  "summary": {
+    "count": 113,
+    "common_magic": "POC ",
+    "all_payload_lengths_multiple_of_16": true,
+    "observed_format": "unidentified binary container; block-aligned high-entropy payload",
+    "inference_limit": "alignment/entropy are consistent with encrypted or compressed bytes but do not identify an algorithm/key or prove encryption",
+    "porting_blocker": "no plaintext rule, decoder specification or successful decode; cannot honestly generate an equivalent Rust program",
+    "actions": "read/hash/statistical header inspection only; no decryption guessing, execution or external requests",
+    "native_decoder_symbol_evidence": [
+      "git.gobies.org/goby/goby/license.DecryptFileWithMagic",
+      "git.gobies.org/goby/goby/license.DecryptWithAES",
+      "git.gobies.org/goby/goby/license.AesDecrypt",
+      "git.gobies.org/goby/goby/license.XOREncryptDecrypt"
+    ],
+    "symbol_evidence_limit": "Symbols were read as inert PE strings; no call graph or proof tying a named algorithm/key to these files, no decryption/license bypass."
+  },
+  "examples": [
+    {
+      "source": "goby/golib/exploits/system/20220624111015.poc",
+      "bytes": 45588,
+      "payload_bytes": 45584,
+      "payload_size_mod_16": 0,
+      "magic_hex": "504f4320",
+      "payload_shannon_entropy_bits_per_byte": 7.99623,
+      "format_identified": false,
+      "runtime_verified": false
+    },
+    {
+      "source": "goby/golib/exploits/system/20220706191159.poc",
+      "bytes": 27156,
+      "payload_bytes": 27152,
+      "payload_size_mod_16": 0,
+      "magic_hex": "504f4320",
+      "payload_shannon_entropy_bits_per_byte": 7.99204,
+      "format_identified": false,
+      "runtime_verified": false
+    },
+    {
+      "source": "goby/golib/exploits/system/20220724142643.poc",
+      "bytes": 32276,
+      "payload_bytes": 32272,
+      "payload_size_mod_16": 0,
+      "magic_hex": "504f4320",
+      "payload_shannon_entropy_bits_per_byte": 7.99379,
+      "format_identified": false,
+      "runtime_verified": false
+    },
+    {
+      "source": "goby/golib/exploits/system/20220725191831.poc",
+      "bytes": 65044,
+      "payload_bytes": 65040,
+      "payload_size_mod_16": 0,
+      "magic_hex": "504f4320",
+      "payload_shannon_entropy_bits_per_byte": 7.99731,
+      "format_identified": false,
+      "runtime_verified": false
+    },
+    {
+      "source": "goby/golib/exploits/system/20220726121938.poc",
+      "bytes": 19988,
+      "payload_bytes": 19984,
+      "payload_size_mod_16": 0,
+      "magic_hex": "504f4320",
+      "payload_shannon_entropy_bits_per_byte": 7.99166,
+      "format_identified": false,
+      "runtime_verified": false
+    },
+    {
+      "source": "goby/golib/exploits/system/20220726173921.poc",
+      "bytes": 12820,
+      "payload_bytes": 12816,
+      "payload_size_mod_16": 0,
+      "magic_hex": "504f4320",
+      "payload_shannon_entropy_bits_per_byte": 7.98578,
+      "format_identified": false,
+      "runtime_verified": false
+    },
+    {
+      "source": "goby/golib/exploits/system/20220726202735.poc",
+      "bytes": 12820,
+      "payload_bytes": 12816,
+      "payload_size_mod_16": 0,
+      "magic_hex": "504f4320",
+      "payload_shannon_entropy_bits_per_byte": 7.9867,
+      "format_identified": false,
+      "runtime_verified": false
+    },
+    {
+      "source": "goby/golib/exploits/system/20220727145416.poc",
+      "bytes": 21524,
+      "payload_bytes": 21520,
+      "payload_size_mod_16": 0,
+      "magic_hex": "504f4320",
+      "payload_shannon_entropy_bits_per_byte": 7.99202,
+      "format_identified": false,
+      "runtime_verified": false
+    },
+    {
+      "source": "goby/golib/exploits/system/20220727194140.poc",
+      "bytes": 149012,
+      "payload_bytes": 149008,
+      "payload_size_mod_16": 0,
+      "magic_hex": "504f4320",
+      "payload_shannon_entropy_bits_per_byte": 7.99862,
+      "format_identified": false,
+      "runtime_verified": false
+    },
+    {
+      "source": "goby/golib/exploits/system/20220728151317.poc",
+      "bytes": 24596,
+      "payload_bytes": 24592,
+      "payload_size_mod_16": 0,
+      "magic_hex": "504f4320",
+      "payload_shannon_entropy_bits_per_byte": 7.99208,
+      "format_identified": false,
+      "runtime_verified": false
+    },
+    {
+      "source": "goby/golib/exploits/system/20220729000956.poc",
+      "bytes": 9236,
+      "payload_bytes": 9232,
+      "payload_size_mod_16": 0,
+      "magic_hex": "504f4320",
+      "payload_shannon_entropy_bits_per_byte": 7.98088,
+      "format_identified": false,
+      "runtime_verified": false
+    },
+    {
+      "source": "goby/golib/exploits/system/20220729133320.poc",
+      "bytes": 13844,
+      "payload_bytes": 13840,
+      "payload_size_mod_16": 0,
+      "magic_hex": "504f4320",
+      "payload_shannon_entropy_bits_per_byte": 7.98723,
+      "format_identified": false,
+      "runtime_verified": false
+    },
+    {
+      "source": "goby/golib/exploits/system/redteam_20210318182648.poc",
+      "bytes": 6164,
+      "payload_bytes": 6160,
+      "payload_size_mod_16": 0,
+      "magic_hex": "504f4320",
+      "payload_shannon_entropy_bits_per_byte": 7.96843,
+      "format_identified": false,
+      "runtime_verified": false
+    },
+    {
+      "source": "goby/golib/exploits/system/redteam_20210322150742.poc",
+      "bytes": 7188,
+      "payload_bytes": 7184,
+      "payload_size_mod_16": 0,
+      "magic_hex": "504f4320",
+      "payload_shannon_entropy_bits_per_byte": 7.97505,
+      "format_identified": false,
+      "runtime_verified": false
+    },
+    {
+      "source": "goby/golib/exploits/system/redteam_20210406222147.poc",
+      "bytes": 36884,
+      "payload_bytes": 36880,
+      "payload_size_mod_16": 0,
+      "magic_hex": "504f4320",
+      "payload_shannon_entropy_bits_per_byte": 7.99498,
+      "format_identified": false,
+      "runtime_verified": false
+    },
+    {
+      "source": "goby/golib/exploits/system/redteam_20210407165015.poc",
+      "bytes": 16404,
+      "payload_bytes": 16400,
+      "payload_size_mod_16": 0,
+      "magic_hex": "504f4320",
+      "payload_shannon_entropy_bits_per_byte": 7.99018,
+      "format_identified": false,
+      "runtime_verified": false
+    },
+    {
+      "source": "goby/golib/exploits/system/redteam_20210408111443.poc",
+      "bytes": 25620,
+      "payload_bytes": 25616,
+      "payload_size_mod_16": 0,
+      "magic_hex": "504f4320",
+      "payload_shannon_entropy_bits_per_byte": 7.99287,
+      "format_identified": false,
+      "runtime_verified": false
+    },
+    {
+      "source": "goby/golib/exploits/system/redteam_20210408205401.poc",
+      "bytes": 6676,
+      "payload_bytes": 6672,
+      "payload_size_mod_16": 0,
+      "magic_hex": "504f4320",
+      "payload_shannon_entropy_bits_per_byte": 7.97304,
+      "format_identified": false,
+      "runtime_verified": false
+    },
+    {
+      "source": "goby/golib/exploits/system/redteam_20210409183159.poc",
+      "bytes": 24596,
+      "payload_bytes": 24592,
+      "payload_size_mod_16": 0,
+      "magic_hex": "504f4320",
+      "payload_shannon_entropy_bits_per_byte": 7.99223,
+      "format_identified": false,
+      "runtime_verified": false
+    },
+    {
+      "source": "goby/golib/exploits/system/redteam_20210411183026.poc",
+      "bytes": 47636,
+      "payload_bytes": 47632,
+      "payload_size_mod_16": 0,
+      "magic_hex": "504f4320",
+      "payload_shannon_entropy_bits_per_byte": 7.99635,
+      "format_identified": false,
+      "runtime_verified": false
+    },
+    {
+      "source": "goby/golib/exploits/system/redteam_20210412190359.poc",
+      "bytes": 27668,
+      "payload_bytes": 27664,
+      "payload_size_mod_16": 0,
+      "magic_hex": "504f4320",
+      "payload_shannon_entropy_bits_per_byte": 7.99415,
+      "format_identified": false,
+      "runtime_verified": false
+    },
+    {
+      "source": "goby/golib/exploits/system/redteam_20210414173726.poc",
+      "bytes": 9748,
+      "payload_bytes": 9744,
+      "payload_size_mod_16": 0,
+      "magic_hex": "504f4320",
+      "payload_shannon_entropy_bits_per_byte": 7.98268,
+      "format_identified": false,
+      "runtime_verified": false
+    },
+    {
+      "source": "goby/golib/exploits/system/redteam_20210419190219.poc",
+      "bytes": 4116,
+      "payload_bytes": 4112,
+      "payload_size_mod_16": 0,
+      "magic_hex": "504f4320",
+      "payload_shannon_entropy_bits_per_byte": 7.95271,
+      "format_identified": false,
+      "runtime_verified": false
+    },
+    {
+      "source": "goby/golib/exploits/system/redteam_20210420185353.poc",
+      "bytes": 7700,
+      "payload_bytes": 7696,
+      "payload_size_mod_16": 0,
+      "magic_hex": "504f4320",
+      "payload_shannon_entropy_bits_per_byte": 7.97706,
+      "format_identified": false,
+      "runtime_verified": false
+    },
+    {
+      "source": "goby/golib/exploits/system/redteam_20210421183342.poc",
+      "bytes": 18964,
+      "payload_bytes": 18960,
+      "payload_size_mod_16": 0,
+      "magic_hex": "504f4320",
+      "payload_shannon_entropy_bits_per_byte": 7.98997,
+      "format_identified": false,
+      "runtime_verified": false
+    },
+    {
+      "source": "goby/golib/exploits/system/redteam_20210422192412.poc",
+      "bytes": 8724,
+      "payload_bytes": 8720,
+      "payload_size_mod_16": 0,
+      "magic_hex": "504f4320",
+      "payload_shannon_entropy_bits_per_byte": 7.98042,
+      "format_identified": false,
+      "runtime_verified": false
+    },
+    {
+      "source": "goby/golib/exploits/system/redteam_20210428194614.poc",
+      "bytes": 6676,
+      "payload_bytes": 6672,
+      "payload_size_mod_16": 0,
+      "magic_hex": "504f4320",
+      "payload_shannon_entropy_bits_per_byte": 7.97183,
+      "format_identified": false,
+      "runtime_verified": false
+    },
+    {
+      "source": "goby/golib/exploits/system/redteam_20210430191831.poc",
+      "bytes": 20500,
+      "payload_bytes": 20496,
+      "payload_size_mod_16": 0,
+      "magic_hex": "504f4320",
+      "payload_shannon_entropy_bits_per_byte": 7.99144,
+      "format_identified": false,
+      "runtime_verified": false
+    },
+    {
+      "source": "goby/golib/exploits/system/redteam_20210507191436.poc",
+      "bytes": 10260,
+      "payload_bytes": 10256,
+      "payload_size_mod_16": 0,
+      "magic_hex": "504f4320",
+      "payload_shannon_entropy_bits_per_byte": 7.9848,
+      "format_identified": false,
+      "runtime_verified": false
+    },
+    {
+      "source": "goby/golib/exploits/system/redteam_20210512183700.poc",
+      "bytes": 16404,
+      "payload_bytes": 16400,
+      "payload_size_mod_16": 0,
+      "magic_hex": "504f4320",
+      "payload_shannon_entropy_bits_per_byte": 7.98948,
+      "format_identified": false,
+      "runtime_verified": false
+    },
+    {
+      "source": "goby/golib/exploits/system/redteam_20210514193442.poc",
+      "bytes": 9748,
+      "payload_bytes": 9744,
+      "payload_size_mod_16": 0,
+      "magic_hex": "504f4320",
+      "payload_shannon_entropy_bits_per_byte": 7.98102,
+      "format_identified": false,
+      "runtime_verified": false
+    },
+    {
+      "source": "goby/golib/exploits/system/redteam_20210518192722.poc",
+      "bytes": 55316,
+      "payload_bytes": 55312,
+      "payload_size_mod_16": 0,
+      "magic_hex": "504f4320",
+      "payload_shannon_entropy_bits_per_byte": 7.99686,
+      "format_identified": false,
+      "runtime_verified": false
+    },
+    {
+      "source": "goby/golib/exploits/system/redteam_20210520190441.poc",
+      "bytes": 14356,
+      "payload_bytes": 14352,
+      "payload_size_mod_16": 0,
+      "magic_hex": "504f4320",
+      "payload_shannon_entropy_bits_per_byte": 7.9873,
+      "format_identified": false,
+      "runtime_verified": false
+    },
+    {
+      "source": "goby/golib/exploits/system/redteam_20210526203708.poc",
+      "bytes": 10260,
+      "payload_bytes": 10256,
+      "payload_size_mod_16": 0,
+      "magic_hex": "504f4320",
+      "payload_shannon_entropy_bits_per_byte": 7.98004,
+      "format_identified": false,
+      "runtime_verified": false
+    },
+    {
+      "source": "goby/golib/exploits/system/redteam_20210601205253.poc",
+      "bytes": 16404,
+      "payload_bytes": 16400,
+      "payload_size_mod_16": 0,
+      "magic_hex": "504f4320",
+      "payload_shannon_entropy_bits_per_byte": 7.98883,
+      "format_identified": false,
+      "runtime_verified": false
+    },
+    {
+      "source": "goby/golib/exploits/system/redteam_20210604195952.poc",
+      "bytes": 21524,
+      "payload_bytes": 21520,
+      "payload_size_mod_16": 0,
+      "magic_hex": "504f4320",
+      "payload_shannon_entropy_bits_per_byte": 7.99249,
+      "format_identified": false,
+      "runtime_verified": false
+    },
+    {
+      "source": "goby/golib/exploits/system/redteam_20210610201742.poc",
+      "bytes": 19476,
+      "payload_bytes": 19472,
+      "payload_size_mod_16": 0,
+      "magic_hex": "504f4320",
+      "payload_shannon_entropy_bits_per_byte": 7.99106,
+      "format_identified": false,
+      "runtime_verified": false
+    },
+    {
+      "source": "goby/golib/exploits/system/redteam_20210617212721.poc",
+      "bytes": 25620,
+      "payload_bytes": 25616,
+      "payload_size_mod_16": 0,
+      "magic_hex": "504f4320",
+      "payload_shannon_entropy_bits_per_byte": 7.99301,
+      "format_identified": false,
+      "runtime_verified": false
+    },
+    {
+      "source": "goby/golib/exploits/system/redteam_20210622195437.poc",
+      "bytes": 19476,
+      "payload_bytes": 19472,
+      "payload_size_mod_16": 0,
+      "magic_hex": "504f4320",
+      "payload_shannon_entropy_bits_per_byte": 7.98892,
+      "format_identified": false,
+      "runtime_verified": false
+    },
+    {
+      "source": "goby/golib/exploits/system/redteam_20210624175321.poc",
+      "bytes": 27156,
+      "payload_bytes": 27152,
+      "payload_size_mod_16": 0,
+      "magic_hex": "504f4320",
+      "payload_shannon_entropy_bits_per_byte": 7.99404,
+      "format_identified": false,
+      "runtime_verified": false
+    },
+    {
+      "source": "goby/golib/exploits/system/redteam_20210629195234.poc",
+      "bytes": 88084,
+      "payload_bytes": 88080,
+      "payload_size_mod_16": 0,
+      "magic_hex": "504f4320",
+      "payload_shannon_entropy_bits_per_byte": 7.99788,
+      "format_identified": false,
+      "runtime_verified": false
+    },
+    {
+      "source": "goby/golib/exploits/system/redteam_20210701190511.poc",
+      "bytes": 9748,
+      "payload_bytes": 9744,
+      "payload_size_mod_16": 0,
+      "magic_hex": "504f4320",
+      "payload_shannon_entropy_bits_per_byte": 7.98183,
+      "format_identified": false,
+      "runtime_verified": false
+    },
+    {
+      "source": "goby/golib/exploits/system/redteam_20210706190009.poc",
+      "bytes": 11796,
+      "payload_bytes": 11792,
+      "payload_size_mod_16": 0,
+      "magic_hex": "504f4320",
+      "payload_shannon_entropy_bits_per_byte": 7.98549,
+      "format_identified": false,
+      "runtime_verified": false
+    },
+    {
+      "source": "goby/golib/exploits/system/redteam_20210708191413.poc",
+      "bytes": 15380,
+      "payload_bytes": 15376,
+      "payload_size_mod_16": 0,
+      "magic_hex": "504f4320",
+      "payload_shannon_entropy_bits_per_byte": 7.98795,
+      "format_identified": false,
+      "runtime_verified": false
+    },
+    {
+      "source": "goby/golib/exploits/system/redteam_20210712185314.poc",
+      "bytes": 34836,
+      "payload_bytes": 34832,
+      "payload_size_mod_16": 0,
+      "magic_hex": "504f4320",
+      "payload_shannon_entropy_bits_per_byte": 7.99452,
+      "format_identified": false,
+      "runtime_verified": false
+    },
+    {
+      "source": "goby/golib/exploits/system/redteam_20210713184630.poc",
+      "bytes": 9236,
+      "payload_bytes": 9232,
+      "payload_size_mod_16": 0,
+      "magic_hex": "504f4320",
+      "payload_shannon_entropy_bits_per_byte": 7.98092,
+      "format_identified": false,
+      "runtime_verified": false
+    },
+    {
+      "source": "goby/golib/exploits/system/redteam_20210716211210.poc",
+      "bytes": 15380,
+      "payload_bytes": 15376,
+      "payload_size_mod_16": 0,
+      "magic_hex": "504f4320",
+      "payload_shannon_entropy_bits_per_byte": 7.98671,
+      "format_identified": false,
+      "runtime_verified": false
+    },
+    {
+      "source": "goby/golib/exploits/system/redteam_20210720205953.poc",
+      "bytes": 22036,
+      "payload_bytes": 22032,
+      "payload_size_mod_16": 0,
+      "magic_hex": "504f4320",
+      "payload_shannon_entropy_bits_per_byte": 7.99142,
+      "format_identified": false,
+      "runtime_verified": false
+    },
+    {
+      "source": "goby/golib/exploits/system/redteam_20210722193657.poc",
+      "bytes": 232980,
+      "payload_bytes": 232976,
+      "payload_size_mod_16": 0,
+      "magic_hex": "504f4320",
+      "payload_shannon_entropy_bits_per_byte": 7.99922,
+      "format_identified": false,
+      "runtime_verified": false
+    },
+    {
+      "source": "goby/golib/exploits/system/redteam_20210727190404.poc",
+      "bytes": 19476,
+      "payload_bytes": 19472,
+      "payload_size_mod_16": 0,
+      "magic_hex": "504f4320",
+      "payload_shannon_entropy_bits_per_byte": 7.99032,
+      "format_identified": false,
+      "runtime_verified": false
+    },
+    {
+      "source": "goby/golib/exploits/system/redteam_20210729161055.poc",
+      "bytes": 34324,
+      "payload_bytes": 34320,
+      "payload_size_mod_16": 0,
+      "magic_hex": "504f4320",
+      "payload_shannon_entropy_bits_per_byte": 7.99466,
+      "format_identified": false,
+      "runtime_verified": false
+    },
+    {
+      "source": "goby/golib/exploits/system/redteam_20210730145601.poc",
+      "bytes": 27156,
+      "payload_bytes": 27152,
+      "payload_size_mod_16": 0,
+      "magic_hex": "504f4320",
+      "payload_shannon_entropy_bits_per_byte": 7.99127,
+      "format_identified": false,
+      "runtime_verified": false
+    },
+    {
+      "source": "goby/golib/exploits/system/redteam_20210803173058.poc",
+      "bytes": 24596,
+      "payload_bytes": 24592,
+      "payload_size_mod_16": 0,
+      "magic_hex": "504f4320",
+      "payload_shannon_entropy_bits_per_byte": 7.99199,
+      "format_identified": false,
+      "runtime_verified": false
+    },
+    {
+      "source": "goby/golib/exploits/system/redteam_20210805180854.poc",
+      "bytes": 20500,
+      "payload_bytes": 20496,
+      "payload_size_mod_16": 0,
+      "magic_hex": "504f4320",
+      "payload_shannon_entropy_bits_per_byte": 7.99102,
+      "format_identified": false,
+      "runtime_verified": false
+    },
+    {
+      "source": "goby/golib/exploits/system/redteam_20210806190549.poc",
+      "bytes": 19988,
+      "payload_bytes": 19984,
+      "payload_size_mod_16": 0,
+      "magic_hex": "504f4320",
+      "payload_shannon_entropy_bits_per_byte": 7.9916,
+      "format_identified": false,
+      "runtime_verified": false
+    },
+    {
+      "source": "goby/golib/exploits/system/redteam_20210810153426.poc",
+      "bytes": 18964,
+      "payload_bytes": 18960,
+      "payload_size_mod_16": 0,
+      "magic_hex": "504f4320",
+      "payload_shannon_entropy_bits_per_byte": 7.99009,
+      "format_identified": false,
+      "runtime_verified": false
+    },
+    {
+      "source": "goby/golib/exploits/system/redteam_20210812194311.poc",
+      "bytes": 22036,
+      "payload_bytes": 22032,
+      "payload_size_mod_16": 0,
+      "magic_hex": "504f4320",
+      "payload_shannon_entropy_bits_per_byte": 7.9916,
+      "format_identified": false,
+      "runtime_verified": false
+    },
+    {
+      "source": "goby/golib/exploits/system/redteam_20210817181014.poc",
+      "bytes": 27668,
+      "payload_bytes": 27664,
+      "payload_size_mod_16": 0,
+      "magic_hex": "504f4320",
+      "payload_shannon_entropy_bits_per_byte": 7.99401,
+      "format_identified": false,
+      "runtime_verified": false
+    },
+    {
+      "source": "goby/golib/exploits/system/redteam_20210827163929.poc",
+      "bytes": 21524,
+      "payload_bytes": 21520,
+      "payload_size_mod_16": 0,
+      "magic_hex": "504f4320",
+      "payload_shannon_entropy_bits_per_byte": 7.99117,
+      "format_identified": false,
+      "runtime_verified": false
+    },
+    {
+      "source": "goby/golib/exploits/system/redteam_20210903175443.poc",
+      "bytes": 77844,
+      "payload_bytes": 77840,
+      "payload_size_mod_16": 0,
+      "magic_hex": "504f4320",
+      "payload_shannon_entropy_bits_per_byte": 7.99766,
+      "format_identified": false,
+      "runtime_verified": false
+    },
+    {
+      "source": "goby/golib/exploits/system/redteam_20210910161307.poc",
+      "bytes": 33812,
+      "payload_bytes": 33808,
+      "payload_size_mod_16": 0,
+      "magic_hex": "504f4320",
+      "payload_shannon_entropy_bits_per_byte": 7.99488,
+      "format_identified": false,
+      "runtime_verified": false
+    },
+    {
+      "source": "goby/golib/exploits/system/redteam_20210918191542.poc",
+      "bytes": 38932,
+      "payload_bytes": 38928,
+      "payload_size_mod_16": 0,
+      "magic_hex": "504f4320",
+      "payload_shannon_entropy_bits_per_byte": 7.99565,
+      "format_identified": false,
+      "runtime_verified": false
+    },
+    {
+      "source": "goby/golib/exploits/system/redteam_20210925125952.poc",
+      "bytes": 44564,
+      "payload_bytes": 44560,
+      "payload_size_mod_16": 0,
+      "magic_hex": "504f4320",
+      "payload_shannon_entropy_bits_per_byte": 7.99568,
+      "format_identified": false,
+      "runtime_verified": false
+    },
+    {
+      "source": "goby/golib/exploits/system/redteam_20210927174622.poc",
+      "bytes": 27668,
+      "payload_bytes": 27664,
+      "payload_size_mod_16": 0,
+      "magic_hex": "504f4320",
+      "payload_shannon_entropy_bits_per_byte": 7.99375,
+      "format_identified": false,
+      "runtime_verified": false
+    },
+    {
+      "source": "goby/golib/exploits/system/redteam_20210930152345.poc",
+      "bytes": 41492,
+      "payload_bytes": 41488,
+      "payload_size_mod_16": 0,
+      "magic_hex": "504f4320",
+      "payload_shannon_entropy_bits_per_byte": 7.99583,
+      "format_identified": false,
+      "runtime_verified": false
+    },
+    {
+      "source": "goby/golib/exploits/system/redteam_20211006170953.poc",
+      "bytes": 10260,
+      "payload_bytes": 10256,
+      "payload_size_mod_16": 0,
+      "magic_hex": "504f4320",
+      "payload_shannon_entropy_bits_per_byte": 7.98195,
+      "format_identified": false,
+      "runtime_verified": false
+    },
+    {
+      "source": "goby/golib/exploits/system/redteam_20211009153704.poc",
+      "bytes": 50708,
+      "payload_bytes": 50704,
+      "payload_size_mod_16": 0,
+      "magic_hex": "504f4320",
+      "payload_shannon_entropy_bits_per_byte": 7.99667,
+      "format_identified": false,
+      "runtime_verified": false
+    },
+    {
+      "source": "goby/golib/exploits/system/redteam_20211015183901.poc",
+      "bytes": 39956,
+      "payload_bytes": 39952,
+      "payload_size_mod_16": 0,
+      "magic_hex": "504f4320",
+      "payload_shannon_entropy_bits_per_byte": 7.99551,
+      "format_identified": false,
+      "runtime_verified": false
+    },
+    {
+      "source": "goby/golib/exploits/system/redteam_20211022144642.poc",
+      "bytes": 61460,
+      "payload_bytes": 61456,
+      "payload_size_mod_16": 0,
+      "magic_hex": "504f4320",
+      "payload_shannon_entropy_bits_per_byte": 7.99663,
+      "format_identified": false,
+      "runtime_verified": false
+    },
+    {
+      "source": "goby/golib/exploits/system/redteam_20211028181651.poc",
+      "bytes": 15380,
+      "payload_bytes": 15376,
+      "payload_size_mod_16": 0,
+      "magic_hex": "504f4320",
+      "payload_shannon_entropy_bits_per_byte": 7.98664,
+      "format_identified": false,
+      "runtime_verified": false
+    },
+    {
+      "source": "goby/golib/exploits/system/redteam_20211105180004.poc",
+      "bytes": 48148,
+      "payload_bytes": 48144,
+      "payload_size_mod_16": 0,
+      "magic_hex": "504f4320",
+      "payload_shannon_entropy_bits_per_byte": 7.99618,
+      "format_identified": false,
+      "runtime_verified": false
+    },
+    {
+      "source": "goby/golib/exploits/system/redteam_20211106181422.poc",
+      "bytes": 37396,
+      "payload_bytes": 37392,
+      "payload_size_mod_16": 0,
+      "magic_hex": "504f4320",
+      "payload_shannon_entropy_bits_per_byte": 7.99461,
+      "format_identified": false,
+      "runtime_verified": false
+    },
+    {
+      "source": "goby/golib/exploits/system/redteam_20211112174833.poc",
+      "bytes": 44564,
+      "payload_bytes": 44560,
+      "payload_size_mod_16": 0,
+      "magic_hex": "504f4320",
+      "payload_shannon_entropy_bits_per_byte": 7.99574,
+      "format_identified": false,
+      "runtime_verified": false
+    },
+    {
+      "source": "goby/golib/exploits/system/redteam_20211119164847.poc",
+      "bytes": 48660,
+      "payload_bytes": 48656,
+      "payload_size_mod_16": 0,
+      "magic_hex": "504f4320",
+      "payload_shannon_entropy_bits_per_byte": 7.99618,
+      "format_identified": false,
+      "runtime_verified": false
+    },
+    {
+      "source": "goby/golib/exploits/system/redteam_20211126161751.poc",
+      "bytes": 35348,
+      "payload_bytes": 35344,
+      "payload_size_mod_16": 0,
+      "magic_hex": "504f4320",
+      "payload_shannon_entropy_bits_per_byte": 7.99529,
+      "format_identified": false,
+      "runtime_verified": false
+    },
+    {
+      "source": "goby/golib/exploits/system/redteam_20211203153758.poc",
+      "bytes": 44052,
+      "payload_bytes": 44048,
+      "payload_size_mod_16": 0,
+      "magic_hex": "504f4320",
+      "payload_shannon_entropy_bits_per_byte": 7.99587,
+      "format_identified": false,
+      "runtime_verified": false
+    },
+    {
+      "source": "goby/golib/exploits/system/redteam_20211210204851.poc",
+      "bytes": 78868,
+      "payload_bytes": 78864,
+      "payload_size_mod_16": 0,
+      "magic_hex": "504f4320",
+      "payload_shannon_entropy_bits_per_byte": 7.99785,
+      "format_identified": false,
+      "runtime_verified": false
+    },
+    {
+      "source": "goby/golib/exploits/system/redteam_20211211164824.poc",
+      "bytes": 31764,
+      "payload_bytes": 31760,
+      "payload_size_mod_16": 0,
+      "magic_hex": "504f4320",
+      "payload_shannon_entropy_bits_per_byte": 7.99346,
+      "format_identified": false,
+      "runtime_verified": false
+    },
+    {
+      "source": "goby/golib/exploits/system/redteam_20211211193017.poc",
+      "bytes": 19476,
+      "payload_bytes": 19472,
+      "payload_size_mod_16": 0,
+      "magic_hex": "504f4320",
+      "payload_shannon_entropy_bits_per_byte": 7.98975,
+      "format_identified": false,
+      "runtime_verified": false
+    },
+    {
+      "source": "goby/golib/exploits/system/redteam_20211212155004.poc",
+      "bytes": 11284,
+      "payload_bytes": 11280,
+      "payload_size_mod_16": 0,
+      "magic_hex": "504f4320",
+      "payload_shannon_entropy_bits_per_byte": 7.98414,
+      "format_identified": false,
+      "runtime_verified": false
+    },
+    {
+      "source": "goby/golib/exploits/system/redteam_20211217181519.poc",
+      "bytes": 47124,
+      "payload_bytes": 47120,
+      "payload_size_mod_16": 0,
+      "magic_hex": "504f4320",
+      "payload_shannon_entropy_bits_per_byte": 7.99598,
+      "format_identified": false,
+      "runtime_verified": false
+    },
+    {
+      "source": "goby/golib/exploits/system/redteam_20211222182348.poc",
+      "bytes": 41492,
+      "payload_bytes": 41488,
+      "payload_size_mod_16": 0,
+      "magic_hex": "504f4320",
+      "payload_shannon_entropy_bits_per_byte": 7.99549,
+      "format_identified": false,
+      "runtime_verified": false
+    },
+    {
+      "source": "goby/golib/exploits/system/redteam_20211224165631.poc",
+      "bytes": 48148,
+      "payload_bytes": 48144,
+      "payload_size_mod_16": 0,
+      "magic_hex": "504f4320",
+      "payload_shannon_entropy_bits_per_byte": 7.99553,
+      "format_identified": false,
+      "runtime_verified": false
+    },
+    {
+      "source": "goby/golib/exploits/system/redteam_20211231180424.poc",
+      "bytes": 48660,
+      "payload_bytes": 48656,
+      "payload_size_mod_16": 0,
+      "magic_hex": "504f4320",
+      "payload_shannon_entropy_bits_per_byte": 7.99607,
+      "format_identified": false,
+      "runtime_verified": false
+    },
+    {
+      "source": "goby/golib/exploits/system/redteam_20220107144024.poc",
+      "bytes": 40980,
+      "payload_bytes": 40976,
+      "payload_size_mod_16": 0,
+      "magic_hex": "504f4320",
+      "payload_shannon_entropy_bits_per_byte": 7.99548,
+      "format_identified": false,
+      "runtime_verified": false
+    },
+    {
+      "source": "goby/golib/exploits/system/redteam_20220107150412.poc",
+      "bytes": 39444,
+      "payload_bytes": 39440,
+      "payload_size_mod_16": 0,
+      "magic_hex": "504f4320",
+      "payload_shannon_entropy_bits_per_byte": 7.99525,
+      "format_identified": false,
+      "runtime_verified": false
+    },
+    {
+      "source": "goby/golib/exploits/system/redteam_20220114115751.poc",
+      "bytes": 48148,
+      "payload_bytes": 48144,
+      "payload_size_mod_16": 0,
+      "magic_hex": "504f4320",
+      "payload_shannon_entropy_bits_per_byte": 7.99646,
+      "format_identified": false,
+      "runtime_verified": false
+    },
+    {
+      "source": "goby/golib/exploits/system/redteam_20220121144130.poc",
+      "bytes": 40468,
+      "payload_bytes": 40464,
+      "payload_size_mod_16": 0,
+      "magic_hex": "504f4320",
+      "payload_shannon_entropy_bits_per_byte": 7.99529,
+      "format_identified": false,
+      "runtime_verified": false
+    },
+    {
+      "source": "goby/golib/exploits/system/redteam_20220126152247.poc",
+      "bytes": 36884,
+      "payload_bytes": 36880,
+      "payload_size_mod_16": 0,
+      "magic_hex": "504f4320",
+      "payload_shannon_entropy_bits_per_byte": 7.99488,
+      "format_identified": false,
+      "runtime_verified": false
+    },
+    {
+      "source": "goby/golib/exploits/system/redteam_20220211174644.poc",
+      "bytes": 20500,
+      "payload_bytes": 20496,
+      "payload_size_mod_16": 0,
+      "magic_hex": "504f4320",
+      "payload_shannon_entropy_bits_per_byte": 7.99098,
+      "format_identified": false,
+      "runtime_verified": false
+    },
+    {
+      "source": "goby/golib/exploits/system/redteam_20220216111850.poc",
+      "bytes": 9236,
+      "payload_bytes": 9232,
+      "payload_size_mod_16": 0,
+      "magic_hex": "504f4320",
+      "payload_shannon_entropy_bits_per_byte": 7.97777,
+      "format_identified": false,
+      "runtime_verified": false
+    },
+    {
+      "source": "goby/golib/exploits/system/redteam_20220226104156.poc",
+      "bytes": 39956,
+      "payload_bytes": 39952,
+      "payload_size_mod_16": 0,
+      "magic_hex": "504f4320",
+      "payload_shannon_entropy_bits_per_byte": 7.99516,
+      "format_identified": false,
+      "runtime_verified": false
+    },
+    {
+      "source": "goby/golib/exploits/system/redteam_20220302183636.poc",
+      "bytes": 35348,
+      "payload_bytes": 35344,
+      "payload_size_mod_16": 0,
+      "magic_hex": "504f4320",
+      "payload_shannon_entropy_bits_per_byte": 7.99495,
+      "format_identified": false,
+      "runtime_verified": false
+    },
+    {
+      "source": "goby/golib/exploits/system/redteam_20220303182047.poc",
+      "bytes": 11284,
+      "payload_bytes": 11280,
+      "payload_size_mod_16": 0,
+      "magic_hex": "504f4320",
+      "payload_shannon_entropy_bits_per_byte": 7.98294,
+      "format_identified": false,
+      "runtime_verified": false
+    },
+    {
+      "source": "goby/golib/exploits/system/redteam_20220311183331.poc",
+      "bytes": 34836,
+      "payload_bytes": 34832,
+      "payload_size_mod_16": 0,
+      "magic_hex": "504f4320",
+      "payload_shannon_entropy_bits_per_byte": 7.99483,
+      "format_identified": false,
+      "runtime_verified": false
+    },
+    {
+      "source": "goby/golib/exploits/system/redteam_20220318161032.poc",
+      "bytes": 35860,
+      "payload_bytes": 35856,
+      "payload_size_mod_16": 0,
+      "magic_hex": "504f4320",
+      "payload_shannon_entropy_bits_per_byte": 7.9949,
+      "format_identified": false,
+      "runtime_verified": false
+    },
+    {
+      "source": "goby/golib/exploits/system/redteam_20220325155148.poc",
+      "bytes": 43540,
+      "payload_bytes": 43536,
+      "payload_size_mod_16": 0,
+      "magic_hex": "504f4320",
+      "payload_shannon_entropy_bits_per_byte": 7.99591,
+      "format_identified": false,
+      "runtime_verified": false
+    },
+    {
+      "source": "goby/golib/exploits/system/redteam_20220401175154.poc",
+      "bytes": 48660,
+      "payload_bytes": 48656,
+      "payload_size_mod_16": 0,
+      "magic_hex": "504f4320",
+      "payload_shannon_entropy_bits_per_byte": 7.99635,
+      "format_identified": false,
+      "runtime_verified": false
+    },
+    {
+      "source": "goby/golib/exploits/system/redteam_20220402144202.poc",
+      "bytes": 12308,
+      "payload_bytes": 12304,
+      "payload_size_mod_16": 0,
+      "magic_hex": "504f4320",
+      "payload_shannon_entropy_bits_per_byte": 7.98483,
+      "format_identified": false,
+      "runtime_verified": false
+    },
+    {
+      "source": "goby/golib/exploits/system/redteam_20220408164048.poc",
+      "bytes": 49684,
+      "payload_bytes": 49680,
+      "payload_size_mod_16": 0,
+      "magic_hex": "504f4320",
+      "payload_shannon_entropy_bits_per_byte": 7.99627,
+      "format_identified": false,
+      "runtime_verified": false
+    },
+    {
+      "source": "goby/golib/exploits/system/redteam_20220411175027.poc",
+      "bytes": 10772,
+      "payload_bytes": 10768,
+      "payload_size_mod_16": 0,
+      "magic_hex": "504f4320",
+      "payload_shannon_entropy_bits_per_byte": 7.98553,
+      "format_identified": false,
+      "runtime_verified": false
+    },
+    {
+      "source": "goby/golib/exploits/system/redteam_20220415180341.poc",
+      "bytes": 39444,
+      "payload_bytes": 39440,
+      "payload_size_mod_16": 0,
+      "magic_hex": "504f4320",
+      "payload_shannon_entropy_bits_per_byte": 7.99512,
+      "format_identified": false,
+      "runtime_verified": false
+    },
+    {
+      "source": "goby/golib/exploits/system/redteam_20220422155304.poc",
+      "bytes": 77332,
+      "payload_bytes": 77328,
+      "payload_size_mod_16": 0,
+      "magic_hex": "504f4320",
+      "payload_shannon_entropy_bits_per_byte": 7.99754,
+      "format_identified": false,
+      "runtime_verified": false
+    },
+    {
+      "source": "goby/golib/exploits/system/redteam_20220429122809.poc",
+      "bytes": 66580,
+      "payload_bytes": 66576,
+      "payload_size_mod_16": 0,
+      "magic_hex": "504f4320",
+      "payload_shannon_entropy_bits_per_byte": 7.99699,
+      "format_identified": false,
+      "runtime_verified": false
+    },
+    {
+      "source": "goby/golib/exploits/system/redteam_20220507101933.poc",
+      "bytes": 34324,
+      "payload_bytes": 34320,
+      "payload_size_mod_16": 0,
+      "magic_hex": "504f4320",
+      "payload_shannon_entropy_bits_per_byte": 7.9946,
+      "format_identified": false,
+      "runtime_verified": false
+    },
+    {
+      "source": "goby/golib/exploits/system/redteam_20220510143703.poc",
+      "bytes": 13844,
+      "payload_bytes": 13840,
+      "payload_size_mod_16": 0,
+      "magic_hex": "504f4320",
+      "payload_shannon_entropy_bits_per_byte": 7.98733,
+      "format_identified": false,
+      "runtime_verified": false
+    },
+    {
+      "source": "goby/golib/exploits/system/redteam_20220513115337.poc",
+      "bytes": 51732,
+      "payload_bytes": 51728,
+      "payload_size_mod_16": 0,
+      "magic_hex": "504f4320",
+      "payload_shannon_entropy_bits_per_byte": 7.99684,
+      "format_identified": false,
+      "runtime_verified": false
+    },
+    {
+      "source": "goby/golib/exploits/system/redteam_20220527152851.poc",
+      "bytes": 57876,
+      "payload_bytes": 57872,
+      "payload_size_mod_16": 0,
+      "magic_hex": "504f4320",
+      "payload_shannon_entropy_bits_per_byte": 7.99688,
+      "format_identified": false,
+      "runtime_verified": false
+    },
+    {
+      "source": "goby/golib/exploits/system/redteam_20220602173034.poc",
+      "bytes": 46100,
+      "payload_bytes": 46096,
+      "payload_size_mod_16": 0,
+      "magic_hex": "504f4320",
+      "payload_shannon_entropy_bits_per_byte": 7.99612,
+      "format_identified": false,
+      "runtime_verified": false
+    },
+    {
+      "source": "goby/golib/exploits/system/redteam_20220604164550.poc",
+      "bytes": 9236,
+      "payload_bytes": 9232,
+      "payload_size_mod_16": 0,
+      "magic_hex": "504f4320",
+      "payload_shannon_entropy_bits_per_byte": 7.97856,
+      "format_identified": false,
+      "runtime_verified": false
+    },
+    {
+      "source": "goby/golib/exploits/system/redteam_20220609102526.poc",
+      "bytes": 21012,
+      "payload_bytes": 21008,
+      "payload_size_mod_16": 0,
+      "magic_hex": "504f4320",
+      "payload_shannon_entropy_bits_per_byte": 7.99103,
+      "format_identified": false,
+      "runtime_verified": false
+    },
+    {
+      "source": "goby/golib/exploits/system/redteam_20220610161555.poc",
+      "bytes": 39444,
+      "payload_bytes": 39440,
+      "payload_size_mod_16": 0,
+      "magic_hex": "504f4320",
+      "payload_shannon_entropy_bits_per_byte": 7.99532,
+      "format_identified": false,
+      "runtime_verified": false
+    },
+    {
+      "source": "goby/golib/exploits/system/redteam_20220617140840.poc",
+      "bytes": 38420,
+      "payload_bytes": 38416,
+      "payload_size_mod_16": 0,
+      "magic_hex": "504f4320",
+      "payload_shannon_entropy_bits_per_byte": 7.99513,
+      "format_identified": false,
+      "runtime_verified": false
+    }
+  ]
+}

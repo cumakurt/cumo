@@ -1,0 +1,998 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+//! Managed Nuclei processes, template lifecycle and evidence-only JSONL ingestion.
+use crate::{
+    model::{Finding, FindingEvent, Task},
+    scanner::SharedStore,
+    store::now,
+    targets::Target,
+};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::os::unix::{
+    fs::{OpenOptionsExt, PermissionsExt},
+    process::CommandExt,
+};
+use std::{
+    collections::BTreeSet,
+    fs,
+    io::{BufRead, BufReader},
+    path::{Path, PathBuf},
+    process::{Command, Stdio},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicU64, Ordering},
+        mpsc,
+    },
+    thread,
+    time::{Duration, Instant},
+};
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default, deny_unknown_fields)]
+pub struct Config {
+    pub enabled: bool,
+    pub binary_path: String,
+    pub templates_path: String,
+    pub extra_template_paths: Vec<String>,
+    pub repositories: Vec<String>,
+    pub rate_limit: u32,
+    pub concurrency: u32,
+    pub timeout_seconds: u32,
+    pub max_minutes: u32,
+    pub headless: bool,
+    pub fuzzing: bool,
+    pub oast: bool,
+    pub allow_unsigned: bool,
+}
+impl Default for Config {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            binary_path: "/usr/local/cumo/nuclei/nuclei".into(),
+            templates_path: "/usr/local/cumo/nuclei/templates".into(),
+            extra_template_paths: vec![],
+            repositories: vec![],
+            rate_limit: 50,
+            concurrency: 10,
+            timeout_seconds: 10,
+            max_minutes: 60,
+            headless: false,
+            fuzzing: false,
+            oast: false,
+            allow_unsigned: false,
+        }
+    }
+}
+fn path_valid(value: &str) -> bool {
+    let p = Path::new(value);
+    p.is_absolute()
+        && p.components().count() >= 3
+        && value.len() <= 4096
+        && !value.chars().any(char::is_control)
+        && !p
+            .components()
+            .any(|c| matches!(c, std::path::Component::ParentDir))
+        && !value.contains(',')
+}
+fn repository_slug(url: &str) -> Result<String, String> {
+    let path = url
+        .strip_prefix("https://github.com/")
+        .ok_or("Nuclei repositories must be public HTTPS GitHub URLs")?
+        .trim_end_matches('/')
+        .trim_end_matches(".git");
+    let parts: Vec<_> = path.split('/').collect();
+    if parts.len() != 2
+        || parts.iter().any(|p| {
+            p.is_empty()
+                || *p == "."
+                || *p == ".."
+                || !p
+                    .bytes()
+                    .all(|c| c.is_ascii_alphanumeric() || b"-_.".contains(&c))
+        })
+    {
+        return Err(
+            "Use a GitHub owner/repository URL without credentials, query or fragment".into(),
+        );
+    }
+    Ok(format!("{}--{}", parts[0], parts[1]))
+}
+pub fn validate(config: &Config) -> Result<(), String> {
+    if !path_valid(&config.binary_path)
+        || !path_valid(&config.templates_path)
+        || config.extra_template_paths.len() > 20
+        || config.extra_template_paths.iter().any(|p| !path_valid(p))
+    {
+        return Err(
+            "Nuclei paths must be absolute; at most 20 additional template paths are supported"
+                .into(),
+        );
+    }
+    if config.repositories.len() > 20 {
+        return Err("Select at most 20 public template repositories".into());
+    }
+    let mut seen = BTreeSet::new();
+    for repo in &config.repositories {
+        if !seen.insert(repository_slug(repo)?.to_lowercase()) {
+            return Err("Duplicate Nuclei template repository".into());
+        }
+    }
+    if !(1..=500).contains(&config.rate_limit)
+        || !(1..=50).contains(&config.concurrency)
+        || !(1..=60).contains(&config.timeout_seconds)
+        || !(1..=1440).contains(&config.max_minutes)
+    {
+        return Err("Nuclei limits: 1–500 requests/s, 1–50 workers, 1–60 s request timeout, 1–1440 minutes per task".into());
+    }
+    Ok(())
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Report {
+    pub status: String,
+    pub targets: usize,
+    pub catalog_updated_at: Option<u64>,
+    pub matches: usize,
+    pub requests: u64,
+    pub errors: u64,
+    pub diagnostics: u64,
+    pub templates: u64,
+    pub percent: u64,
+    pub rejected_records: usize,
+    pub started_at: Option<u64>,
+    pub finished_at: Option<u64>,
+    pub error: Option<String>,
+}
+pub fn validate_report(report: &Report) -> Result<(), String> {
+    if !matches!(
+        report.status.as_str(),
+        "" | "queued"
+            | "running"
+            | "completed"
+            | "partial"
+            | "failed"
+            | "stopped"
+            | "interrupted"
+            | "no_web_targets"
+    ) || report.percent > 100
+        || report.matches > 10000
+        || report.error.as_ref().is_some_and(|e| e.len() > 8192)
+    {
+        return Err("Invalid Nuclei scan report".into());
+    }
+    Ok(())
+}
+#[derive(Clone, Default, Serialize)]
+pub struct UpdateStatus {
+    pub running: bool,
+    pub phase: String,
+    pub last_success: Option<u64>,
+    pub error: Option<String>,
+    pub log: Vec<String>,
+}
+#[derive(Clone, Default)]
+pub struct Runtime(Arc<Mutex<UpdateStatus>>);
+impl Runtime {
+    pub fn status(&self) -> Result<UpdateStatus, String> {
+        self.0
+            .lock()
+            .map(|s| s.clone())
+            .map_err(|_| "Nuclei update lock failed".into())
+    }
+    pub fn running(&self) -> bool {
+        self.0.lock().map_or(true, |s| s.running)
+    }
+    fn log(&self, message: &str) {
+        if let Ok(mut s) = self.0.lock() {
+            s.phase = message.into();
+            s.log.push(format!("{} · {message}", now()));
+            if s.log.len() > 100 {
+                s.log.remove(0);
+            }
+        }
+    }
+    pub fn start(&self, config: Config) -> Result<(), String> {
+        validate(&config)?;
+        {
+            let mut s = self.0.lock().map_err(|_| "Nuclei update lock failed")?;
+            if s.running {
+                return Err("A Nuclei template update is already running".into());
+            }
+            s.running = true;
+            s.error = None;
+            s.log.clear();
+        }
+        let runtime = self.clone();
+        if let Err(error) = thread::Builder::new()
+            .name("nuclei-template-update".into())
+            .spawn(move || {
+                let result = update_templates(&config, &runtime);
+                if let Ok(mut s) = runtime.0.lock() {
+                    s.running = false;
+                    match result {
+                        Ok(()) => {
+                            s.phase = "Templates updated".into();
+                            s.last_success = Some(now());
+                        }
+                        Err(e) => {
+                            s.phase = "Template update failed".into();
+                            s.error = Some(e);
+                        }
+                    }
+                }
+            })
+        {
+            self.0
+                .lock()
+                .map_err(|_| "Nuclei update lock failed")?
+                .running = false;
+            return Err(format!("Start Nuclei updater: {error}"));
+        }
+        Ok(())
+    }
+}
+struct Scratch(PathBuf);
+impl Scratch {
+    fn new(parent: &Path) -> Result<Self, String> {
+        static SEQUENCE: AtomicU64 = AtomicU64::new(0);
+        use std::os::unix::fs::DirBuilderExt;
+        for _ in 0..10 {
+            let path = parent.join(format!(
+                ".cumo-nuclei-{}-{}",
+                std::process::id(),
+                SEQUENCE.fetch_add(1, Ordering::Relaxed)
+            ));
+            match fs::DirBuilder::new().mode(0o700).create(&path) {
+                Ok(()) => return Ok(Self(path)),
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(e) => return Err(format!("Create Nuclei temporary directory: {e}")),
+            }
+        }
+        Err("Cannot allocate Nuclei temporary directory".into())
+    }
+    fn write(&self, name: &str, bytes: &[u8]) -> Result<PathBuf, String> {
+        use std::io::Write;
+        let path = self.0.join(name);
+        fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&path)
+            .and_then(|mut f| f.write_all(bytes))
+            .map_err(|e| format!("Write Nuclei input: {e}"))?;
+        Ok(path)
+    }
+}
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        if let Err(e) = fs::remove_dir_all(&self.0) {
+            eprintln!("Remove Nuclei temporary directory: {e}");
+        }
+    }
+}
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Control {
+    Run,
+    Pause,
+    Stop,
+}
+unsafe extern "C" {
+    fn kill(pid: i32, signal: i32) -> i32;
+}
+struct Process(std::process::Child);
+impl Drop for Process {
+    fn drop(&mut self) {
+        unsafe {
+            kill(-(self.0.id() as i32), 9);
+        }
+        let _ = self.0.wait();
+    }
+}
+fn run_process(
+    command: &mut Command,
+    deadline: Duration,
+    mut control: impl FnMut() -> Control,
+    mut output: impl FnMut(bool, &str) -> Result<(), String>,
+) -> Result<(), String> {
+    command
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .process_group(0);
+    let mut child = Process(
+        command
+            .spawn()
+            .map_err(|e| format!("Start Nuclei dependency: {e}"))?,
+    );
+    let stdout = child.0.stdout.take().ok_or("Missing stdout")?;
+    let stderr = child.0.stderr.take().ok_or("Missing stderr")?;
+    let (sender, receiver) = mpsc::sync_channel(128);
+    fn reader(
+        input: impl std::io::Read + Send + 'static,
+        stdout: bool,
+        sender: mpsc::SyncSender<(bool, Result<String, String>)>,
+    ) -> thread::JoinHandle<()> {
+        thread::spawn(move || {
+            use std::io::Read;
+            let mut reader = BufReader::new(input);
+            loop {
+                let mut bytes = Vec::new();
+                match (&mut reader).take(262145).read_until(b'\n', &mut bytes) {
+                    Ok(0) => break,
+                    Ok(_) => {
+                        let oversized = bytes.len() > 262144;
+                        let line = if oversized {
+                            Err("Nuclei output record exceeds 256 KiB".into())
+                        } else {
+                            String::from_utf8(bytes)
+                                .map_err(|_| "Nuclei emitted invalid UTF-8".into())
+                        };
+                        if sender.send((stdout, line)).is_err() || oversized {
+                            break;
+                        }
+                    }
+                    Err(_) => {
+                        let _ = sender.send((stdout, Err("Cannot read Nuclei output".into())));
+                        break;
+                    }
+                }
+            }
+        })
+    }
+    let readers = [
+        reader(stdout, true, sender.clone()),
+        reader(stderr, false, sender.clone()),
+    ];
+    drop(sender);
+    let start = Instant::now();
+    let mut paused = false;
+    let mut exited = None;
+    let mut disconnected = false;
+    let result = (|| {
+        loop {
+            let desired = control();
+            if desired == Control::Stop {
+                return Err("Nuclei scan stopped".into());
+            }
+            if start.elapsed() > deadline {
+                return Err("Nuclei execution deadline exceeded; results are partial".into());
+            }
+            if desired == Control::Pause && !paused {
+                unsafe {
+                    kill(-(child.0.id() as i32), 19);
+                }
+                paused = true;
+            }
+            if desired == Control::Run && paused {
+                unsafe {
+                    kill(-(child.0.id() as i32), 18);
+                }
+                paused = false;
+            }
+            match receiver.recv_timeout(Duration::from_millis(100)) {
+                Ok((stdout, line)) => output(stdout, &line?)?,
+                Err(mpsc::RecvTimeoutError::Disconnected) => disconnected = true,
+                Err(mpsc::RecvTimeoutError::Timeout) => {}
+            }
+            if exited.is_none() {
+                exited = child
+                    .0
+                    .try_wait()
+                    .map_err(|e| format!("Wait for Nuclei: {e}"))?;
+            }
+            if disconnected && exited.is_none() {
+                thread::sleep(Duration::from_millis(100));
+            }
+            if let Some(status) = exited
+                && disconnected
+            {
+                return if status.success() {
+                    Ok(())
+                } else {
+                    Err(format!(
+                        "Nuclei dependency exited with {status}; results are partial"
+                    ))
+                };
+            }
+        }
+    })();
+    drop(child);
+    drop(receiver);
+    for reader in readers {
+        let _ = reader.join();
+    }
+    result
+}
+fn base_command(config: &Config, scratch: &Scratch) -> Result<Command, String> {
+    let metadata = fs::metadata(&config.binary_path)
+        .map_err(|_| "Nuclei binary is missing; run install.sh or configure its absolute path")?;
+    if !metadata.is_file() || metadata.permissions().mode() & 0o111 == 0 {
+        return Err("Nuclei binary is not executable".into());
+    }
+    let config_file = scratch.write("config.yaml", b"{}\n")?;
+    let mut cmd = Command::new(&config.binary_path);
+    cmd.env_clear()
+        .env(
+            "PATH",
+            std::env::var_os("PATH").unwrap_or_else(|| "/usr/local/bin:/usr/bin:/bin".into()),
+        )
+        .env("HOME", &scratch.0)
+        .env("XDG_CONFIG_HOME", &scratch.0)
+        .env("XDG_CACHE_HOME", &scratch.0)
+        .env("DISABLE_NUCLEI_TEMPLATES_PUBLIC_DOWNLOAD", "true")
+        .current_dir(&scratch.0)
+        .args(["-config"])
+        .arg(config_file)
+        .arg("-nc");
+    Ok(cmd)
+}
+fn update_templates(config: &Config, runtime: &Runtime) -> Result<(), String> {
+    let destination = Path::new(&config.templates_path);
+    let parent = destination
+        .parent()
+        .ok_or("Template directory requires a parent")?;
+    fs::create_dir_all(parent).map_err(|e| format!("Create template parent: {e}"))?;
+    if fs::symlink_metadata(destination).is_ok_and(|m| !m.is_dir()) {
+        return Err("Managed template destination must be a real directory, not a symlink".into());
+    }
+    if destination.exists()
+        && fs::read_dir(destination)
+            .map_err(|e| e.to_string())?
+            .next()
+            .is_some()
+    {
+        let marker = destination.join(".cumo-update.json");
+        if !fs::symlink_metadata(&marker).is_ok_and(|m| m.is_file() && m.len() <= 16384) {
+            return Err("Existing template directory is not Cumo-managed; choose an empty directory and keep custom templates in additional paths".into());
+        }
+    }
+    let scratch = Scratch::new(parent)?;
+    let stage = scratch.0.join("templates");
+    let mut command = base_command(config, &scratch)?;
+    command
+        .env_remove("DISABLE_NUCLEI_TEMPLATES_PUBLIC_DOWNLOAD")
+        .args(["-ut", "-ud"])
+        .arg(&stage);
+    runtime.log("Downloading official Nuclei templates");
+    let mut last = Instant::now();
+    run_process(
+        &mut command,
+        Duration::from_secs(900),
+        || Control::Run,
+        |_, _| {
+            if last.elapsed() > Duration::from_secs(5) {
+                runtime.log("Official template download is running");
+                last = Instant::now();
+            }
+            Ok(())
+        },
+    )?;
+    if !stage.join("http").is_dir() {
+        return Err(
+            "Official update produced no HTTP template directory; previous templates retained"
+                .into(),
+        );
+    }
+    for repo in &config.repositories {
+        let slug = repository_slug(repo)?;
+        runtime.log(&format!("Downloading community templates: {slug}"));
+        let directory = stage.join("community").join(&slug);
+        fs::create_dir_all(directory.parent().unwrap()).map_err(|e| e.to_string())?;
+        let mut git = Command::new("git");
+        git.env_clear()
+            .env("PATH", "/usr/local/bin:/usr/bin:/bin")
+            .env("HOME", &scratch.0)
+            .env("GIT_TERMINAL_PROMPT", "0")
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .args([
+                "-c",
+                "core.hooksPath=/dev/null",
+                "-c",
+                "protocol.file.allow=never",
+                "clone",
+                "--depth=1",
+                "--no-tags",
+                "--",
+            ])
+            .arg(repo)
+            .arg(&directory);
+        run_process(
+            &mut git,
+            Duration::from_secs(300),
+            || Control::Run,
+            |_, _| Ok(()),
+        )?;
+    }
+    fs::write(
+        stage.join(".cumo-update.json"),
+        serde_json::to_vec(&json!({"updated_at":now(),"repositories":config.repositories}))
+            .map_err(|e| e.to_string())?,
+    )
+    .map_err(|e| format!("Write template manifest: {e}"))?;
+    runtime.log("Activating downloaded templates");
+    if destination.exists() {
+        // Linux RENAME_EXCHANGE keeps the previous catalog available until activation.
+        // On failure both directories remain in place; the scratch guard only owns staging.
+        use std::ffi::CString;
+        use std::os::unix::ffi::OsStrExt;
+        let old = CString::new(stage.as_os_str().as_bytes()).map_err(|_| "Invalid staging path")?;
+        let new = CString::new(destination.as_os_str().as_bytes())
+            .map_err(|_| "Invalid template path")?;
+        unsafe extern "C" {
+            fn renameat2(
+                oldfd: i32,
+                old: *const std::ffi::c_char,
+                newfd: i32,
+                new: *const std::ffi::c_char,
+                flags: u32,
+            ) -> i32;
+        }
+        if unsafe { renameat2(-100, old.as_ptr(), -100, new.as_ptr(), 2) } != 0 {
+            return Err(format!(
+                "Atomic template activation failed; previous templates retained: {}",
+                std::io::Error::last_os_error()
+            ));
+        }
+    } else {
+        fs::rename(&stage, destination).map_err(|e| format!("Activate templates: {e}"))?;
+    }
+    Ok(())
+}
+#[derive(Clone, Debug)]
+struct WebTarget {
+    url: String,
+    host: String,
+    port: u16,
+}
+fn web_targets(task: &Task) -> Vec<WebTarget> {
+    let mut seen = BTreeSet::new();
+    let mut result = Vec::new();
+    for asset in &task.assets {
+        for service in &asset.services {
+            for page in &service.web_pages {
+                if crate::web::valid_page(page, &asset.host, service.port)
+                    && seen.insert(page.url.clone())
+                {
+                    result.push(WebTarget {
+                        url: page.url.clone(),
+                        host: asset.host.clone(),
+                        port: service.port,
+                    });
+                }
+            }
+        }
+    }
+    result
+}
+fn scan_args(config: &Config, targets: &Path) -> Vec<String> {
+    let mut args = vec![
+        "-l".into(),
+        targets.to_string_lossy().into_owned(),
+        "-t".into(),
+        config.templates_path.clone(),
+        "-jsonl".into(),
+        "-or".into(),
+        "-ot".into(),
+        "-duc".into(),
+        "-dr".into(),
+        "-stats".into(),
+        "-stats-json".into(),
+        "-stats-interval".into(),
+        "5".into(),
+        "-no-stdin".into(),
+        "-rate-limit".into(),
+        config.rate_limit.to_string(),
+        "-c".into(),
+        config.concurrency.to_string(),
+        "-bs".into(),
+        "5".into(),
+        "-timeout".into(),
+        config.timeout_seconds.to_string(),
+        "-retries".into(),
+        "1".into(),
+        "-rsr".into(),
+        "2097152".into(),
+        "-type".into(),
+        if config.headless {
+            "http,ssl,headless"
+        } else {
+            "http,ssl"
+        }
+        .into(),
+        "-exclude-tags".into(),
+        if config.fuzzing {
+            "dos,bruteforce"
+        } else {
+            "dos,bruteforce,fuzz"
+        }
+        .into(),
+    ];
+    for path in &config.extra_template_paths {
+        args.extend(["-t".into(), path.clone()]);
+    }
+    for repo in &config.repositories {
+        if let Ok(slug) = repository_slug(repo) {
+            args.extend([
+                "-t".into(),
+                Path::new(&config.templates_path)
+                    .join("community")
+                    .join(slug)
+                    .to_string_lossy()
+                    .into_owned(),
+            ]);
+        }
+    }
+    if !config.oast {
+        args.push("-ni".into());
+    }
+    if !config.allow_unsigned {
+        args.push("-dut".into());
+    }
+    if config.headless {
+        args.extend([
+            "-headless".into(),
+            "-system-chrome".into(),
+            "-headc".into(),
+            "2".into(),
+            "-hbs".into(),
+            "2".into(),
+        ]);
+    }
+    if config.fuzzing {
+        args.push("-dast".into());
+    }
+    args
+}
+fn number(value: &Value) -> u64 {
+    value
+        .as_u64()
+        .or_else(|| {
+            value.as_str().and_then(|s| {
+                s.trim_end_matches('%')
+                    .parse::<f64>()
+                    .ok()
+                    .filter(|v| v.is_finite() && *v >= 0.0)
+                    .map(|v| v as u64)
+            })
+        })
+        .unwrap_or(0)
+}
+fn bounded(value: &Value, max: usize) -> String {
+    let mut result = String::new();
+    for c in value
+        .as_str()
+        .unwrap_or_default()
+        .chars()
+        .filter(|c| !c.is_control())
+    {
+        if result.len() + c.len_utf8() > max {
+            break;
+        }
+        result.push(c);
+    }
+    result
+}
+fn parse_finding(value: &Value, targets: &[WebTarget]) -> Result<Option<Finding>, String> {
+    if !matches!(value["type"].as_str(), Some("http" | "ssl" | "headless")) {
+        return Err("Unsupported Nuclei result protocol".into());
+    }
+    let Some(id) = value["template-id"].as_str() else {
+        return Ok(None);
+    };
+    if id.is_empty()
+        || id.len() > 150
+        || !id
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || b"-_.".contains(&c))
+    {
+        return Err("Invalid Nuclei template identity".into());
+    }
+    if value["matcher-status"] != true
+        || value
+            .get("error")
+            .and_then(Value::as_str)
+            .is_some_and(|e| !e.is_empty())
+    {
+        return Ok(None);
+    }
+    let matched = value["matched-at"]
+        .as_str()
+        .or_else(|| value["url"].as_str())
+        .or_else(|| value["host"].as_str())
+        .ok_or("Missing Nuclei target")?;
+    let matched_url = if value["type"] == "ssl" && !matched.contains("://") {
+        // SSL output may separate host and port instead of emitting a URL authority.
+        if let Ok(host) = crate::targets::valid_host(matched) {
+            let port = if value.get("port").is_none() {
+                443
+            } else {
+                u16::try_from(number(&value["port"]))
+                    .ok()
+                    .filter(|p| *p > 0)
+                    .ok_or("Invalid Nuclei TLS port")?
+            };
+            crate::targets::http_url("https", &host, port, "/")
+        } else {
+            format!("https://{matched}")
+        }
+    } else {
+        matched.to_owned()
+    };
+    let parsed = Target::parse(&matched_url)?;
+    let target = targets
+        .iter()
+        .find(|target| {
+            Target::parse(&target.url).is_ok_and(|t| {
+                t.host == parsed.host && t.port == parsed.port && t.scheme == parsed.scheme
+            })
+        })
+        .ok_or("Nuclei result is outside discovered web targets")?;
+    let info = &value["info"];
+    let severity = info["severity"].as_str().unwrap_or("info");
+    if !["critical", "high", "medium", "low", "info", "unknown"].contains(&severity) {
+        return Err("Invalid Nuclei severity".into());
+    }
+    let matcher = bounded(&value["matcher-name"], 100);
+    let rule_id = format!("nuclei-{id}");
+    let evidence = format!(
+        "Nuclei template {id}; matcher: {matcher}; observed endpoint: {}. A template matcher reported this observation; exploitability requires review. Response bodies and extracted values are not retained.",
+        target.url.split('?').next().unwrap_or(&target.url)
+    );
+    let mut references = Vec::new();
+    if let Some(urls) = info["reference"].as_array() {
+        for url in urls {
+            if let Some(url) = url.as_str().filter(|url| {
+                url.len() <= 2048 && (url.starts_with("https://") || url.starts_with("http://"))
+            }) {
+                references.push(url.into());
+                if references.len() == 8 {
+                    break;
+                }
+            }
+        }
+    }
+    let cve = info["classification"]["cve-id"]
+        .as_array()
+        .and_then(|ids| {
+            ids.iter()
+                .filter_map(Value::as_str)
+                .find(|id| crate::vuln_intel::valid_cve(id))
+        })
+        .map(str::to_owned);
+    let cvss = info["classification"]["cvss-score"]
+        .as_f64()
+        .filter(|v| v.is_finite() && (0.0..=10.0).contains(v))
+        .map(|v| v as f32);
+    let identity = format!(
+        "{}|{}|{id}|{matcher}",
+        target.url,
+        parsed.path.split('?').next().unwrap_or("/")
+    );
+    let hash = crate::digest::sha256(identity.as_bytes());
+    let suffix = hash[..12]
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect::<String>();
+    Ok(Some(Finding {
+        id: format!("nuclei-{suffix}"),
+        host: target.host.clone(),
+        port: target.port,
+        title: format!("Nuclei · {}", bounded(&info["name"], 180)),
+        severity: if severity == "unknown" {
+            "info"
+        } else {
+            severity
+        }
+        .into(),
+        evidence: evidence.clone(),
+        recommendation: if info["remediation"].is_string() {
+            bounded(&info["remediation"], 2000)
+        } else {
+            "Review the template evidence and vendor advisory; validate the affected build before remediation.".into()
+        },
+        rule_id,
+        status: "open".into(),
+        history: vec![FindingEvent {
+            timestamp: now(),
+            action: "observed".into(),
+            status: "open".into(),
+            evidence,
+        }],
+        finding_type: "nuclei_template_match".into(),
+        confidence: "template_match".into(),
+        vulnerability_id: cve,
+        cvss_score: cvss,
+        known_exploited: false,
+        references,
+    }))
+}
+pub fn scan_task(store: &SharedStore, id: &str) -> Result<(), String> {
+    let (config, targets) = {
+        let db = store.lock().map_err(|_| "Workspace lock failed")?;
+        let task = db
+            .workspace
+            .tasks
+            .iter()
+            .find(|t| t.id == id)
+            .ok_or("Task not found")?;
+        let Some(config) = task.nuclei.clone() else {
+            return Ok(());
+        };
+        (config, web_targets(task))
+    };
+    let result = (|| {
+        validate(&config)?;
+        let catalog_updated_at =
+            status(&config, &Runtime::default())?["update"]["last_success"].as_u64();
+        {
+            let mut db = store.lock().map_err(|_| "Workspace lock failed")?;
+            let task = db
+                .workspace
+                .tasks
+                .iter_mut()
+                .find(|t| t.id == id)
+                .ok_or("Task not found")?;
+            task.nuclei_report = Report {
+                status: if targets.is_empty() {
+                    "no_web_targets"
+                } else {
+                    "running"
+                }
+                .into(),
+                targets: targets.len(),
+                catalog_updated_at,
+                started_at: Some(now()),
+                ..Default::default()
+            };
+            task.phase = "nuclei".into();
+            db.event(format!(
+                "Task {id}: Nuclei started for {} discovered web targets",
+                targets.len()
+            ));
+            db.save()?;
+        }
+        if targets.is_empty() {
+            return Ok(());
+        }
+        for path in std::iter::once(&config.templates_path).chain(&config.extra_template_paths) {
+            if !Path::new(path).exists() {
+                return Err(format!(
+                    "Nuclei template path is missing: {path}; update templates in Settings"
+                ));
+            }
+        }
+        let scratch = Scratch::new(&std::env::temp_dir())?;
+        let input = targets
+            .iter()
+            .map(|t| t.url.as_str())
+            .collect::<Vec<_>>()
+            .join("\n");
+        let path = scratch.write("targets.txt", input.as_bytes())?;
+        let mut command = base_command(&config, &scratch)?;
+        command.args(scan_args(&config, &path));
+        let mut seen = BTreeSet::new();
+        let mut saved = Instant::now();
+        run_process(
+            &mut command,
+            Duration::from_secs(u64::from(config.max_minutes) * 60),
+            || {
+                store
+                    .lock()
+                    .ok()
+                    .and_then(|db| {
+                        db.workspace.tasks.iter().find(|t| t.id == id).map(|t| {
+                            match t.status.as_str() {
+                                "running" => Control::Run,
+                                "paused" => Control::Pause,
+                                _ => Control::Stop,
+                            }
+                        })
+                    })
+                    .unwrap_or(Control::Stop)
+            },
+            |stdout, line| {
+                let parsed = serde_json::from_str::<Value>(line);
+                let mut db = store.lock().map_err(|_| "Workspace lock failed")?;
+                let task = db
+                    .workspace
+                    .tasks
+                    .iter_mut()
+                    .find(|t| t.id == id)
+                    .ok_or("Task not found")?;
+                if let Ok(value) = parsed {
+                    if value.get("template-id").is_some() {
+                        match parse_finding(&value, &targets) {
+                            Ok(Some(finding)) => {
+                                if seen.insert(finding.id.clone()) {
+                                    if task.findings.len() >= 10000 {
+                                        return Err(
+                                            "Nuclei finding limit reached; results are partial"
+                                                .into(),
+                                        );
+                                    }
+                                    task.findings.push(finding);
+                                    task.nuclei_report.matches += 1;
+                                }
+                            }
+                            Ok(None) => {}
+                            Err(_) => task.nuclei_report.rejected_records += 1,
+                        }
+                    } else if value.get("requests").is_some() {
+                        task.nuclei_report.requests = number(&value["requests"]);
+                        task.nuclei_report.errors = number(&value["errors"]);
+                        task.nuclei_report.templates = number(&value["templates"]);
+                        task.nuclei_report.percent = number(&value["percent"]).min(100);
+                    }
+                } else if !stdout
+                    && (line.contains("[ERR]") || line.contains("[FTL]") || line.contains("[WRN]"))
+                {
+                    task.nuclei_report.diagnostics += 1;
+                } else if stdout && !line.trim().is_empty() {
+                    task.nuclei_report.rejected_records += 1;
+                }
+                if saved.elapsed() > Duration::from_secs(5) {
+                    let r = &task.nuclei_report;
+                    let message = format!(
+                        "Task {id}: Nuclei · {}% · {} requests · {} matches · {} errors",
+                        r.percent, r.requests, r.matches, r.errors
+                    );
+                    db.event(message);
+                    db.save()?;
+                    saved = Instant::now();
+                }
+                Ok(())
+            },
+        )
+    })();
+    let mut db = store.lock().map_err(|_| "Workspace lock failed")?;
+    if let Some(task) = db.workspace.tasks.iter_mut().find(|t| t.id == id) {
+        let r = &mut task.nuclei_report;
+        r.finished_at = Some(now());
+        r.error = result.as_ref().err().cloned();
+        r.status = if task.status == "stopped" {
+            "stopped"
+        } else if result.is_err() {
+            "failed"
+        } else if targets.is_empty() {
+            "no_web_targets"
+        } else if r.rejected_records > 0
+            || r.errors > 0
+            || r.diagnostics > 0
+            || r.templates == 0
+            || r.requests == 0
+        {
+            "partial"
+        } else {
+            "completed"
+        }
+        .into();
+        let status = r.status.clone();
+        db.event(format!("Task {id}: Nuclei {status}"));
+    }
+    db.save()?;
+    result
+}
+pub fn status(config: &Config, runtime: &Runtime) -> Result<Value, String> {
+    let mut update = runtime.status()?;
+    if update.last_success.is_none() {
+        use std::io::Read;
+        if let Ok(file) =
+            fs::File::open(Path::new(&config.templates_path).join(".cumo-update.json"))
+        {
+            let mut bytes = Vec::new();
+            if file.take(16384).read_to_end(&mut bytes).is_ok() {
+                update.last_success = serde_json::from_slice::<Value>(&bytes)
+                    .ok()
+                    .and_then(|v| v["updated_at"].as_u64());
+            }
+        }
+    }
+    Ok(
+        json!({"binary_present":Path::new(&config.binary_path).is_file(),"templates_present":Path::new(&config.templates_path).is_dir(),"update":update}),
+    )
+}
+
+#[cfg(test)]
+#[path = "nuclei_tests.rs"]
+mod tests;

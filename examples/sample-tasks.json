@@ -1,0 +1,52 @@
+{
+  "version": 1,
+  "tasks": [
+    {
+      "id": "sample-offline",
+      "name": "Sample · offline documentation network",
+      "targets": "192.0.2.10,192.0.2.20",
+      "exclusions": "",
+      "ports": "22,23,80,443",
+      "status": "completed",
+      "created_at": 1792051200,
+      "scheduled_at": 0,
+      "finished_at": 1792051210,
+      "checked": 8,
+      "total": 8,
+      "assessments": true,
+      "error": null,
+      "assets": [
+        {
+          "host": "192.0.2.10",
+          "tags": "sample, documentation",
+          "notes": "Synthetic fixture. No network scan was performed.",
+          "services": [
+            {"port": 22,"protocol": "TCP","name": "SSH","basis": "Synthetic fixture, not observed","evidence": "SAMPLE: SSH-2.0-ExampleServer"},
+            {"port": 80,"protocol": "TCP","name": "HTTP","basis": "Synthetic fixture, not observed","evidence": "SAMPLE: HTTP/1.1 200 OK\r\nServer: Example\r\n"}
+          ]
+        },
+        {
+          "host": "192.0.2.20",
+          "tags": "sample, review",
+          "notes": "Synthetic fixture for reviewing an exposure observation.",
+          "services": [
+            {"port": 23,"protocol": "TCP","name": "Telnet","basis": "Synthetic fixture, not observed","evidence": "SAMPLE: TCP connection established"}
+          ]
+        }
+      ],
+      "findings": [
+        {
+          "id": "sample-telnet",
+          "host": "192.0.2.20",
+          "port": 23,
+          "title": "Sample · Telnet service exposed",
+          "severity": "medium",
+          "evidence": "Synthetic exposure observation for an offline sample. This is not a confirmed vulnerability or a real scan result.",
+          "recommendation": "In a real assessment, replace Telnet with SSH and review management access.",
+          "rule_id": "exposure-telnet",
+          "status": "open"
+        }
+      ]
+    }
+  ]
+}

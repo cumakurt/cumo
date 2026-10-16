@@ -1,0 +1,637 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+//! Scoped datagram discovery. Silence is unknown, never evidence of an open port.
+use serde::{Deserialize, Serialize};
+use std::{
+    collections::BTreeSet,
+    net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, UdpSocket},
+    os::fd::FromRawFd,
+    sync::atomic::{AtomicU64, Ordering},
+    time::{Duration, Instant},
+};
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Options {
+    pub tcp: bool,
+    pub udp: bool,
+    pub udp_ports: String,
+    pub icmp_ping: bool,
+    pub mdns: bool,
+    pub upnp: bool,
+    pub os_fingerprinting: bool,
+    pub fid: bool,
+    pub cdn_waf: bool,
+}
+impl Default for Options {
+    fn default() -> Self {
+        Self {
+            tcp: true,
+            udp: false,
+            udp_ports: "53,123,161".into(),
+            icmp_ping: false,
+            mdns: false,
+            upnp: false,
+            os_fingerprinting: true,
+            fid: true,
+            cdn_waf: true,
+        }
+    }
+}
+pub fn ports(options: &Options) -> Result<Vec<u16>, String> {
+    let mut ports: BTreeSet<u16> = if options.udp {
+        crate::model::parse_ports(&options.udp_ports)
+            .map_err(|error| error.replace("TCP", "UDP"))?
+            .into_iter()
+            .collect()
+    } else {
+        BTreeSet::new()
+    };
+    if options.mdns {
+        ports.insert(5353);
+    }
+    if options.upnp {
+        ports.insert(1900);
+    }
+    if ports.len() > 128 {
+        return Err("Select at most 128 UDP ports including mDNS/UPnP".into());
+    }
+    Ok(ports.into_iter().collect())
+}
+pub fn validate(options: &Options) -> Result<(), String> {
+    if options.udp_ports.len() > 1024 {
+        return Err("UDP port expression exceeds 1024 bytes".into());
+    }
+    if !options.tcp && !options.icmp_ping && ports(options)?.is_empty() {
+        return Err("Enable TCP, UDP, ICMP, mDNS or UPnP discovery".into());
+    }
+    ports(options)?;
+    Ok(())
+}
+pub fn probe_count(options: &Options) -> usize {
+    ports(options).map_or(0, |p| p.len()) + usize::from(options.icmp_ping)
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Report {
+    pub address: Option<String>,
+    pub ping: Option<PingResult>,
+    pub udp: Vec<UdpObservation>,
+}
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PingResult {
+    pub status: String,
+    pub latency_ms: Option<f64>,
+    pub evidence: String,
+}
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct UdpObservation {
+    pub port: u16,
+    pub status: String,
+    pub protocol: String,
+    pub evidence: String,
+    pub records: Vec<Record>,
+}
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Record {
+    pub kind: String,
+    pub name: String,
+    pub value: String,
+}
+pub fn validate_report(report: &Report) -> Result<(), String> {
+    if report
+        .address
+        .as_ref()
+        .is_some_and(|a| a.parse::<IpAddr>().is_err())
+        || report.udp.len() > 128
+        || report.ping.as_ref().is_some_and(|p| {
+            p.evidence.len() > 1024
+                || !["responded", "unknown", "error", "unavailable"].contains(&p.status.as_str())
+                || p.latency_ms.is_some_and(|n| !n.is_finite() || n < 0.0)
+        })
+        || report.udp.iter().any(|p| {
+            p.port == 0
+                || p.evidence.len() > 1024
+                || p.protocol.len() > 80
+                || !["responded", "unknown", "closed", "error"].contains(&p.status.as_str())
+                || p.records.len() > 64
+                || p.records
+                    .iter()
+                    .any(|r| r.name.len() > 512 || r.kind.len() > 40 || r.value.len() > 1024)
+        })
+    {
+        return Err("Invalid advanced discovery evidence".into());
+    }
+    Ok(())
+}
+
+static SEQUENCE: AtomicU64 = AtomicU64::new(1);
+fn nonce() -> [u8; 8] {
+    let n = SEQUENCE.fetch_add(1, Ordering::Relaxed) ^ (u64::from(std::process::id()) << 32);
+    n.to_be_bytes()
+}
+fn dns_query(id: u16, mdns: bool) -> Vec<u8> {
+    let mut p = vec![];
+    p.extend(id.to_be_bytes());
+    p.extend([0, 0, 0, 1, 0, 0, 0, 0, 0, 0]);
+    if mdns {
+        for label in ["_services", "_dns-sd", "_udp", "local"] {
+            p.push(label.len() as u8);
+            p.extend(label.as_bytes());
+        }
+    }
+    p.push(0);
+    p.extend(if mdns { 12u16 } else { 2u16 }.to_be_bytes());
+    p.extend(1u16.to_be_bytes());
+    p
+}
+pub fn query(port: u16) -> Vec<u8> {
+    let nonce = nonce();
+    match port {
+        53 | 5353 => dns_query(u16::from_be_bytes([nonce[6], nonce[7]]), port == 5353),
+        123 => {
+            let mut p = vec![0; 48];
+            p[0] = 0x23;
+            p[40..48].copy_from_slice(&nonce);
+            p
+        }
+        _ => vec![0],
+    }
+}
+fn ssdp_query(address: SocketAddr) -> Vec<u8> {
+    format!(
+        "M-SEARCH * HTTP/1.1\r\nHOST: {address}\r\nMAN: \"ssdp:discover\"\r\nST: ssdp:all\r\n\r\n"
+    )
+    .into_bytes()
+}
+pub fn udp_probe(address: SocketAddr, timeout: Duration) -> UdpObservation {
+    let port = address.port();
+    let packet = if port == 1900 {
+        ssdp_query(address)
+    } else {
+        query(port)
+    };
+    let timeout = if port == 1900 {
+        timeout.max(Duration::from_secs(1))
+    } else {
+        timeout
+    };
+    let attempted = (|| -> Result<Vec<u8>, std::io::Error> {
+        let bind = if address.is_ipv4() {
+            "0.0.0.0:0"
+        } else {
+            "[::]:0"
+        };
+        let socket = UdpSocket::bind(bind)?;
+        socket.set_read_timeout(Some(timeout))?;
+        socket.set_write_timeout(Some(timeout))?;
+        socket.connect(address)?;
+        socket.send(&packet)?;
+        let mut reply = [0u8; 8192];
+        let n = socket.recv(&mut reply)?;
+        Ok(reply[..n].to_vec())
+    })();
+    match attempted {
+        Ok(reply) => classify(port, &packet, &reply),
+        Err(error) => UdpObservation {
+            port,
+            status: match error.kind() {
+                std::io::ErrorKind::ConnectionRefused => "closed",
+                std::io::ErrorKind::TimedOut | std::io::ErrorKind::WouldBlock => "unknown",
+                _ => "error",
+            }
+            .into(),
+            protocol: "UDP".into(),
+            evidence: if matches!(
+                error.kind(),
+                std::io::ErrorKind::TimedOut | std::io::ErrorKind::WouldBlock
+            ) {
+                "No UDP response; open/filtered/unsupported probe cannot be distinguished".into()
+            } else {
+                format!("UDP probe: {error}")
+            },
+            records: vec![],
+        },
+    }
+}
+fn classify(port: u16, query: &[u8], reply: &[u8]) -> UdpObservation {
+    let mut observation = UdpObservation {
+        port,
+        status: "responded".into(),
+        protocol: "UDP (unverified)".into(),
+        evidence: format!(
+            "Received {} bytes from the selected UDP endpoint",
+            reply.len()
+        ),
+        records: vec![],
+    };
+    match port {
+        53 | 5353
+            if reply.len() >= 12
+                && query.len() >= 2
+                && reply[..2] == query[..2]
+                && reply[2] & 0x80 != 0 =>
+        {
+            match dns_records(reply) {
+                Ok(records) => {
+                    observation.protocol =
+                        if port == 5353 { "mDNS / DNS-SD" } else { "DNS" }.into();
+                    observation.evidence = format!(
+                        "Correlated DNS-format response; RCODE {}; directed unicast query only",
+                        reply[3] & 15
+                    );
+                    observation.records = records;
+                }
+                Err(error) => {
+                    observation.evidence =
+                        format!("UDP response received; DNS metadata rejected: {error}")
+                }
+            }
+        }
+        123 if reply.len() >= 48
+            && query.len() >= 48
+            && reply[0] & 7 == 4
+            && reply[24..32] == query[40..48] =>
+        {
+            observation.protocol = "NTP".into();
+            observation.records.push(Record {
+                kind: "NTP".into(),
+                name: "stratum".into(),
+                value: reply[1].to_string(),
+            });
+        }
+        1900 => {
+            if let Ok(records) = ssdp_records(reply) {
+                observation.protocol = "SSDP / UPnP".into();
+                observation.evidence =
+                    "Received directed SSDP response; advertised locations were not fetched".into();
+                observation.records = records;
+            }
+        }
+        _ => {}
+    }
+    observation
+}
+fn u16_at(packet: &[u8], at: usize) -> Result<u16, String> {
+    let bytes = packet.get(at..at + 2).ok_or("Truncated DNS field")?;
+    Ok(u16::from_be_bytes([bytes[0], bytes[1]]))
+}
+fn name(packet: &[u8], offset: &mut usize) -> Result<String, String> {
+    let mut pos = *offset;
+    let mut jumped = false;
+    let mut labels = vec![];
+    let mut visited = BTreeSet::new();
+    for _ in 0..64 {
+        if !visited.insert(pos) {
+            return Err("DNS name compression loop".into());
+        }
+        let size = *packet.get(pos).ok_or("Truncated DNS name")?;
+        pos += 1;
+        if size == 0 {
+            if !jumped {
+                *offset = pos;
+            }
+            let result = labels.join(".");
+            if result.len() > 253 {
+                return Err("DNS name too long".into());
+            }
+            return Ok(result);
+        }
+        if size & 0xc0 == 0xc0 {
+            let low = *packet.get(pos).ok_or("Truncated DNS compression pointer")?;
+            if !jumped {
+                *offset = pos + 1;
+            }
+            pos = ((usize::from(size) & 63) << 8) | usize::from(low);
+            jumped = true;
+            continue;
+        }
+        if size > 63 {
+            return Err("Invalid DNS label".into());
+        }
+        let label = packet
+            .get(pos..pos + usize::from(size))
+            .ok_or("Truncated DNS label")?;
+        if label.iter().any(|b| b.is_ascii_control()) {
+            return Err("Control character in DNS label".into());
+        }
+        labels.push(String::from_utf8_lossy(label).to_string());
+        pos += usize::from(size);
+    }
+    Err("DNS name recursion limit".into())
+}
+fn dns_records(packet: &[u8]) -> Result<Vec<Record>, String> {
+    let questions = u16_at(packet, 4)?;
+    let count = usize::from(u16_at(packet, 6)?)
+        + usize::from(u16_at(packet, 8)?)
+        + usize::from(u16_at(packet, 10)?);
+    if questions > 64 || count > 64 {
+        return Err("DNS record limit exceeded".into());
+    }
+    let mut at = 12;
+    for _ in 0..questions {
+        name(packet, &mut at)?;
+        at = at.checked_add(4).ok_or("DNS offset overflow")?;
+        if at > packet.len() {
+            return Err("Truncated DNS question".into());
+        }
+    }
+    let mut records = vec![];
+    for _ in 0..count {
+        let owner = name(packet, &mut at)?;
+        let kind = u16_at(packet, at)?;
+        let len = usize::from(u16_at(packet, at + 8)?);
+        at += 10;
+        let end = at.checked_add(len).ok_or("DNS size overflow")?;
+        let data = packet.get(at..end).ok_or("Truncated DNS RDATA")?;
+        let value = match kind {
+            1 if len == 4 => Some(Ipv4Addr::new(data[0], data[1], data[2], data[3]).to_string()),
+            28 if len == 16 => {
+                Some(Ipv6Addr::from(<[u8; 16]>::try_from(data).unwrap()).to_string())
+            }
+            2 | 5 | 12 => {
+                let mut start = at;
+                let value = name(packet, &mut start)?;
+                if start > end {
+                    return Err("DNS name exceeds RDATA".into());
+                }
+                Some(value)
+            }
+            33 if len >= 7 => {
+                let port = u16_at(packet, at + 4)?;
+                let mut start = at + 6;
+                let target = name(packet, &mut start)?;
+                if start > end {
+                    return Err("DNS SRV target exceeds RDATA".into());
+                }
+                Some(format!("{target}:{port}"))
+            }
+            16 => {
+                let mut offset = 0;
+                let mut entries = vec![];
+                while offset < data.len() {
+                    let size = usize::from(data[offset]);
+                    offset += 1;
+                    let text = std::str::from_utf8(
+                        data.get(offset..offset + size)
+                            .ok_or("Truncated TXT entry")?,
+                    )
+                    .map_err(|_| "Non-UTF8 TXT entry")?;
+                    offset += size;
+                    let (key, value) = text.split_once('=').unwrap_or((text, ""));
+                    if key.chars().any(char::is_control) {
+                        return Err("Invalid TXT key".into());
+                    }
+                    let shown = if ["os", "model", "manufacturer", "product", "ty", "md"]
+                        .contains(&key.to_ascii_lowercase().as_str())
+                    {
+                        value
+                            .chars()
+                            .filter(|c| !c.is_control())
+                            .take(128)
+                            .collect::<String>()
+                    } else {
+                        "[redacted]".into()
+                    };
+                    entries.push(format!(
+                        "{}={shown}",
+                        key.chars().take(60).collect::<String>()
+                    ));
+                }
+                Some(entries.join("; ").chars().take(512).collect())
+            }
+            _ => None,
+        };
+        if let Some(value) = value {
+            records.push(Record {
+                kind: match kind {
+                    1 => "A",
+                    28 => "AAAA",
+                    2 => "NS",
+                    5 => "CNAME",
+                    12 => "PTR",
+                    33 => "SRV",
+                    16 => "TXT",
+                    _ => "DNS",
+                }
+                .into(),
+                name: owner,
+                value,
+            });
+        }
+        at = end;
+    }
+    Ok(records)
+}
+fn ssdp_records(packet: &[u8]) -> Result<Vec<Record>, String> {
+    let text = std::str::from_utf8(packet).map_err(|_| "Non-UTF8 SSDP response")?;
+    let (head, _) = text
+        .split_once("\r\n\r\n")
+        .ok_or("Incomplete SSDP response")?;
+    if !head
+        .lines()
+        .next()
+        .is_some_and(|s| s.starts_with("HTTP/1.1 200 ") || s.starts_with("HTTP/1.0 200 "))
+    {
+        return Err("Not an SSDP response".into());
+    }
+    let mut records = vec![];
+    for line in head.lines().skip(1) {
+        if let Some((key, value)) = line.split_once(':')
+            && ["server", "st", "usn", "location"].contains(&key.to_ascii_lowercase().as_str())
+        {
+            if records
+                .iter()
+                .any(|record: &Record| record.name == key.to_ascii_lowercase())
+            {
+                return Err("Duplicate SSDP identity field".into());
+            }
+            records.push(Record {
+                kind: "SSDP".into(),
+                name: key.to_ascii_lowercase(),
+                value: value
+                    .trim()
+                    .chars()
+                    .filter(|c| !c.is_control())
+                    .take(512)
+                    .collect(),
+            });
+        }
+    }
+    if !records.iter().any(|r| r.name == "st") || !records.iter().any(|r| r.name == "usn") {
+        return Err("Missing SSDP ST/USN identity".into());
+    }
+    Ok(records)
+}
+
+unsafe extern "C" {
+    fn socket(domain: i32, kind: i32, protocol: i32) -> i32;
+}
+fn checksum(packet: &[u8]) -> u16 {
+    let sum = packet.chunks(2).fold(0u32, |sum, b| {
+        sum + u32::from(u16::from_be_bytes([b[0], *b.get(1).unwrap_or(&0)]))
+    });
+    let sum = (sum & 0xffff) + (sum >> 16);
+    !((sum & 0xffff) + (sum >> 16)) as u16
+}
+pub fn ping(ip: IpAddr, timeout: Duration) -> PingResult {
+    let started = Instant::now();
+    let result = (|| -> Result<(), std::io::Error> {
+        let fd = unsafe {
+            socket(
+                if ip.is_ipv4() { 2 } else { 10 },
+                2 | 0x80000,
+                if ip.is_ipv4() { 1 } else { 58 },
+            )
+        };
+        if fd < 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        let socket = unsafe { UdpSocket::from_raw_fd(fd) };
+        socket.set_read_timeout(Some(timeout))?;
+        socket.set_write_timeout(Some(timeout))?;
+        socket.connect(SocketAddr::new(ip, 0))?;
+        let nonce = nonce();
+        let mut packet = vec![if ip.is_ipv4() { 8 } else { 128 }, 0, 0, 0, 0, 0, 0, 1];
+        packet.extend(nonce);
+        if ip.is_ipv4() {
+            let c = checksum(&packet);
+            packet[2..4].copy_from_slice(&c.to_be_bytes());
+        }
+        socket.send(&packet)?;
+        let deadline = Instant::now() + timeout;
+        let mut reply = [0u8; 2048];
+        while Instant::now() < deadline {
+            socket.set_read_timeout(Some(
+                deadline
+                    .saturating_duration_since(Instant::now())
+                    .max(Duration::from_millis(1)),
+            ))?;
+            let size = socket.recv(&mut reply)?;
+            if size >= 16
+                && reply[0] == if ip.is_ipv4() { 0 } else { 129 }
+                && reply[1] == 0
+                && reply[6..8] == [0, 1]
+                && reply[8..16] == nonce
+            {
+                return Ok(());
+            }
+        }
+        Err(std::io::Error::new(
+            std::io::ErrorKind::TimedOut,
+            "No correlated ICMP echo reply",
+        ))
+    })();
+    match result {
+        Ok(()) => PingResult {
+            status: "responded".into(),
+            latency_ms: Some(started.elapsed().as_secs_f64() * 1000.0),
+            evidence: format!(
+                "Correlated ICMP{} echo reply; not an OS fingerprint",
+                if ip.is_ipv4() { "v4" } else { "v6" }
+            ),
+        },
+        Err(error) => PingResult {
+            status: match error.kind() {
+                std::io::ErrorKind::PermissionDenied => "unavailable",
+                std::io::ErrorKind::TimedOut | std::io::ErrorKind::WouldBlock => "unknown",
+                _ => "error",
+            }
+            .into(),
+            latency_ms: None,
+            evidence: format!(
+                "ICMP echo: {error}; lack of a reply does not establish that the host is down"
+            ),
+        },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn options_are_bounded_and_preserve_legacy_tcp_defaults() {
+        let options = Options::default();
+        assert!(options.tcp);
+        assert_eq!(probe_count(&options), 0);
+        let options = Options {
+            tcp: false,
+            mdns: true,
+            upnp: true,
+            icmp_ping: true,
+            ..Options::default()
+        };
+        assert_eq!(ports(&options).unwrap(), vec![1900, 5353]);
+        assert_eq!(probe_count(&options), 3);
+        assert!(
+            validate(&Options {
+                udp: true,
+                udp_ports: "1-129".into(),
+                ..options
+            })
+            .is_err()
+        );
+    }
+    #[test]
+    fn dns_compression_and_txt_redaction_handle_untrusted_packets() {
+        let mut packet = dns_query(42, false);
+        packet[2] = 0x80;
+        packet[6..8].copy_from_slice(&1u16.to_be_bytes());
+        packet.extend([0xc0, 0x0c, 0, 16, 0, 1, 0, 0, 0, 1, 0, 20, 19]);
+        packet.extend(b"token=hide");
+        assert!(dns_records(&packet).is_err());
+        let mut packet = dns_query(42, true);
+        packet[2] = 0x80;
+        packet[6..8].copy_from_slice(&1u16.to_be_bytes());
+        packet.extend([0xc0, 0x0c, 0, 16, 0, 1, 0, 0, 0, 1, 0, 12, 11]);
+        packet.extend(b"token=hide!");
+        let records = dns_records(&packet).unwrap();
+        assert_eq!(records[0].value, "token=[redacted]");
+        let mut offset = 0;
+        assert!(name(&[0xc0, 0], &mut offset).is_err());
+        for end in 0..packet.len() {
+            let _ = dns_records(&packet[..end]);
+        }
+    }
+    #[test]
+    fn protocol_identity_requires_correlated_responses() {
+        let request = query(123);
+        let mut reply = vec![0; 48];
+        reply[0] = 0x24;
+        reply[24..32].copy_from_slice(&request[40..48]);
+        assert_eq!(classify(123, &request, &reply).protocol, "NTP");
+        reply[24] ^= 1;
+        assert_eq!(classify(123, &request, &reply).protocol, "UDP (unverified)");
+        let reply=b"HTTP/1.1 200 OK\r\nST: upnp:rootdevice\r\nUSN: uuid:fixture\r\nLOCATION: http://external.invalid/device.xml\r\nSERVER: Linux/1 UPnP/1.1 Fixture/1\r\n\r\n";
+        let result = classify(1900, &query(1900), reply);
+        assert_eq!(result.protocol, "SSDP / UPnP");
+        assert_eq!(result.records.len(), 4);
+    }
+    #[test]
+    fn ssdp_unicast_query_uses_selected_ipv4_or_ipv6_authority() {
+        for address in ["127.0.0.1:1900", "[::1]:1900"] {
+            let packet = String::from_utf8(ssdp_query(address.parse().unwrap())).unwrap();
+            assert!(packet.contains(&format!("HOST: {address}\r\n")));
+            assert!(!packet.contains("MX:"));
+            assert!(!packet.contains("239.255"));
+            assert!(packet.ends_with("\r\n\r\n"));
+        }
+    }
+    #[test]
+    fn udp_loopback_fixture_returns_actual_datagram_evidence() {
+        let server = UdpSocket::bind("127.0.0.1:0").unwrap();
+        let address = server.local_addr().unwrap();
+        let handle = std::thread::spawn(move || {
+            let mut buffer = [0u8; 64];
+            let (_, peer) = server.recv_from(&mut buffer).unwrap();
+            server.send_to(b"fixture", peer).unwrap();
+        });
+        let result = udp_probe(address, Duration::from_secs(1));
+        handle.join().unwrap();
+        assert_eq!(result.status, "responded");
+        assert!(result.evidence.contains("7 bytes"));
+    }
+}

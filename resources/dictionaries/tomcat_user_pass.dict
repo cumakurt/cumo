@@ -1,0 +1,12 @@
+tomcat:tomcat
+admin:tomcat
+manager:tomcat
+root:tomcat
+tomcat:s3cret
+admin:s3cret
+manager:s3cret
+root:s3cret
+tomcat:password
+admin:password
+manager:password
+root:password

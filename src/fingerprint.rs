@@ -1,0 +1,56 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+//! Evidence-based, unauthenticated service metadata. Unknown values stay unknown.
+use serde::{Deserialize, Serialize};
+use std::{net::SocketAddr, sync::mpsc, thread, time::Duration};
+
+#[path = "observe.rs"]
+mod observe;
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Technology {
+    pub name: String,
+    pub version: Option<String>,
+    pub evidence: String,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Fingerprint {
+    pub mac_address: Option<String>,
+    pub hardware_vendor: Option<String>,
+    pub service_name: Option<String>,
+    pub vendor: Option<String>,
+    pub product: Option<String>,
+    pub version: Option<String>,
+    pub operating_system: Option<String>,
+    pub os_hints: Vec<crate::identification::OsHint>,
+    pub edge_services: Vec<crate::identification::EdgeSignal>,
+    pub fid: Option<String>,
+    pub web_fids: std::collections::BTreeMap<String, String>,
+    pub hostname: Option<String>,
+    pub technologies: Vec<Technology>,
+    pub evidence: Vec<String>,
+    pub errors: Vec<String>,
+}
+
+pub fn enrich(host: &str, address: SocketAddr, service: &crate::model::Service) -> Fingerprint {
+    let (sender, receiver) = mpsc::channel();
+    let host = crate::targets::Target::parse(host)
+        .map(|t| t.host)
+        .unwrap_or_else(|_| host.to_owned());
+    let ip = address.ip().to_string();
+    let port = address.port();
+    let name = service.name.clone();
+    let evidence = service.evidence.clone();
+    let pages = service.web_pages.clone();
+    thread::spawn(move || {
+        let _ = sender.send(observe::run(&host, &ip, port, &name, &evidence, &pages));
+    });
+    receiver
+        .recv_timeout(Duration::from_secs(12))
+        .unwrap_or_else(|_| Fingerprint {
+            errors: vec!["Fingerprint observation exceeded 12 seconds".into()],
+            ..Fingerprint::default()
+        })
+}

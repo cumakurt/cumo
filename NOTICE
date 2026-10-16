@@ -1,0 +1,26 @@
+Cumo
+Copyright (C) 2026 Cuma KURT
+
+Developer: Cuma KURT
+Email: cumakurt@gmail.com
+Source: https://github.com/cumakurt/cumo
+LinkedIn: https://www.linkedin.com/in/cuma-kurt-34414917/
+
+This project is licensed under the GNU Affero General Public License,
+version 3 only (SPDX-License-Identifier: AGPL-3.0-only).
+No permission is granted here to select a later version of that license.
+See LICENSE for the complete license text.
+
+Third-party dependencies retain their respective licenses. The separate
+original executable distribution is not part of Cumo. Exact recovered rule
+objects and dictionary data are retained under resources/ as supplied reference
+data; their original authorship and applicable terms are retained. The Cumo
+AGPL grant covers Cumo implementation code, not an assertion of ownership or
+relicensing of that third-party reference data. See resources/README.md and
+resources/dictionaries/README.md for provenance.
+
+The local technology icon catalog includes Simple Icons 16.35.0 and selected
+legacy 11.15.0 marks under CC0-1.0, plus 18 Dashboard Icons PNGs from commit
+6d31345986eba2067a63eb41c1a5a87d4e8e850a under Apache-2.0. Original project
+authorship and brand trademark rights are retained. See ui/catalog/ for
+licenses, the trademark disclaimer, per-icon attribution and source assets.

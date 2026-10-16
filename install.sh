@@ -1,0 +1,348 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: AGPL-3.0-only
+set -euo pipefail
+
+PROJECT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+PREFIX=/usr/local
+DATA_DIR=/usr/local/cumo
+DRY_RUN=false
+SYSTEM_PACKAGES=true
+
+usage() {
+  cat <<'EOF'
+Cumo installer
+Usage: ./install.sh [--dry-run] [--prefix /usr/local] [--no-system-packages]
+
+Builds Cumo and installs:
+  /usr/local/bin/cumo
+  /usr/local/cumo          (default workspace, owned by the installing user)
+  /usr/local/cumo/nuclei   (verified static Nuclei binary and official templates)
+
+Re-running replaces the binary at the same prefix. Workspace data is kept.
+Restart a running Cumo process to load an update.
+
+Run as your regular user. sudo is used only for system packages and installation.
+--dry-run previews actions without changing the system or building.
+EOF
+}
+
+while (($#)); do
+  case "$1" in
+    --dry-run) DRY_RUN=true; shift ;;
+    --no-system-packages) SYSTEM_PACKAGES=false; shift ;;
+    --prefix) [[ $# -ge 2 ]] || { echo "Missing --prefix path" >&2; exit 2; }; PREFIX="${2%/}"; shift 2 ;;
+    --help|-h) usage; exit 0 ;;
+    *) echo "Unknown option: $1" >&2; usage; exit 2 ;;
+  esac
+done
+
+[[ "$(uname -s)" == Linux ]] || { echo "This installer supports Linux." >&2; exit 1; }
+[[ -f "$PROJECT_DIR/Cargo.toml" ]] || { echo "Missing Cumo project: $PROJECT_DIR" >&2; exit 1; }
+[[ "$PREFIX" == /* && "$PREFIX" != / ]] || { echo "Use an absolute, non-root installation prefix." >&2; exit 2; }
+
+USE_COLOR=false
+if [[ -z "${NO_COLOR:-}" && -t 1 ]]; then USE_COLOR=true; fi
+if $USE_COLOR; then
+  C_RESET=$'\033[0m'
+  C_BOLD=$'\033[1m'
+  C_DIM=$'\033[2m'
+  C_CYAN=$'\033[36m'
+  C_GREEN=$'\033[32m'
+  C_YELLOW=$'\033[33m'
+  C_RED=$'\033[31m'
+else
+  C_RESET=''
+  C_BOLD=''
+  C_DIM=''
+  C_CYAN=''
+  C_GREEN=''
+  C_YELLOW=''
+  C_RED=''
+fi
+
+step() { printf '%s→%s %s%s%s\n' "$C_CYAN" "$C_RESET" "$C_BOLD" "$*" "$C_RESET"; }
+ok() { printf '%s✓%s %s\n' "$C_GREEN" "$C_RESET" "$*"; }
+warn() { printf '%s!%s %s\n' "$C_YELLOW" "$C_RESET" "$*"; }
+fail() { printf '%s✗%s %s\n' "$C_RED" "$C_RESET" "$*" >&2; exit 1; }
+note() { printf '%s  %s%s\n' "$C_DIM" "$*" "$C_RESET"; }
+
+run() {
+  if $DRY_RUN; then
+    note "would: $*"
+  else
+    "$@"
+  fi
+}
+
+build_release() {
+  local build_log build_pid started elapsed percent filled status next_report
+  build_log="$(mktemp)"
+  started=$SECONDS
+  next_report=0
+  "${cargo_command[@]}" build --release --locked -q \
+    --manifest-path "$PROJECT_DIR/Cargo.toml" \
+    --target-dir "$PROJECT_DIR/target" >"$build_log" 2>&1 &
+  build_pid=$!
+  trap 'kill "$build_pid" 2>/dev/null || true; wait "$build_pid" 2>/dev/null || true; rm -f -- "$build_log"; exit 130' INT TERM
+
+  while kill -0 "$build_pid" 2>/dev/null; do
+    elapsed=$((SECONDS - started))
+    # Cargo does not expose a total compile-unit count; keep this explicitly
+    # approximate and below 100% until the build process actually succeeds.
+    percent=$((95 * elapsed / (elapsed + 30)))
+    ((percent > 95)) && percent=95
+    if $USE_COLOR; then
+      filled=$((percent / 5))
+      printf '\r\033[K%s→%s Building release binary · estimated %3d%% [%s%s]%s' \
+        "$C_CYAN" "$C_RESET" "$percent" \
+        "$(printf '%*s' "$filled" '' | tr ' ' '#')" \
+        "$(printf '%*s' "$((20 - filled))" '' | tr ' ' '.')" "$C_RESET"
+    elif [[ -t 1 ]]; then
+      printf '\rBuilding release binary · estimated %3d%%' "$percent"
+    elif ((percent >= next_report)); then
+      printf '→ Building release binary · estimated %d%%\n' "$percent"
+      next_report=$((percent + 10))
+    fi
+    sleep 1
+  done
+
+  if wait "$build_pid"; then
+    status=0
+  else
+    status=$?
+  fi
+  trap - INT TERM
+  if ((status != 0)); then
+    if [[ -t 1 ]]; then printf '\r\033[K'; fi
+    cat "$build_log" >&2
+    rm -f -- "$build_log"
+    return "$status"
+  fi
+  rm -f -- "$build_log"
+  if [[ -t 1 ]]; then
+    printf '\r\033[K%s→%s Building release binary · 100%%\n' "$C_CYAN" "$C_RESET"
+  else
+    printf '→ Building release binary · 100%%\n'
+  fi
+}
+
+as_root() {
+  if [[ "$(id -u)" -eq 0 ]]; then
+    run "$@"
+  elif command -v sudo >/dev/null 2>&1; then
+    if $DRY_RUN; then
+      note "would: sudo $*"
+    else
+      sudo "$@"
+    fi
+  elif $DRY_RUN; then
+    note "would need root: $*"
+  else
+    fail "sudo is required to install system files"
+  fi
+}
+
+owner_name() {
+  if [[ -n "${SUDO_USER:-}" && "${SUDO_USER}" != root ]]; then
+    printf '%s' "$SUDO_USER"
+  elif [[ "$(id -u)" -eq 0 ]]; then
+    printf 'root'
+  else
+    id -un
+  fi
+}
+
+OWNER="$(owner_name)"
+OWNER_GROUP="$(id -gn "$OWNER" 2>/dev/null || printf '%s' "$OWNER")"
+
+ID=unknown
+ID_LIKE=
+PRETTY_NAME=Linux
+# shellcheck source=/dev/null
+if [[ -r /etc/os-release ]]; then . /etc/os-release; fi
+
+printf '\n%sCumo%s installer  %s%s%s\n\n' "$C_BOLD" "$C_RESET" "$C_DIM" "${PRETTY_NAME:-$ID} · $(uname -m)" "$C_RESET"
+
+missing=()
+for dependency in cc make curl openssl gzip ip xdg-open jq unzip file sha256sum git; do
+  if ! command -v "$dependency" >/dev/null 2>&1; then missing+=("$dependency"); fi
+done
+browser_found=false
+for browser in chromium chromium-browser google-chrome google-chrome-stable; do
+  if command -v "$browser" >/dev/null 2>&1; then browser_found=true; break; fi
+done
+if ! $browser_found; then missing+=(chromium); fi
+rdp_found=false
+if command -v xfreerdp3 >/dev/null 2>&1 || command -v xfreerdp >/dev/null 2>&1; then rdp_found=true; fi
+if ! $rdp_found; then missing+=(freerdp); fi
+oui_found=false
+for database in /usr/share/nmap/nmap-mac-prefixes /usr/share/ieee-data/oui.txt /var/lib/ieee-data/oui.txt; do
+  if [[ -r "$database" ]]; then oui_found=true; break; fi
+done
+if ! $oui_found; then missing+=(oui-data); fi
+
+if ((${#missing[@]})); then
+  step "Installing missing packages (${missing[*]})"
+  if $SYSTEM_PACKAGES; then
+    case " $ID $ID_LIKE " in
+      *debian*|*ubuntu*|*linuxmint*)
+        as_root env DEBIAN_FRONTEND=noninteractive apt-get -qq update
+        packages=(build-essential curl ca-certificates openssl gzip jq unzip file coreutils git iproute2 xdg-utils)
+        if ! $browser_found; then
+          if command -v apt-cache >/dev/null && apt-cache show chromium >/dev/null 2>&1; then packages+=(chromium);
+          else packages+=(chromium-browser); fi
+        fi
+        if ! $rdp_found; then
+          if apt-cache show freerdp3-x11 >/dev/null 2>&1; then packages+=(freerdp3-x11); else packages+=(freerdp2-x11); fi
+        fi
+        if ! $oui_found; then packages+=(ieee-data); fi
+        as_root env DEBIAN_FRONTEND=noninteractive apt-get -qq install -y "${packages[@]}"
+        ;;
+      *fedora*|*rhel*|*centos*|*rocky*|*almalinux*)
+        packages=(gcc gcc-c++ make curl ca-certificates openssl gzip jq unzip file coreutils git iproute xdg-utils)
+        if ! $browser_found; then packages+=(chromium); fi
+        manager=dnf; command -v dnf >/dev/null || manager=yum
+        if ! $rdp_found; then packages+=(freerdp); fi
+        if ! $oui_found; then packages+=(nmap); fi
+        as_root "$manager" -q install -y "${packages[@]}"
+        ;;
+      *arch*|*manjaro*)
+        packages=(base-devel curl ca-certificates openssl gzip jq unzip file coreutils git iproute2 xdg-utils)
+        if ! $browser_found; then packages+=(chromium); fi
+        if ! $rdp_found; then packages+=(freerdp); fi
+        if ! $oui_found; then packages+=(nmap); fi
+        as_root pacman -S --needed --noconfirm --quiet "${packages[@]}"
+        ;;
+      *suse*)
+        packages=(gcc gcc-c++ make curl ca-certificates openssl gzip jq unzip file coreutils git iproute2 xdg-utils)
+        if ! $browser_found; then packages+=(chromium); fi
+        if ! $rdp_found; then packages+=(freerdp); fi
+        if ! $oui_found; then packages+=(nmap); fi
+        as_root zypper --non-interactive --quiet install "${packages[@]}"
+        ;;
+      *alpine*)
+        packages=(build-base curl ca-certificates openssl gzip jq unzip file coreutils git)
+        if ! $browser_found; then packages+=(chromium); fi
+        if ! $rdp_found; then packages+=(freerdp); fi
+        as_root apk add --quiet "${packages[@]}"
+        ;;
+      *) fail "Unsupported package manager for $ID. Install ${missing[*]}, then rerun with --no-system-packages." ;;
+    esac
+    ok "Packages ready"
+  elif ! $DRY_RUN; then
+    fail "Install missing components first, or omit --no-system-packages"
+  else
+    note "would install: ${missing[*]}"
+  fi
+else
+  ok "Dependencies present"
+fi
+
+export PATH="${CARGO_HOME:-$HOME/.cargo}/bin:$PATH"
+if ! command -v cargo >/dev/null 2>&1 || ! command -v rustc >/dev/null 2>&1; then
+  step "Installing Rust toolchain"
+  if $DRY_RUN; then
+    note "would install rustup minimal stable"
+  else
+    rustup_script="$(mktemp)"
+    trap 'rm -f -- "${rustup_script:-}"' EXIT
+    curl --proto '=https' --tlsv1.2 -fsSL https://sh.rustup.rs -o "$rustup_script"
+    sh "$rustup_script" -y --profile minimal --no-modify-path >/dev/null
+    rm -f -- "$rustup_script"
+    trap - EXIT
+  fi
+  ok "Rust installed"
+fi
+
+cargo_command=(cargo)
+if command -v rustc >/dev/null 2>&1; then
+  rust_version="$(rustc --version | awk '{print $2}')"
+  rust_minor="$(printf '%s' "$rust_version" | cut -d. -f2)"
+  rust_major="$(printf '%s' "$rust_version" | cut -d. -f1)"
+  if [[ "$rust_major" -lt 1 || ( "$rust_major" -eq 1 && "$rust_minor" -lt 94 ) ]]; then
+    if ! command -v rustup >/dev/null 2>&1; then fail "Rust 1.94+ is required"; fi
+    step "Updating Rust to stable"
+    if $DRY_RUN; then
+      note "would: rustup toolchain install stable --profile minimal"
+    else
+      rustup toolchain install stable --profile minimal >/dev/null
+    fi
+    cargo_command=(cargo +stable)
+    ok "Rust updated"
+  fi
+fi
+
+updating=false
+if [[ -e "$PREFIX/bin/cumo" || -e "$PREFIX/lib/cumo" ]]; then
+  updating=true
+fi
+
+step "Building release binary"
+if $DRY_RUN; then
+  note "would: cargo build --release --locked -q"
+else
+  build_release || fail "Release build failed"
+fi
+ok "Build complete"
+
+# Replace the destination name instead of truncating it. A running process
+# keeps the previous inode, and opening that file for writing can fail with
+# "Text file busy".
+replace_binary() {
+  local source="$1"
+  local destination="$2"
+  local stage
+  if $DRY_RUN; then
+    as_root install -m 0755 "$source" "${destination}.new"
+    as_root mv -f -- "${destination}.new" "$destination"
+    return 0
+  fi
+  stage="$(mktemp)"
+  cp -- "$source" "$stage"
+  as_root install -m 0755 "$stage" "${destination}.new"
+  as_root mv -f -- "${destination}.new" "$destination"
+  rm -f -- "$stage"
+}
+
+step "Installing to $PREFIX"
+if [[ -e "$PREFIX/lib/cumo" ]]; then
+  warn "Removing legacy Python runtime at $PREFIX/lib/cumo"
+  as_root rm -rf -- "$PREFIX/lib/cumo"
+fi
+as_root install -d -m 0755 "$PREFIX/bin"
+replace_binary "$PROJECT_DIR/target/release/cumo" "$PREFIX/bin/cumo"
+ok "Binary: $PREFIX/bin/cumo"
+
+step "Workspace directory $DATA_DIR"
+as_root install -d -m 0750 -o "$OWNER" -g "$OWNER_GROUP" "$DATA_DIR"
+ok "Data dir: $DATA_DIR (owner $OWNER)"
+
+step "Installing verified static Nuclei and official templates"
+as_root install -d -m 0750 -o "$OWNER" -g "$OWNER_GROUP" "$DATA_DIR/nuclei"
+as_root bash "$PROJECT_DIR/tools/install-nuclei.sh" "$DATA_DIR/nuclei" "$OWNER"
+ok "Nuclei: $DATA_DIR/nuclei/nuclei"
+
+if ! $DRY_RUN; then
+  "$PREFIX/bin/cumo" --help >/dev/null
+fi
+
+printf '\n'
+if $DRY_RUN; then
+  ok "Dry run finished — no system changes"
+else
+  if $updating; then
+    ok "Update complete"
+  else
+    ok "Installation complete"
+  fi
+  printf '\n'
+  printf '  %sBinary%s   %s/bin/cumo\n' "$C_BOLD" "$C_RESET" "$PREFIX"
+  printf '  %sData%s     %s\n' "$C_BOLD" "$C_RESET" "$DATA_DIR"
+  printf '  %sStart%s    %s/bin/cumo --open\n' "$C_BOLD" "$C_RESET" "$PREFIX"
+  printf '  %sURL%s      http://127.0.0.1:8362\n' "$C_BOLD" "$C_RESET"
+  printf '  %sLicense%s  AGPL-3.0-only · Cuma KURT\n' "$C_BOLD" "$C_RESET"
+  printf '\n'
+  if $updating && command -v pgrep >/dev/null 2>&1 && pgrep -x cumo >/dev/null 2>&1; then
+    warn "Cumo is still running — restart it to load this update"
+  fi
+fi
