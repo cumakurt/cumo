@@ -30,11 +30,27 @@ const protocolGlyphs={
  lock:'<rect x="4" y="10" width="16" height="12" rx="2"/><path d="M8 10V6a4 4 0 0 1 8 0v4m-4 5v3"/>',
  clock:'<circle cx="12" cy="12" r="9"/><path d="M12 6v6l4 2"/>',
  messaging:'<path d="M3 3h18v14H8l-5 4zM7 7h10M7 12h7"/>',
+ switch:'<rect x="2" y="8" width="20" height="8" rx="1.5"/><path d="M6 8V5m4 3V4m4 4V5m4 3V4M6 16v3m4-3v4m4-4v3m4-3v4M5 12h.01M9 12h.01M13 12h.01M17 12h.01"/>',
+ router:'<rect x="3" y="10" width="18" height="8" rx="2"/><path d="M7 10V7a2 2 0 0 1 2-2h6a2 2 0 0 1 2 2v3M8 14h.01M12 14h.01M16 14h.01M6 6l-2-2m14 2 2-2"/>',
+ modem:'<rect x="4" y="9" width="16" height="9" rx="2"/><path d="M8 9V6m8 3V6M7 13h10M9 18v2m6-2v2"/>',
+ phone:'<rect x="7" y="2" width="10" height="20" rx="2"/><path d="M10 18h4M11 5h2"/>',
+ server:'<rect x="3" y="3" width="18" height="7" rx="1.5"/><rect x="3" y="14" width="18" height="7" rx="1.5"/><path d="M7 6.5h.01M7 17.5h.01M12 6.5h5M12 17.5h5"/>',
  unknown:'<rect x="3" y="3" width="18" height="18" rx="3"/><path d="M7 8h10M7 12h10M7 16h6"/>',
 };
 const protocolGroups={
  web:['http','https','http proxy','http-alt','http alternate','http/https','web','www','ws','wss'],terminal:['ssh','telnet','rlogin','rsh','ssh2'],database:['mysql','mariadb','postgres','postgresql','redis','mongodb','mssql','sql','elasticsearch','memcached','oracle','cassandra','couchdb'],mail:['smtp','smtps','submission','pop3','pop3s','imap','imaps'],directory:['ldap','ldaps','kerberos','active directory'],files:['ftp','ftps','sftp','smb','smb2','cifs','nfs','rpcbind','rsync','afp','tftp'],remote:['rdp','vnc','x11','remote desktop'],dns:['dns','domain','mdns','llmnr','netbios'],network:['snmp','ssdp','upnp','bgp','ospf','dhcp','icmp','icmpv6','modbus','bacnet','s7comm','dnp3','ipp'],printer:['printer','printing','jetdirect','lpd','cups'],camera:['rtsp','rtmp','onvif'],firewall:['firewall','vpn','ipsec','openvpn','wireguard'],lock:['tls','ssl','https tls','radius'],clock:['ntp','time'],messaging:['mqtt','mqtts','amqp','amqps','stomp','kafka','sip','sips','xmpp','ircd','irc']
 };
+const deviceClassKeywords={
+ switch:['switch','prosafe','unifi switch','catalyst switch','netgear switch','managed switch','layer 2 switch','layer 3 switch'],
+ router:['router','routeros','gateway','openwrt','edge router','wireless router','wifi router','mikrotik'],
+ modem:['modem','cable modem','dsl modem','docsis','adsl','vdsl','fiber modem','ont '],
+ camera:['camera','ip camera','webcam','cctv','nvr','dvr','hikvision','dahua','axis camera','onvif'],
+ printer:['printer','multifunction','laserjet','deskjet','inkjet','cups','jetdirect','print server'],
+ phone:['iphone','android phone','mobile phone','smartphone','ipad','android tablet'],
+ firewall:['firewall','utm','next-gen firewall','fortigate','palo alto','sophos xg'],
+ server:['esxi','proxmox','hyper-v','windows server','domain controller','nas ','synology','qnap'],
+};
+const osBrandKeys=new Set(['windows','linux','macos','ubuntu','debian','fedora','centos','redhat','android','ios','freebsd','openbsd']);
 const protocolAliases=new Map(Object.entries(protocolGroups).flatMap(([key,values])=>values.map(v=>[normalizeTechnology(v),key])));
 function technologyLogo(key){
  const record=technologyIconCatalog.icons[key];if(!record)return '';
@@ -51,6 +67,55 @@ function serviceIdentityIcon(service){
  const f=service.fingerprint||{};
  for(const value of [f.product,f.vendor,...(f.technologies||[]).map(t=>t.name)]){const key=technologyBrand(value);if(key)return technologyLogo(key);}
  return technologyIcon(f.service_name||service.name,{brand:false});
+}
+function deviceGlyph(kind,label){
+ const title=label||kind;
+ return `<span class="technology-logo protocol-logo device-logo" data-protocol="${attr(kind)}" data-device="${attr(kind)}" role="img" aria-label="${attr(title)}" title="${attr(title)}"><svg viewBox="0 0 24 24" aria-hidden="true">${protocolGlyphs[kind]||protocolGlyphs.unknown}</svg></span>`;
+}
+function matchDeviceClass(text){
+ const normalized=normalizeTechnology(text);
+ if(!normalized)return null;
+ for(const [kind,keywords] of Object.entries(deviceClassKeywords)){
+  if(keywords.some(keyword=>normalized.includes(normalizeTechnology(keyword))))return kind;
+ }
+ return null;
+}
+function assetIdentityIcon(asset){
+ const services=asset?.services||[];
+ const osKeys=new Set();
+ for(const service of services){
+  const f=service.fingerprint||{};
+  for(const value of [f.operating_system,...(f.os_hints||[]).map(hint=>hint.family)]){
+   const key=technologyBrand(value);
+   if(key&&osBrandKeys.has(key))osKeys.add(key);
+  }
+ }
+ if(osKeys.size===1){
+  const [key]=osKeys;
+  return technologyLogo(key);
+ }
+ for(const service of services){
+  const f=service.fingerprint||{};
+  for(const value of [f.product,f.vendor,f.service_name,service.name,...(f.technologies||[]).map(t=>t.name)]){
+   const kind=matchDeviceClass(value);
+   if(kind)return deviceGlyph(kind,value||kind);
+  }
+  const protocol=protocolAliases.get(normalizeTechnology(f.service_name||service.name));
+  if(protocol==='camera'||protocol==='printer'||protocol==='firewall')return deviceGlyph(protocol,f.service_name||service.name||protocol);
+ }
+ for(const service of services){
+  const f=service.fingerprint||{};
+  for(const value of [f.product,f.vendor,...(f.technologies||[]).map(t=>t.name)]){
+   const key=technologyBrand(value);
+   if(key)return technologyLogo(key);
+  }
+ }
+ const names=services.map(service=>normalizeTechnology(service.fingerprint?.service_name||service.name));
+ if(names.some(name=>['ssh','rdp','smb','smb2','mssql','mysql','postgres','postgresql'].includes(name))||services.length>=4){
+  return deviceGlyph('server','Server');
+ }
+ if(services.some(service=>(service.web_pages||[]).length))return deviceGlyph('web','Web host');
+ return deviceGlyph('unknown','Unidentified asset');
 }
 function serviceTechnologyBadges(service){
  const f=service.fingerprint||{},seen=new Set();const values=[f.product,f.vendor,...(f.technologies||[]).map(t=>t.name),...(f.edge_services||[]).map(e=>e.name)];

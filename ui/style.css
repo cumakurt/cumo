@@ -34,6 +34,18 @@ html[data-theme=dark]{color-scheme:dark;--bg:#14221f;--surface:#1c2c27;--sidebar
 .technology-logo svg,.technology-logo img{display:block;width:100%;height:100%;object-fit:contain}
 .protocol-logo{color:#345266;background:#edf3f6}
 .protocol-logo svg{fill:none;stroke:currentColor;stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round}
+.device-logo[data-device="windows"],.device-logo[data-device="linux"],.device-logo[data-device="macos"]{color:#167861;background:#e7f5f0}
+.device-logo[data-device="switch"]{color:#1f6feb;background:#e8f1ff}
+.device-logo[data-device="router"]{color:#0f766e;background:#e6f7f4}
+.device-logo[data-device="modem"]{color:#7c3aed;background:#f1e9ff}
+.device-logo[data-device="camera"]{color:#c2410c;background:#ffedd5}
+.device-logo[data-device="printer"]{color:#475569;background:#eef2f6}
+.device-logo[data-device="phone"]{color:#db2777;background:#fce7f3}
+.device-logo[data-device="firewall"]{color:#b45309;background:#fff7ed}
+.device-logo[data-device="server"]{color:#334155;background:#e8eef5}
+.device-logo[data-device="web"]{color:#0369a1;background:#e0f2fe}
+.device-logo[data-device="unknown"]{color:#64748b;background:#f1f5f9}
+.topology-host .technology-logo,.identity-title .technology-logo{width:28px;height:28px;margin:0}
 .service-technologies{display:flex;align-items:center;flex-wrap:wrap;gap:6px;margin-block:8px}
 .service-technologies:empty{display:none}
 .technology-badge{display:inline-flex;align-items:center;font-size:12px;border:1px solid var(--line);border-radius:8px;padding:2px 6px;max-width:100%;overflow-wrap:anywhere}

@@ -1,7 +1,8 @@
 ## Host liveness + screenshot-first · 2026-10-17
 
-- Host liveness gate (default on): ICMP + TCP connect/refuse + best-effort ARP;
-  unconfirmed hosts skip full TCP port scanning; evidence on `asset.discovery.liveness`.
+- Host liveness gate (default on): ICMP-first, then open TCP only; refused/ARP are
+  evidence-only; unconfirmed hosts are not inventoried; evidence on `asset.discovery.liveness`.
+  Parallel workers (bounded by socket concurrency, ≤256) with 120–350 ms probe timeouts.
 - Web screenshots run immediately when HTTP(S) is detected (shared Chromium queue),
   before fingerprint/exposures; gap-fill after credential audit.
 - Validation: `cargo fmt --check`, `cargo clippy --offline --bin cumo -- -D warnings`,

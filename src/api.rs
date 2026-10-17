@@ -1142,8 +1142,8 @@ mod tests {
         )
         .unwrap();
         let backup = dispatch(&store, "GET", "/api/export", b"").unwrap();
-        // 17 discovery probes + 3 hosts × (ICMP+ARP+2 preferred TCP liveness ports).
-        assert_eq!(backup["tasks"][0]["total"], 29);
+        // 17 discovery probes + 3 hosts × (ICMP + 2 preferred TCP liveness ports).
+        assert_eq!(backup["tasks"][0]["total"], 26);
         assert_eq!(backup["tasks"][0]["advanced"]["udp"], true);
         dispatch(
             &store,
@@ -1173,8 +1173,8 @@ mod tests {
     fn udp_only_and_ipv6_url_imports_preserve_evidence_and_reject_off_scope_pages() {
         let (directory, store) = rule_test_store();
         dispatch(&store,"POST","/api/tasks",br#"{"name":"Datagram only","targets":"::1","advanced":{"tcp":false,"udp":true,"udp_ports":"53"}}"#).unwrap();
-        // One UDP probe plus default host-liveness ICMP+ARP budget.
-        assert_eq!(store.lock().unwrap().workspace.tasks[0].total, 3);
+        // One UDP probe plus default host-liveness ICMP budget (no TCP ports selected).
+        assert_eq!(store.lock().unwrap().workspace.tasks[0].total, 2);
         let mut backup = dispatch(&store, "GET", "/api/export", b"").unwrap();
         backup["tasks"][0]["assets"] = json!([{"host":"::1","services":[],"notes":"","tags":"","discovery":{"address":"::1","udp":[{"port":53,"status":"responded","protocol":"DNS","evidence":"controlled fixture","records":[]}]}}]);
         dispatch(
@@ -1514,8 +1514,8 @@ mod tests {
         )
         .unwrap();
         let backup = dispatch(&source, "GET", "/api/export", b"").unwrap();
-        // Full TCP matrix plus per-host liveness budget (ICMP+ARP+8 TCP probes).
-        assert_eq!(backup["tasks"][0]["total"], 510u64 * 65535 + 510 * 10);
+        // Full TCP matrix plus per-host liveness budget (ICMP + 4 TCP probes).
+        assert_eq!(backup["tasks"][0]["total"], 510u64 * 65535 + 510 * 5);
         assert_eq!(backup["tasks"][0]["status"], "queued");
         dispatch(
             &target,
@@ -1525,7 +1525,7 @@ mod tests {
         )
         .unwrap();
         let saved = dispatch(&target, "GET", "/api/export", b"").unwrap();
-        assert_eq!(saved["tasks"][0]["total"], 510u64 * 65535 + 510 * 10);
+        assert_eq!(saved["tasks"][0]["total"], 510u64 * 65535 + 510 * 5);
         assert_eq!(saved["tasks"][0]["status"], "imported");
         assert!(saved["tasks"][0]["assets"].as_array().unwrap().is_empty());
         drop(source);

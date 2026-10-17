@@ -354,7 +354,8 @@ fn endpoints_for(
     open
 }
 
-/// Multi-method host gate: only confirmed hosts continue to full TCP port scanning.
+/// Strict host gate: ICMP-first, then open TCP only. Parallel workers keep large
+/// scopes fast; refused/ARP never invent inventory entries.
 fn confirm_alive_hosts(
     store: &SharedStore,
     id: &str,
@@ -365,6 +366,9 @@ fn confirm_alive_hosts(
 ) -> Result<Vec<(String, IpAddr)>, String> {
     if !options.host_liveness {
         return Ok(hosts.to_vec());
+    }
+    if hosts.is_empty() {
+        return Ok(Vec::new());
     }
     {
         let mut db = lock_store(store)?;
@@ -377,67 +381,111 @@ fn confirm_alive_hosts(
         ));
     }
     let allow_icmp = !lock_store(store)?.workspace.assurance.policy.enabled;
-    let timeout = Duration::from_millis(settings.timeout_ms.min(3000));
-    let budget = crate::advanced::liveness_probe_budget(options, ports);
-    let mut alive = Vec::new();
-    let mut skipped = 0usize;
-    for (index, (host, ip)) in hosts.iter().enumerate() {
-        if !wait_until_runnable(store, id) {
-            return Ok(alive);
-        }
-        {
-            let mut db = lock_store(store)?;
-            if let Some(task) = db.workspace.tasks.iter_mut().find(|task| task.id == id) {
-                task.phase = format!("host liveness · {}/{}", index + 1, hosts.len());
-            }
-        }
-        let report = crate::advanced::check_host(*ip, ports, timeout, allow_icmp);
-        for _ in 0..budget {
-            add_checked(store, id)?;
-        }
-        let confirmed = report.outcome == "alive";
-        let outcome = report.outcome.clone();
-        {
-            let mut db = lock_store(store)?;
-            if let Some(task) = db.workspace.tasks.iter_mut().find(|task| task.id == id) {
-                let discovery = crate::advanced::Report {
-                    address: Some(ip.to_string()),
-                    ping: report.icmp.clone(),
-                    liveness: Some(report),
-                    udp: Vec::new(),
-                };
-                if let Some(asset) = task.assets.iter_mut().find(|asset| asset.host == *host) {
-                    asset.discovery.address = discovery.address.clone();
-                    if asset.discovery.ping.is_none() {
-                        asset.discovery.ping = discovery.ping.clone();
+    // Keep probes short so empty addresses fail fast without inventing hosts.
+    let timeout = Duration::from_millis(settings.timeout_ms.clamp(120, 350));
+    let workers = settings.socket_concurrency.max(1).min(hosts.len()).min(256);
+    let index = AtomicUsize::new(0);
+    let done = AtomicUsize::new(0);
+    let alive = Mutex::new(Vec::new());
+    let skipped = AtomicUsize::new(0);
+    let failure = Mutex::new(None::<String>);
+    thread::scope(|scope| {
+        for _ in 0..workers {
+            let index = &index;
+            let done = &done;
+            let alive = &alive;
+            let skipped = &skipped;
+            let failure = &failure;
+            scope.spawn(move || {
+                loop {
+                    if !wait_until_runnable(store, id) || failure.lock().unwrap().is_some() {
+                        return;
                     }
-                    asset.discovery.liveness = discovery.liveness.clone();
-                } else {
-                    task.assets.push(Asset {
-                        host: host.clone(),
-                        services: vec![],
-                        notes: String::new(),
-                        tags: String::new(),
-                        discovery,
-                    });
-                    task.assets
-                        .sort_by(|left, right| left.host.cmp(&right.host));
+                    let current = index.fetch_add(1, Ordering::Relaxed);
+                    let Some((host, ip)) = hosts.get(current) else {
+                        return;
+                    };
+                    let (report, probed) =
+                        crate::advanced::check_host(*ip, ports, timeout, allow_icmp);
+                    for _ in 0..probed {
+                        if let Err(error) = add_checked(store, id) {
+                            *failure.lock().unwrap() = Some(error);
+                            return;
+                        }
+                    }
+                    let confirmed = report.outcome == "alive";
+                    let outcome = report.outcome.clone();
+                    match lock_store(store) {
+                        Ok(mut db) => {
+                            if let Some(task) =
+                                db.workspace.tasks.iter_mut().find(|task| task.id == id)
+                            {
+                                // Only confirmed hosts become assets.
+                                if confirmed {
+                                    let discovery = crate::advanced::Report {
+                                        address: Some(ip.to_string()),
+                                        ping: report.icmp.clone(),
+                                        liveness: Some(report),
+                                        udp: Vec::new(),
+                                    };
+                                    if let Some(asset) =
+                                        task.assets.iter_mut().find(|asset| asset.host == *host)
+                                    {
+                                        asset.discovery.address = discovery.address.clone();
+                                        if asset.discovery.ping.is_none() {
+                                            asset.discovery.ping = discovery.ping.clone();
+                                        }
+                                        asset.discovery.liveness = discovery.liveness.clone();
+                                    } else {
+                                        task.assets.push(Asset {
+                                            host: host.clone(),
+                                            services: vec![],
+                                            notes: String::new(),
+                                            tags: String::new(),
+                                            discovery,
+                                        });
+                                        task.assets
+                                            .sort_by(|left, right| left.host.cmp(&right.host));
+                                    }
+                                }
+                            }
+                            db.event(format!("Task {id}: host liveness for {host} · {outcome}"));
+                            let finished = done.fetch_add(1, Ordering::Relaxed) + 1;
+                            if let Some(task) =
+                                db.workspace.tasks.iter_mut().find(|task| task.id == id)
+                            {
+                                task.phase = format!("host liveness · {finished}/{}", hosts.len());
+                            }
+                            if finished.is_multiple_of(32)
+                                && let Err(error) = db.save()
+                            {
+                                *failure.lock().unwrap() = Some(error);
+                                return;
+                            }
+                        }
+                        Err(error) => {
+                            *failure.lock().unwrap() = Some(error);
+                            return;
+                        }
+                    }
+                    if confirmed {
+                        alive.lock().unwrap().push((host.clone(), *ip));
+                    } else {
+                        skipped.fetch_add(1, Ordering::Relaxed);
+                    }
                 }
-            }
-            db.event(format!("Task {id}: host liveness for {host} · {outcome}"));
-            if (index + 1) % 32 == 0 {
-                db.save()?;
-            }
+            });
         }
-        if confirmed {
-            alive.push((host.clone(), *ip));
-        } else {
-            skipped += 1;
-        }
+    });
+    if let Some(error) = failure.into_inner().unwrap() {
+        return Err(error);
     }
+    let mut alive = alive.into_inner().unwrap();
+    alive.sort_by(|left, right| left.0.cmp(&right.0));
     lock_store(store)?.event(format!(
-        "Task {id}: host liveness confirmed {} hosts · skipped {skipped} unconfirmed",
-        alive.len()
+        "Task {id}: host liveness confirmed {} hosts · skipped {} unconfirmed",
+        alive.len(),
+        skipped.load(Ordering::Relaxed)
     ));
     lock_store(store)?.save()?;
     Ok(alive)

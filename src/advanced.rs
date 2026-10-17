@@ -78,25 +78,26 @@ pub fn probe_count(options: &Options) -> usize {
     ports(options).map_or(0, |p| p.len()) + usize::from(options.icmp_ping)
 }
 
-/// Extra progress units when host liveness runs before TCP discovery.
+/// Maximum progress units reserved per host for the liveness gate.
 pub fn liveness_probe_budget(options: &Options, tcp_ports: &[u16]) -> usize {
     if !options.host_liveness {
         return 0;
     }
-    // ICMP attempt + ARP attempt + selected TCP probe ports.
-    2 + liveness_tcp_ports(tcp_ports).len()
+    // ICMP attempt + TCP open-port probes (ARP is evidence-only and is not budgeted).
+    1 + liveness_tcp_ports(tcp_ports).len()
 }
 
-const LIVENESS_PREFERRED_PORTS: &[u16] = &[22, 80, 443, 445, 3389, 8080, 8443];
+const LIVENESS_PREFERRED_PORTS: &[u16] = &[80, 443, 22, 445];
+const LIVENESS_TCP_LIMIT: usize = 4;
 
-/// Up to eight TCP ports used for liveness connect probes.
+/// Up to four TCP ports used for open-connect liveness probes.
 pub fn liveness_tcp_ports(selected: &[u16]) -> Vec<u16> {
     let mut chosen = Vec::new();
     for port in LIVENESS_PREFERRED_PORTS {
         if selected.contains(port) && !chosen.contains(port) {
             chosen.push(*port);
         }
-        if chosen.len() == 8 {
+        if chosen.len() == LIVENESS_TCP_LIMIT {
             return chosen;
         }
     }
@@ -104,7 +105,7 @@ pub fn liveness_tcp_ports(selected: &[u16]) -> Vec<u16> {
         if !chosen.contains(port) {
             chosen.push(*port);
         }
-        if chosen.len() == 8 {
+        if chosen.len() == LIVENESS_TCP_LIMIT {
             break;
         }
     }
@@ -190,15 +191,31 @@ fn method_alive(result: &PingResult) -> bool {
     result.status == "responded"
 }
 
-/// Probe one host with ICMP (optional), TCP connect/refuse, and best-effort ARP.
+/// Strict host liveness: ICMP first, then TCP open-connect only.
+/// Connection refused and ARP neighbor hints are recorded but never confirm alone.
+/// Returns `(report, probes_consumed)` for progress accounting.
 pub fn check_host(
     ip: IpAddr,
     tcp_ports: &[u16],
     timeout: Duration,
     allow_icmp: bool,
-) -> LivenessReport {
+) -> (LivenessReport, usize) {
+    let mut checked = 0usize;
     let icmp = if allow_icmp {
-        Some(ping(ip, timeout))
+        checked += 1;
+        let result = ping(ip, timeout);
+        if method_alive(&result) {
+            return (
+                LivenessReport {
+                    outcome: "alive".into(),
+                    icmp: Some(result),
+                    tcp: None,
+                    arp: None,
+                },
+                checked,
+            );
+        }
+        Some(result)
     } else {
         Some(PingResult {
             status: "unavailable".into(),
@@ -206,82 +223,118 @@ pub fn check_host(
             evidence: "ICMP liveness skipped by the enforced central network policy".into(),
         })
     };
+
     let probes = liveness_tcp_ports(tcp_ports);
-    let tcp = Some(tcp_liveness(ip, &probes, timeout));
-    let arp = Some(arp_liveness(ip, timeout));
-    let alive = [&icmp, &tcp, &arp].into_iter().flatten().any(method_alive);
-    LivenessReport {
-        outcome: if alive { "alive" } else { "unconfirmed" }.into(),
-        icmp,
-        tcp,
-        arp,
+    let (tcp, tcp_checked) = tcp_open_liveness(ip, &probes, timeout);
+    checked += tcp_checked;
+    if method_alive(&tcp) {
+        return (
+            LivenessReport {
+                outcome: "alive".into(),
+                icmp,
+                tcp: Some(tcp),
+                arp: None,
+            },
+            checked,
+        );
     }
+
+    // ARP is evidence-only: stale neighbor rows must not invent live hosts.
+    let arp = Some(arp_evidence(ip));
+    (
+        LivenessReport {
+            outcome: "unconfirmed".into(),
+            icmp,
+            tcp: Some(tcp),
+            arp,
+        },
+        checked,
+    )
 }
 
-fn tcp_liveness(ip: IpAddr, ports: &[u16], timeout: Duration) -> PingResult {
+/// Only a completed TCP handshake confirms liveness. Refused/reset is inconclusive.
+fn tcp_open_liveness(ip: IpAddr, ports: &[u16], timeout: Duration) -> (PingResult, usize) {
     if ports.is_empty() {
-        return PingResult {
-            status: "unavailable".into(),
-            latency_ms: None,
-            evidence: "No TCP ports were selected for liveness probes".into(),
-        };
+        return (
+            PingResult {
+                status: "unavailable".into(),
+                latency_ms: None,
+                evidence: "No TCP ports were selected for liveness probes".into(),
+            },
+            0,
+        );
     }
     let started = Instant::now();
+    let mut checked = 0usize;
+    let mut refused = Vec::new();
     let mut last_error = String::new();
     for port in ports {
+        checked += 1;
         let address = SocketAddr::new(ip, *port);
         match std::net::TcpStream::connect_timeout(&address, timeout) {
             Ok(_) => {
-                return PingResult {
-                    status: "responded".into(),
-                    latency_ms: Some(started.elapsed().as_secs_f64() * 1000.0),
-                    evidence: format!(
-                        "TCP connect to port {port} succeeded; host stack is reachable"
-                    ),
-                };
+                return (
+                    PingResult {
+                        status: "responded".into(),
+                        latency_ms: Some(started.elapsed().as_secs_f64() * 1000.0),
+                        evidence: format!(
+                            "TCP connect to port {port} succeeded; open service confirms the host"
+                        ),
+                    },
+                    checked,
+                );
             }
             Err(error) if error.kind() == std::io::ErrorKind::ConnectionRefused => {
-                return PingResult {
-                    status: "responded".into(),
-                    latency_ms: Some(started.elapsed().as_secs_f64() * 1000.0),
-                    evidence: format!("TCP port {port} refused the connection; the host answered"),
-                };
+                refused.push(*port);
             }
             Err(error) => {
                 last_error = format!("port {port}: {error}");
             }
         }
     }
-    PingResult {
-        status: "unknown".into(),
-        latency_ms: None,
-        evidence: format!(
-            "TCP liveness probes to {} timed out or failed ({last_error}); silence does not prove the host is down",
-            ports
+    let refused_note = if refused.is_empty() {
+        String::new()
+    } else {
+        format!(
+            " Ports {} refused the connection; resets alone are not treated as confirmation.",
+            refused
                 .iter()
                 .map(ToString::to_string)
                 .collect::<Vec<_>>()
                 .join(", ")
-        ),
-    }
+        )
+    };
+    (
+        PingResult {
+            status: "unknown".into(),
+            latency_ms: None,
+            evidence: format!(
+                "No open TCP liveness port among {}; last error: {last_error}.{refused_note}",
+                ports
+                    .iter()
+                    .map(ToString::to_string)
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ),
+        },
+        checked,
+    )
 }
 
-fn arp_liveness(ip: IpAddr, timeout: Duration) -> PingResult {
+fn arp_evidence(ip: IpAddr) -> PingResult {
     let IpAddr::V4(v4) = ip else {
         return PingResult {
             status: "unavailable".into(),
             latency_ms: None,
-            evidence: "ARP liveness applies only to IPv4 addresses".into(),
+            evidence: "ARP evidence applies only to IPv4 addresses".into(),
         };
     };
-    arp_probe_ipv4(v4, timeout)
+    arp_probe_ipv4(v4)
 }
 
 #[cfg(target_os = "linux")]
-fn arp_probe_ipv4(ip: Ipv4Addr, timeout: Duration) -> PingResult {
+fn arp_probe_ipv4(ip: Ipv4Addr) -> PingResult {
     use std::fs;
-    let started = Instant::now();
-    // Best-effort: if the kernel already has a REACHABLE/STALE neighbor, treat as alive.
     if let Ok(table) = fs::read_to_string("/proc/net/arp") {
         for line in table.lines().skip(1) {
             let mut parts = line.split_whitespace();
@@ -292,34 +345,32 @@ fn arp_probe_ipv4(ip: Ipv4Addr, timeout: Duration) -> PingResult {
                 continue;
             };
             if address == ip.to_string() && hw != "00:00:00:00:00:00" {
+                // Observed only — stale STALE/DELAY rows must not confirm liveness alone.
                 return PingResult {
-                    status: "responded".into(),
-                    latency_ms: Some(started.elapsed().as_secs_f64() * 1000.0),
+                    status: "unknown".into(),
+                    latency_ms: None,
                     evidence: format!(
-                        "Kernel ARP neighbor table lists {ip} with hardware address {hw}"
+                        "Kernel ARP table lists {ip} as {hw}; neighbor hints alone do not confirm liveness"
                     ),
                 };
             }
         }
     }
-    // Attempt an unprivileged ICMP-style neighbor nudge is unavailable for ARP without
-    // CAP_NET_RAW; report that explicitly so other methods still decide.
-    let _ = timeout;
     PingResult {
         status: "unavailable".into(),
         latency_ms: None,
         evidence: format!(
-            "No ARP neighbor entry for {ip}; sending ARP requests requires raw-packet permission"
+            "No ARP neighbor entry for {ip}; ARP is not used as a positive liveness confirmation"
         ),
     }
 }
 
 #[cfg(not(target_os = "linux"))]
-fn arp_probe_ipv4(ip: Ipv4Addr, _timeout: Duration) -> PingResult {
+fn arp_probe_ipv4(ip: Ipv4Addr) -> PingResult {
     PingResult {
         status: "unavailable".into(),
         latency_ms: None,
-        evidence: format!("ARP liveness for {ip} is only attempted on Linux"),
+        evidence: format!("ARP evidence for {ip} is only collected on Linux"),
     }
 }
 
@@ -748,57 +799,50 @@ pub fn ping(ip: IpAddr, timeout: Duration) -> PingResult {
 mod tests {
     use super::*;
     #[test]
-    fn liveness_tcp_ports_prefer_common_services_and_cap_at_eight() {
+    fn liveness_tcp_ports_prefer_common_services_and_cap_at_four() {
         assert_eq!(
             liveness_tcp_ports(&[443, 22, 9, 80, 1, 2, 3, 4, 5, 6]),
-            vec![22, 80, 443, 9, 1, 2, 3, 4]
+            vec![80, 443, 22, 9]
+        );
+        assert_eq!(
+            liveness_tcp_ports(&[443, 22, 9, 80, 445, 1]),
+            vec![80, 443, 22, 445]
         );
         assert_eq!(liveness_tcp_ports(&[9, 10, 11]), vec![9, 10, 11]);
         assert!(liveness_tcp_ports(&[]).is_empty());
     }
 
     #[test]
-    fn liveness_or_aggregation_treats_tcp_refuse_as_alive() {
-        let report = LivenessReport {
-            outcome: "unconfirmed".into(),
-            icmp: Some(PingResult {
-                status: "unknown".into(),
-                latency_ms: None,
-                evidence: "silent".into(),
-            }),
-            tcp: Some(PingResult {
-                status: "responded".into(),
-                latency_ms: Some(1.0),
-                evidence: "refused".into(),
-            }),
-            arp: Some(PingResult {
-                status: "unavailable".into(),
-                latency_ms: None,
-                evidence: "n/a".into(),
-            }),
-        };
-        assert!(method_alive(report.tcp.as_ref().unwrap()));
-        assert!(!method_alive(report.icmp.as_ref().unwrap()));
-        assert_eq!(
-            if [&report.icmp, &report.tcp, &report.arp]
-                .into_iter()
-                .flatten()
-                .any(method_alive)
-            {
-                "alive"
-            } else {
-                "unconfirmed"
-            },
-            "alive"
-        );
-        let loopback = check_host(
+    fn liveness_requires_icmp_reply_or_open_tcp_not_refuse_or_arp() {
+        let (tcp, checked) = tcp_open_liveness(
             IpAddr::V4(Ipv4Addr::LOCALHOST),
             &[9],
             Duration::from_millis(200),
-            true,
         );
-        assert_eq!(loopback.outcome, "alive");
-        assert!(loopback.tcp.as_ref().is_some_and(method_alive));
+        assert_eq!(checked, 1);
+        assert!(!method_alive(&tcp));
+        assert_eq!(tcp.status, "unknown");
+        assert!(tcp.evidence.contains("refused"));
+
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let (open, _) = check_host(
+            IpAddr::V4(Ipv4Addr::LOCALHOST),
+            &[port],
+            Duration::from_millis(200),
+            false,
+        );
+        assert_eq!(open.outcome, "alive");
+        assert!(open.tcp.as_ref().is_some_and(method_alive));
+        assert!(
+            open.icmp
+                .as_ref()
+                .is_some_and(|p| p.status == "unavailable")
+        );
+        drop(listener);
+
+        let arp = arp_evidence(IpAddr::V4(Ipv4Addr::new(203, 0, 113, 10)));
+        assert!(!method_alive(&arp));
     }
 
     #[test]
