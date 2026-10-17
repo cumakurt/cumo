@@ -273,3 +273,49 @@ Keep (runtime / regen): `resources/cumo-reference-rules.json`, `docs/reference/c
 - Port-only inventory exposure rules (intentional noise)
 - On-disk reference inventory still historical 566 portable scans; API overlay is 571
 - Live LAN / FOFA / full NVD mirror / labeled FP-FN rates: not measured this round
+
+# End-to-end audit fix round 3 (2026-10-17)
+
+- [x] P0: socket discovery uses network_interface; probe does not treat generic "failed" as closed
+- [x] P0: liveness preferred-port starvation (reserve non-preferred slots)
+- [x] P1: durable finalize save retry; policy-window persist + password clear
+- [x] P1: equal-confidence KEV/CVSS tie-break
+- [x] P1: backup path_base + workspace delete XSS
+- [x] P1: clear ops/assurance on workspace switch; gate stale /api/state
+- [x] P2: confidenceFilter saved views; focus clamp; proxy redact; curl stdin; journal dict clear; marker harden
+- [x] Verify: fmt / clippy / cargo test / ui contracts + Review
+
+## Assumptions
+
+- Preserve intentional port-only inventory exposure rules and loopback same-user GET model
+- Settings form may show redacted proxy (`***@`); save keeps prior secret unless URL is replaced
+- Marker hardenings are example-case FP reductions; no labeled FP/FN rates claimed
+
+## Review
+
+### Verified fixes
+
+1. **Interface-bound discovery (P0)** — `socket_discover` uses `net_policy::tcp_connect` with task interface.
+2. **Probe false-closed (P1)** — fatal bind/poll/permission errors no longer match generic `"failed"` as closed.
+3. **Liveness starvation (P0)** — `liveness_tcp_ports` reserves up to two slots for non-preferred selected ports.
+4. **Durable finalize / policy window (P1)** — finalize retries save after failure; policy-window fail clears passwords and persists.
+5. **KEV tie-break (P1)** — equal confidence prefers KEV then higher CVSS (`equal_confidence_prefers_kev_and_higher_cvss`).
+6. **Backup download (P1)** — `/backups/` uses `path_base` so `?workspace=` works.
+7. **Workspace delete XSS (P1)** — delete dialog body escapes the workspace name.
+8. **Workspace switch races (P1)** — caches cleared; `refreshGeneration` / workspace-id gate; forced ops/assurance reload.
+9. **P2 hygiene** — confidenceFilter in saved views; focus clamp; proxy redact in `/api/state`; Basic auth via curl `--config -`; restore journal clears dictionary overrides; tighter git/svn/jira/docker/dotenv/druid/spring-admin markers.
+
+### Validation
+
+- `cargo fmt --check`: pass
+- `cargo clippy --offline --bin cumo -- -D warnings`: pass
+- `cargo test --offline --bin cumo -- --test-threads=1`: **262 passed**, 1 ignored
+- `node --check` on touched UI modules; `node tests/ui_contract.cjs`; `node tests/analysis_contract.cjs`: pass
+
+### Open / deferred
+
+- Broad GET auth for `/api/state`, exports, screenshots, backups (loopback same-user)
+- Append closed-port retirement, screenshot final upsert race, workspace delete vs running verification/delivery, ops stuck `sending`, distro `.el` over-demotion, CVSS Primary pick, engine create catalog rollback
+- Nuclei severity floor / OAST / port-only severity demotion / CPE platform_unknown / Spring JSON whitespace
+- On-disk reference inventory historical 566; API overlay 571
+- Live LAN / FOFA / full NVD / labeled FP-FN rates: not measured

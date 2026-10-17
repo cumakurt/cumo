@@ -1878,7 +1878,8 @@ html[data-theme=dark] .protocol-filter-bar{background:#1c2c27;border-color:#3447
 .port-tag.protocol-tint[data-protocol="smb"],.port-tag.protocol-tint[data-protocol="smb2"],.service-endpoint.protocol-tint[data-protocol="smb"],.service-endpoint.protocol-tint[data-protocol="smb2"]{color:#9a3412;background:#fed7aa;border-color:#fb923c}
 
 /* Visual UX round 2: heartbeat, SLA heat, sparklines, skeletons, console tones, dark protocol */
-.scan-progress{display:grid;gap:4px;min-width:110px}
+.scan-progress{display:grid;gap:6px;min-width:110px}
+.scan-progress .progress{height:10px;border-radius:999px;margin-top:2px}
 .scan-progress span{font-size:11px;color:var(--muted)}
 .scan-progress.live .progress>i{animation:scan-pulse 1.8s ease-in-out infinite}
 .scan-progress.phase-discovery .progress>i,.scan-progress.phase-idle .progress>i{background:#3aab8d}

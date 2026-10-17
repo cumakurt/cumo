@@ -46,6 +46,14 @@ fn same_origin_http_url(url: &str, scheme: &str, host: &str, port: u16) -> bool 
             .get(prefix.len()..)
             .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
 }
+fn curl_config_escape(value: &str) -> String {
+    value
+        .replace('\\', "\\\\")
+        .replace('"', "\\\"")
+        .replace('\n', "\\n")
+        .replace('\r', "\\r")
+}
+
 fn resolve_target(command: &mut Command, host: &str, address: SocketAddr) {
     if host.parse::<std::net::IpAddr>().is_err() {
         command.args([
@@ -397,31 +405,17 @@ fn fetch_authenticated(
     if !same_origin_http_url(url, scheme, host, port) {
         return None;
     }
-    let mut command = Command::new("curl");
-    resolve_target(&mut command, host, address);
-    command.args([
-        "--disable",
-        "--silent",
-        "--show-error",
-        "--http1.1",
-        "--noproxy",
-        "*",
-        "--proto",
-        "=http,https",
-        "--insecure",
-        "--connect-timeout",
-        &format!("{:.3}", timeout.as_secs_f64()),
-        "--max-time",
-        "5",
-        "-D",
-        "-",
-        "-o",
-        "-",
-        "--user-agent",
-        "Cumo/0.1",
-    ]);
+    let mut config = format!(
+        "silent\nshow-error\nhttp1.1\nnoproxy = \"*\"\nproto = \"=http,https\"\ninsecure\nconnect-timeout = \"{:.3}\"\nmax-time = \"5\"\nuser-agent = \"Cumo/0.1\"\nurl = \"{}\"\n",
+        timeout.as_secs_f64(),
+        curl_config_escape(url)
+    );
     if protocol.ends_with("-basic") {
-        command.args(["-u", &format!("{username}:{password}")]);
+        config.push_str(&format!(
+            "user = \"{}:{}\"\n",
+            curl_config_escape(username),
+            curl_config_escape(password)
+        ));
     }
     if !cookie_jar.is_empty() {
         let cookie = cookie_jar
@@ -429,10 +423,22 @@ fn fetch_authenticated(
             .map(|(n, v)| format!("{n}={v}"))
             .collect::<Vec<_>>()
             .join("; ");
-        command.args(["-H", &format!("Cookie: {cookie}")]);
+        config.push_str(&format!(
+            "header = \"Cookie: {}\"\n",
+            curl_config_escape(&cookie)
+        ));
     }
-    command.args(["--url", url]);
-    let output = command.output().ok()?;
+    let mut command = Command::new("curl");
+    resolve_target(&mut command, host, address);
+    let mut child = command
+        .args(["--disable", "--config", "-", "-D", "-", "-o", "-"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .ok()?;
+    child.stdin.take()?.write_all(config.as_bytes()).ok()?;
+    let output = child.wait_with_output().ok()?;
     let text = String::from_utf8_lossy(&output.stdout);
     let (headers, body) = text.split_once("\r\n\r\n").unwrap_or((text.as_ref(), ""));
     let (status, content_type, _) = response_headers(headers)?;
@@ -1347,7 +1353,10 @@ mod tests {
             .iter()
             .find(|observation| observation.path == "/.git/config")
             .expect("git metadata marker");
-        assert_eq!(hit.markers, vec!["[core]".to_string()]);
+        assert_eq!(
+            hit.markers,
+            vec!["[core]".to_string(), "repositoryformatversion".to_string()]
+        );
         assert!(
             service
                 .exposure_observations
@@ -1355,7 +1364,7 @@ mod tests {
                 .all(|observation| observation.path != "/.svn/entries")
         );
         let stored = format!("{service:?}");
-        assert!(!stored.contains("repositoryformatversion"));
+        assert!(!stored.contains("repositoryformatversion = 0"));
 
         let mut redis = Service {
             port: 6379,

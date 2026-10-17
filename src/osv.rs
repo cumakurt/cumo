@@ -5,7 +5,7 @@ use crate::{
     model::{Finding, FindingEvent, Service},
     store::now,
 };
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use std::{
     collections::BTreeSet,
     fs,
@@ -254,7 +254,10 @@ fn rank(severity: &str) -> u8 {
     }
 }
 
-fn query_package(package: &PackageEvidence, budget: &mut QueryBudget) -> Result<Vec<Value>, String> {
+fn query_package(
+    package: &PackageEvidence,
+    budget: &mut QueryBudget,
+) -> Result<Vec<Value>, String> {
     let cache_key = format!(
         "{}__{}__{}",
         sanitize(&package.ecosystem),
@@ -340,7 +343,9 @@ fn fetch_osv_query(body: &Value) -> Result<Vec<u8>, String> {
     let stdout = child.stdout.take().ok_or("Could not read OSV response")?;
     let reader = thread::spawn(move || {
         let mut bytes = Vec::new();
-        let _ = stdout.take(MAX_CACHE_BYTES as u64 + 1).read_to_end(&mut bytes);
+        let _ = stdout
+            .take(MAX_CACHE_BYTES as u64 + 1)
+            .read_to_end(&mut bytes);
         bytes
     });
     let output = child

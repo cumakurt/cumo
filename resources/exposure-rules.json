@@ -654,7 +654,8 @@
       "alternatives": [
         {
           "body_contains": [
-            "[core]"
+            "[core]",
+            "repositoryformatversion"
           ],
           "body_hex_prefix": "",
           "path": "/.git/config",
@@ -679,7 +680,8 @@
       "alternatives": [
         {
           "body_contains": [
-            "-props"
+            "-props",
+            "dir"
           ],
           "body_hex_prefix": "",
           "path": "/.svn/entries",
@@ -753,7 +755,8 @@
         {
           "body_contains": [
             "ApiVersion",
-            "GitCommit"
+            "GitCommit",
+            "Os"
           ],
           "body_hex_prefix": "",
           "path": "/version",
@@ -807,7 +810,9 @@
           ],
           "body_hex_prefix": "",
           "path": "/druid/basic.json",
-          "statuses": []
+          "statuses": [
+            200
+          ]
         }
       ],
       "kind": "http_exposure"
@@ -851,7 +856,8 @@
       "alternatives": [
         {
           "body_contains": [
-            "user-picker"
+            "user-picker",
+            "jira"
           ],
           "body_hex_prefix": "",
           "path": "/secure/popups/UserPickerBrowser.jspa",
@@ -881,7 +887,9 @@
           ],
           "body_hex_prefix": "",
           "path": "/",
-          "statuses": []
+          "statuses": [
+            200
+          ]
         }
       ],
       "kind": "http_exposure"
@@ -1043,7 +1051,7 @@
       "alternatives": [
         {
           "body_contains": [
-            "=",
+            "APP_KEY=",
             "APP_"
           ],
           "body_hex_prefix": "",

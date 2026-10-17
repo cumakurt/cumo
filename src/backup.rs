@@ -399,6 +399,7 @@ pub fn restore(db: &mut Store, id: &str, pass: &str, expected: &str) -> Result<V
     for task in &mut original.tasks {
         task.audit.passwords.clear();
     }
+    original.dictionary_overrides.clear();
     let journal = RestoreJournal {
         stage: stage.file_name().unwrap().to_string_lossy().into_owned(),
         previous: previous.file_name().unwrap().to_string_lossy().into_owned(),

@@ -26,7 +26,10 @@ pub fn filter_tcp_ports(ports: Vec<u16>, exclude_printers: bool) -> Vec<u16> {
     if !exclude_printers {
         return ports;
     }
-    ports.into_iter().filter(|port| !is_printer_port(*port)).collect()
+    ports
+        .into_iter()
+        .filter(|port| !is_printer_port(*port))
+        .collect()
 }
 
 pub fn is_printer_device(device_class: Option<&str>, service_name: &str) -> bool {
@@ -50,7 +53,9 @@ pub fn validate_interface_name(name: &str) -> Result<(), String> {
             .chars()
             .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_' || c == '.')
     {
-        return Err("Network interface name must be 1–32 ASCII letters, digits, '.', '-' or '_'".into());
+        return Err(
+            "Network interface name must be 1–32 ASCII letters, digits, '.', '-' or '_'".into(),
+        );
     }
     if name == "." || name == ".." || name.contains('/') {
         return Err("Network interface name is invalid".into());
@@ -86,6 +91,20 @@ pub fn validate_http_proxy(proxy: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// Redact userinfo in proxy URLs for API responses while keeping scheme/host/port visible.
+pub fn redact_http_proxy(proxy: &str) -> String {
+    if proxy.is_empty() || !proxy.contains('@') {
+        return proxy.to_owned();
+    }
+    let Some((scheme, rest)) = proxy.split_once("://") else {
+        return proxy.to_owned();
+    };
+    let Some((_userinfo, host)) = rest.rsplit_once('@') else {
+        return proxy.to_owned();
+    };
+    format!("{scheme}://***@{host}")
+}
+
 pub fn validate_report_branding(
     org: &str,
     title: &str,
@@ -107,17 +126,17 @@ pub fn validate_report_branding(
     if logo_png_base64.len() > 120_000 {
         return Err("Report logo exceeds the 90 KiB encoded PNG limit".into());
     }
-    if !logo_png_base64
-        .chars()
-        .all(|c| c.is_ascii_alphanumeric() || c == '+' || c == '/' || c == '=' || c == '\n' || c == '\r')
-    {
+    if !logo_png_base64.chars().all(|c| {
+        c.is_ascii_alphanumeric() || c == '+' || c == '/' || c == '=' || c == '\n' || c == '\r'
+    }) {
         return Err("Report logo must be raw base64 PNG data".into());
     }
     let compact: String = logo_png_base64
         .chars()
         .filter(|c| !c.is_ascii_whitespace())
         .collect();
-    let bytes = decode_base64(&compact).map_err(|_| "Report logo is not valid base64".to_string())?;
+    let bytes =
+        decode_base64(&compact).map_err(|_| "Report logo is not valid base64".to_string())?;
     if bytes.len() > 90 * 1024 {
         return Err("Report logo exceeds the 90 KiB PNG limit".into());
     }
@@ -191,7 +210,7 @@ fn interface_addresses(name: &str) -> Vec<String> {
     };
     let text = String::from_utf8_lossy(&output.stdout);
     let mut addresses = Vec::new();
-        for line in text.lines() {
+    for line in text.lines() {
         let mut parts = line.split_whitespace();
         while let Some(token) = parts.next() {
             if (token == "inet" || token == "inet6")
@@ -212,12 +231,7 @@ pub fn apply_curl_proxy(command: &mut Command, proxy: &str) {
     if proxy.is_empty() {
         command.args(["--noproxy", "*"]);
     } else {
-        command.args([
-            "--proxy",
-            proxy,
-            "--noproxy",
-            "127.0.0.1,localhost,::1",
-        ]);
+        command.args(["--proxy", proxy, "--noproxy", "127.0.0.1,localhost,::1"]);
     }
 }
 
@@ -463,6 +477,14 @@ mod tests {
         assert!(validate_http_proxy("").is_ok());
         assert!(validate_http_proxy("http://127.0.0.1:8080").is_ok());
         assert!(validate_http_proxy("socks5://127.0.0.1:1080").is_err());
+        assert_eq!(
+            redact_http_proxy("http://user:secret@127.0.0.1:8080"),
+            "http://***@127.0.0.1:8080"
+        );
+        assert_eq!(
+            redact_http_proxy("http://127.0.0.1:8080"),
+            "http://127.0.0.1:8080"
+        );
         assert!(validate_interface_name("eth0").is_ok());
         assert!(validate_interface_name("../etc").is_err());
         assert!(is_printer_device(Some("printer"), "HTTP"));

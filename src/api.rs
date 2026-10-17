@@ -410,9 +410,27 @@ pub fn dispatch(
                 }).collect::<Vec<_>>()
             })),
             "/api/state" => {
+                let mut settings =
+                    serde_json::to_value(&db.workspace.settings).map_err(|e| e.to_string())?;
+                if let Some(proxy) = settings.get("http_proxy").and_then(|v| v.as_str()) {
+                    settings["http_proxy"] = json!(crate::net_policy::redact_http_proxy(proxy));
+                }
+                let tasks = db
+                    .workspace
+                    .tasks
+                    .iter()
+                    .map(|task| {
+                        let mut value = serde_json::to_value(task).map_err(|e| e.to_string())?;
+                        if let Some(proxy) = value.get("http_proxy").and_then(|v| v.as_str()) {
+                            value["http_proxy"] =
+                                json!(crate::net_policy::redact_http_proxy(proxy));
+                        }
+                        Ok(value)
+                    })
+                    .collect::<Result<Vec<_>, String>>()?;
                 let mut value = json!({
-                    "version": db.workspace.version, "settings": db.workspace.settings,
-                    "tasks": db.workspace.tasks, "events": db.workspace.events,
+                    "version": db.workspace.version, "settings": settings,
+                    "tasks": tasks, "events": db.workspace.events,
                     "custom_rules": db.workspace.custom_rules,
                     "operations_status":{"alerts":db.workspace.operations.alerts.iter().filter(|a|!a.acknowledged).count(),"monitors":db.workspace.operations.monitors.iter().filter(|m|m.enabled).count()},
                     "nvd_imported_at": db.workspace.nvd_imported_at,
@@ -747,6 +765,10 @@ pub fn dispatch(
         "/api/settings"=> {
             let mut settings:Settings=decode(body)?;
             if decode::<Value>(body)?.get("nuclei").is_none() { settings.nuclei=db.workspace.settings.nuclei.clone(); }
+            // State redacts proxy userinfo as ***; keep the stored secret unless the operator replaced the URL.
+            if settings.http_proxy.contains("***@") {
+                settings.http_proxy = db.workspace.settings.http_proxy.clone();
+            }
             apply_scan_rate_preset(&mut settings)?;
             validate_settings(&settings)?;
             if settings.nuclei != db.workspace.settings.nuclei { scans_are_stopped(db)?; if db.nuclei.running() {return Err("Wait for the Nuclei template update before changing settings".into());} }

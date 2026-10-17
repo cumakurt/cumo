@@ -475,7 +475,7 @@ fn serve(
         };
     }
     if method == "GET"
-        && let Some(id) = path.strip_prefix("/backups/")
+        && let Some(id) = path_base.strip_prefix("/backups/")
     {
         let result = engine.resolve(workspace_header).and_then(|(_, store)| {
             store

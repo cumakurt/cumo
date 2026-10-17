@@ -111,18 +111,38 @@ const LIVENESS_PREFERRED_PORTS: &[u16] = &[80, 443, 22, 445];
 const LIVENESS_TCP_LIMIT: usize = 4;
 
 /// Up to four TCP ports used for open-connect liveness probes.
+/// Prefer common services, but reserve slots for other selected ports so hosts
+/// that only listen on e.g. 8080/8443 are not starved when preferred ports are listed.
 pub fn liveness_tcp_ports(selected: &[u16]) -> Vec<u16> {
+    let other: Vec<u16> = selected
+        .iter()
+        .copied()
+        .filter(|port| !LIVENESS_PREFERRED_PORTS.contains(port))
+        .collect();
+    let preferred_budget = if other.is_empty() {
+        LIVENESS_TCP_LIMIT
+    } else {
+        LIVENESS_TCP_LIMIT.saturating_sub(other.len().min(2))
+    };
     let mut chosen = Vec::new();
     for port in LIVENESS_PREFERRED_PORTS {
         if selected.contains(port) && !chosen.contains(port) {
             chosen.push(*port);
         }
+        if chosen.len() == preferred_budget {
+            break;
+        }
+    }
+    for port in other {
+        if !chosen.contains(&port) {
+            chosen.push(port);
+        }
         if chosen.len() == LIVENESS_TCP_LIMIT {
             return chosen;
         }
     }
-    for port in selected {
-        if !chosen.contains(port) {
+    for port in LIVENESS_PREFERRED_PORTS {
+        if selected.contains(port) && !chosen.contains(port) {
             chosen.push(*port);
         }
         if chosen.len() == LIVENESS_TCP_LIMIT {
@@ -944,10 +964,15 @@ mod tests {
     fn liveness_tcp_ports_prefer_common_services_and_cap_at_four() {
         assert_eq!(
             liveness_tcp_ports(&[443, 22, 9, 80, 1, 2, 3, 4, 5, 6]),
-            vec![80, 443, 22, 9]
+            vec![80, 443, 9, 1]
         );
+        // Preferred ports alone still fill the cap; others must not be starved when present.
         assert_eq!(
             liveness_tcp_ports(&[443, 22, 9, 80, 445, 1]),
+            vec![80, 443, 9, 1]
+        );
+        assert_eq!(
+            liveness_tcp_ports(&[80, 443, 22, 445]),
             vec![80, 443, 22, 445]
         );
         assert_eq!(liveness_tcp_ports(&[9, 10, 11]), vec![9, 10, 11]);

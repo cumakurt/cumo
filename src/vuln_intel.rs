@@ -473,6 +473,34 @@ fn confidence_rank(confidence: &str) -> u8 {
     }
 }
 
+/// Prefer higher confidence; on a tie keep KEV and then the higher CVSS score.
+fn should_replace_cve_candidate(
+    existing: &Finding,
+    confidence: &str,
+    known_exploited: bool,
+    cvss: Option<f32>,
+) -> bool {
+    let existing_rank = confidence_rank(&existing.confidence);
+    let new_rank = confidence_rank(confidence);
+    if new_rank > existing_rank {
+        return true;
+    }
+    if new_rank < existing_rank {
+        return false;
+    }
+    if known_exploited && !existing.known_exploited {
+        return true;
+    }
+    if !known_exploited && existing.known_exploited {
+        return false;
+    }
+    match (cvss, existing.cvss_score) {
+        (Some(new), Some(old)) => new > old,
+        (Some(_), None) => true,
+        _ => false,
+    }
+}
+
 fn analyze_records<'a>(
     host: &str,
     service: &crate::model::Service,
@@ -519,7 +547,7 @@ fn analyze_records<'a>(
             "product_and_version_match"
         };
         if best_by_cve.get(&record.cve_id).is_some_and(|existing| {
-            confidence_rank(&existing.confidence) >= confidence_rank(confidence)
+            !should_replace_cve_candidate(existing, confidence, known_exploited, record.cvss_score)
         }) {
             continue;
         }
@@ -1165,6 +1193,29 @@ mod tests {
         let conflict_first = analyze("192.0.2.1", &service, &[plain, conflict]);
         assert_eq!(conflict_first.len(), 1);
         assert_eq!(conflict_first[0].confidence, "product_and_version_match");
+    }
+    #[test]
+    fn equal_confidence_prefers_kev_and_higher_cvss() {
+        let mut first = import_nvd(&nvd(), &BTreeSet::new()).unwrap().remove(0);
+        first.known_exploited = false;
+        first.cvss_score = Some(5.0);
+        let mut kev = first.clone();
+        kev.known_exploited = true;
+        kev.cvss_score = Some(5.0);
+        let mut service: crate::model::Service = serde_json::from_value(serde_json::json!({
+            "port":80,"protocol":"tcp","name":"http","evidence":"","basis":"fixture",
+            "fingerprint":{"product":"Apache","version":"2.4.59"}
+        }))
+        .unwrap();
+        service.fingerprint.vendor = Some("Apache".into());
+        let hits = analyze("192.0.2.1", &service, &[first.clone(), kev]);
+        assert_eq!(hits.len(), 1);
+        assert!(hits[0].known_exploited);
+        let mut higher = first.clone();
+        higher.cvss_score = Some(9.0);
+        let by_cvss = analyze("192.0.2.1", &service, &[first, higher]);
+        assert_eq!(by_cvss.len(), 1);
+        assert_eq!(by_cvss[0].cvss_score, Some(9.0));
     }
     #[test]
     fn distro_packaged_versions_are_demoted() {

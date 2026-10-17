@@ -178,7 +178,10 @@ fn cover(db: &Store, tasks: &[&Task]) -> String {
     let org = if settings.report_org_name.trim().is_empty() {
         String::new()
     } else {
-        format!("<p class=\"cover-org\">{}</p>", esc(settings.report_org_name.trim()))
+        format!(
+            "<p class=\"cover-org\">{}</p>",
+            esc(settings.report_org_name.trim())
+        )
     };
     let logo = if settings.report_logo_png_base64.trim().is_empty() {
         String::new()
@@ -188,7 +191,9 @@ fn cover(db: &Store, tasks: &[&Task]) -> String {
             .chars()
             .filter(|c| !c.is_ascii_whitespace())
             .collect();
-        format!("<img class=\"cover-logo\" alt=\"Organization logo\" src=\"data:image/png;base64,{compact}\">")
+        format!(
+            "<img class=\"cover-logo\" alt=\"Organization logo\" src=\"data:image/png;base64,{compact}\">"
+        )
     };
     format!(
         "<section class=\"cover\">{logo}{org}<p class=\"eyebrow\">Cumo · Attack Surface Mapping</p><h1>{heading}</h1><p class=\"lede\">{title}</p><p>{blurb}</p><p class=\"prepared\">Generated {now} UTC<br>Cumo 0.1.0 · Cuma KURT · AGPL-3.0-only</p></section>",

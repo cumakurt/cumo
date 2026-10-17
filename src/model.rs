@@ -481,7 +481,10 @@ pub fn task_endpoints(request: &NewTask) -> Result<(Vec<String>, Vec<u16>), Stri
         Vec::new()
     };
     if request.advanced.tcp && ports.is_empty() {
-        return Err("TCP discovery needs at least one non-printer port when printer exclusion is enabled".into());
+        return Err(
+            "TCP discovery needs at least one non-printer port when printer exclusion is enabled"
+                .into(),
+        );
     }
     if hosts.is_empty() {
         return Err("Exclusions remove every target".into());

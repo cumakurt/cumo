@@ -312,10 +312,17 @@ function currentWorkspaceId(){
   try{const stored=localStorage.getItem('cumo.workspaceId');if(stored)return stored;}catch{}
   return state.workspace?.id||'';
 }
+let refreshGeneration=0;
+function invalidateWorkspaceCaches(){
+  if(typeof opsData!=='undefined'){opsData=null;opsLastLoad=0;opsError='';}
+  if(typeof assuranceData!=='undefined'){assuranceData=null;assuranceLast=0;assuranceError='';}
+}
 function adoptWorkspace(id){
   if(!id)return;
   try{localStorage.setItem('cumo.workspaceId',id);}catch{}
   state.workspace=Object.assign({},state.workspace||{},{id});
+  invalidateWorkspaceCaches();
+  refreshGeneration+=1;
 }
 let tableColumnPreferences={};const openColumnSettings=new Set();
 function columnPlan(key,length){
@@ -585,7 +592,31 @@ function notifyTaskCompletions(previous,next){
     if(desktopNotificationsEnabled()&&typeof Notification!=='undefined'&&Notification.permission==='granted')try{new Notification(task.status==='completed'?tr('Scan completed'):tr('Scan failed'),{body:tr(body),tag:`cumo-task-${task.id}`});}catch{}
   }
 }
-async function refresh(renderView=true){try{const next=await api('/api/state');if(next.workspace?.id){try{localStorage.setItem('cumo.workspaceId',next.workspace.id);}catch{}}if(!initialLoad)notifyTaskCompletions(state,next);const changed=JSON.stringify(stateWithoutMirror(next))!==JSON.stringify(stateWithoutMirror(state))||disconnected||initialLoad;state=next;updateWorkspaceChrome();updateRunningTaskCount();rules=next.exposure_rules||rules;initializeRuleSelection(rules);disconnected=false;initialLoad=false;applyTheme();if(renderView&&changed)render();else if(renderView)updateNvdLive();updateNucleiLive();updateTaskPhaseStrip();const live=document.getElementById('task-live');if(live){const task=state.tasks.find(t=>t.id===live.dataset.task);if(task){live.textContent=localizeText(`${task.status} · ${task.checked}/${task.total} endpoints · ${task.phase||'discovery'}`);}}document.getElementById('connection-status').textContent=tr('Engine connected');if(['operations','overview','assets','findings'].includes(page))refreshOperations();if(page==='assurance')refreshAssurance();}catch(error){disconnected=true;document.getElementById('connection-status').textContent=tr('Engine disconnected');if(initialLoad)content.innerHTML=`<div class="error-box"><h2>Cannot open the workspace</h2><p>${esc(error.message)}</p><button class="button" data-action="refresh">${icon('refresh')}Retry connection</button></div>`;else if(renderView)render();}}
+async function refresh(renderView=true){
+  const generation=refreshGeneration;
+  const expectedWorkspace=currentWorkspaceId();
+  try{
+    const next=await api('/api/state');
+    if(generation!==refreshGeneration)return;
+    if(expectedWorkspace&&next.workspace?.id&&next.workspace.id!==expectedWorkspace&&next.workspace.id!==currentWorkspaceId())return;
+    if(next.workspace?.id){try{localStorage.setItem('cumo.workspaceId',next.workspace.id);}catch{}}
+    if(!initialLoad)notifyTaskCompletions(state,next);
+    const changed=JSON.stringify(stateWithoutMirror(next))!==JSON.stringify(stateWithoutMirror(state))||disconnected||initialLoad;
+    state=next;updateWorkspaceChrome();updateRunningTaskCount();rules=next.exposure_rules||rules;initializeRuleSelection(rules);
+    disconnected=false;initialLoad=false;applyTheme();
+    if(renderView&&changed)render();else if(renderView){updateNvdLive();updateNucleiLive();updateTaskPhaseStrip();}
+    const live=document.getElementById('task-live');
+    if(live){const task=state.tasks.find(t=>t.id===live.dataset.task);if(task){live.textContent=localizeText(`${task.status} · ${task.checked}/${task.total} endpoints · ${task.phase||'discovery'}`);}}
+    document.getElementById('connection-status').textContent=tr('Engine connected');
+    if(['operations','overview','assets','findings'].includes(page))refreshOperations(true);
+    if(page==='assurance')refreshAssurance(true);
+  }catch(error){
+    if(generation!==refreshGeneration)return;
+    disconnected=true;document.getElementById('connection-status').textContent=tr('Engine disconnected');
+    if(initialLoad)content.innerHTML=`<div class="error-box"><h2>Cannot open the workspace</h2><p>${esc(error.message)}</p><button class="button" data-action="refresh">${icon('refresh')}Retry connection</button></div>`;
+    else if(renderView)render();
+  }
+}
 function applyTheme(){const setting=state.settings.theme;document.documentElement.dataset.theme=setting==='system'?(matchMedia('(prefers-color-scheme: dark)').matches?'dark':'light'):setting;}
 function initializeRuleSelection(catalog){for(const rule of catalog){if(seenRuleIds.has(rule.id))continue;seenRuleIds.add(rule.id);if(rule.default_enabled===false)excludedRules.add(rule.id);}}
 function selectedTasks(){return state.tasks.filter(t=>taskFilter==='all'||t.id===taskFilter);}
@@ -892,7 +923,7 @@ function openWorkspaceCreateDialog(){
   queueMicrotask(()=>document.getElementById('workspace-name')?.focus({preventScroll:true}));
 }
 function openWorkspaceDeleteDialog(id,name){
-  showDialog(dialogHeader(tr('Delete workspace'),esc(name))+`<div class="dialog-body"><div class="notice">${icon('trash')}<span>${tr('This removes its scans and evidence. Other workspaces are not changed.')}</span></div><p class="muted space-top">${tr('Delete workspace "{…}"? Scans and evidence in it are removed.').replace('{…}',name)}</p></div><div class="dialog-footer"><button class="button" type="button" data-action="close">${tr('Cancel')}</button><button class="button primary" type="button" data-action="workspace-delete-confirm" data-id="${attr(id)}">${icon('trash')}${tr('Delete workspace')}</button></div>`);
+  showDialog(dialogHeader(tr('Delete workspace'),esc(name))+`<div class="dialog-body"><div class="notice">${icon('trash')}<span>${tr('This removes its scans and evidence. Other workspaces are not changed.')}</span></div><p class="muted space-top">${tr('Delete workspace "{…}"? Scans and evidence in it are removed.').replace('{…}',esc(name))}</p></div><div class="dialog-footer"><button class="button" type="button" data-action="close">${tr('Cancel')}</button><button class="button primary" type="button" data-action="workspace-delete-confirm" data-id="${attr(id)}">${icon('trash')}${tr('Delete workspace')}</button></div>`);
 }
 function openTaskAppendDialog(id){
   const task=state.tasks.find(t=>t.id===id);if(!task)return;
@@ -1084,14 +1115,14 @@ document.addEventListener('click',async event=>{
     if(action==='settings'){location.hash='settings';return;}
     if(action==='workspace-select'){
       if(busy)return;busy=true;
-      try{await api('/api/workspaces/select',{id:element.dataset.id});adoptWorkspace(element.dataset.id);await refresh();toast(tr('Workspace switched'));}catch(error){toast(error.message);}finally{busy=false;}
+      try{await api('/api/workspaces/select',{id:element.dataset.id});adoptWorkspace(element.dataset.id);await refresh();if(typeof refreshOperations==='function')await refreshOperations(true);if(typeof refreshAssurance==='function')await refreshAssurance(true);toast(tr('Workspace switched'));}catch(error){toast(error.message);}finally{busy=false;}
       return;
     }
     if(action==='workspace-create'){openWorkspaceCreateDialog();return;}
     if(action==='workspace-delete'){openWorkspaceDeleteDialog(element.dataset.id,element.dataset.name||'');return;}
     if(action==='workspace-delete-confirm'){
       if(busy)return;busy=true;
-      try{const result=await api(`/api/workspaces/${encodeURIComponent(element.dataset.id)}/delete`,{});dialog.close();if(result.active_id)adoptWorkspace(result.active_id);await refresh();toast(tr('Workspace deleted'));}catch(error){toast(error.message);}finally{busy=false;}
+      try{const result=await api(`/api/workspaces/${encodeURIComponent(element.dataset.id)}/delete`,{});dialog.close();if(result.active_id)adoptWorkspace(result.active_id);else invalidateWorkspaceCaches();await refresh();if(typeof refreshOperations==='function')await refreshOperations(true);if(typeof refreshAssurance==='function')await refreshAssurance(true);toast(tr('Workspace deleted'));}catch(error){toast(error.message);}finally{busy=false;}
       return;
     }
     if(action==='menu'){if(matchMedia('(min-width: 761px)').matches)setSidebarCollapsed(!sidebarCollapsed);else setNavigation(!document.body.classList.contains('menu-open'));return;}
@@ -1224,7 +1255,7 @@ document.addEventListener('submit',async event=>{
 });
 
 document.addEventListener('toggle',event=>{if(event.target.matches?.('.nav-group')&&!(sidebarCollapsed&&matchMedia('(min-width: 761px)').matches)){navGroupOpen[event.target.dataset.group]=event.target.open;try{localStorage.setItem('cumo.navigationGroups',JSON.stringify(navGroupOpen));}catch{}}if(event.target.matches?.('[data-map-group]'))mapGroupOpen.set(event.target.dataset.mapGroup,event.target.open);if(event.target.matches?.('.column-settings')){if(event.target.open)openColumnSettings.add(event.target.dataset.columns);else openColumnSettings.delete(event.target.dataset.columns);}if(event.target.id==='nvd-update-details')nvdLogExpanded=event.target.open;},true);
-document.addEventListener('change',async event=>{const el=event.target;if(el.id==='workspace-switcher'){if(busy||!el.value||el.value===state.workspace?.id)return;busy=true;try{await api('/api/workspaces/select',{id:el.value});adoptWorkspace(el.value);await refresh();toast(tr('Workspace switched'));}catch(error){toast(error.message);updateWorkspaceChrome();}finally{busy=false;}return;}if(el.id==='report-logo'){const file=el.files?.[0];const hidden=document.getElementById('report-logo-b64');if(!file||!hidden)return;if(file.size>90*1024){toast(tr('Report logo exceeds 90 KiB'));el.value='';return;}const reader=new FileReader();reader.onload=()=>{const result=String(reader.result||'');const marker='base64,';const idx=result.indexOf(marker);hidden.value=idx>=0?result.slice(idx+marker.length):'';toast(tr('Report logo ready to save'));};reader.readAsDataURL(file);return;}
+document.addEventListener('change',async event=>{const el=event.target;if(el.id==='workspace-switcher'){if(busy||!el.value||el.value===state.workspace?.id)return;busy=true;try{await api('/api/workspaces/select',{id:el.value});adoptWorkspace(el.value);await refresh();if(typeof refreshOperations==='function')await refreshOperations(true);if(typeof refreshAssurance==='function')await refreshAssurance(true);toast(tr('Workspace switched'));}catch(error){toast(error.message);updateWorkspaceChrome();}finally{busy=false;}return;}if(el.id==='report-logo'){const file=el.files?.[0];const hidden=document.getElementById('report-logo-b64');if(!file||!hidden)return;if(file.size>90*1024){toast(tr('Report logo exceeds 90 KiB'));el.value='';return;}const reader=new FileReader();reader.onload=()=>{const result=String(reader.result||'');const marker='base64,';const idx=result.indexOf(marker);hidden.value=idx>=0?result.slice(idx+marker.length):'';toast(tr('Report logo ready to save'));};reader.readAsDataURL(file);return;}
 if(el.id==='scan-mode'){const preset=document.getElementById('scan-rate-preset-field');const socket=document.getElementById('socket-concurrency-field');const concurrency=document.getElementById('socket-concurrency');if(preset)preset.hidden=el.value!=='pcap';if(socket)socket.hidden=el.value!=='socket';if(concurrency)concurrency.required=el.value==='socket';return;}if(el.id==='capture-current'||el.id==='capture-baseline'){captureViewer[el.id==='capture-current'?'current':'baseline']=el.value;renderCaptureViewer();document.getElementById(el.id)?.focus({preventScroll:true});return;}if(el.id==='comparison-baseline'||el.id==='comparison-current'){comparisonResult=null;document.getElementById('comparison-results').innerHTML='';return;}if(el.dataset.columnKey){const table=content.querySelector(`table[data-column-key="${el.dataset.columnKey}"]`);if(!table)return;const plan=columnPlan(el.dataset.columnKey,table.querySelectorAll('thead th').length),index=Number(el.dataset.columnIndex);plan.hidden=plan.hidden.filter(n=>n!==index);if(!el.checked)plan.hidden.push(index);tableColumnPreferences[el.dataset.columnKey]=plan;saveTableColumns();applyTableColumns(content);return;}if(el.matches?.('[data-section-select]')){const tab=document.getElementById(el.value);tab?.click();const replacement=document.querySelector('[data-section-select="'+el.dataset.sectionSelect+'"]');replacement?.focus({preventScroll:true});return;}if(handleAnalysisChange(el))return;if(el.id==='task-log-follow'&&taskLogSession){taskLogSession.follow=el.checked;if(el.checked){const log=document.getElementById('task-log-entries');if(log)log.scrollTop=log.scrollHeight;}return;}if(el.id==='vulnerability-epss-file'){const file=el.files?.[0];if(!file||busy)return;busy=true;const output=document.getElementById('vulnerability-intel-error');try{if(file.size>48*1024*1024)throw new Error('EPSS CSV exceeds 48 MiB');if(output)output.textContent='Importing and validating EPSS scores…';const text=await file.text();const result=await api('/api/vulnerability-intel/epss/import',text,120000);await refresh();if(output)output.textContent=`${result.epss_scores} EPSS scores are now available.`;toast(tr('FIRST EPSS catalog imported'));}catch(error){if(output)output.textContent=tr(error.message);else toast(tr(error.message));}finally{busy=false;el.value='';}return;}if(el.id==='vulnerability-nvd-file'||el.id==='vulnerability-kev-file'){const file=el.files?.[0];if(!file||busy)return;busy=true;const output=document.getElementById('vulnerability-intel-error');try{if(file.size>16*1024*1024)throw new Error('Vulnerability feed exceeds 16 MiB');if(output)output.textContent='Importing and validating the feed…';const documentData=JSON.parse(await file.text());const kind=el.id==='vulnerability-nvd-file'?'nvd':'kev';const result=await api(`/api/vulnerability-intel/${kind}/import`,documentData);await refresh();if(output)output.textContent=kind==='nvd'?`${result.records} product/version ranges are now available.`:`${result.kev_ids} KEV identifiers loaded; ${result.matched_cves} matched imported version records.`;toast(tr(kind==='nvd'?'NVD vulnerability ranges imported':'CISA KEV catalog imported'));}catch(error){if(output)output.textContent=tr(error.message);else toast(tr(error.message));}finally{busy=false;el.value='';}return;} if(el.id==='poc-filter'){pocFilter=el.value;pocPage=0;renderPocRuntime();return;}if(el.id==='reference-mode'){referenceMode=el.value;referencePage=0;renderReference();return;}if(el.id==='rule-category'){ruleCategory=el.value;render();return;}if(el.id==='rule-severity'){ruleSeverity=el.value;render();return;}if(el.id==='desktop-notifications'){configureDesktopNotifications(el);return;}if(el.id==='audit-safety-profile'){const caps={conservative:{max:3,minDelay:2000},balanced:{max:10,minDelay:1000},custom:{max:100,minDelay:250}}[el.value];const attempts=document.getElementById('audit-attempts');const delay=document.getElementById('audit-delay');attempts.max=String(caps.max);if(Number(attempts.value)>caps.max)attempts.value=String(caps.max);delay.min=String(caps.minDelay);if(Number(delay.value)<caps.minDelay)delay.value=String(caps.minDelay);return;}if(el.id==='desktop-notifications'){configureDesktopNotifications(el);return;}if(el.id==='scan-audit-enabled'){document.getElementById('audit-settings').hidden=!el.checked;return;}if(el.id==='audit-protocols-all'){el.checked=true;el.indeterminate=false;document.querySelectorAll('#audit-protocols input[name=audit_protocols]').forEach(box=>{box.checked=true;});return;}if(el.name==='audit_protocols'){const boxes=[...document.querySelectorAll('#audit-protocols input[name=audit_protocols]')];const all=document.getElementById('audit-protocols-all');if(all){const count=boxes.filter(box=>box.checked).length;all.checked=count===boxes.length;all.indeterminate=count>0&&count<boxes.length;}return;}if(el.id==='task-filter')taskFilter=el.value;else if(el.id==='severity-filter')severityFilter=el.value;else if(el.id==='status-filter')statusFilter=el.value;else if(el.id==='confidence-filter')confidenceFilter=el.value;else return;render();});
 document.addEventListener('input',event=>{if(event.target.id==='fofa-query'){fofaQuery=event.target.value;return;}if(event.target.id==='unified-search'){unifiedQuery=event.target.value;unifiedPage=0;const node=document.getElementById('unified-rule-results');if(node)node.innerHTML=unifiedCatalogView();return;}if(event.target.id==='poc-search'){pocQuery=event.target.value;pocPage=0;renderPocRuntime();return;}if(event.target.id==='reference-search'){referenceQuery=event.target.value;referencePage=0;renderReference();}});
 document.getElementById('global-search').addEventListener('input',event=>{query=event.target.value;render();});

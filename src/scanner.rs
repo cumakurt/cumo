@@ -5,7 +5,7 @@ use crate::{
 };
 use std::{
     io::Read,
-    net::{IpAddr, Ipv4Addr, SocketAddr, TcpStream, ToSocketAddrs},
+    net::{IpAddr, Ipv4Addr, SocketAddr, ToSocketAddrs},
     sync::{
         Arc, Mutex, MutexGuard,
         atomic::{AtomicUsize, Ordering},
@@ -72,6 +72,29 @@ pub fn assessment(host: &str, service: &Service) -> Option<Finding> {
         .find(|finding| finding.rule_id.starts_with("exposure-"))
 }
 
+fn connect_is_fatal(error: &str) -> bool {
+    let lower = error.to_ascii_lowercase();
+    lower.contains("denied")
+        || lower.contains("permission")
+        || lower.contains("could not bind")
+        || lower.contains("only supported")
+        || lower.contains("too long")
+        || lower.contains("invalid")
+        || lower.contains("poll failed")
+        || lower.contains("failed to create")
+}
+
+fn connect_is_negative(error: &str) -> bool {
+    let lower = error.to_ascii_lowercase();
+    lower.contains("timed out")
+        || lower.contains("connection refused")
+        || lower.contains("network is unreachable")
+        || lower.contains("host is unreachable")
+        || lower.contains("no route to host")
+        // Bound connect finished with SO_ERROR (refused/reset/unreachable), not a bind failure.
+        || lower.contains("interface-bound connect failed")
+}
+
 fn probe(
     address: std::net::SocketAddr,
     host: &str,
@@ -81,17 +104,18 @@ fn probe(
 ) -> Result<Option<Service>, String> {
     let mut stream = match crate::net_policy::tcp_connect(address, timeout, interface) {
         Ok(stream) => stream,
-        Err(e) if e.contains("denied") || e.contains("Permission") => {
-            return Err(format!("Network access denied: {e}"));
+        Err(e) if connect_is_fatal(&e) => {
+            let lower = e.to_ascii_lowercase();
+            return Err(
+                if lower.contains("denied") || lower.contains("permission") {
+                    format!("Network access denied: {e}")
+                } else {
+                    e
+                },
+            );
         }
         Err(_) if interface.is_empty() => return Ok(None),
-        Err(e)
-            if e.contains("timed out")
-                || e.contains("failed")
-                || e.contains("Network is unreachable") =>
-        {
-            return Ok(None);
-        }
+        Err(e) if connect_is_negative(&e) => return Ok(None),
         Err(e) => return Err(e),
     };
     stream
@@ -268,9 +292,18 @@ fn wait_until_runnable(store: &SharedStore, id: &str) -> bool {
         {
             if let Some(t) = db.workspace.tasks.iter_mut().find(|t| t.id == id) {
                 t.status = "failed".into();
+                t.audit.passwords.clear();
+                t.append_mode = false;
+                t.finished_at = Some(now());
+                t.phase = "finished".into();
                 t.error = Some(
                     "Central policy UTC window closed; remaining probes were not started".into(),
                 );
+                let status = t.status.clone();
+                db.event(format!("Scan {status}: {id}"));
+            }
+            if let Err(error) = db.save() {
+                eprintln!("Could not persist policy-window failure for {id}: {error}");
             }
             return false;
         }
@@ -527,6 +560,7 @@ fn discover_open(
     hosts: &[(String, IpAddr)],
     ports: &[u16],
     settings: &Settings,
+    interface: &str,
 ) -> Result<Vec<OpenPort>, String> {
     let mode = if settings.scan_mode == "socket" {
         "socket"
@@ -535,11 +569,11 @@ fn discover_open(
     };
     set_discovery(store, id, mode, settings)?;
     if mode == "socket" {
-        return socket_discover(store, id, hosts, ports, settings);
+        return socket_discover(store, id, hosts, ports, settings, interface);
     }
     if hosts.iter().any(|(_, ip)| ip.is_ipv6()) {
         note_fallback(store, id, "IPv6 targets use native socket discovery")?;
-        return socket_discover(store, id, hosts, ports, settings);
+        return socket_discover(store, id, hosts, ports, settings, interface);
     }
     let plans: Vec<_> = hosts
         .iter()
@@ -612,7 +646,7 @@ fn discover_open(
         }
         Err(crate::pcap_scan::SynScanError::Unavailable(message)) => {
             note_fallback(store, id, &message)?;
-            socket_discover(store, id, hosts, ports, settings)
+            socket_discover(store, id, hosts, ports, settings, interface)
         }
         Err(crate::pcap_scan::SynScanError::Failed(message)) => Err(message),
     }
@@ -654,6 +688,7 @@ fn socket_discover(
     hosts: &[(String, IpAddr)],
     ports: &[u16],
     settings: &Settings,
+    interface: &str,
 ) -> Result<Vec<OpenPort>, String> {
     let plans: Vec<_> = hosts
         .iter()
@@ -712,35 +747,37 @@ fn socket_discover(
                     {
                         return;
                     }
-                    let outcome =
-                        match TcpStream::connect_timeout(&SocketAddr::new(*ip, port), timeout) {
-                            Ok(_) => {
-                                open.lock().unwrap().push(OpenPort {
-                                    host: host.clone(),
-                                    ip: *ip,
-                                    port,
-                                });
-                                "responded"
-                            }
-                            Err(error) if error.kind() == std::io::ErrorKind::ConnectionRefused => {
+                    let address = SocketAddr::new(*ip, port);
+                    let outcome = match crate::net_policy::tcp_connect(address, timeout, interface)
+                    {
+                        Ok(_) => {
+                            open.lock().unwrap().push(OpenPort {
+                                host: host.clone(),
+                                ip: *ip,
+                                port,
+                            });
+                            "responded"
+                        }
+                        Err(error) if connect_is_fatal(&error) => {
+                            let lower = error.to_ascii_lowercase();
+                            *failure.lock().unwrap() = Some(
+                                if lower.contains("denied") || lower.contains("permission") {
+                                    format!("Network access denied: {error}")
+                                } else {
+                                    error
+                                },
+                            );
+                            "error"
+                        }
+                        Err(error) if connect_is_negative(&error) => {
+                            if error.to_ascii_lowercase().contains("connection refused") {
                                 "refused"
-                            }
-                            Err(error)
-                                if matches!(
-                                    error.kind(),
-                                    std::io::ErrorKind::TimedOut | std::io::ErrorKind::WouldBlock
-                                ) =>
-                            {
+                            } else {
                                 "no_response"
                             }
-                            Err(error) => {
-                                if error.kind() == std::io::ErrorKind::PermissionDenied {
-                                    *failure.lock().unwrap() =
-                                        Some(format!("Network access denied: {error}"));
-                                }
-                                "error"
-                            }
-                        };
+                        }
+                        Err(_) => "error",
+                    };
                     match lock_store(store) {
                         Ok(mut db) => crate::coverage::record(
                             &mut db.workspace,
@@ -1592,7 +1629,14 @@ fn run_task(store: SharedStore, id: String, resolver: &Resolver) {
         }
         lock_store(&store)?.event(format!("Task {id}: target discovery started"));
         let open = if task.advanced.tcp {
-            discover_open(&store, &id, &scan_hosts, &ports, &settings)?
+            discover_open(
+                &store,
+                &id,
+                &scan_hosts,
+                &ports,
+                &settings,
+                &task.network_interface,
+            )?
         } else {
             Vec::new()
         };
@@ -1694,9 +1738,17 @@ fn run_task(store: SharedStore, id: String, resolver: &Resolver) {
             eprintln!("Save scan results: {error}");
             if let Some(task) = db.workspace.tasks.iter_mut().find(|t| t.id == id) {
                 task.status = "failed".into();
+                task.audit.passwords.clear();
+                task.append_mode = false;
+                task.finished_at = Some(now());
+                task.phase = "finished".into();
                 task.error = Some(format!(
                     "Results are in memory but could not be saved: {error}"
                 ));
+            }
+            // Second attempt so disk does not retain a prior completed/running snapshot.
+            if let Err(retry) = db.save() {
+                eprintln!("Could not persist failed scan {id} after save error: {retry}");
             }
         }
     }
@@ -1862,7 +1914,8 @@ mod tests {
                 &id,
                 &[("127.0.0.1".into(), "127.0.0.1".parse().unwrap())],
                 &[port],
-                &settings
+                &settings,
+                "",
             )
             .unwrap()
             .len(),

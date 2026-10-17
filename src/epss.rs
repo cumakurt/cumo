@@ -40,10 +40,7 @@ pub fn fetch_epss_csv() -> Result<Vec<u8>, String> {
     let mut child = command
         .spawn()
         .map_err(|_| "Online EPSS updates require curl".to_string())?;
-    let stdout = child
-        .stdout
-        .take()
-        .ok_or("Could not read EPSS feed")?;
+    let stdout = child.stdout.take().ok_or("Could not read EPSS feed")?;
     let reader = thread::spawn(move || {
         let mut bytes = Vec::new();
         let _ = stdout
@@ -75,7 +72,10 @@ fn decompress_gzip(compressed: &[u8]) -> Result<Vec<u8>, String> {
     let mut stdin = child.stdin.take().ok_or("Could not write EPSS archive")?;
     let compressed = compressed.to_vec();
     let writer = thread::spawn(move || stdin.write_all(&compressed));
-    let stdout = child.stdout.take().ok_or("Could not read decompressed EPSS")?;
+    let stdout = child
+        .stdout
+        .take()
+        .ok_or("Could not read decompressed EPSS")?;
     let reader = thread::spawn(move || {
         let mut bytes = Vec::new();
         let _ = stdout
@@ -90,7 +90,9 @@ fn decompress_gzip(compressed: &[u8]) -> Result<Vec<u8>, String> {
         .join()
         .map_err(|_| "EPSS archive writer failed")?
         .map_err(|e| format!("Write EPSS archive: {e}"))?;
-    let bytes = reader.join().map_err(|_| "EPSS decompression reader failed")?;
+    let bytes = reader
+        .join()
+        .map_err(|_| "EPSS decompression reader failed")?;
     if bytes.len() > MAX_IMPORT_BYTES {
         return Err("Decompressed EPSS feed exceeds size limit".into());
     }
@@ -131,10 +133,7 @@ pub fn import_epss(bytes: &[u8]) -> Result<BTreeMap<String, EpssEntry>, String> 
         if !(0.0..=1.0).contains(&score) || !(0.0..=1.0).contains(&percentile) {
             continue;
         }
-        map.insert(
-            cve.to_ascii_uppercase(),
-            EpssEntry { score, percentile },
-        );
+        map.insert(cve.to_ascii_uppercase(), EpssEntry { score, percentile });
         if map.len() > MAX_EPSS_ENTRIES {
             return Err("EPSS catalog exceeds entry limit".into());
         }
@@ -156,7 +155,10 @@ pub fn apply_epss(finding: &mut crate::model::Finding, scores: &BTreeMap<String,
     finding.epss_percentile = Some(entry.percentile);
 }
 
-pub fn apply_epss_all(findings: &mut [crate::model::Finding], scores: &BTreeMap<String, EpssEntry>) {
+pub fn apply_epss_all(
+    findings: &mut [crate::model::Finding],
+    scores: &BTreeMap<String, EpssEntry>,
+) {
     for finding in findings {
         apply_epss(finding, scores);
     }

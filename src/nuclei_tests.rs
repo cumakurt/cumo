@@ -16,7 +16,16 @@ fn validation_and_cli_keep_settings_typed_and_bounded() {
     validate(&config).unwrap();
     assert!(config.enabled);
     let args = scan_args(&config, Path::new("/tmp/input with spaces"), "");
-    for flag in ["-dut", "-ni", "-duc", "-dr", "-nh", "-or", "-ot", "-stats-json"] {
+    for flag in [
+        "-dut",
+        "-ni",
+        "-duc",
+        "-dr",
+        "-nh",
+        "-or",
+        "-ot",
+        "-stats-json",
+    ] {
         assert!(args.iter().any(|s| s == flag));
     }
     assert!(args.windows(2).any(|w| w == ["-bs", "25"]));
@@ -39,7 +48,10 @@ fn validation_and_cli_keep_settings_typed_and_bounded() {
     let args = scan_args(&config, Path::new("/tmp/input"), "http://127.0.0.1:8080");
     assert!(args.contains(&"-headless".into()));
     assert!(args.contains(&"-dast".into()));
-    assert!(args.windows(2).any(|w| w == ["-proxy", "http://127.0.0.1:8080"]));
+    assert!(
+        args.windows(2)
+            .any(|w| w == ["-proxy", "http://127.0.0.1:8080"])
+    );
     assert!(!args.contains(&"-dut".into()));
     assert!(!args.contains(&"-ni".into()));
     for url in [

@@ -520,10 +520,9 @@ mod tests {
         // Test-only original evidence: production always uses typed Rust.
         let source: serde_json::Value =
             serde_json::from_str(include_str!("../resources/cumo-reference-rules.json")).unwrap();
-        let overlays: serde_json::Value = serde_json::from_str(include_str!(
-            "../resources/cumo-go-callback-overrides.json"
-        ))
-        .unwrap();
+        let overlays: serde_json::Value =
+            serde_json::from_str(include_str!("../resources/cumo-go-callback-overrides.json"))
+                .unwrap();
         let mut checked = 0;
         for rule in catalog() {
             let index = rule.catalog_index;

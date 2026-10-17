@@ -23,14 +23,33 @@ function findingAgeDays(finding){
 }
 
 function scanPhaseKey(task){return String(task?.phase||'idle').toLowerCase().replace(/[^a-z0-9]+/g,'-').replace(/^-|-$/g,'')||'idle';}
-function scanProgressPercent(task){const total=Number(task?.total)||0,checked=Number(task?.checked)||0;return total?Math.min(100,Math.floor(checked/total*100)):0;}
+function scanProgressIsNuclei(task){
+  const phase=scanPhaseKey(task);
+  const report=task?.nuclei_report||{};
+  return phase.includes('nuclei')&&(report.status==='running'||Number(report.percent)>0||Number(report.requests)>0||Number(report.templates)>0);
+}
+function scanProgressMeta(task){
+  if(scanProgressIsNuclei(task)){
+    const report=task.nuclei_report||{};
+    const pct=Math.min(100,Math.max(0,Number(report.percent)||0));
+    const requests=Number(report.requests)||0;
+    const label=requests
+      ?`${pct}% · Nuclei · ${requests.toLocaleString()} ${tr('requests')}`
+      :`${pct}% · Nuclei`;
+    return {pct,now:pct,max:100,label,aria:tr('Nuclei progress')};
+  }
+  const total=Number(task?.total)||0,checked=Number(task?.checked)||0;
+  const pct=total?Math.min(100,Math.floor(checked/total*100)):0;
+  return {pct,now:checked,max:Math.max(1,total),label:`${checked.toLocaleString()} / ${total.toLocaleString()}`,aria:tr('Scan progress')};
+}
+function scanProgressPercent(task){return scanProgressMeta(task).pct;}
 function scanProgressBar(task,{compact=false}={}){
-  const pct=scanProgressPercent(task),live=['running','paused','queued'].includes(task?.status),phase=scanPhaseKey(task);
-  return `<div class="scan-progress ${live?'live':''} phase-${attr(phase)}"><div class="progress" role="progressbar" aria-valuenow="${Number(task?.checked)||0}" aria-valuemin="0" aria-valuemax="${Math.max(1,Number(task?.total)||0)}" aria-label="${attr(tr('Scan progress'))}"><i style="width:${pct}%"></i></div>${compact?'':`<span class="mono">${Number(task?.checked||0).toLocaleString()} / ${Number(task?.total||0).toLocaleString()}</span>`}</div>`;
+  const meta=scanProgressMeta(task),live=['running','paused','queued'].includes(task?.status),phase=scanPhaseKey(task);
+  return `<div class="scan-progress ${live?'live':''} phase-${attr(phase)}"><div class="progress" role="progressbar" aria-valuenow="${meta.now}" aria-valuemin="0" aria-valuemax="${meta.max}" aria-label="${attr(meta.aria)}"><i style="width:${meta.pct}%"></i></div>${compact?'':`<span class="mono">${esc(meta.label)}</span>`}</div>`;
 }
 function scanHeartbeatCard(task){
-  const phase=scanPhaseKey(task);
-  return `<button class="attention-item live phase-${attr(phase)}" data-action="task-detail" data-id="${attr(task.id)}">${badge(task.status)}<strong>${esc(task.name)}</strong><small class="mono">${esc(localizeText(task.phase||tr('Not recorded')))} · ${task.checked||0} / ${task.total||0} ${tr('probes')}</small>${scanProgressBar(task,{compact:true})}</button>`;
+  const phase=scanPhaseKey(task),meta=scanProgressMeta(task);
+  return `<button class="attention-item live phase-${attr(phase)}" data-action="task-detail" data-id="${attr(task.id)}">${badge(task.status)}<strong>${esc(task.name)}</strong><small class="mono">${esc(localizeText(task.phase||tr('Not recorded')))} · ${esc(meta.label)}</small>${scanProgressBar(task,{compact:true})}</button>`;
 }
 
 function findingSlaMeta(f){
@@ -137,6 +156,7 @@ findingsView=function(){
   const toolbarExtras=`<div class="bulk-triage" role="toolbar" aria-label="${attr(tr('Bulk triage'))}">${['open','reviewed','accepted','resolved','not_applicable'].map(s=>button('bulk-triage',s,'check',false,`data-status="${s}"`)).join('')}${button('findings-group-toggle',findingGroupByRule?'Show list':'Group by CVE / rule','layers')}</div>`;
   let findingIndex=0;
   const rows=findingGroupByRule?[...groups.entries()].flatMap(([rule,items])=>[`<tr class="finding-group"><td colspan="9"><strong>${esc(rule)}</strong> · ${items.length} ${tr('hosts')}</td></tr>`,...items.map(f=>findingRow(f,findingIndex++))]):filtered.map((f,i)=>findingRow(f,i));
+  if(findingFocusIndex>=filtered.length)findingFocusIndex=filtered.length?filtered.length-1:-1;
   return heading('Findings & exposure','Review observations, inspect evidence, and track your decisions.',button('go-nvd','NVD catalog & updates','download',true)+button('go-rules','View detection rules','rules'))+`<div class="notice">${icon('info')}<span>Built-in rules flag exposed services. An open port does not establish exploitability, missing authentication, or a confirmed CVE. ${tr('Keyboard: j/k move, o/r/a set open/reviewed/accepted.')}</span></div>${priorityDistribution()}<section class="panel">${toolbar(`<select id="severity-filter" aria-label="Filter by severity"><option value="all">All severities</option>${['critical','high','medium','low','info'].map(s=>`<option ${s===severityFilter?'selected':''}>${s}</option>`).join('')}</select><select id="status-filter" aria-label="Filter by finding status"><option value="all">All statuses</option>${['open','reviewed','accepted','resolved','not_applicable'].map(s=>`<option ${s===statusFilter?'selected':''}>${s}</option>`).join('')}</select><select id="confidence-filter" aria-label="Filter by confidence"><option value="all" ${confidenceFilter==='all'?'selected':''}>All confidence</option><option value="high" ${confidenceFilter==='high'?'selected':''}>High confidence</option><option value="demoted" ${confidenceFilter==='demoted'?'selected':''}>Demoted candidates</option></select>${toolbarExtras}`,`<span class="muted">${filtered.length} findings</span>`)}${viewControls}${filtered.length?table(['','Finding','Severity','Age','Affected endpoint','Triage','Owner','Effective SLA deadline',''],rows,'finding-register'):empty('shield','No findings in this view','All supported exposure checks run automatically. Adjust your filters or inspect a completed task.')}</section>`;
 };
 
@@ -307,10 +327,10 @@ document.addEventListener('click',async event=>{
   if(action==='saved-view-save'){openSavedViewSaveDialog(el.dataset.scope);return;}
   if(action==='saved-view-load'){
     const view=savedViews()[el.dataset.scope]?.[el.dataset.name];if(!view)return;
-    query=view.query||'';severityFilter=view.severityFilter||'all';statusFilter=view.statusFilter||'all';taskFilter=view.taskFilter||'all';
+    query=view.query||'';severityFilter=view.severityFilter||'all';statusFilter=view.statusFilter||'all';taskFilter=view.taskFilter||'all';confidenceFilter=view.confidenceFilter||'all';
     if(view.columns){tableColumnPreferences=view.columns;saveTableColumns();}
     const search=document.getElementById('global-search');if(search)search.value=query;
-    render();return;
+    findingFocusIndex=-1;render();return;
   }
   if(action==='saved-view-delete'){openSavedViewDeleteDialog(el.dataset.scope);return;}
   if(action==='command-run'){
@@ -368,7 +388,7 @@ document.addEventListener('submit',event=>{
     const scope=form.dataset.scope||'findings';
     const map=savedViews();
     map[scope]=map[scope]||{};
-    map[scope][name]={query,severityFilter,statusFilter,taskFilter,columns:tableColumnPreferences};
+    map[scope][name]={query,severityFilter,statusFilter,taskFilter,confidenceFilter,columns:tableColumnPreferences};
     storeSavedViews(map);dialog.close();toast(tr('Saved view'));render();return;
   }
   if(form?.id==='saved-view-delete-form'){
@@ -394,7 +414,7 @@ if(originalApi){
 }
 
 Object.assign(trText,{
-  'Loading…':'Yükleniyor…','Due soon':'Yaklaşıyor','Scan progress':'Tarama ilerlemesi','Finding count trend':'Bulgu sayısı eğilimi','Reading persistent local operations records.':'Kalıcı yerel operasyon kayıtları okunuyor.',
+  'Loading…':'Yükleniyor…','Due soon':'Yaklaşıyor','Scan progress':'Tarama ilerlemesi','Nuclei progress':'Nuclei ilerlemesi','Finding count trend':'Bulgu sayısı eğilimi','Reading persistent local operations records.':'Kalıcı yerel operasyon kayıtları okunuyor.',
   'Needs attention':'İlgi gerektirenler','What needs attention today':'Bugün ne yapılmalı','Waiting for NVD':'NVD bekleniyor','Vulnerability scan queued until catalog is ready':'Katalog hazır olana kadar zafiyet taraması kuyrukta','Get started with Cumo':'Cumo ile başlayın','Three local steps. Nothing leaves this device.':'Üç yerel adım. Hiçbir veri cihazdan çıkmaz.','Create a scan':'Tarama oluştur','Define targets and ports. Vulnerability scanning is on by default.':'Hedef ve portları tanımlayın. Zafiyet taraması varsayılan olarak açıktır.','Review findings':'Bulguları inceleyin','Triage exposure observations and keep decisions with the evidence.':'Maruziyet gözlemlerini inceleyin ve kararları kanıtla birlikte tutun.','Operate the workspace':'Çalışma alanını yönetin','Use Operations for monitors, cases and encrypted backups.':'İzleyiciler, işler ve şifreli yedekler için Operasyon merkezini kullanın.','Dismiss':'Kapat','Open findings':'Bulguları aç','Bulk triage':'Toplu inceleme','Group by rule':'Kurala göre grupla','Show list':'Listeyi göster','Select finding':'Bulguyu seç','hosts':'hedef','Save view':'Görünümü kaydet','Delete view':'Görünümü sil','Name this view':'Bu görünüme ad verin','View name':'Görünüm adı','Saved in this browser only.':'Yalnızca bu tarayıcıda saklanır.','e.g. Critical open findings':'ör. Kritik açık bulgular','Choose a saved view to remove.':'Silinecek kayıtlı görünümü seçin.','No saved views to delete':'Silinecek kayıtlı görünüm yok','Saved view deleted':'Kayıtlı görünüm silindi','Saved view':'Görünüm kaydedildi','Estimated workload':'Tahmini iş yükü','target lines':'hedef satırı','TCP ports':'TCP portları','Small scope':'Küçük kapsam','Medium scope':'Orta kapsam','Large scope':'Büyük kapsam','Vulnerability scan enabled':'Zafiyet taraması açık','Vulnerability scan disabled':'Zafiyet taraması kapalı','Nuclei web assessment enabled':'Nuclei web değerlendirmesi açık','Nuclei disabled for this task':'Bu görevde Nuclei kapalı','Credential auditing enabled · lockout risk':'Kimlik denetimi açık · kilitlenme riski','Credential auditing disabled':'Kimlik denetimi kapalı','Strict assurance policy is enabled. Prefer literal IP targets so external tools cannot escape the approved scope.':'Katı güvence politikası açık. Onaylı kapsam dışına çıkmamak için düz metin IP hedefleri kullanın.','Command palette':'Komut paleti','Jump to a page, action, asset, finding or task.':'Sayfa, işlem, varlık, bulgu veya göreve atlayın.','Type a command…':'Bir komut yazın…','No matching commands.':'Eşleşen komut yok.','Focus':'Odak','Focus on':'Odak açık','Toggle focus mode':'Odak modunu aç/kapat','All':'Tümü','Captured':'Yakalanan','Missing / error':'Eksik / hata','Auth challenges':'Kimlik doğrulama','Append scan':'Taramaya ekle','Append scan keeps previous assets and findings, then upserts the same host:port observations. Continue?':'Önceki varlıklar ve bulgular korunur; aynı host:port gözlemleri güncellenir. Devam edilsin mi?','Form username field':'Form kullanıcı adı alanı','Form password field':'Form parola alanı','HTTP form login posts to the protected path. CSRF tokens and multi-step SPA logins are not supported.':'HTTP form girişi korumalı yola POST eder. CSRF ve çok adımlı SPA girişleri desteklenmez.','Show supported phases only':'Yalnızca desteklenen fazları göster','Expires within 30 days':'30 gün içinde sona erenler','Show all certificates':'Tüm sertifikaları göster','Verify':'Doğrula','No finding case is linked to this certificate endpoint yet':'Bu sertifika uç noktasına bağlı bulgu işi yok','Executive HTML':'Yönetici HTML','Remediation HTML':'Düzeltme HTML','Cover and summary only for operator briefings.':'Operatör özeti için yalnızca kapak ve özet.','Finding-focused remediation table.':'Bulgu odaklı düzeltme tablosu.','Keyboard: j/k move, o/r/a set open/reviewed/accepted.':'Klavye: j/k gezinme, o/r/a open/reviewed/accepted.'
 });
 

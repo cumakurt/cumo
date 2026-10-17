@@ -91,9 +91,7 @@ impl Snapshot {
             .iter()
             .map(AsRef::as_ref)
             .chain(std::iter::once(&self.manual))
-            .flat_map(|catalog| {
-                catalog.analyze(host, service, &self.kev_ids, &self.epss_scores)
-            })
+            .flat_map(|catalog| catalog.analyze(host, service, &self.kev_ids, &self.epss_scores))
             .filter(|finding| seen.insert(finding.id.clone()))
             .collect()
     }
@@ -1001,7 +999,11 @@ mod tests {
         assert_eq!(status.checked_years, 1);
         assert!(status.catalog_complete && !status.running && status.last_success.is_some());
         let snapshot = mirror
-            .snapshot(vec![], BTreeSet::from(["CVE-2002-0001".into()]), BTreeMap::new())
+            .snapshot(
+                vec![],
+                BTreeSet::from(["CVE-2002-0001".into()]),
+                BTreeMap::new(),
+            )
             .unwrap();
         let hits = snapshot.analyze("192.0.2.1", &service());
         assert_eq!(hits.len(), 1);
@@ -1040,7 +1042,9 @@ mod tests {
         let directory = TestDirectory::new();
         let mirror = Mirror::new(&directory.0);
         sync(&mirror, &Fixture::new(&feed()));
-        let old = mirror.snapshot(vec![], BTreeSet::new(), BTreeMap::new()).unwrap();
+        let old = mirror
+            .snapshot(vec![], BTreeSet::new(), BTreeMap::new())
+            .unwrap();
         let mut changed = feed();
         changed["vulnerabilities"][0]["cve"]["configurations"][0]["nodes"][0]["cpeMatch"][0]["versionEndExcluding"] =
             json!("2.4.58");

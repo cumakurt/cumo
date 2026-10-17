@@ -60,9 +60,15 @@ fn migrate_task_object(task: &mut Value) {
     let Some(object) = task.as_object_mut() else {
         return;
     };
-    object.entry("network_interface".to_owned()).or_insert(Value::String(String::new()));
-    object.entry("http_proxy".to_owned()).or_insert(Value::String(String::new()));
-    object.entry("append_mode".to_owned()).or_insert(Value::Bool(false));
+    object
+        .entry("network_interface".to_owned())
+        .or_insert(Value::String(String::new()));
+    object
+        .entry("http_proxy".to_owned())
+        .or_insert(Value::String(String::new()));
+    object
+        .entry("append_mode".to_owned())
+        .or_insert(Value::Bool(false));
     if let Some(advanced) = object.get_mut("advanced").and_then(Value::as_object_mut) {
         advanced
             .entry("exclude_printers".to_owned())
