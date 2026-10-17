@@ -72,10 +72,16 @@ templates are considered, without individual rule selection. Template paths can
 probe other paths on a discovered web origin; the target URL is the starting input,
 not a URL-path sandbox. Nuclei's default template exclusions still apply.
 
-Defaults: 50 requests/second, 10 concurrent templates, 5 hosts per template,
-10-second request timeout, one retry, 2 MiB response-read limit, 60-minute total
-wall-clock deadline. Settings expose bounded request rate, concurrency, timeout
-and deadline. The deadline includes paused time.
+Balanced defaults: 100 requests/second, 25 concurrent templates, 25 hosts per
+template (bulk), 7-second request timeout, one retry, skip a host after 15
+errors, 2 MiB response-read limit, 60-minute total wall-clock deadline. A **Fast**
+UI preset raises rate/concurrency/bulk and uses zero retries with a shorter
+timeout; it does not enable OAST, unsigned templates, DAST or headless. Settings
+expose these knobs within fixed bounds. The deadline includes paused time.
+
+Cumo always passes `-nh` (no httpx) because targets are already observed HTTP(S)
+pages, and `-dr` (disable redirects) to keep follow-on requests on-scope. DoS and
+brute-force tags stay excluded; fuzz tags stay excluded unless DAST is enabled.
 
 Advanced options are explicit:
 
@@ -123,7 +129,11 @@ misleading absence comparisons. Changes to external local templates are not vers
 ## Evidence, progress and failure handling
 
 Task details and the live task log show requests, matches, templates, engine errors
-and progress. Pause/resume signal the Cumo-owned process group; stop/deadline kills
+and progress, including the **last matched template id** (and host when present) as
+matches arrive. Nuclei does not stream “currently executing template” in JSONL stats
+mode; the last match is the live signal operators can follow. The Settings update
+panel lists configured community repositories and additional local paths with
+on-disk presence. Pause/resume signal the Cumo-owned process group; stop/deadline kills
 and reaps that group. Stdout/stderr are drained concurrently through a bounded
 queue; individual records are capped at 256 KiB. Child environment/config/cache
 are isolated from ambient Nuclei profiles and credentials.

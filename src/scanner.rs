@@ -747,6 +747,7 @@ fn socket_discover(
     Ok(open)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn analyze_open(
     store: &SharedStore,
     id: &str,
@@ -755,6 +756,7 @@ fn analyze_open(
     task: &Task,
     custom_rules: &[crate::vulnerability::ExposureRule],
     vulnerability_intel: &crate::nvd_mirror::Snapshot,
+    osv_cache: &std::path::Path,
 ) -> Result<(), String> {
     let assessments = task.assessments;
     let rule_ids: Option<&[String]> = None;
@@ -883,6 +885,35 @@ fn analyze_open(
                         }
                     }
 
+                    let mut osv_findings = Vec::new();
+                    let mut osv_error = None;
+                    if assessments
+                        && let Some(service) = service.as_ref()
+                    {
+                        let printer_skip = task.advanced.exclude_printers
+                            && (crate::net_policy::is_printer_port(service.port)
+                                || crate::net_policy::is_printer_device(
+                                    service.fingerprint.device_class.as_deref(),
+                                    &service.name,
+                                ));
+                        if !printer_skip
+                            && !crate::osv::packages_from_fingerprint(&service.fingerprint)
+                                .is_empty()
+                        {
+                            let mut budget =
+                                crate::osv::QueryBudget::new(osv_cache.to_path_buf(), 8);
+                            match crate::osv::analyze(&endpoint.host, service, &mut budget) {
+                                Ok(mut findings) => {
+                                    crate::epss::apply_epss_all(
+                                        &mut findings,
+                                        &vulnerability_intel.epss_scores,
+                                    );
+                                    osv_findings = findings;
+                                }
+                                Err(error) => osv_error = Some(error),
+                            }
+                        }
+                    }
                     let mut db = match lock_store(store) {
                         Ok(db) => db,
                         Err(error) => {
@@ -892,6 +923,9 @@ fn analyze_open(
                             return;
                         }
                     };
+                    if let Some(error) = osv_error {
+                        db.event(format!("Task {id}: OSV package lookup skipped: {error}"));
+                    }
                     let Some(task) = db.workspace.tasks.iter_mut().find(|task| task.id == id)
                     else {
                         return;
@@ -927,6 +961,7 @@ fn analyze_open(
                                 ));
                             task.findings
                                 .extend(vulnerability_intel.analyze(&endpoint.host, &service));
+                            task.findings.extend(osv_findings);
                         }
                         if let Some(asset) = task
                             .assets
@@ -1337,6 +1372,7 @@ fn run_task(store: SharedStore, id: String, resolver: &Resolver) {
             match db.nvd_mirror.snapshot(
                 db.workspace.vulnerability_intel.clone(),
                 db.workspace.kev_ids.clone(),
+                db.workspace.epss_scores.clone(),
             ) {
                 Ok(snapshot) => snapshot,
                 Err(error) => {
@@ -1461,6 +1497,11 @@ fn run_task(store: SharedStore, id: String, resolver: &Resolver) {
             "Task {id}: mandatory evidence analysis started for {} services",
             open.len()
         ));
+        let osv_cache = lock_store(&store)?
+            .path
+            .parent()
+            .unwrap_or_else(|| std::path::Path::new("."))
+            .join("osv-cache");
         analyze_open(
             &store,
             &id,
@@ -1469,6 +1510,7 @@ fn run_task(store: SharedStore, id: String, resolver: &Resolver) {
             &task,
             custom_rules,
             &vulnerability_intel,
+            &osv_cache,
         )?;
         let finding_count = lock_store(&store)?
             .workspace
@@ -1652,6 +1694,7 @@ pub fn verify_version_candidate(
         db.nvd_mirror.snapshot(
             db.workspace.vulnerability_intel.clone(),
             db.workspace.kev_ids.clone(),
+            db.workspace.epss_scores.clone(),
         )?
     };
     let found = snapshot

@@ -16,11 +16,22 @@ fn validation_and_cli_keep_settings_typed_and_bounded() {
     validate(&config).unwrap();
     assert!(config.enabled);
     let args = scan_args(&config, Path::new("/tmp/input with spaces"), "");
-    for flag in ["-dut", "-ni", "-duc", "-dr", "-or", "-ot", "-stats-json"] {
+    for flag in ["-dut", "-ni", "-duc", "-dr", "-nh", "-or", "-ot", "-stats-json"] {
         assert!(args.iter().any(|s| s == flag));
     }
+    assert!(args.windows(2).any(|w| w == ["-bs", "25"]));
+    assert!(args.windows(2).any(|w| w == ["-mhe", "15"]));
+    assert!(args.windows(2).any(|w| w == ["-retries", "1"]));
+    assert!(args.windows(2).any(|w| w == ["-rate-limit", "100"]));
+    assert!(args.windows(2).any(|w| w == ["-c", "25"]));
     assert!(args.iter().any(|s| s == "/tmp/input with spaces"));
     assert!(!args.iter().any(|s| s == "-code"));
+    config.bulk_size = 0;
+    assert!(validate(&config).is_err());
+    config.bulk_size = 25;
+    config.retries = 3;
+    assert!(validate(&config).is_err());
+    config.retries = 1;
     config.headless = true;
     config.oast = true;
     config.fuzzing = true;

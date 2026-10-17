@@ -247,6 +247,16 @@ fn version_after(text: &str) -> Option<String> {
     }
 }
 
+/// Extract `3.5.1` from URLs like `/jquery-3.5.1.min.js` or `jquery/3.5.1/jquery.min.js`.
+fn script_library_version(script: &str, library: &str) -> Option<String> {
+    let lower = script.to_ascii_lowercase();
+    let marker = library.to_ascii_lowercase();
+    let index = lower.find(&marker)?;
+    let after = &lower[index + marker.len()..];
+    let trimmed = after.trim_start_matches(['-', '_', '/', '.', '@']);
+    version_after(trimmed)
+}
+
 fn observe_banner(
     host: &str,
     ip: &str,
@@ -419,6 +429,14 @@ fn observe_http(
                 ("Jetty", None),
                 ("Express", None),
                 ("ASP.NET", Some("Microsoft")),
+                ("Caddy", None),
+                ("lighttpd", None),
+                ("Traefik", None),
+                ("Varnish", None),
+                ("Cowboy", None),
+                ("Werkzeug", None),
+                ("gunicorn", None),
+                ("uvicorn", None),
             ] {
                 if let Some(index) = value
                     .to_ascii_lowercase()
@@ -428,6 +446,8 @@ fn observe_http(
                         version_after(value[index + marker.len()..].trim_start_matches('/'));
                     let shown = if marker.eq_ignore_ascii_case("nginx") {
                         "nginx"
+                    } else if marker.eq_ignore_ascii_case("lighttpd") {
+                        "lighttpd"
                     } else {
                         marker
                     };
@@ -439,6 +459,36 @@ fn observe_http(
                         vendor,
                     );
                 }
+            }
+            let lower = value.to_ascii_lowercase();
+            if lower.contains("django") {
+                technology(result, "Django", None, &format!("HTTP {key}: {value}"));
+            }
+            if lower.contains("flask") || lower.contains("werkzeug") {
+                technology(result, "Flask", None, &format!("HTTP {key}: {value}"));
+            }
+            if lower.contains("laravel") {
+                technology(result, "Laravel", None, &format!("HTTP {key}: {value}"));
+            }
+            if lower.contains("passenger") || lower.contains("phusion") {
+                technology(
+                    result,
+                    "Ruby on Rails",
+                    None,
+                    &format!("HTTP {key}: {value}"),
+                );
+            }
+        }
+        if key_lower == "x-generator" || key_lower == "x-powered-by" {
+            let lower = value.to_ascii_lowercase();
+            if let Some(rest) = lower.strip_prefix("wordpress") {
+                let version = version_after(rest.trim_start_matches(['/', ' ']));
+                technology(
+                    result,
+                    "WordPress",
+                    version.as_deref(),
+                    &format!("HTTP {key}: {value}"),
+                );
             }
         }
     }
@@ -456,7 +506,19 @@ fn observe_http(
     }
     if let Some(generator) = meta_generator(body) {
         evidence(result, &format!("HTML meta generator: {generator}"));
-        for marker in ["WordPress", "Drupal", "Joomla", "Next.js", "Hugo", "Ghost"] {
+        for marker in [
+            "WordPress",
+            "Drupal",
+            "Joomla",
+            "Next.js",
+            "Hugo",
+            "Ghost",
+            "Gatsby",
+            "VitePress",
+            "Docusaurus",
+            "Shopify",
+            "Magento",
+        ] {
             if generator
                 .to_ascii_lowercase()
                 .starts_with(&marker.to_ascii_lowercase())
@@ -477,8 +539,11 @@ fn observe_http(
             ("/wp-includes/", "WordPress"),
             ("/wp-content/", "WordPress"),
             ("/sites/default/", "Drupal"),
+            ("/static/js/main.", "React"),
+            ("vue.", "Vue.js"),
+            ("angular", "Angular"),
         ] {
-            if script.contains(marker) {
+            if script.to_ascii_lowercase().contains(marker) {
                 technology(
                     result,
                     tech,
@@ -486,6 +551,38 @@ fn observe_http(
                     &format!("HTML script URL contains {marker}: {script}"),
                 );
             }
+        }
+        if let Some(version) = script_library_version(&script, "jquery") {
+            technology(
+                result,
+                "jQuery",
+                Some(&version),
+                &format!("HTML script URL: {script}"),
+            );
+        }
+        if let Some(version) = script_library_version(&script, "bootstrap") {
+            technology(
+                result,
+                "Bootstrap",
+                Some(&version),
+                &format!("HTML script URL: {script}"),
+            );
+        }
+        if let Some(version) = script_library_version(&script, "lodash") {
+            technology(
+                result,
+                "lodash",
+                Some(&version),
+                &format!("HTML script URL: {script}"),
+            );
+        }
+        if let Some(version) = script_library_version(&script, "react") {
+            technology(
+                result,
+                "React",
+                Some(&version),
+                &format!("HTML script URL: {script}"),
+            );
         }
     }
     crate::identification::http(header, body, result);

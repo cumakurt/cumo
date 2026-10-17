@@ -113,7 +113,7 @@
 - [x] Network interface selection (list + Linux SO_BINDTODEVICE / source bind)
 - [x] Printer exclusion (ports + device_class skip deep assessment)
 - [x] HTTP(S) proxy for curl web probes + Nuclei (Chromium screenshots stay direct)
-- [x] Tolerant Cumo JSON import migration (not proprietary Goby)
+- [x] Tolerant Cumo JSON import migration (not proprietary third-party)
 - [x] Branded HTML/PDF cover (org, title, blurb, optional logo)
 - [x] UI settings/scan + capabilities + docs
 - [x] Tests + review
@@ -123,5 +123,46 @@
 - `cargo clippy --offline --bin cumo -- -D warnings`: pass
 - `cargo test --offline --bin cumo -- --test-threads=1`: **251 passed**, 1 ignored
 - `node --check ui/app.js`, `node tests/ui_contract.cjs`: pass
-- Not in scope (by design): proprietary Goby binaries, DOCX Word templates, SOCKS proxies, Chromium-through-proxy screenshots
+- Not in scope (by design): proprietary third-party binaries, DOCX Word templates, SOCKS proxies, Chromium-through-proxy screenshots
+
+
+# Vulnerability intelligence pack (Nuclei live + EPSS + fingerprint + OSV)
+
+- [x] Nuclei: `last_template_id` on report, live log/task UI, community repo inventory in status
+- [x] EPSS: workspace scores map, fetch/import API, apply on CVE findings, UI + ops priority
+- [x] Fingerprint: more HTTP/product/version detectors + CPE aliases
+- [x] OSV: package evidence on fingerprint; bounded query when ecosystem+name+version present
+- [x] Docs (FEATURES / VULNERABILITY-INTELLIGENCE / NUCLEI) + tests
+
+## Scope notes
+
+- CNVD and exploit runtime out of scope
+- OSV only for observed package evidence (not full SBOM upload)
+- EPSS is a triage signal, not exploit proof
+
+
+## Review
+
+- Nuclei live `last_template_id` / community inventory: done
+- EPSS fetch/import + finding fields + ops priority: done
+- Fingerprint HTTP/product/script version detectors + CPE aliases: done
+- OSV package candidates when versioned ecosystem evidence exists: done
+- `cargo clippy --offline --bin cumo -- -D warnings`: pass
+- `cargo test --offline --bin cumo`: **256 passed**, 1 ignored
+- `node tests/ui_contract.cjs`: pass
+- Out of scope: CNVD, exploit runtime, full SBOM upload
+
+
+# Nuclei faster + safer scanning
+
+- [x] Safe CLI: `-nh` (skip httpx; targets already probed), tunable `-bs` / `-mhe` / retries
+- [x] Safer-faster defaults: rate 100, concurrency 25, bulk 25, timeout 7s, mhe 15
+- [x] UI Balanced/Fast presets + new knobs; keep dut/ni/dr/unsigned defaults
+- [x] Tests + NUCLEI.md / FEATURES note
+
+## Review
+
+- `-nh`, `-mhe`, configurable `-bs`/`retries`; Balanced defaults + Fast preset
+- Safety unchanged: `-dut`, `-ni`, `-dr`, no OAST/unsigned/DAST/headless by default
+- `cargo test` nuclei::* pass; clippy `-D warnings` pass; ui_contract pass
 

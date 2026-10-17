@@ -14,6 +14,7 @@ mod comparison;
 mod coverage;
 mod digest;
 mod engine;
+mod epss;
 mod factory_credentials;
 mod fingerprint;
 mod identification;
@@ -27,6 +28,7 @@ mod operations;
 #[cfg(test)]
 mod operations_tests;
 mod operations_worker;
+mod osv;
 mod pcap_scan;
 mod poc;
 #[cfg(test)]
@@ -54,7 +56,11 @@ use std::{
     time::Duration,
 };
 
-const MAX_BODY: usize = crate::vuln_intel::MAX_IMPORT_BYTES;
+const MAX_BODY: usize = {
+    let nvd = crate::vuln_intel::MAX_IMPORT_BYTES;
+    let epss = crate::epss::MAX_IMPORT_BYTES;
+    if epss > nvd { epss } else { nvd }
+};
 const HTML: &str = include_str!("../ui/index.html");
 const CSS: &str = include_str!("../ui/style.css");
 const JS: &str = include_str!("../ui/app.js");

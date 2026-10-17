@@ -88,6 +88,12 @@ pub struct Finding {
     pub cvss_score: Option<f32>,
     #[serde(default)]
     pub known_exploited: bool,
+    /// FIRST EPSS exploit-prediction score in \[0, 1\], when a local EPSS catalog entry exists.
+    #[serde(default)]
+    pub epss_score: Option<f32>,
+    /// FIRST EPSS percentile in \[0, 1\].
+    #[serde(default)]
+    pub epss_percentile: Option<f32>,
     #[serde(default)]
     pub references: Vec<String>,
 }
@@ -390,6 +396,11 @@ pub struct Workspace {
     pub kev_ids: BTreeSet<String>,
     #[serde(default)]
     pub kev_imported_at: Option<u64>,
+    /// FIRST EPSS scores keyed by CVE ID for triage priority (not exploit proof).
+    #[serde(default)]
+    pub epss_scores: BTreeMap<String, crate::epss::EpssEntry>,
+    #[serde(default)]
+    pub epss_imported_at: Option<u64>,
 }
 
 #[derive(Deserialize)]

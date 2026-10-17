@@ -454,7 +454,13 @@ pub fn analyze(
     service: &crate::model::Service,
     records: &[VulnerabilityRecord],
 ) -> Vec<Finding> {
-    analyze_records(host, service, records.iter(), &BTreeSet::new())
+    analyze_records(
+        host,
+        service,
+        records.iter(),
+        &BTreeSet::new(),
+        &BTreeMap::new(),
+    )
 }
 
 fn analyze_records<'a>(
@@ -462,6 +468,7 @@ fn analyze_records<'a>(
     service: &crate::model::Service,
     records: impl Iterator<Item = &'a VulnerabilityRecord>,
     kev_ids: &BTreeSet<String>,
+    epss_scores: &BTreeMap<String, crate::epss::EpssEntry>,
 ) -> Vec<Finding> {
     let mut findings = Vec::new();
     let observations = observed_products(&service.fingerprint);
@@ -540,7 +547,42 @@ fn analyze_records<'a>(
             record.cve_id.to_ascii_lowercase(),
             service.port
         );
-        findings.push(Finding{id:format!("{host}:{}:{rule_id}",service.port),host:host.into(),port:service.port,title:format!("{} · {}",record.cve_id,record.product),severity:record.severity.clone(),evidence:evidence.clone(),recommendation:format!("Check the vendor advisory and upgrade to a fixed release. Verify the installed build and vendor backports before remediation. {}",record.references.first().cloned().unwrap_or_default()),rule_id,status:"open".into(),history:vec![crate::model::FindingEvent{timestamp:crate::store::now(),action:"observed".into(),status:"open".into(),evidence}],finding_type:"version_match_candidate".into(),confidence:confidence.into(),vulnerability_id:Some(record.cve_id.clone()),cvss_score:record.cvss_score,known_exploited,references:record.references.clone()});
+        let mut finding = Finding {
+            id: format!("{host}:{}:{rule_id}", service.port),
+            host: host.into(),
+            port: service.port,
+            title: format!("{} · {}", record.cve_id, record.product),
+            severity: record.severity.clone(),
+            evidence: evidence.clone(),
+            recommendation: format!(
+                "Check the vendor advisory and upgrade to a fixed release. Verify the installed build and vendor backports before remediation. {}",
+                record.references.first().cloned().unwrap_or_default()
+            ),
+            rule_id,
+            status: "open".into(),
+            history: vec![crate::model::FindingEvent {
+                timestamp: crate::store::now(),
+                action: "observed".into(),
+                status: "open".into(),
+                evidence,
+            }],
+            finding_type: "version_match_candidate".into(),
+            confidence: confidence.into(),
+            vulnerability_id: Some(record.cve_id.clone()),
+            cvss_score: record.cvss_score,
+            known_exploited,
+            epss_score: None,
+            epss_percentile: None,
+            references: record.references.clone(),
+        };
+        crate::epss::apply_epss(&mut finding, epss_scores);
+        if let Some(score) = finding.epss_score {
+            finding.evidence.push_str(&format!(
+                " FIRST EPSS score {score:.5} (percentile {:.5}); triage signal only, not proof of exploitation.",
+                finding.epss_percentile.unwrap_or(0.0)
+            ));
+        }
+        findings.push(finding);
     }
     findings
 }
@@ -641,7 +683,24 @@ fn product_keys(vendor: &str, product: &str) -> BTreeSet<String> {
         "openssl" => &["openssl"],
         "php" => &["php"],
         "jquery" => &["jquery"],
+        "bootstrap" => &["bootstrap"],
         "node.js" | "nodejs" => &["node.js", "nodejs", "node"],
+        "caddy" => &["caddy"],
+        "lighttpd" => &["lighttpd"],
+        "traefik" => &["traefik"],
+        "varnish" => &["varnish", "varnish cache"],
+        "django" => &["django"],
+        "flask" => &["flask"],
+        "laravel" => &["laravel"],
+        "rails" | "ruby_on_rails" => &["rails", "ruby on rails"],
+        "spring_boot" | "spring-boot" => &["spring boot", "spring-boot"],
+        "react" => &["react"],
+        "vue" | "vue.js" => &["vue", "vue.js"],
+        "angular" => &["angular"],
+        "lodash" => &["lodash"],
+        "magento" => &["magento"],
+        "joomla" | "joomla!" => &["joomla"],
+        "drupal" => &["drupal"],
         _ => &[],
     };
     let mut keys = BTreeSet::from([norm(product), norm(&format!("{vendor} {product}"))]);
@@ -684,6 +743,7 @@ impl IndexedCatalog {
         host: &str,
         service: &crate::model::Service,
         kev_ids: &BTreeSet<String>,
+        epss_scores: &BTreeMap<String, crate::epss::EpssEntry>,
     ) -> Vec<Finding> {
         let mut indices = BTreeSet::new();
         for observed in observed_products(&service.fingerprint) {
@@ -696,6 +756,7 @@ impl IndexedCatalog {
             service,
             indices.into_iter().map(|i| &self.records[i]),
             kev_ids,
+            epss_scores,
         )
     }
 }
@@ -1035,11 +1096,11 @@ mod tests {
         let indexed = IndexedCatalog::new(records);
         assert!(
             indexed
-                .analyze("192.0.2.1", &service, &BTreeSet::new())
+                .analyze("192.0.2.1", &service, &BTreeSet::new(), &BTreeMap::new())
                 .is_empty()
         );
         service.fingerprint.operating_system = Some("Linux".into());
-        let demoted = indexed.analyze("192.0.2.1", &service, &BTreeSet::new());
+        let demoted = indexed.analyze("192.0.2.1", &service, &BTreeSet::new(), &BTreeMap::new());
         assert_eq!(demoted.len(), 1);
         assert_eq!(demoted[0].confidence, "product_version_platform_conflict");
         assert!(
@@ -1048,7 +1109,7 @@ mod tests {
                 .contains("conflicts with observed OS-family")
         );
         service.fingerprint.operating_system = Some("Windows".into());
-        let hits = indexed.analyze("192.0.2.1", &service, &BTreeSet::new());
+        let hits = indexed.analyze("192.0.2.1", &service, &BTreeSet::new(), &BTreeMap::new());
         assert_eq!(hits.len(), 1);
         assert_eq!(hits[0].confidence, "product_and_version_and_platform_hint");
         assert!(hits[0].evidence.contains("platform hint is unverified"));
@@ -1063,12 +1124,12 @@ mod tests {
         // Multiple families without an explicit conflicting confidence still skip.
         assert!(
             indexed
-                .analyze("192.0.2.1", &service, &BTreeSet::new())
+                .analyze("192.0.2.1", &service, &BTreeSet::new(), &BTreeMap::new())
                 .is_empty()
         );
         service.fingerprint.os_confidence = "conflicting".into();
         service.fingerprint.operating_system = None;
-        let conflicted = indexed.analyze("192.0.2.1", &service, &BTreeSet::new());
+        let conflicted = indexed.analyze("192.0.2.1", &service, &BTreeSet::new(), &BTreeMap::new());
         assert_eq!(conflicted.len(), 1);
         assert_eq!(
             conflicted[0].confidence,
@@ -1150,13 +1211,13 @@ mod tests {
         let mut service: crate::model::Service = serde_json::from_value(serde_json::json!({"port":80,"protocol":"tcp","name":"http","evidence":"","basis":"fixture","fingerprint":{"vendor":"Other vendor","product":"Apache","version":"2.4.59","technologies":[{"name":"Apache","version":"2.4.59","evidence":"fixture"}]}})).unwrap();
         assert!(
             indexed
-                .analyze("192.0.2.1", &service, &BTreeSet::new())
+                .analyze("192.0.2.1", &service, &BTreeSet::new(), &BTreeMap::new())
                 .is_empty()
         );
         service.fingerprint.vendor = Some("Apache Software Foundation".into());
         assert_eq!(
             indexed
-                .analyze("192.0.2.1", &service, &BTreeSet::new())
+                .analyze("192.0.2.1", &service, &BTreeSet::new(), &BTreeMap::new())
                 .len(),
             1
         );

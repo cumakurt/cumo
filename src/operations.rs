@@ -51,6 +51,10 @@ pub struct Case {
     pub evidence_class: String,
     pub confidence: String,
     pub known_exploited: bool,
+    #[serde(default)]
+    pub epss_score: Option<f32>,
+    #[serde(default)]
+    pub epss_percentile: Option<f32>,
     pub first_seen: u64,
     pub last_seen: u64,
     pub state: String,
@@ -344,6 +348,23 @@ pub fn priority(o: &Operations, c: &Case) -> Value {
         score += 20;
         reasons.push("CISA KEV reference: +20 (not proof of exploitation)".into());
     }
+    if let Some(percentile) = c.epss_percentile {
+        let boost = if percentile >= 0.95 {
+            15
+        } else if percentile >= 0.90 {
+            10
+        } else if percentile >= 0.75 {
+            5
+        } else {
+            0
+        };
+        if boost > 0 {
+            score += boost;
+            reasons.push(format!(
+                "FIRST EPSS percentile {percentile:.3}: +{boost} (triage signal, not exploit proof)"
+            ));
+        }
+    }
     if let Some(p) = p {
         if p.criticality == "critical" {
             score += 20;
@@ -476,6 +497,8 @@ pub fn ingest(w: &mut Workspace, task: &Task, notify: bool) {
         c.evidence_class = f.finding_type.clone();
         c.confidence = f.confidence.clone();
         c.known_exploited = f.known_exploited;
+        c.epss_score = f.epss_score;
+        c.epss_percentile = f.epss_percentile;
         c.last_seen = timestamp;
         if fresh {
             event(

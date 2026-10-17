@@ -88,7 +88,7 @@ Validation on this host:
 - `node --check ui/app.js ui/operations.js ui/ux.js`,
   `node tests/ui_contract.cjs`, `node tests/analysis_contract.cjs` passed.
 
-Not claimed: live CSRF/SPA form logins, proprietary Goby append-scan/proxy
+Not claimed: live CSRF/SPA form logins, proprietary third-party append-scan/proxy
 parity, or external marketplace schedules.
 
 ## Live host validation campaign · 2026-10-17
@@ -445,7 +445,7 @@ not performed. Runtime performance was not benchmarked, and no speedup is claime
 - `cargo build --release --locked` completed successfully after the feature implementation (the build emitted an unused import warning in the comparison module, then removed); current source also compiles cleanly under Clippy and tests. A final release rebuild was attempted after that import-only cleanup but the sandbox command stream stopped returning output; the release artifact from the successful build predates only the unused-import cleanup, which has no runtime effect.
 - No live scan, credential attempt, or PoC was run as part of this feature plan.
 
-Date: 2026-10-15. Scope: supplied Windows Goby reference and changes to existing Cumo. Rust/Cargo 1.94.1 on Linux. Historical live results are preserved in `reference/VALIDATION-HISTORY.md`; they are not substituted for current verification.
+Date: 2026-10-15. Scope: supplied Windows reference and changes to existing Cumo. Rust/Cargo 1.94.1 on Linux. Historical live results are preserved in `reference/VALIDATION-HISTORY.md`; they are not substituted for current verification.
 
 ## Build and static checks
 
@@ -478,15 +478,15 @@ A separate socket probe confirmed AF_INET socket creation returns EPERM while AF
 
 REA MCP actually inspected current ASAR selected sources and PE Go metadata. Evidence/limitations are in `reference/rea-current-focused.json` and `reference/rea-current-go.json`. Four JavaScript files parsed without errors; graph coverage is partial. The initial unbounded ASAR pass was canceled and supplies no claimed coverage.
 
-Ten source/inventory/callback tests passed, including: complete mapping of 1,169 external example files, exact embedded JSON ranges/catalog links, valid partial Cumo mappings with no original execution claims, and every original Goby SHA-256 matching its before/after manifest.
+Ten source/inventory/callback tests passed, including: complete mapping of 1,169 external example files, exact embedded JSON ranges/catalog links, valid partial Cumo mappings with no original execution claims, and every original reference product SHA-256 matching its before/after manifest.
 
-The supplied files yield 1,522 source records and 1,096 unique JSON objects. Seventeen records have partial correspondence to independent Cumo probes. Their offline matcher results are recorded separately from original execution verification, which remains false. The 113 opaque .poc records lack a portable decoder/runtime; 70 Go records depend on Go/native callback semantics, and one expJson literal is invalid JSON. Every example's dependencies/reasons are in `reference/goby-windows-examples.html` and `reference/goby-windows-inventory.json`.
+The supplied files yield 1,522 source records and 1,096 unique JSON objects. Seventeen records have partial correspondence to independent Cumo probes. Their offline matcher results are recorded separately from original execution verification, which remains false. The 113 opaque .poc records lack a portable decoder/runtime; 70 Go records depend on Go/native callback semantics, and one expJson literal is invalid JSON. Every example's dependencies/reasons are in `docs/reference/windows-reference-examples.html` and `docs/reference/windows-reference-inventory.json`.
 
-Goby startup through Wine used a complete temporary copy and prefix; Wine exited with signal 31 (SIGSYS), without output or GUI. See `reference/current-runtime-attempt.json`. No original application scan/PoC action was requested and no external target was contacted. Goby files were unchanged. Full original feature/rule/PoC parity has not been achieved.
+Reference-product startup through Wine used a complete temporary copy and prefix; Wine exited with signal 31 (SIGSYS), without output or GUI. See `reference/current-runtime-attempt.json`. No original application scan/PoC action was requested and no external target was contacted. Reference distribution files were unchanged. Full original feature/rule/PoC parity has not been achieved.
 
 ## Reproduction
 
-Run the README checks in an environment permitting loopback sockets and sandboxed Chromium. Start Cumo with `./target/release/cumo --data-dir ./review-workspace --open`, then use the printed loopback address (default http://127.0.0.1:8362). The --stdio API validates documents/evidence without sockets or scheduler. Inventory reproduction requires the supplied sibling goby directory and never executes it.
+Run the README checks in an environment permitting loopback sockets and sandboxed Chromium. Start Cumo with `./target/release/cumo --data-dir ./review-workspace --open`, then use the printed loopback address (default http://127.0.0.1:8362). The --stdio API validates documents/evidence without sockets or scheduler. Inventory reproduction requires the supplied sibling reference directory and never executes it.
 
 ## Final compiled API smoke
 

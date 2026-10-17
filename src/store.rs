@@ -17,7 +17,8 @@ pub fn now() -> u64 {
 
 pub struct Store {
     pub workspace: Workspace,
-    path: PathBuf,
+    /// Absolute path to workspace.json (parent is the data directory).
+    pub path: PathBuf,
     /// Task ids currently executing discovery/analysis in this workspace.
     pub active_tasks: BTreeSet<String>,
     pub nuclei: crate::nuclei::Runtime,

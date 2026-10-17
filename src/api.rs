@@ -169,6 +169,24 @@ fn cisa_kev_update(store: &SharedStore) -> Result<Value, String> {
     })
 }
 
+fn epss_update(store: &SharedStore) -> Result<Value, String> {
+    {
+        let db = store.lock().map_err(|_| "Workspace lock failed")?;
+        scans_are_stopped(&db)?;
+    }
+    let bytes = crate::epss::fetch_epss_csv()?;
+    let incoming = crate::epss::import_epss(&bytes)?;
+    let mut db = store.lock().map_err(|_| "Workspace lock failed")?;
+    scans_are_stopped(&db)?;
+    db.change(|db| {
+        let count = incoming.len();
+        db.workspace.epss_scores = incoming;
+        db.workspace.epss_imported_at = Some(now());
+        db.event(format!("FIRST EPSS catalog update: {count} CVE scores"));
+        Ok(json!({"ok":true,"epss_scores":count}))
+    })
+}
+
 fn percent_decode(value: &str) -> String {
     let bytes = value.as_bytes();
     let mut out = Vec::new();
@@ -307,8 +325,10 @@ pub fn dispatch(
                 "cves":db.workspace.vulnerability_intel.iter().map(|r|r.cve_id.as_str()).collect::<std::collections::BTreeSet<_>>().len(),
                 "kev_ids":db.workspace.kev_ids.len(),
                 "kev_matches":db.workspace.vulnerability_intel.iter().filter(|r|r.known_exploited).map(|r|r.cve_id.as_str()).collect::<std::collections::BTreeSet<_>>().len(),
+                "epss_scores":db.workspace.epss_scores.len(),
                 "nvd_imported_at":db.workspace.nvd_imported_at,
                 "kev_imported_at":db.workspace.kev_imported_at,
+                "epss_imported_at":db.workspace.epss_imported_at,
                 "mirror":db.nvd_mirror.status()?
             })),
             "/api/poc-rules" => Ok(json!({
@@ -338,8 +358,10 @@ pub fn dispatch(
                     "cves": db.workspace.vulnerability_intel.iter().map(|r| r.cve_id.as_str()).collect::<std::collections::BTreeSet<_>>().len(),
                     "kev_ids": db.workspace.kev_ids.len(),
                     "kev_matches": db.workspace.vulnerability_intel.iter().filter(|r|r.known_exploited).map(|r|r.cve_id.as_str()).collect::<std::collections::BTreeSet<_>>().len(),
+                    "epss_scores": db.workspace.epss_scores.len(),
                     "nvd_imported_at":db.workspace.nvd_imported_at,
                     "kev_imported_at":db.workspace.kev_imported_at,
+                    "epss_imported_at":db.workspace.epss_imported_at,
                     "mirror":db.nvd_mirror.status()?,
                 });
                 value["nuclei_status"] =
@@ -482,6 +504,10 @@ pub fn dispatch(
         drop(db);
         return cisa_kev_update(store);
     }
+    if path == "/api/vulnerability-intel/epss/update" {
+        drop(db);
+        return epss_update(store);
+    }
     if path == "/api/poc-rules/run" {
         if db.workspace.assurance.policy.enabled {
             return Err("Network PoC fixture execution is disabled by the central scan policy; offline evaluation remains available".into());
@@ -596,6 +622,20 @@ pub fn dispatch(
             let matched=db.workspace.vulnerability_intel.iter().filter(|r|r.known_exploited).map(|r|r.cve_id.as_str()).collect::<std::collections::BTreeSet<_>>().len();
             db.event(format!("CISA KEV catalog imported: {ids} CVE IDs, {matched} matched to version-range records"));
             Ok(json!({"ok":true,"kev_ids":ids,"matched_cves":matched}))
+        },
+        "/api/vulnerability-intel/epss/import" => {
+            if db.has_active_scan() { return Err("Stop queued and active scans before importing vulnerability intelligence".into()); }
+            // UI sends a JSON string; curl/file uploads may send raw CSV bytes.
+            let csv = match serde_json::from_slice::<serde_json::Value>(body) {
+                Ok(serde_json::Value::String(text)) => text.into_bytes(),
+                _ => body.to_vec(),
+            };
+            let incoming = crate::epss::import_epss(&csv)?;
+            let count = incoming.len();
+            db.workspace.epss_scores = incoming;
+            db.workspace.epss_imported_at = Some(now());
+            db.event(format!("FIRST EPSS catalog imported: {count} CVE scores"));
+            Ok(json!({"ok":true,"epss_scores":count}))
         },
         "/api/rules/import" => {
             if db.has_active_scan() {
@@ -991,6 +1031,8 @@ mod tests {
                     vulnerability_id: None,
                     cvss_score: None,
                     known_exploited: false,
+                    epss_score: None,
+                    epss_percentile: None,
                     references: Vec::new(),
                 });
             }
@@ -1059,6 +1101,8 @@ mod tests {
                 vulnerability_id: None,
                 cvss_score: None,
                 known_exploited: false,
+                epss_score: None,
+                epss_percentile: None,
                 references: Vec::new(),
             });
         }
@@ -1116,6 +1160,8 @@ mod tests {
                 vulnerability_id: None,
                 cvss_score: None,
                 known_exploited: false,
+                epss_score: None,
+                epss_percentile: None,
                 references: Vec::new(),
             });
         }

@@ -1,6 +1,6 @@
 # Reference rule data
 
-`goby-windows-rules.json` is the current primary inert catalog: 1,096 canonical-content-deduplicated JSON objects from the supplied Windows distribution. Source files and engine byte ranges are mapped in `docs/reference/goby-windows-inventory.json` (1,522 source records). `tools/inventory_goby.py` reproduces extraction without executing target code. Opaque `.poc` files remain metadata only; Go callbacks are not compiled or invoked.
+`windows-reference-rules.json` is the current primary inert catalog: 1,096 canonical-content-deduplicated JSON objects from the supplied Windows distribution. Source files and engine byte ranges are mapped in `docs/reference/windows-reference-inventory.json` (1,522 source records). `tools/inventory_reference.py` reproduces extraction without executing target code. Opaque `.poc` files remain metadata only; Go callbacks are not compiled or invoked.
 
 `reference-rules.json` preserves the historical 412-object Linux catalog and is retained for provenance/comparison. It is not evidence for the current Windows package. See `docs/reference/WINDOWS-ANALYSIS.md` for current identity and limitations.
 

@@ -1,6 +1,6 @@
-# Changes for the supplied Windows Goby reference
+# Changes for the supplied Windows reference
 
-This file is a **historical port log** for the Windows Goby reference work.
+This file is a **historical port log** for the Windows reference work.
 It records what that migration delivered and what remained absent at the time.
 For the **current** Cumo capability matrix, use [FEATURES.md](FEATURES.md),
 [OPERATIONS.md](OPERATIONS.md), [ASSURANCE.md](ASSURANCE.md) and
@@ -8,25 +8,25 @@ For the **current** Cumo capability matrix, use [FEATURES.md](FEATURES.md),
 **55** (Apache server-status and Spring environment-metadata were added after
 the 53-check port described below).
 
-All implementation and report changes are under Cumo. Every Goby source file matches the recorded SHA-256 manifest; its runtime attempt used a separate temporary copy.
+All implementation and report changes are under Cumo. Every reference source file matches the recorded SHA-256 manifest; its runtime attempt used a separate temporary copy.
 
 ## Analysis and results
 
 - [Current analysis](reference/WINDOWS-ANALYSIS.md): actual Windows package, REA evidence, modules/flows/configuration/integrations, recovery boundaries and runtime failure.
-- [Feature comparison](reference/FEATURE-COMPARISON.html): feature-level Goby/Cumo comparison with implementation and validation limits.
-- [Per-example comparison](reference/goby-windows-examples.html): all 1,522 source records, correspondence, dependencies/reasons and independent fixture status. The linked JSON contains complete metadata.
+- [Feature comparison](reference/FEATURE-COMPARISON.html): feature-level reference/Cumo comparison with implementation and validation limits.
+- Per-example comparison artifacts under `reference/` (1,522 source records, correspondence, dependencies/reasons and independent fixture status).
 - [Validation](VALIDATION.md): exact current build/test results and environment failures.
 - [Usage/API guide](RULE-WORKBENCH.md): rule editor, formats, offline validation, task backups and runtime instructions.
 
-Full original Goby parity has not been achieved. At the time of this port log, proprietary fingerprint/PoC runtimes, arbitrary Go callbacks and exploit expressions, opaque `.poc` execution, HTTP form authentication, remote engines, extension marketplace and original proprietary task/DOCX formats remained absent. Later Cumo work added local HTTP(S) proxy for web/Nuclei probes, Linux interface bind, printer exclusion, append/merge scan, branded HTML/PDF covers, UDP/ICMP/IPv6/URL/mDNS discovery (with documented limits), FOFA staging, local Operations recurring monitors and Assurance controls; those must not be read as absent from current Cumo and are not original Goby product surface. The comparison table distinguishes source-backed reference features from Cumo implementation. Unavailable proprietary semantics, missing isolated product fixtures and sandbox socket/browser restrictions still prevent declaring full original-example validation.
+Full original reference-product parity has not been achieved. At the time of this port log, proprietary fingerprint/PoC runtimes, arbitrary Go callbacks and exploit expressions, opaque `.poc` execution, HTTP form authentication, remote engines, extension marketplace and original proprietary task/DOCX formats remained absent. Later Cumo work added local HTTP(S) proxy for web/Nuclei probes, Linux interface bind, printer exclusion, append/merge scan, branded HTML/PDF covers, UDP/ICMP/IPv6/URL/mDNS discovery (with documented limits), FOFA staging, local Operations recurring monitors and Assurance controls; those must not be read as absent from current Cumo and are not original reference-product surface. The comparison table distinguishes source-backed reference features from Cumo implementation. Unavailable proprietary semantics, missing isolated product fixtures and sandbox socket/browser restrictions still prevent declaring full original-example validation.
 
 ## Final Rust rule port
 
 The later user instruction expanded the port beyond an inert catalog and then limited it to suitable/permitted rules. At completion of that pass, **53** independent definitions lived in `src/builtin_rules.rs` (the tree now has **62**). `src/poc.rs`, `src/poc_rules.rs` and 35 generated chunks implement 1,096 typed constructors, with 566 supported scan phases and 56 supported exploit phases. Thirty-one real native scan callbacks were translated. Unsupported phases are blocked with exact reasons. Generated runtime rule files and serialized typed definitions contain no prohibited original brand expression.
 
-`src/poc_transport.rs` provides bounded native TCP/OpenSSL HTTP(S) execution for explicitly selected loopback fixtures. `src/poc_callback_tests.rs` verifies each of the 31 callback ports against source-derived requests/predicates. The API and UI expose actual compiled capabilities, typed definitions, offline response evaluation and local fixture run results. Original PoCs do not run automatically during discovery. The original sandbox could not exercise live loopback sockets; a later host campaign recorded in [VALIDATION.md](VALIDATION.md) passed those fixtures. Full original Goby parity remains unachieved.
+`src/poc_transport.rs` provides bounded native TCP/OpenSSL HTTP(S) execution for explicitly selected loopback fixtures. `src/poc_callback_tests.rs` verifies each of the 31 callback ports against source-derived requests/predicates. The API and UI expose actual compiled capabilities, typed definitions, offline response evaluation and local fixture run results. Original PoCs do not run automatically during discovery. The original sandbox could not exercise live loopback sockets; a later host campaign recorded in [VALIDATION.md](VALIDATION.md) passed those fixtures. Full original reference-product parity remains unachieved.
 
-`tools/generate_poc_rules.py`, callback inventory/generation tools, `resources/goby-go-callback-overrides.json` (generation input only), `docs/reference/rust-phase-coverage.json`, `GO-CALLBACKS.md` and per-source callback/opaque analyses document reproducibility and exact boundaries. The final compiled API smoke is recorded in `docs/reference/current-rust-api-smoke.json`.
+`tools/generate_poc_rules.py`, callback inventory/generation tools, `resources/go-callback-overrides.json` (generation input only), `docs/reference/rust-phase-coverage.json`, `GO-CALLBACKS.md` and per-source callback/opaque analyses document reproducibility and exact boundaries. The final compiled API smoke is recorded in `docs/reference/current-rust-api-smoke.json`.
 
 ## Application files
 
@@ -45,10 +45,10 @@ The later user instruction expanded the port beyond an inert catalog and then li
 
 ## Data, tooling and documentation
 
-- `resources/goby-windows-rules.json` (new): 1,096 unique current reference JSON structures, inert and retaining third-party authorship/license.
+- `resources/windows-reference-rules.json` (new): 1,096 unique current reference JSON structures, inert and retaining third-party authorship/license.
 - `resources/custom-rule-example.json` (new): two independently implemented importable passive examples.
-- `tools/inventory_goby.py` and `tools/test_inventory_goby.py` (new): reproducible read-only recovery, correspondence, coverage and source-preservation tests.
-- `docs/reference/goby-windows-{manifest,inventory}.json`, `goby-windows-examples.html`, `feature-comparison.json`, `FEATURE-COMPARISON.html`, `WINDOWS-ANALYSIS.md` (new): complete current analysis outputs.
+- `tools/inventory_reference.py` and `tools/test_inventory_reference.py` (new): reproducible read-only recovery, correspondence, coverage and source-preservation tests.
+- `docs/reference/windows-reference-{manifest,inventory}.json`, `windows-reference-examples.html`, `feature-comparison.json`, `FEATURE-COMPARISON.html`, `WINDOWS-ANALYSIS.md` (new): complete current analysis outputs.
 - `docs/reference/rea-current-{focused,go}.json`, `current-runtime-attempt.json` (new): actual current-tool evidence and startup outcome.
 - `README.md`, `resources/README.md`, `docs/FEATURES.md`, `docs/VALIDATION.md`, `docs/RULE-WORKBENCH.md`, this file: usage, provenance and exact limits.
 - Historical Linux analysis files receive an explicit historical-artifact notice. The prior validation record is retained in `docs/reference/VALIDATION-HISTORY.md`.

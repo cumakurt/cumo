@@ -14,6 +14,16 @@ pub struct Technology {
     pub evidence: String,
 }
 
+/// Observed software package with an ecosystem suitable for OSV / advisory lookup.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default)]
+pub struct PackageEvidence {
+    pub ecosystem: String,
+    pub name: String,
+    pub version: String,
+    pub evidence: String,
+}
+
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Fingerprint {
@@ -37,6 +47,9 @@ pub struct Fingerprint {
     pub web_fids: std::collections::BTreeMap<String, String>,
     pub hostname: Option<String>,
     pub technologies: Vec<Technology>,
+    /// Package observations with ecosystem+name+version (OSV candidates).
+    #[serde(default)]
+    pub packages: Vec<PackageEvidence>,
     pub evidence: Vec<String>,
     pub errors: Vec<String>,
 }

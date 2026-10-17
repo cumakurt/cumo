@@ -4,7 +4,7 @@ This follow-up supersedes the earlier assumption that all recovered examples wou
 
 ## Seventy supplied Go files
 
-`goby-go-callback-analysis.json` has one record per supplied Go source. The inventory recovers callback bodies without executing Go, respecting quoted/backtick strings, braces and comments. It records separate scan/exploit decisions, original package imports, called functions, callback/source hashes and generator input. Proprietary imports alone are not treated as a reason a behavior cannot be reimplemented.
+`go-callback-analysis.json` has one record per supplied Go source. The inventory recovers callback bodies without executing Go, respecting quoted/backtick strings, braces and comments. It records separate scan/exploit decisions, original package imports, called functions, callback/source hashes and generator input. Proprietary imports alone are not treated as a reason a behavior cannot be reimplemented.
 
 Thirty Go files do not override the native scan phase; their recovered declarative JSON is therefore the applicable scan program. Thirty-one native scan callbacks consist of one fixed HTTP request and an exact conjunction of status/body predicates. These are translated to typed Rust request/check definitions by `tools/generate_poc_rules.py`, using the generation-time overlay produced by `tools/inventory_go_callbacks.py`. The native requests replace the JSON editor's placeholder request where necessary. A scan that originally tests only body contents does not gain an invented status constraint.
 
@@ -25,7 +25,7 @@ Thirty-nine sources define native exploit callbacks. Seven return the input resu
 
 ## One hundred thirteen binary PoC files
 
-`goby-opaque-poc-analysis.json` records every file's size, hash-linked source identity, magic, payload alignment and measured entropy. All 113 begin with `POC ` and have a payload length divisible by 16. Payload entropy ranges from approximately 7.953 to 7.999 bits per byte. This is consistent with encrypted or compressed data, but does not identify the actual format, algorithm or key.
+`opaque-poc-analysis.json` records every file's size, hash-linked source identity, magic, payload alignment and measured entropy. All 113 begin with `POC ` and have a payload length divisible by 16. Payload entropy ranges from approximately 7.953 to 7.999 bits per byte. This is consistent with encrypted or compressed data, but does not identify the actual format, algorithm or key.
 
 Read-only PE string inspection found symbols named `license.DecryptFileWithMagic`, `license.DecryptWithAES`, `license.AesDecrypt` and `license.XOREncryptDecrypt`, as well as exploit reload helpers. Strings alone do not establish a call graph tying a particular decoder/key to the supplied files. No plaintext rule, decoder specification or successful authorized decode was obtained, and no license mechanism was bypassed. Consequently no equivalent Rust rule can honestly be asserted for these opaque bytes. Their individual status remains unresolved, rather than successful or silently omitted.
 
@@ -38,4 +38,4 @@ cd cumo
 cargo test poc_callback_tests
 ```
 
-Ten Python source/inventory tests pass. The Python tests verify coverage of all source files, exact callback-vs-placeholder substitution, preservation of a body-only predicate, rejection of dynamic/malformed callbacks, and safe source-boundary parsing. Rust tests validate the compiled programs separately. Original Goby files are read only.
+Ten Python source/inventory tests pass. The Python tests verify coverage of all source files, exact callback-vs-placeholder substitution, preservation of a body-only predicate, rejection of dynamic/malformed callbacks, and safe source-boundary parsing. Rust tests validate the compiled programs separately. Original reference files are read only.

@@ -1,14 +1,14 @@
-> Historical Linux-artifact investigation. This is not the currently supplied Windows Goby distribution. See [WINDOWS-ANALYSIS.md](WINDOWS-ANALYSIS.md) and [current feature comparison](FEATURE-COMPARISON.html) for this task.
+> Historical Linux-artifact investigation. This is not the currently supplied Windows reference distribution. See [WINDOWS-ANALYSIS.md](WINDOWS-ANALYSIS.md) and [current feature comparison](FEATURE-COMPARISON.html) for this task.
 
-# Goby 2.9.32 artifact investigation
+# reference product 2.9.32 artifact investigation
 
 ## Scope and provenance
 
-Target: `../goby-linux-x64-2.9.32`, inspected on 2026-10-15. The directory contains 134 files. The original files were read only; `original-manifest.json` records SHA-256 hashes so preservation can be verified. Temporary extraction and execution used `/tmp/goby-inspection`, not the original directory.
+Target: `../reference-linux-x64-2.9.32`, inspected on 2026-10-15. The directory contains 134 files. The original files were read only; `original-manifest.json` records SHA-256 hashes so preservation can be verified. Temporary extraction and execution used `/tmp/reference-inspection`, not the original directory.
 
 Primary sources:
 
-- `resources/app.asar/package.json`: Goby 2.9.32, Beta, renderer/main entry points, dependencies and proprietary package license.
+- `resources/app.asar/package.json`: reference product 2.9.32, Beta, renderer/main entry points, dependencies and proprietary package license.
 - `dist/electron/main.js` and `js/renderer.js` within the ASAR: Electron entry, route labels, UI dispatch, engine-facing paths and local AI task storage identifiers.
 - `dist/electron/static/core/nodeJs/{scan,poc,common}.js`: scanning, PoC and common integration modules.
 - `js/8563.js`: application chrome, navigation, license tiers, extension actions and toolbar features.
@@ -17,7 +17,7 @@ Primary sources:
 - `js/9117.js`, `scan_report.html`, `reportTemp/docReport`: report asset/risk views and templates.
 - `js/6275.js`: embedded localization JSON. Inert string decoding recovered catalogs containing up to 676 top-level keys, including asset classification, settings and help/history text. Catalog help counts are not treated as current functional measurements.
 - `config/config.json`: nine port presets, network/engine flags, server address, scan modes, theme definitions, FOFA/proxy/AI configuration keys. No credential values were copied into the replacement.
-- `golib/goby-cmd-linux -h`: copied executable's help, obtained without starting a scan. Startup logs and available CLI switches are runtime evidence of that executable's own declarations, not successful scan verification.
+- `golib/reference-cmd-linux -h`: copied executable's help, obtained without starting a scan. Startup logs and available CLI switches are runtime evidence of that executable's own declarations, not successful scan verification.
 
 No original unbundled project, build configuration, source maps, README or changelog was found in the application files extracted outside `node_modules`. Most application JavaScript is bundled and obfuscated. This investigation does not establish that every hidden/license-restricted feature has been recovered.
 
@@ -35,13 +35,13 @@ The REA results contain no live browser capture. Electron startup on the tempora
 
 ## Purpose and architecture
 
-Goby discovers network assets, identifies protocols/products, correlates vulnerability/PoC information and supports assessment/reporting workflows.
+reference product discovers network assets, identifies protocols/products, correlates vulnerability/PoC information and supports assessment/reporting workflows.
 
 The distribution combines:
 
 1. Electron/Chromium shell and Vue/Element-style renderer bundles, CSS, icon fonts and image assets.
 2. Node integration modules for engine lifecycle, task operations, PoCs, common helpers, licenses and package handling.
-3. A separate 72,618,048-byte Go engine, `golib/goby-cmd-linux`, with HTTP/API and agent modes. The default bind declared by its help is `127.0.0.1:8361`.
+3. A separate 72,618,048-byte Go engine, `golib/reference-cmd-linux`, with HTTP/API and agent modes. The default bind declared by its help is `127.0.0.1:8361`.
 4. Configuration, task/result/log/temp directories, report templates, password dictionaries, extension directories and exploit/bypass directories.
 5. Local SQLite usage indicated by `extensionDB.sqlite3`, engine `-dsn` options and `ai_analysis.sqlite3` identifiers. The AI store names include tasks, analysis results, feature IDs, status and log records.
 
@@ -79,7 +79,7 @@ The presence of an option or label establishes advertised/configurable intent on
 
 1. Original: choose scan scope/settings → scan → asset/protocol/product inventory. Replacement: validated IPv4/domain/CIDR/ranges/exclusions/TCP settings → bounded Rust scan → observed services and explicit identification hints.
 2. Original: scan/assets → general or selected single/batch PoC scan → vulnerability/evidence view. Replacement: opt-in exposure rules during discovery → evidence/review states. Original CVE/PoC verification is missing, clearly labeled.
-3. Original: task history → import/open prior scan → review/export. Replacement: persistent task history and Goby Rust JSON import → asset/finding review → JSON/CSV/HTML export. Original file compatibility is missing.
+3. Original: task history → import/open prior scan → review/export. Replacement: persistent task history and reference product Rust JSON import → asset/finding review → JSON/CSV/HTML export. Original file compatibility is missing.
 4. Original: asset results → Web Finder or network diagram. Replacement: HTTP/HTTPS endpoint list and logical host-membership map. Screenshots, FID and actual network topology are missing.
 5. Original: periodic task/configuration → queued/background execution. Replacement: one-time schedule and bounded queue with pause/resume/stop. Recurrence, append behavior and multiple active tasks are missing.
 6. Original: report configuration → branded document export. Replacement: scoped self-contained HTML and CSV; PDF via browser printing. Original document formats/templates are missing.

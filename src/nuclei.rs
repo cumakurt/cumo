@@ -37,7 +37,13 @@ pub struct Config {
     pub repositories: Vec<String>,
     pub rate_limit: u32,
     pub concurrency: u32,
+    /// Hosts processed in parallel per template (`-bs`).
+    pub bulk_size: u32,
     pub timeout_seconds: u32,
+    /// Template request retries (`-retries`). Zero is faster; one is more reliable.
+    pub retries: u32,
+    /// Skip a host after this many consecutive errors (`-mhe`).
+    pub max_host_errors: u32,
     pub max_minutes: u32,
     pub headless: bool,
     pub fuzzing: bool,
@@ -46,15 +52,20 @@ pub struct Config {
 }
 impl Default for Config {
     fn default() -> Self {
+        // Balanced defaults: faster than the original conservative set, without
+        // enabling OAST, unsigned templates, DAST or headless.
         Self {
             enabled: true,
             binary_path: "/usr/local/cumo/nuclei/nuclei".into(),
             templates_path: "/usr/local/cumo/nuclei/templates".into(),
             extra_template_paths: vec![],
             repositories: vec![],
-            rate_limit: 50,
-            concurrency: 10,
-            timeout_seconds: 10,
+            rate_limit: 100,
+            concurrency: 25,
+            bulk_size: 25,
+            timeout_seconds: 7,
+            retries: 1,
+            max_host_errors: 15,
             max_minutes: 60,
             headless: false,
             fuzzing: false,
@@ -119,10 +130,16 @@ pub fn validate(config: &Config) -> Result<(), String> {
     }
     if !(1..=500).contains(&config.rate_limit)
         || !(1..=50).contains(&config.concurrency)
+        || !(1..=50).contains(&config.bulk_size)
         || !(1..=60).contains(&config.timeout_seconds)
+        || config.retries > 2
+        || !(1..=50).contains(&config.max_host_errors)
         || !(1..=1440).contains(&config.max_minutes)
     {
-        return Err("Nuclei limits: 1–500 requests/s, 1–50 workers, 1–60 s request timeout, 1–1440 minutes per task".into());
+        return Err(
+            "Nuclei limits: 1–500 requests/s, 1–50 workers, 1–50 bulk size, 1–60 s request timeout, 0–2 retries, 1–50 host errors, 1–1440 minutes per task"
+                .into(),
+        );
     }
     Ok(())
 }
@@ -143,6 +160,12 @@ pub struct Report {
     pub started_at: Option<u64>,
     pub finished_at: Option<u64>,
     pub error: Option<String>,
+    /// Most recently matched template id (live progress; not proof of current execution).
+    #[serde(default)]
+    pub last_template_id: Option<String>,
+    /// Host:port URL host from the last match line, when available.
+    #[serde(default)]
+    pub last_matched_host: Option<String>,
 }
 pub fn validate_report(report: &Report) -> Result<(), String> {
     if !matches!(
@@ -158,6 +181,14 @@ pub fn validate_report(report: &Report) -> Result<(), String> {
     ) || report.percent > 100
         || report.matches > 10000
         || report.error.as_ref().is_some_and(|e| e.len() > 8192)
+        || report
+            .last_template_id
+            .as_ref()
+            .is_some_and(|id| id.len() > 200)
+        || report
+            .last_matched_host
+            .as_ref()
+            .is_some_and(|host| host.len() > 512)
     {
         return Err("Invalid Nuclei scan report".into());
     }
@@ -566,6 +597,11 @@ fn web_targets(task: &Task) -> Vec<WebTarget> {
     result
 }
 fn scan_args(config: &Config, targets: &Path, proxy: &str) -> Vec<String> {
+    // Safety defaults that also improve speed on Cumo's already-probed web URLs:
+    // - `-nh` skips httpx re-probing (targets came from HTTP(S) capture)
+    // - `-dr` keeps redirects off (SSRF / off-scope risk)
+    // - `-mhe` abandons noisy dead hosts instead of retrying templates forever
+    // - `-dut` / `-ni` remain on unless the operator opts in
     let mut args = vec![
         "-l".into(),
         targets.to_string_lossy().into_owned(),
@@ -576,6 +612,7 @@ fn scan_args(config: &Config, targets: &Path, proxy: &str) -> Vec<String> {
         "-ot".into(),
         "-duc".into(),
         "-dr".into(),
+        "-nh".into(),
         "-stats".into(),
         "-stats-json".into(),
         "-stats-interval".into(),
@@ -586,11 +623,13 @@ fn scan_args(config: &Config, targets: &Path, proxy: &str) -> Vec<String> {
         "-c".into(),
         config.concurrency.to_string(),
         "-bs".into(),
-        "5".into(),
+        config.bulk_size.to_string(),
         "-timeout".into(),
         config.timeout_seconds.to_string(),
         "-retries".into(),
-        "1".into(),
+        config.retries.to_string(),
+        "-mhe".into(),
+        config.max_host_errors.to_string(),
         "-rsr".into(),
         "2097152".into(),
         "-type".into(),
@@ -807,6 +846,8 @@ fn parse_finding(value: &Value, targets: &[WebTarget]) -> Result<Option<Finding>
         vulnerability_id: cve,
         cvss_score: cvss,
         known_exploited: false,
+        epss_score: None,
+        epss_percentile: None,
         references,
     }))
 }
@@ -898,49 +939,96 @@ pub fn scan_task(store: &SharedStore, id: &str) -> Result<(), String> {
             |stdout, line| {
                 let parsed = serde_json::from_str::<Value>(line);
                 let mut db = store.lock().map_err(|_| "Workspace lock failed")?;
-                let task = db
-                    .workspace
-                    .tasks
-                    .iter_mut()
-                    .find(|t| t.id == id)
-                    .ok_or("Task not found")?;
-                if let Ok(value) = parsed {
-                    if value.get("template-id").is_some() {
-                        match parse_finding(&value, &targets) {
-                            Ok(Some(finding)) => {
-                                if seen.insert(finding.id.clone()) {
-                                    if task.findings.len() >= 10000 {
-                                        return Err(
-                                            "Nuclei finding limit reached; results are partial"
-                                                .into(),
-                                        );
-                                    }
-                                    task.findings.push(finding);
-                                    task.nuclei_report.matches += 1;
-                                }
-                            }
-                            Ok(None) => {}
-                            Err(_) => task.nuclei_report.rejected_records += 1,
-                        }
-                    } else if value.get("requests").is_some() {
-                        task.nuclei_report.requests = number(&value["requests"]);
-                        task.nuclei_report.errors = number(&value["errors"]);
-                        task.nuclei_report.templates = number(&value["templates"]);
-                        task.nuclei_report.percent = number(&value["percent"]).min(100);
-                    }
-                } else if !stdout
-                    && (line.contains("[ERR]") || line.contains("[FTL]") || line.contains("[WRN]"))
+                let kev_ids = db.workspace.kev_ids.clone();
+                let epss_scores = db.workspace.epss_scores.clone();
+                let mut match_event = None;
+                let mut stats_event = None;
                 {
-                    task.nuclei_report.diagnostics += 1;
-                } else if stdout && !line.trim().is_empty() {
-                    task.nuclei_report.rejected_records += 1;
+                    let task = db
+                        .workspace
+                        .tasks
+                        .iter_mut()
+                        .find(|t| t.id == id)
+                        .ok_or("Task not found")?;
+                    if let Ok(value) = parsed {
+                        if value.get("template-id").is_some() {
+                            let template_id = value
+                                .get("template-id")
+                                .and_then(Value::as_str)
+                                .unwrap_or("")
+                                .chars()
+                                .take(200)
+                                .collect::<String>();
+                            if !template_id.is_empty() {
+                                task.nuclei_report.last_template_id = Some(template_id);
+                            }
+                            if let Some(host) = value
+                                .get("host")
+                                .and_then(Value::as_str)
+                                .or_else(|| value.get("matched-at").and_then(Value::as_str))
+                            {
+                                task.nuclei_report.last_matched_host =
+                                    Some(host.chars().take(512).collect());
+                            }
+                            match parse_finding(&value, &targets) {
+                                Ok(Some(mut finding)) => {
+                                    if seen.insert(finding.id.clone()) {
+                                        if task.findings.len() >= 10000 {
+                                            return Err(
+                                                "Nuclei finding limit reached; results are partial"
+                                                    .into(),
+                                            );
+                                        }
+                                        finding.known_exploited = finding
+                                            .vulnerability_id
+                                            .as_ref()
+                                            .is_some_and(|cve| kev_ids.contains(cve));
+                                        crate::epss::apply_epss(&mut finding, &epss_scores);
+                                        task.findings.push(finding);
+                                        task.nuclei_report.matches += 1;
+                                        let template = task
+                                            .nuclei_report
+                                            .last_template_id
+                                            .as_deref()
+                                            .unwrap_or("unknown");
+                                        match_event = Some(format!(
+                                            "Task {id}: Nuclei match · {template} · {}% · {} matches",
+                                            task.nuclei_report.percent, task.nuclei_report.matches
+                                        ));
+                                    }
+                                }
+                                Ok(None) => {}
+                                Err(_) => task.nuclei_report.rejected_records += 1,
+                            }
+                        } else if value.get("requests").is_some() {
+                            task.nuclei_report.requests = number(&value["requests"]);
+                            task.nuclei_report.errors = number(&value["errors"]);
+                            task.nuclei_report.templates = number(&value["templates"]);
+                            task.nuclei_report.percent = number(&value["percent"]).min(100);
+                        }
+                    } else if !stdout
+                        && (line.contains("[ERR]")
+                            || line.contains("[FTL]")
+                            || line.contains("[WRN]"))
+                    {
+                        task.nuclei_report.diagnostics += 1;
+                    } else if stdout && !line.trim().is_empty() {
+                        task.nuclei_report.rejected_records += 1;
+                    }
+                    if match_event.is_none() && saved.elapsed() > Duration::from_secs(5) {
+                        let r = &task.nuclei_report;
+                        let template = r
+                            .last_template_id
+                            .as_deref()
+                            .map(|tid| format!(" · last match {tid}"))
+                            .unwrap_or_default();
+                        stats_event = Some(format!(
+                            "Task {id}: Nuclei · {}% · {} requests · {} matches · {} errors{template}",
+                            r.percent, r.requests, r.matches, r.errors
+                        ));
+                    }
                 }
-                if saved.elapsed() > Duration::from_secs(5) {
-                    let r = &task.nuclei_report;
-                    let message = format!(
-                        "Task {id}: Nuclei · {}% · {} requests · {} matches · {} errors",
-                        r.percent, r.requests, r.matches, r.errors
-                    );
+                if let Some(message) = match_event.or(stats_event) {
                     db.event(message);
                     db.save()?;
                     saved = Instant::now();
@@ -978,23 +1066,63 @@ pub fn scan_task(store: &SharedStore, id: &str) -> Result<(), String> {
     result
 }
 pub fn status(config: &Config, runtime: &Runtime) -> Result<Value, String> {
+    use std::io::Read;
     let mut update = runtime.status()?;
-    if update.last_success.is_none() {
-        use std::io::Read;
-        if let Ok(file) =
-            fs::File::open(Path::new(&config.templates_path).join(".cumo-update.json"))
+    let mut catalog_repositories: Vec<String> = Vec::new();
+    let mut catalog_updated_at = None;
+    if let Ok(file) = fs::File::open(Path::new(&config.templates_path).join(".cumo-update.json")) {
+        let mut bytes = Vec::new();
+        if file.take(16384).read_to_end(&mut bytes).is_ok()
+            && let Ok(value) = serde_json::from_slice::<Value>(&bytes)
         {
-            let mut bytes = Vec::new();
-            if file.take(16384).read_to_end(&mut bytes).is_ok() {
-                update.last_success = serde_json::from_slice::<Value>(&bytes)
-                    .ok()
-                    .and_then(|v| v["updated_at"].as_u64());
+            catalog_updated_at = value["updated_at"].as_u64();
+            if update.last_success.is_none() {
+                update.last_success = catalog_updated_at;
+            }
+            if let Some(repos) = value["repositories"].as_array() {
+                for repo in repos {
+                    if let Some(url) = repo.as_str() {
+                        catalog_repositories.push(url.chars().take(512).collect());
+                    }
+                }
             }
         }
     }
-    Ok(
-        json!({"binary_present":Path::new(&config.binary_path).is_file(),"templates_present":Path::new(&config.templates_path).is_dir(),"update":update}),
-    )
+    let community = config
+        .repositories
+        .iter()
+        .map(|url| {
+            let slug = repository_slug(url).unwrap_or_else(|_| "invalid".into());
+            let path = Path::new(&config.templates_path)
+                .join("community")
+                .join(&slug);
+            json!({
+                "url": url,
+                "slug": slug,
+                "present": path.is_dir(),
+                "in_last_catalog": catalog_repositories.iter().any(|saved| saved == url),
+            })
+        })
+        .collect::<Vec<_>>();
+    let extras = config
+        .extra_template_paths
+        .iter()
+        .map(|path| {
+            let p = Path::new(path);
+            json!({
+                "path": path,
+                "present": p.is_file() || p.is_dir(),
+            })
+        })
+        .collect::<Vec<_>>();
+    Ok(json!({
+        "binary_present": Path::new(&config.binary_path).is_file(),
+        "templates_present": Path::new(&config.templates_path).is_dir(),
+        "update": update,
+        "catalog_updated_at": catalog_updated_at,
+        "community": community,
+        "extra_paths": extras,
+    }))
 }
 
 #[cfg(test)]
@@ -1025,6 +1153,9 @@ pub fn verify_finding(task: &Task, finding: &Finding) -> Result<(bool, String), 
     config.allow_unsigned = false;
     config.rate_limit = config.rate_limit.min(10);
     config.concurrency = 1;
+    config.bulk_size = 1;
+    config.retries = config.retries.min(1);
+    config.max_host_errors = config.max_host_errors.min(5);
     let candidates = web_targets(task)
         .into_iter()
         .filter(|t| t.host == finding.host && t.port == finding.port)

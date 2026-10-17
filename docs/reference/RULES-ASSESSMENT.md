@@ -1,8 +1,8 @@
-> Historical Linux-artifact investigation. This is not the currently supplied Windows Goby distribution. See [WINDOWS-ANALYSIS.md](WINDOWS-ANALYSIS.md) and [current feature comparison](FEATURE-COMPARISON.html) for this task.
+> Historical Linux-artifact investigation. This is not the currently supplied Windows reference distribution. See [WINDOWS-ANALYSIS.md](WINDOWS-ANALYSIS.md) and [current feature comparison](FEATURE-COMPARISON.html) for this task.
 
 # Reference rule architecture and recoverable catalog
 
-Investigation date: 2026-10-15. Scope: the user-supplied `goby-linux-x64-2.9.32` distribution, read only. No original scan, authentication attempt, exploit, update download or licensing bypass was performed.
+Investigation date: 2026-10-15. Scope: the user-supplied Linux x64 reference distribution, read only. No original scan, authentication attempt, exploit, update download or licensing bypass was performed.
 
 ## Evidence and corrected catalog coverage
 
@@ -12,7 +12,7 @@ Supplementary inert literal decoding inspected `poc.js` and `scan.js`. Array rot
 
 **Correction to the earlier investigation:** external `golib/exploits/user` and `golib/exploits/system` directories are empty, but the native engine contains embedded plaintext rule JSON. Empty directories do not establish that the complete rule catalog is absent. The native artifact is 72,618,048 bytes, SHA-256 `1d54602889b6efe322b3e77ef19175610b883ac2f8d7cf680ad5fe720470e420`.
 
-A read-only bounded search from literal JSON object starts containing `Name`, followed by a JSON decoder with a 262,144-byte per-candidate limit, recovered **412 distinct objects**. Of these, 410 have `ScanSteps`, 346 have `ExploitSteps`, 411 have `FofaQuery`, 230 have `GobyQuery` and 363 have `AttackSurfaces`. Objects with different key order, encoding, compression or native-only implementation may be missed. This is a lower bound, not an assertion that every engine rule was recovered. Some objects are placeholders/templates; some steps need compiled Go callbacks. One object has `Disable: true`, 138 have `Disable: false` and 273 omit that field; absence does not prove enabled state.
+A read-only bounded search from literal JSON object starts containing `Name`, followed by a JSON decoder with a 262,144-byte per-candidate limit, recovered **412 distinct objects**. Of these, 410 have `ScanSteps`, 346 have `ExploitSteps`, 411 have `FofaQuery`, 230 have a product-specific query field and 363 have `AttackSurfaces`. Objects with different key order, encoding, compression or native-only implementation may be missed. This is a lower bound, not an assertion that every engine rule was recovered. Some objects are placeholders/templates; some steps need compiled Go callbacks. One object has `Disable: true`, 138 have `Disable: false` and 273 omit that field; absence does not prove enabled state.
 
 `embedded-rule-metadata.json` records each recovered object's native byte offset, exact UTF-8 byte length and SHA-256. Every saved object's byte digest was checked against the original binary slice. `resources/reference-rules.json` preserves all 412 decoded objects, including original field spelling, scan steps and exploit steps, as inert reference data. That data retains original authorship/licensing; the independent project's AGPL license does not relicense the reference product's data.
 
@@ -20,7 +20,7 @@ A read-only bounded search from literal JSON object starts containing `Name`, fo
 
 The original has product/identification rules and vulnerability/PoC rules. The identification UI reads newline-delimited JSON from `golib/rules/user/rule.json` (or a development-root alternative). Static helpers add, edit, delete and block rules. Observed fields are `id`, `rule`, `fid`, `ehash`, `level`, `softhard`, `parent_category`, `category`, `company` and `product`. An unconfirmed fingerprint can be blocked by adding an `ehash=<hash>` rule with empty classification and product `-`. No such rule file was supplied, so no original user identification records can be transferred.
 
-The vulnerability UI builds and edits JSON metadata including `Name`, `Level`, `Description`, `Product`, `Homepage`, `Author`, `Impact`, `Recommendation`, `References`, `Tags`, `GobyQuery`, `FofaQuery`, `CVEIDs`, `CNVD`/`CNNVD`, `CVSSScore`, `Translation`, `AttackSurfaces`, `Variables`, `VariablesOrder`, `ScanSteps`, `HasExp`, `ExpParams`, `ExpTips` and `ExploitSteps`. The native catalog includes legacy aliases and case variants; these are preserved rather than silently normalized.
+The vulnerability UI builds and edits JSON metadata including `Name`, `Level`, `Description`, `Product`, `Homepage`, `Author`, `Impact`, `Recommendation`, `References`, `Tags`, `ProductQuery`, `FofaQuery`, `CVEIDs`, `CNVD`/`CNNVD`, `CVSSScore`, `Translation`, `AttackSurfaces`, `Variables`, `VariablesOrder`, `ScanSteps`, `HasExp`, `ExpParams`, `ExpTips` and `ExploitSteps`. The native catalog includes legacy aliases and case variants; these are preserved rather than silently normalized.
 
 `ScanSteps` is commonly an array beginning with `AND` or `OR`, followed by step objects. HTTP steps contain `Request` and `ResponseTest`; some include `SetVariable`. Nested response groups contain `type`, `operation` and `checks`; leaf tests contain `type`, `variable`, `operation`, `value` and `bz`. Observed variables include `$code`, `$body` and `$head`. Operators seen across the recovered scan/exploit objects include `==`, `!=`, `contains`, `not contains`, `regex`, `start_with`, `AND` and `OR`. This inventory does not establish every operator's runtime coercion/precedence.
 

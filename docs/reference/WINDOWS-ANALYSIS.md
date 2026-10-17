@@ -1,20 +1,20 @@
-# Supplied Goby Windows distribution: fresh investigation
+# Supplied Windows reference distribution: fresh investigation
 
 > Follow-up implementation now compiles all 1,096 recovered JSON definitions into typed Rust programs; 566 scan phases and 56 exploit phases currently pass preflight and independent offline evaluation. See `rust-phase-coverage.json` and `GO-CALLBACKS.md`. Source recovery and full functional equivalence remain distinct.
 
-This report concerns `goby/` in the current workspace. Earlier `ANALYSIS.md`, `RULES-ASSESSMENT.md`, `original-manifest.json` and the 412-object `resources/reference-rules.json` concern a different, older investigated **Linux artifact**. They are historical evidence, not evidence of equivalence with the supplied Windows package.
+This report concerns the supplied reference distribution in the current workspace. Earlier `ANALYSIS.md`, `RULES-ASSESSMENT.md`, `original-manifest.json` and the 412-object `resources/reference-rules.json` concern a different, older investigated **Linux artifact**. They are historical evidence, not evidence of equivalence with the supplied Windows package.
 
 ## Identity and method
 
-The current ASAR's literal `package.json` declares Goby **2.0.5**, `gobycmd_version: v2.0.312_alpha`, `versionType: redteam`, main entry `dist/electron/main.js` and license `Goby`. Dependencies include Electron integration, Vue 2, Element UI, Vue Router/Vuex, ECharts, D3/G6, XLSX and sql.js. This is a shipped Electron distribution, not a complete original source repository. Bundled JavaScript can be inspected, but no original project build or complete unobfuscated source was supplied.
+The current ASAR's literal `package.json` declares product version **2.0.5**, `cmd_version: v2.0.312_alpha`, `versionType: redteam`, main entry `dist/electron/main.js` and a proprietary product license field. Dependencies include Electron integration, Vue 2, Element UI, Vue Router/Vuex, ECharts, D3/G6, XLSX and sql.js. This is a shipped Electron distribution, not a complete original source repository. Bundled JavaScript can be inspected, but no original project build or complete unobfuscated source was supplied.
 
-The ASAR SHA-256 is `793ac855d30694a5d1f3c618634218aaa8b9967d0bd98c068e69a4a66872e4e1`. The Go engine `golib/goby-cmd.exe` is 72,742,400 bytes with SHA-256 `493eeb2857b24562dd8648d62730c57d2cfaca4e5c091a290f747a7d4e2fbe73`.
+The ASAR SHA-256 is `793ac855d30694a5d1f3c618634218aaa8b9967d0bd98c068e69a4a66872e4e1`. The Go engine `golib/cmd.exe` is 72,742,400 bytes with SHA-256 `493eeb2857b24562dd8648d62730c57d2cfaca4e5c091a290f747a7d4e2fbe73`.
 
 REA MCP inspected the current ASAR, rather than substituting the old Linux results. Its retained response is `rea-current-focused.json`, parent evidence `ev_4f77912e9872210feb02028e721540e556de2aa84aee664259f784ef74fd2e27`, summary `ev_ca3bd3beb9d9925ea7da543336171e4363c16946fdc057314c90a5c2a77422fd`. It inventories 17,861 relevant files and analyzes four JavaScript sources / 103,155 text bytes, 29,841 AST nodes, 304 findings and 14 modules, without parse failures. Semantic graph retention is partial/truncated at 5,000 overall / 1,000 per-source nodes; 17,856 unselected entries remain outside that focused pass. Static findings establish declarations and code candidates, not successful live API calls or execution of every feature. An initial unrestricted full-source analysis was canceled without a result; it contributes no claimed coverage. REA `inspect_go_binary` separately identifies Go 1.18.3 in the PE; evidence `ev_0d1bb42a6d912cbce8fa3ada0b9dc1c342e19c11c989562734b2ceee71c4ecf5` is retained in `rea-current-go.json`.
 
-Supplementary inspection used a Python reader for ASAR offsets, inert literal JSON decoding, Go backtick-literal recovery, and bounded plaintext JSON decoding in the PE. No target JavaScript was evaluated. `tools/inventory_goby.py` reproduces rule/PoC extraction without running Goby or contacting targets. `goby-windows-manifest.json` hashes every Goby file before and after that inventory; both sets are equal. Runtime work and build/test evidence for this task are recorded separately by the application implementation pass; this document does not claim that static source inspection observed live Goby screens.
+Supplementary inspection used a Python reader for ASAR offsets, inert literal JSON decoding, Go backtick-literal recovery, and bounded plaintext JSON decoding in the PE. No target JavaScript was evaluated. `tools/inventory_reference.py` reproduces rule/PoC extraction without running the reference product or contacting targets. `windows-reference-manifest.json` hashes every reference distribution file before and after that inventory; both sets are equal. Runtime work and build/test evidence for this task are recorded separately by the application implementation pass; this document does not claim that static source inspection observed live reference-product screens.
 
-An actual passive startup was attempted from a complete temporary distribution copy at `/tmp/cumo-goby-runtime-20261015/goby`, through Wine with an isolated temporary prefix. No scan action was requested. Wine terminated with signal 31 (`SIGSYS`, exit -31), produced no output, and no application GUI was observed. `current-runtime-attempt.json` records the attempt. Consequently live Goby screens and interactive user flows could not be validated in this Linux sandbox. The original Goby files were never used as the runtime working copy.
+An actual passive startup was attempted from a complete temporary distribution copy at `/tmp/cumo-reference-runtime-20261015/dist`, through Wine with an isolated temporary prefix. No scan action was requested. Wine terminated with signal 31 (`SIGSYS`, exit -31), produced no output, and no application GUI was observed. `current-runtime-attempt.json` records the attempt. Consequently live reference-product screens and interactive user flows could not be validated in this Linux sandbox. The original reference files were never used as the runtime working copy.
 
 ## Modules and flows established by current source
 
@@ -28,14 +28,14 @@ There are two separate rule families. Identification rules have add/edit/block/d
 
 ## Complete supplied-file inventory and recovery boundary
 
-`goby-windows-inventory.json` and the searchable `goby-windows-examples.html` record **every supplied external example** plus each recovered embedded object:
+`windows-reference-inventory.json` and the searchable `windows-reference-examples.html` record **every supplied external example** plus each recovered embedded object:
 
 - 353 Name-first plaintext JSON objects recovered from the current engine. Recovery searches literal JSON starts, decodes at most 262,144 bytes per candidate, and verifies the exact byte-range digest. This is a lower bound; compressed/other-order/native-only rules can be missed.
 - 986 user JSON files: all parse as JSON objects.
-- 70 user Go sources: 69 contain recoverable literal `expJson`; one contains invalid JSON. Go imports are recorded per example, including proprietary `git.gobies.org/goby/...` packages. JSON metadata does not recover callback behavior.
+- 70 user Go sources: 69 contain recoverable literal `expJson`; one contains invalid JSON. Go imports are recorded per example, including proprietary vendor Go packages. JSON metadata does not recover callback behavior.
 - 113 system `.poc` files with `POC ` magic: opaque binary containers, inventoried by filename/size/SHA-256. Their loader/format was not recovered, and no payload was decrypted or executed.
 
-These 1,522 source records yield **1,096 distinct JSON objects** after canonical-content deduplication. Each record points to its catalog index, source hash/offset, historical exact/same-name match, dependency information, executable Cumo subset IDs where justified, status and limitation codes. The primary Cumo inert catalog is `resources/goby-windows-rules.json`; original authorship/license is retained. Original source data is not relicensed under Cumo's AGPL license.
+These 1,522 source records yield **1,096 distinct JSON objects** after canonical-content deduplication. Each record points to its catalog index, source hash/offset, historical exact/same-name match, dependency information, executable Cumo subset IDs where justified, status and limitation codes. The primary Cumo inert catalog is `resources/windows-reference-rules.json`; original authorship/license is retained. Original source data is not relicensed under Cumo's AGPL license.
 
 Only **one source record** matches an old 412-object Linux catalog object exactly after canonical JSON normalization. There are 503 same-name source correspondences, including duplicate source appearances. Matching a name is not matching its steps or behavior.
 
@@ -58,12 +58,12 @@ The implementation pass reports positive/negative offline fixture coverage for a
 From the workspace root:
 
 ```sh
-python3 cumo/tools/inventory_goby.py
+python3 cumo/tools/inventory_reference.py
 python3 cumo/tools/inventory_go_callbacks.py
 python3 -m unittest discover -s cumo/tools -p 'test_*inventory*.py' -v
 ```
 
-Ten source/inventory tests verify exhaustive external-file mapping, exact embedded ranges/catalog links, valid independent Cumo subset IDs/no original execution claims, complete Goby manifest preservation, source callback translation/boundaries, and exact matching of inventory phase statuses to actual Rust preflight evidence. Inventory regeneration writes only Cumo files. It does not launch targets or validate exploit behavior.
+Ten source/inventory tests verify exhaustive external-file mapping, exact embedded ranges/catalog links, valid independent Cumo subset IDs/no original execution claims, complete reference manifest preservation, source callback translation/boundaries, and exact matching of inventory phase statuses to actual Rust preflight evidence. Inventory regeneration writes only Cumo files. It does not launch targets or validate exploit behavior.
 
 ## Final execution boundary
 

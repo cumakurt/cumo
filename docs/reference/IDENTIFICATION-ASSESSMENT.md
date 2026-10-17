@@ -1,8 +1,8 @@
-> Historical Linux-artifact investigation. This is not the currently supplied Windows Goby distribution. See [WINDOWS-ANALYSIS.md](WINDOWS-ANALYSIS.md) and [current feature comparison](FEATURE-COMPARISON.html) for this task.
+> Historical Linux-artifact investigation. This is not the currently supplied Windows reference distribution. See [WINDOWS-ANALYSIS.md](WINDOWS-ANALYSIS.md) and [current feature comparison](FEATURE-COMPARISON.html) for this task.
 
 # Cumo: identification and assessment in the reference application
 
-Investigation date: 2026-10-15. The historical reference is the `goby-linux-x64-2.9.32` distribution. The original distribution was not modified; no authentication attempts or vulnerability exploitation were performed. This document separates observed static parts of the original application from independent design recommendations for Cumo.
+Investigation date: 2026-10-15. The historical reference is a Linux x64 distribution package. The original distribution was not modified; no authentication attempts or vulnerability exploitation were performed. This document separates observed static parts of the original application from independent design recommendations for Cumo.
 
 ## REA evidence and scope
 

@@ -73,6 +73,7 @@ pub struct Snapshot {
     shards: Vec<Arc<IndexedCatalog>>,
     manual: IndexedCatalog,
     kev_ids: BTreeSet<String>,
+    pub epss_scores: BTreeMap<String, crate::epss::EpssEntry>,
     pub source_cves: usize,
     pub catalog_complete: bool,
     pub last_success: Option<u64>,
@@ -90,7 +91,9 @@ impl Snapshot {
             .iter()
             .map(AsRef::as_ref)
             .chain(std::iter::once(&self.manual))
-            .flat_map(|catalog| catalog.analyze(host, service, &self.kev_ids))
+            .flat_map(|catalog| {
+                catalog.analyze(host, service, &self.kev_ids, &self.epss_scores)
+            })
             .filter(|finding| seen.insert(finding.id.clone()))
             .collect()
     }
@@ -121,6 +124,7 @@ impl Mirror {
         &self,
         manual: Vec<VulnerabilityRecord>,
         kev_ids: BTreeSet<String>,
+        epss_scores: BTreeMap<String, crate::epss::EpssEntry>,
     ) -> Result<Snapshot, String> {
         let r = self.runtime.lock().map_err(|_| "NVD update lock failed")?;
         Ok(Snapshot {
@@ -136,6 +140,7 @@ impl Mirror {
                     .collect(),
             ),
             kev_ids,
+            epss_scores,
             source_cves: r.status.source_cves,
             catalog_complete: r.status.catalog_complete,
             last_success: r.status.last_success,
@@ -996,7 +1001,7 @@ mod tests {
         assert_eq!(status.checked_years, 1);
         assert!(status.catalog_complete && !status.running && status.last_success.is_some());
         let snapshot = mirror
-            .snapshot(vec![], BTreeSet::from(["CVE-2002-0001".into()]))
+            .snapshot(vec![], BTreeSet::from(["CVE-2002-0001".into()]), BTreeMap::new())
             .unwrap();
         let hits = snapshot.analyze("192.0.2.1", &service());
         assert_eq!(hits.len(), 1);
@@ -1023,7 +1028,7 @@ mod tests {
         assert_eq!(restarted.status().unwrap().changed_years, 0);
         assert_eq!(
             restarted
-                .snapshot(vec![], BTreeSet::new())
+                .snapshot(vec![], BTreeSet::new(), BTreeMap::new())
                 .unwrap()
                 .analyze("192.0.2.1", &service())
                 .len(),
@@ -1035,7 +1040,7 @@ mod tests {
         let directory = TestDirectory::new();
         let mirror = Mirror::new(&directory.0);
         sync(&mirror, &Fixture::new(&feed()));
-        let old = mirror.snapshot(vec![], BTreeSet::new()).unwrap();
+        let old = mirror.snapshot(vec![], BTreeSet::new(), BTreeMap::new()).unwrap();
         let mut changed = feed();
         changed["vulnerabilities"][0]["cve"]["configurations"][0]["nodes"][0]["cpeMatch"][0]["versionEndExcluding"] =
             json!("2.4.58");
@@ -1044,7 +1049,7 @@ mod tests {
         assert_eq!(old.analyze("192.0.2.1", &service()).len(), 1);
         assert!(
             mirror
-                .snapshot(vec![], BTreeSet::new())
+                .snapshot(vec![], BTreeSet::new(), BTreeMap::new())
                 .unwrap()
                 .analyze("192.0.2.1", &service())
                 .is_empty()
@@ -1074,7 +1079,7 @@ mod tests {
         assert_eq!(fs::read(&pointer).unwrap(), before);
         assert_eq!(
             mirror
-                .snapshot(vec![], BTreeSet::new())
+                .snapshot(vec![], BTreeSet::new(), BTreeMap::new())
                 .unwrap()
                 .analyze("192.0.2.1", &service())
                 .len(),
@@ -1110,7 +1115,7 @@ mod tests {
         assert_eq!(restarted.status().unwrap().phase, "ready");
         assert_eq!(
             restarted
-                .snapshot(vec![], BTreeSet::new())
+                .snapshot(vec![], BTreeSet::new(), BTreeMap::new())
                 .unwrap()
                 .analyze("192.0.2.1", &service())
                 .len(),
@@ -1283,7 +1288,7 @@ mod tests {
         manual.push(rejected);
         assert!(
             mirror
-                .snapshot(manual, BTreeSet::new())
+                .snapshot(manual, BTreeSet::new(), BTreeMap::new())
                 .unwrap()
                 .analyze("192.0.2.1", &service())
                 .is_empty()

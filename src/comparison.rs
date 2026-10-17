@@ -470,6 +470,8 @@ mod tests {
             vulnerability_id: None,
             cvss_score: None,
             known_exploited: false,
+            epss_score: None,
+            epss_percentile: None,
             references: Vec::new(),
         }
     }
