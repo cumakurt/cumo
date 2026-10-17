@@ -117,3 +117,12 @@ attempts and captures. Earlier phases indicate engine progression, not successfu
 checks. Historical gaps stay Not recorded, disabled checks stay Disabled, and
 capture errors/partial results stay visible. The strip refreshes with task state
 without rebuilding the surrounding dialog or changing controls.
+
+## Scan configuration flow
+
+New scans retain the existing fields and defaults, organized into scope, ports /
+discovery, checks, and review / scheduling steps. Continue validates required fields;
+step navigation can return to edits without clearing inputs. Native invalid-field
+handling reveals its step. The final summary shows declared targets, exclusions,
+ports and check switches without credential values or inferred expanded target
+counts. Scheduling and explicit Create scan task retain the existing API behavior.
