@@ -224,3 +224,52 @@ Keep (runtime / regen): `resources/cumo-reference-rules.json`, `docs/reference/c
 - Live FOFA, webhooks, FreeRDP/SSH lab, full NVD mirror sync: not re-run here
 - NVD candidate / port-only / auth-port heuristics: intentional candidate FP risk; no labeled FP/FN rates
 
+
+# End-to-end audit fix round 2 (2026-10-17)
+
+- [x] P0: `active_tasks` cleanup on all `run_task` exits + durable fail
+- [x] P1: advanced discovery `running` gate; DNS uses `wait_until_runnable`
+- [x] P1: append finding merge (preserve triage; keep Nuclei until reimport)
+- [x] P1: workspace delete shuts down scheduler/ops workers
+- [x] P2: UI confidence reset; report/backup workspace scoping; finding keyboard index
+- [x] P2: Actuator/Docker markers; NVD CPE confidence preference
+- [x] Align ASSURANCE.md policy-window wording with fail-closed code
+- [x] Verify: fmt / clippy / cargo test / ui contracts + Review
+
+## Assumptions
+
+- Preserve intentional port-only “service exposed” inventory rules
+- No broad GET token requirement (loopback same-user model); residual risk stays deferred
+- Portable-phase **571** is runtime/API truth; on-disk inventory **566** remains historical until offline regen
+
+## Review
+
+### Verified fixes
+
+1. **`active_tasks` leak (P0)** — `ActiveTaskGuard` clears the slot on every `run_task` exit and durable-fails stuck `running`/`paused` tasks. Test: `active_task_guard_clears_slot_and_fails_running_task`.
+2. **Advanced discovery after stop (P1)** — asset merge/`save` requires `status == "running"`.
+3. **DNS pause/fail (P1)** — resolution loop uses `wait_until_runnable` instead of only checking `stopped`.
+4. **Append wipe (P1)** — `merge_append_findings` regenerates mandatory/custom/NVD/OSV findings while preserving triage and Nuclei hits. Test: `merge_append_findings_preserves_triage_and_nuclei`.
+5. **Workspace delete orphans (P1)** — `Store::request_shutdown` + scheduler/ops exit; `save` fails closed while shutting down; brief wait before `remove_dir_all`.
+6. **UI workspace / filters (P2)** — report sends `X-Cumo-Workspace`; backup download uses `?workspace=`; `confidenceFilter` resets on navigation; grouped findings use global keyboard indices.
+7. **FP markers (P2)** — Actuator requires Spring status values; Docker requires `ApiVersion`+`GitCommit`; fixture JSON synced.
+8. **NVD demotion lock-in (P2)** — prefer higher-confidence CPE row per CVE. Test: `better_cpe_row_replaces_earlier_platform_conflict`.
+9. **ASSURANCE.md** — policy window documented as fail-closed for new probes.
+
+### Validation
+
+- `cargo fmt --check`: pass
+- `cargo clippy --offline --bin cumo -- -D warnings`: pass
+- `cargo test --offline --bin cumo -- --test-threads=1`: **261 passed**, 1 ignored
+- `node --check ui/app.js ui/ux.js ui/operations.js`: pass
+- `node tests/ui_contract.cjs`: pass
+- `node tests/analysis_contract.cjs`: pass
+
+### Open / deferred
+
+- Broad GET auth for `/api/state`, exports, screenshots, backups (loopback same-user model)
+- Proxy userinfo visible in `/api/state`; curl `-u` argv during authenticated follow-up
+- Restore journal may briefly hold dictionary overrides in plaintext
+- Port-only inventory exposure rules (intentional noise)
+- On-disk reference inventory still historical 566 portable scans; API overlay is 571
+- Live LAN / FOFA / full NVD mirror / labeled FP-FN rates: not measured this round

@@ -158,6 +158,9 @@ pub fn start_scheduler(store: SharedStore) {
                         return;
                     }
                 };
+                if db.is_shutting_down() {
+                    return;
+                }
                 if db.active_tasks.len() >= MAX_ACTIVE_TASKS {
                     None
                 } else {
@@ -964,25 +967,30 @@ fn analyze_open(
                                     &service.name,
                                 ));
                         if assessments && !printer_skip {
-                            if task.append_mode {
-                                task.findings.retain(|finding| {
-                                    !(finding.host == endpoint.host && finding.port == port)
-                                });
-                            }
-                            task.findings
-                                .extend(crate::vulnerability::analyze_mandatory(
+                            let regenerated = {
+                                let mut next = crate::vulnerability::analyze_mandatory(
                                     &endpoint.host,
                                     &service,
-                                ));
-                            task.findings
-                                .extend(crate::vulnerability::analyze_custom_mandatory(
+                                );
+                                next.extend(crate::vulnerability::analyze_custom_mandatory(
                                     &endpoint.host,
                                     &service,
                                     custom_rules,
                                 ));
-                            task.findings
-                                .extend(vulnerability_intel.analyze(&endpoint.host, &service));
-                            task.findings.extend(osv_findings);
+                                next.extend(vulnerability_intel.analyze(&endpoint.host, &service));
+                                next.extend(osv_findings);
+                                next
+                            };
+                            if task.append_mode {
+                                merge_append_findings(
+                                    &mut task.findings,
+                                    &endpoint.host,
+                                    port,
+                                    regenerated,
+                                );
+                            } else {
+                                task.findings.extend(regenerated);
+                            }
                         }
                         if let Some(asset) = task
                             .assets
@@ -1344,28 +1352,33 @@ fn discover_advanced(
                             return;
                         }
                     };
-                    if let Some(task) = db.workspace.tasks.iter_mut().find(|task| task.id == id) {
-                        task.phase = "advanced discovery".into();
-                        if !options.tcp {
-                            task.discovery_mode = "UDP/ICMP".into();
+                    let Some(task) = db.workspace.tasks.iter_mut().find(|task| task.id == id) else {
+                        return;
+                    };
+                    // Stop/fail can win after the last probe; never invent assets after the gate.
+                    if task.status != "running" {
+                        return;
+                    }
+                    task.phase = "advanced discovery".into();
+                    if !options.tcp {
+                        task.discovery_mode = "UDP/ICMP".into();
+                    }
+                    if let Some(asset) = task.assets.iter_mut().find(|a| a.host == *host) {
+                        if report.liveness.is_none() {
+                            report.liveness = asset.discovery.liveness.clone();
                         }
-                        if let Some(asset) = task.assets.iter_mut().find(|a| a.host == *host) {
-                            if report.liveness.is_none() {
-                                report.liveness = asset.discovery.liveness.clone();
-                            }
-                            if report.ping.is_none() {
-                                report.ping = asset.discovery.ping.clone();
-                            }
-                            asset.discovery = report;
-                        } else {
-                            task.assets.push(Asset {
-                                host: host.clone(),
-                                services: vec![],
-                                notes: String::new(),
-                                tags: String::new(),
-                                discovery: report,
-                            });
+                        if report.ping.is_none() {
+                            report.ping = asset.discovery.ping.clone();
                         }
+                        asset.discovery = report;
+                    } else {
+                        task.assets.push(Asset {
+                            host: host.clone(),
+                            services: vec![],
+                            notes: String::new(),
+                            tags: String::new(),
+                            discovery: report,
+                        });
                     }
                     db.event(log);
                     if let Err(error) = db.save() {
@@ -1382,7 +1395,81 @@ fn discover_advanced(
     Ok(())
 }
 
+/// Replace regenerable findings for an endpoint while preserving triage and Nuclei hits.
+fn merge_append_findings(
+    findings: &mut Vec<Finding>,
+    host: &str,
+    port: u16,
+    regenerated: Vec<Finding>,
+) {
+    let mut prior = std::collections::HashMap::new();
+    findings.retain(|finding| {
+        if finding.host == host
+            && finding.port == port
+            && finding.finding_type != "nuclei_template_match"
+        {
+            prior.insert(finding.rule_id.clone(), finding.clone());
+            false
+        } else {
+            true
+        }
+    });
+    for mut finding in regenerated {
+        if let Some(old) = prior.remove(&finding.rule_id) {
+            finding.id = old.id;
+            finding.status = old.status;
+            finding.history = old.history;
+        }
+        findings.push(finding);
+    }
+}
+
+/// Ensures `active_tasks` is cleared even when `run_task` returns early.
+struct ActiveTaskGuard {
+    store: SharedStore,
+    id: String,
+}
+
+impl Drop for ActiveTaskGuard {
+    fn drop(&mut self) {
+        let Ok(mut db) = lock_store(&self.store) else {
+            return;
+        };
+        db.active_tasks.remove(&self.id);
+        let needs_fail = db.workspace.tasks.iter().any(|task| {
+            task.id == self.id && ["running", "paused"].contains(&task.status.as_str())
+        });
+        if !needs_fail || db.is_shutting_down() {
+            return;
+        }
+        if let Some(task) = db
+            .workspace
+            .tasks
+            .iter_mut()
+            .find(|task| task.id == self.id)
+        {
+            task.status = "failed".into();
+            task.audit.passwords.clear();
+            task.append_mode = false;
+            task.finished_at = Some(now());
+            task.phase = "finished".into();
+            if task.error.is_none() {
+                task.error = Some("Scan worker exited before results were finalized".into());
+            }
+            let status = task.status.clone();
+            db.event(format!("Scan {status}: {}", self.id));
+        }
+        if let Err(error) = db.save() {
+            eprintln!("Could not persist failed scan {}: {error}", self.id);
+        }
+    }
+}
+
 fn run_task(store: SharedStore, id: String, resolver: &Resolver) {
+    let _guard = ActiveTaskGuard {
+        store: store.clone(),
+        id: id.clone(),
+    };
     let (task, mut settings, vulnerability_intel) = {
         let db = match lock_store(&store) {
             Ok(db) => db,
@@ -1457,13 +1544,7 @@ fn run_task(store: SharedStore, id: String, resolver: &Resolver) {
         ));
         for host in hosts {
             // Resolve once per target, never once per port. DNS uses the OS resolver.
-            if lock_store(&store)?
-                .workspace
-                .tasks
-                .iter()
-                .find(|t| t.id == id)
-                .is_none_or(|t| t.status == "stopped")
-            {
+            if !wait_until_runnable(&store, &id) {
                 return Ok(());
             }
             let target = crate::targets::Target::parse(&host)?;
@@ -1583,7 +1664,7 @@ fn run_task(store: SharedStore, id: String, resolver: &Resolver) {
             return;
         }
     };
-    db.active_tasks.remove(&id);
+    // active_tasks is cleared by ActiveTaskGuard::drop after this function returns.
     if let Some(task) = db.workspace.tasks.iter_mut().find(|t| t.id == id) {
         if task.status != "stopped" && task.status != "failed" {
             task.status = if result.is_ok() {
@@ -1917,6 +1998,134 @@ mod tests {
         assert!(db.active_tasks.insert("task-overflow".into()));
         drop(db);
         std::fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn active_task_guard_clears_slot_and_fails_running_task() {
+        let directory = std::env::temp_dir().join(format!(
+            "cumo-active-guard-{}-{}",
+            std::process::id(),
+            now()
+        ));
+        let mut db = Store::open(&directory).unwrap();
+        let fixture: serde_json::Value =
+            serde_json::from_str(include_str!("../examples/sample-tasks.json")).unwrap();
+        let mut task: Task = serde_json::from_value(fixture["tasks"][0].clone()).unwrap();
+        let id = task.id.clone();
+        task.status = "running".into();
+        db.workspace.tasks.push(task);
+        db.active_tasks.insert(id.clone());
+        let store = Arc::new(Mutex::new(db));
+        {
+            let _guard = ActiveTaskGuard {
+                store: store.clone(),
+                id: id.clone(),
+            };
+        }
+        let db = store.lock().unwrap();
+        assert!(!db.active_tasks.contains(&id));
+        let task = db
+            .workspace
+            .tasks
+            .iter()
+            .find(|task| task.id == id)
+            .unwrap();
+        assert_eq!(task.status, "failed");
+        assert!(
+            task.error
+                .as_deref()
+                .unwrap()
+                .contains("before results were finalized")
+        );
+        drop(db);
+        drop(store);
+        std::fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn merge_append_findings_preserves_triage_and_nuclei() {
+        let mut findings = vec![
+            Finding {
+                id: "keep-triage".into(),
+                host: "192.0.2.1".into(),
+                port: 80,
+                title: "Old exposure".into(),
+                severity: "low".into(),
+                evidence: "old".into(),
+                recommendation: "review".into(),
+                rule_id: "exposure-http".into(),
+                status: "reviewed".into(),
+                history: vec![FindingEvent {
+                    timestamp: 1,
+                    action: "reviewed".into(),
+                    status: "reviewed".into(),
+                    evidence: "operator".into(),
+                }],
+                finding_type: "exposure_observation".into(),
+                confidence: "observed".into(),
+                vulnerability_id: None,
+                cvss_score: None,
+                known_exploited: false,
+                epss_score: None,
+                epss_percentile: None,
+                references: vec![],
+            },
+            Finding {
+                id: "nuclei-hit".into(),
+                host: "192.0.2.1".into(),
+                port: 80,
+                title: "Nuclei".into(),
+                severity: "medium".into(),
+                evidence: "template".into(),
+                recommendation: "review".into(),
+                rule_id: "nuclei-abc".into(),
+                status: "accepted".into(),
+                history: vec![],
+                finding_type: "nuclei_template_match".into(),
+                confidence: "observed".into(),
+                vulnerability_id: None,
+                cvss_score: None,
+                known_exploited: false,
+                epss_score: None,
+                epss_percentile: None,
+                references: vec![],
+            },
+        ];
+        let regenerated = vec![Finding {
+            id: "new-id".into(),
+            host: "192.0.2.1".into(),
+            port: 80,
+            title: "New exposure".into(),
+            severity: "low".into(),
+            evidence: "new".into(),
+            recommendation: "review".into(),
+            rule_id: "exposure-http".into(),
+            status: "open".into(),
+            history: vec![],
+            finding_type: "exposure_observation".into(),
+            confidence: "observed".into(),
+            vulnerability_id: None,
+            cvss_score: None,
+            known_exploited: false,
+            epss_score: None,
+            epss_percentile: None,
+            references: vec![],
+        }];
+        merge_append_findings(&mut findings, "192.0.2.1", 80, regenerated);
+        assert_eq!(findings.len(), 2);
+        let exposure = findings
+            .iter()
+            .find(|finding| finding.rule_id == "exposure-http")
+            .unwrap();
+        assert_eq!(exposure.id, "keep-triage");
+        assert_eq!(exposure.status, "reviewed");
+        assert_eq!(exposure.evidence, "new");
+        assert_eq!(exposure.history.len(), 1);
+        let nuclei = findings
+            .iter()
+            .find(|finding| finding.finding_type == "nuclei_template_match")
+            .unwrap();
+        assert_eq!(nuclei.status, "accepted");
     }
 
     #[test]

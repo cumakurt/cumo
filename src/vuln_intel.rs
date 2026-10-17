@@ -463,6 +463,16 @@ pub fn analyze(
     )
 }
 
+fn confidence_rank(confidence: &str) -> u8 {
+    match confidence {
+        "product_and_version_and_platform_hint" => 4,
+        "product_and_version_match" => 3,
+        "version_match_distro_ambiguous" => 2,
+        "product_version_platform_conflict" => 1,
+        _ => 0,
+    }
+}
+
 fn analyze_records<'a>(
     host: &str,
     service: &crate::model::Service,
@@ -470,14 +480,10 @@ fn analyze_records<'a>(
     kev_ids: &BTreeSet<String>,
     epss_scores: &BTreeMap<String, crate::epss::EpssEntry>,
 ) -> Vec<Finding> {
-    let mut findings = Vec::new();
+    let mut best_by_cve = BTreeMap::<String, Finding>::new();
     let observations = observed_products(&service.fingerprint);
-    let mut seen_cves = BTreeSet::new();
     let observed_platform = TargetPlatform::observed(&service.fingerprint);
     for record in records {
-        if seen_cves.contains(&record.cve_id) {
-            continue;
-        }
         let os_conflicting = service.fingerprint.os_confidence == "conflicting";
         let platform_conflict = record
             .platform
@@ -500,7 +506,6 @@ fn analyze_records<'a>(
         };
         let observed = &observation.name;
         let v = &observation.version;
-        seen_cves.insert(record.cve_id.clone());
         let known_exploited = record.known_exploited || kev_ids.contains(&record.cve_id);
         let version_display = range_summary(record);
         let distro_ambiguous = version_looks_distro_packaged(v);
@@ -513,6 +518,11 @@ fn analyze_records<'a>(
         } else {
             "product_and_version_match"
         };
+        if best_by_cve.get(&record.cve_id).is_some_and(|existing| {
+            confidence_rank(&existing.confidence) >= confidence_rank(confidence)
+        }) {
+            continue;
+        }
         let platform_evidence = if platform_conflict && os_conflicting {
             format!(
                 " Required CPE platform {:?} cannot be affirmed because OS hints conflict (os_confidence=conflicting); confidence is demoted.",
@@ -582,9 +592,9 @@ fn analyze_records<'a>(
                 finding.epss_percentile.unwrap_or(0.0)
             ));
         }
-        findings.push(finding);
+        best_by_cve.insert(record.cve_id.clone(), finding);
     }
-    findings
+    best_by_cve.into_values().collect()
 }
 
 fn version_looks_distro_packaged(version: &str) -> bool {
@@ -1136,6 +1146,25 @@ mod tests {
             "product_version_platform_conflict"
         );
         assert!(conflicted[0].evidence.contains("os_confidence=conflicting"));
+    }
+    #[test]
+    fn better_cpe_row_replaces_earlier_platform_conflict() {
+        let mut conflict = import_nvd(&nvd(), &BTreeSet::new()).unwrap().remove(0);
+        conflict.platform = Some(TargetPlatform::Windows);
+        let mut plain = conflict.clone();
+        plain.platform = None;
+        let mut service: crate::model::Service = serde_json::from_value(serde_json::json!({
+            "port":80,"protocol":"tcp","name":"http","evidence":"","basis":"fixture",
+            "fingerprint":{"product":"Apache","version":"2.4.59","operating_system":"Linux"}
+        }))
+        .unwrap();
+        service.fingerprint.vendor = Some("Apache".into());
+        let demoted_first = analyze("192.0.2.1", &service, &[conflict.clone(), plain.clone()]);
+        assert_eq!(demoted_first.len(), 1);
+        assert_eq!(demoted_first[0].confidence, "product_and_version_match");
+        let conflict_first = analyze("192.0.2.1", &service, &[plain, conflict]);
+        assert_eq!(conflict_first.len(), 1);
+        assert_eq!(conflict_first[0].confidence, "product_and_version_match");
     }
     #[test]
     fn distro_packaged_versions_are_demoted() {

@@ -529,8 +529,8 @@ pub fn build() -> Vec<ExposureRule> {
             category: "Unauthenticated service".into(),
             description: "GET /version returned a Docker API version marker. No container, image, or exec request is sent.".into(),
             recommendation: "Require authentication for the Docker API and do not expose it on an untrusted network.".into(),
-            matcher: Matcher::HttpExposure { alternatives: vec![HttpExposureCheck { path: "/version".into(), statuses: vec![200], body_contains: vec!["ApiVersion".into()], body_hex_prefix: "".into() }] },
-            evidence_basis: "Unauthenticated GET matched a Docker API marker. The response body is not stored.".into(),
+            matcher: Matcher::HttpExposure { alternatives: vec![HttpExposureCheck { path: "/version".into(), statuses: vec![200], body_contains: vec!["ApiVersion".into(), "GitCommit".into()], body_hex_prefix: "".into() }] },
+            evidence_basis: "Unauthenticated GET matched Docker API version markers. The response body is not stored.".into(),
             default_enabled: true,
         },
         ExposureRule {
@@ -710,17 +710,31 @@ pub fn build() -> Vec<ExposureRule> {
             name: "Spring Actuator health is readable without authentication".into(),
             severity: "low".into(),
             category: "Unauthenticated service".into(),
-            description: "An unauthenticated GET to /actuator/health returned HTTP 200 with a JSON status marker. This does not establish credential disclosure.".into(),
+            description: "An unauthenticated GET to /actuator/health returned HTTP 200 with a Spring Boot health status value. This does not establish credential disclosure.".into(),
             recommendation: "Restrict Actuator endpoints to authenticated administrators and a trusted management network.".into(),
             matcher: Matcher::HttpExposure {
-                alternatives: vec![HttpExposureCheck {
-                    path: "/actuator/health".into(),
-                    statuses: vec![200],
-                    body_contains: vec!["\"status\"".into()],
-                    body_hex_prefix: "".into(),
-                }],
+                alternatives: vec![
+                    HttpExposureCheck {
+                        path: "/actuator/health".into(),
+                        statuses: vec![200],
+                        body_contains: vec!["\"status\":\"UP\"".into()],
+                        body_hex_prefix: "".into(),
+                    },
+                    HttpExposureCheck {
+                        path: "/actuator/health".into(),
+                        statuses: vec![200],
+                        body_contains: vec!["\"status\":\"DOWN\"".into()],
+                        body_hex_prefix: "".into(),
+                    },
+                    HttpExposureCheck {
+                        path: "/actuator/health".into(),
+                        statuses: vec![200],
+                        body_contains: vec!["\"status\":\"OUT_OF_SERVICE\"".into()],
+                        body_hex_prefix: "".into(),
+                    },
+                ],
             },
-            evidence_basis: "Unauthenticated health response contained the status marker. Response bodies are not retained.".into(),
+            evidence_basis: "Unauthenticated health response contained a Spring Boot status value. Response bodies are not retained.".into(),
             default_enabled: true,
         },
     ]

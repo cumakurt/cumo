@@ -9,6 +9,8 @@ use std::{
     io::Write,
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
+    thread,
+    time::Duration,
 };
 
 const CATALOG_VERSION: u32 = 1;
@@ -265,6 +267,8 @@ impl Engine {
             if db.has_active_scan() {
                 return Err("Stop or finish scans in this workspace before deleting it".into());
             }
+            // Ask scheduler/ops workers to exit before the directory is removed.
+            db.request_shutdown();
         }
         catalog.entries.remove(index);
         if catalog.active_id == id {
@@ -272,6 +276,8 @@ impl Engine {
         }
         save_catalog(&self.root, &catalog)?;
         drop(catalog);
+        // Workers poll about once per second; give them a moment to observe shutdown.
+        thread::sleep(Duration::from_millis(250));
         {
             let mut stores = self
                 .stores

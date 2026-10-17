@@ -746,13 +746,14 @@
     "category": "Unauthenticated service",
     "default_enabled": true,
     "description": "GET /version returned a Docker API version marker. No container, image, or exec request is sent.",
-    "evidence_basis": "Unauthenticated GET matched a Docker API marker. The response body is not stored.",
+    "evidence_basis": "Unauthenticated GET matched Docker API version markers. The response body is not stored.",
     "id": "exposure-docker-api",
     "matcher": {
       "alternatives": [
         {
           "body_contains": [
-            "ApiVersion"
+            "ApiVersion",
+            "GitCommit"
           ],
           "body_hex_prefix": "",
           "path": "/version",
@@ -1086,14 +1087,34 @@
   {
     "category": "Unauthenticated service",
     "default_enabled": true,
-    "description": "An unauthenticated GET to /actuator/health returned HTTP 200 with a JSON status marker. This does not establish credential disclosure.",
-    "evidence_basis": "Unauthenticated health response contained the status marker. Response bodies are not retained.",
+    "description": "An unauthenticated GET to /actuator/health returned HTTP 200 with a Spring Boot health status value. This does not establish credential disclosure.",
+    "evidence_basis": "Unauthenticated health response contained a Spring Boot status value. Response bodies are not retained.",
     "id": "exposure-spring-actuator-health",
     "matcher": {
       "alternatives": [
         {
           "body_contains": [
-            "\"status\""
+            "\"status\":\"UP\""
+          ],
+          "body_hex_prefix": "",
+          "path": "/actuator/health",
+          "statuses": [
+            200
+          ]
+        },
+        {
+          "body_contains": [
+            "\"status\":\"DOWN\""
+          ],
+          "body_hex_prefix": "",
+          "path": "/actuator/health",
+          "statuses": [
+            200
+          ]
+        },
+        {
+          "body_contains": [
+            "\"status\":\"OUT_OF_SERVICE\""
           ],
           "body_hex_prefix": "",
           "path": "/actuator/health",

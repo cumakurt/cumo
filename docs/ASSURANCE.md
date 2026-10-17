@@ -17,8 +17,9 @@ Use **Check draft policy** before saving. Editing requires active/paused scans a
 running verifications to finish. New scans and reruns are checked before queueing;
 rerun rejection leaves prior evidence intact. Recurring copies and queued work are
 checked again before execution. Queued scans wait for the central UTC window.
-Running scans stop starting work at work boundaries when the window closes;
-already running bounded operations can finish. Stop remains responsive while
+Running scans fail closed when the UTC window ends: `wait_until_runnable`
+marks the task failed so later probes are not started. In-flight bounded
+connect/probe calls may still finish draining. Stop remains responsive while
 waiting for discovery cadence. Discovery rate and concurrency are upper limits,
 combined with existing settings. The rate controls initial TCP/UDP discovery,
 not every request made during subsequent identification.

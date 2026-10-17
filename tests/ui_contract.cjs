@@ -111,9 +111,18 @@ assert.equal(run('taskPhaseRows({...state.tasks[0],status:"completed",assets:[],
 assert.ok(run('evidenceEvents(state.tasks[0].findings[0].host,state.tasks[0].findings[0].port,state.tasks[0].findings[0].rule_id,state.tasks[0].findings[0].id).length')>0);
 assert.equal(run('evidenceEvents("missing-host",80,"none","none").length'),0);
 // Report links now call the backend document renderer with the selected task scope.
-sandbox.fetch=async url=>{sandbox.reportUrl=url;return {ok:true,blob:async()=>new Blob(['report'])};};
+sandbox.fetch=async (url,options={})=>{sandbox.reportUrl=url;sandbox.reportHeaders=options.headers||{};return {ok:true,blob:async()=>new Blob(['report'])};};
+run('state.workspace={id:"workspace-fixture",name:"Fixture"}');
 await run("downloadReport('html')");
 assert.ok(sandbox.reportUrl.startsWith('/api/report.html?tasks='));
+assert.equal(sandbox.reportHeaders['X-Cumo-Workspace'],'workspace-fixture');
+assert.ok(fs.readFileSync(path.join(root,'ui/app.js'),'utf8').includes("confidenceFilter='all'"));
+assert.ok(fs.readFileSync(path.join(root,'ui/operations.js'),'utf8').includes('?workspace='));
+run('findingGroupByRule=true;page="findings";state.tasks=fixture.tasks;taskFilter="all";query="";severityFilter="all";statusFilter="all";confidenceFilter="all"');
+const groupedFindings=run('findingsView()');
+assert.ok(groupedFindings.includes('data-finding-index="0"'));
+if(run('findings().length')>=2)assert.ok(groupedFindings.includes('data-finding-index="1"'));
+run('findingGroupByRule=false');
 run('query="no-match"');assert.ok(run('assetsView()').includes('No matching assets'));
 run('query="";taskFilter="sample-offline"');assert.equal(run('assets().length'),2);
 // CSS syntax parsing is intentionally separate from browser layout assertions.

@@ -147,10 +147,21 @@ pub fn start(store: SharedStore) {
         let mut last_maintenance = 0;
         let mut last_certificate_hour = None;
         loop {
+            if let Ok(db) = store.lock() {
+                if db.is_shutting_down() {
+                    return;
+                }
+            } else {
+                eprintln!("Operations worker stopped: workspace lock failed");
+                return;
+            }
             let time = now();
             if time.saturating_sub(last_maintenance) >= 15 {
                 last_maintenance = time;
                 if let Ok(mut db) = store.lock() {
+                    if db.is_shutting_down() {
+                        return;
+                    }
                     let check_certificates = last_certificate_hour != Some(time / 3600);
                     if needs_maintenance(&db.workspace, time)
                         || crate::assurance::needs_maintenance(&db.workspace, time)

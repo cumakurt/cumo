@@ -5,6 +5,7 @@ use std::{
     fs::{self, File},
     io::Write,
     path::{Path, PathBuf},
+    sync::atomic::{AtomicBool, Ordering},
     time::{SystemTime, UNIX_EPOCH},
 };
 
@@ -21,6 +22,8 @@ pub struct Store {
     pub path: PathBuf,
     /// Task ids currently executing discovery/analysis in this workspace.
     pub active_tasks: BTreeSet<String>,
+    /// Set when the workspace is being deleted so scheduler/ops workers exit.
+    pub shutting_down: AtomicBool,
     pub nuclei: crate::nuclei::Runtime,
     pub nvd_mirror: crate::nvd_mirror::Mirror,
     _lock: File,
@@ -154,10 +157,19 @@ impl Store {
             workspace,
             path,
             active_tasks: BTreeSet::new(),
+            shutting_down: AtomicBool::new(false),
             nuclei: nuclei.unwrap_or_default(),
             nvd_mirror: nvd_mirror.unwrap_or_else(|| crate::nvd_mirror::Mirror::new(directory)),
             _lock: lock,
         })
+    }
+
+    pub fn request_shutdown(&self) {
+        self.shutting_down.store(true, Ordering::SeqCst);
+    }
+
+    pub fn is_shutting_down(&self) -> bool {
+        self.shutting_down.load(Ordering::SeqCst)
     }
 
     pub fn has_active_scan(&self) -> bool {
@@ -173,6 +185,9 @@ impl Store {
         self.path.parent().expect("workspace directory")
     }
     pub fn save(&self) -> Result<(), String> {
+        if self.is_shutting_down() {
+            return Err("Workspace is shutting down".into());
+        }
         let bytes = serde_json::to_vec_pretty(&self.workspace)
             .map_err(|e| format!("Serialize workspace: {e}"))?;
         let temporary = self.path.with_extension("json.tmp");
