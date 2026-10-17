@@ -379,7 +379,7 @@ pub fn dispatch(
             }
             "/api/unified-rules" => {
                 let inventory: serde_json::Value = serde_json::from_str(include_str!(
-                    "../docs/reference/goby-windows-inventory.json"
+                    "../docs/reference/cumo-reference-inventory.json"
                 ))
                 .map_err(|e| format!("Invalid embedded inventory: {e}"))?;
                 let records = inventory["examples"]
@@ -404,11 +404,11 @@ pub fn dispatch(
                 )
             }
             "/api/reference-rules" => {
-                serde_json::from_str(include_str!("../resources/goby-windows-rules.json"))
+                serde_json::from_str(include_str!("../resources/cumo-reference-rules.json"))
                     .map_err(|e| format!("Invalid embedded reference catalog: {e}"))
             }
             "/api/reference-inventory" => serde_json::from_str(include_str!(
-                "../docs/reference/goby-windows-inventory.json"
+                "../docs/reference/cumo-reference-inventory.json"
             ))
             .map_err(|e| format!("Invalid embedded reference inventory: {e}")),
             "/api/rules" => Ok(json!(
@@ -1273,7 +1273,7 @@ mod tests {
             .iter()
             .filter(|r| r["scan_supported"] == true)
             .count();
-        assert_eq!(available, 566);
+        assert_eq!(available, 571);
         let before = serde_json::to_value(&store.lock().unwrap().workspace).unwrap();
         let sample = json!({"index":358,"phase":"scan","responses":[{"code":200,"body":"root","head":"HTTP/1.1 200 OK"}]});
         let result = dispatch(

@@ -131,7 +131,7 @@ These checks are **not a proprietary CVE/PoC catalog** and do not equate an open
 
 The application's 62 independent checks are typed Rust definitions in `src/builtin_rules.rs`; all run together when vulnerability scanning is enabled. The scan-level option defaults to enabled; individual rules cannot be selected. The shared Rule Workbench lists all 1,522 inventoried records beside the mandatory checks. Of those records, 1,096 are unique structured definitions; many phases remain unsupported or require exploit behavior and are not automatically run against scan targets. The generation tools consume source evidence offline, and `python3 tools/generate_poc_rules.py --check` verifies deterministic output.
 
-The supported subset currently includes **566 scan phases and 56 exploit phases**, including 31 native scan callback translations. These are supported Rust plans/response predicates, not verified exploitable products. Unsupported phases carry explicit reasons (missing native behavior, dynamic variables/expressions, regex, unsupported engines, absent definitions). Every source record remains in the comparison inventory. Compiled ported rule definitions use neutral `cumo-poc-####` IDs and contain no prohibited original brand expression; functional literals requiring that expression are blocked rather than silently changed.
+The supported subset currently includes **571 scan phases and 56 exploit phases**, including 31 native scan callback translations. These are supported Rust plans/response predicates, not verified exploitable products. Unsupported phases carry explicit reasons (missing native behavior, dynamic variables/expressions, regex, unsupported engines, absent definitions). Every source record remains in the comparison inventory. Compiled ported rule definitions use neutral `cumo-poc-####` IDs and contain no prohibited original brand expression; recovered catalog literals were neutralized at source.
 
 In **Exposure rules → Rust rule runtime**, load the catalog, filter supported phases, select a definition and open its local runner. Execution requires an explicit Run action and a literal `http(s)://127.0.0.1:PORT` or `[::1]` fixture origin. It does not automatically add original PoCs to discovery tasks. Use an inert local test server, not an unrelated local application. The native Rust transport uses TCP/OpenSSL, up to 32 steps, a 15-second overall deadline, bounded same-origin redirects, 128 KiB requests and 1 MiB responses; TLS requires trusted certificates. Response bodies and headers are used in memory for predicates and are omitted from returned traces. Failures and unsupported phases remain distinct from negative matches.
 
@@ -145,7 +145,7 @@ Cumo JSON task backups now include the custom library and each task's immutable 
 
 The **unified rule catalog** shows mandatory checks and all 1,522 recovered source records in one searchable list. The inventory includes 1,096 unique typed definitions, 113 opaque `.poc` files, and Go records. Execution status, unsupported phases and dependencies are explicit; listing a record does not execute it.
 
-See [current analysis](docs/reference/WINDOWS-ANALYSIS.md), [feature comparison table](docs/reference/FEATURE-COMPARISON.html), and [rule/API guide](docs/RULE-WORKBENCH.md). Full original PoC parity has not been achieved; the reports identify every unavailable example and the remaining integration/discovery gaps.
+See [rule/API guide](docs/RULE-WORKBENCH.md). Full original PoC parity has not been achieved; unsupported phases and dependencies remain explicit in the unified rule catalog.
 
 ## Credential auditing
 
@@ -201,7 +201,7 @@ shellcheck install.sh
 ./install.sh --dry-run
 ```
 
-The Node contract test uses the system `postcss` package (`node-postcss` on Debian). Live fixtures use loopback only. See [VALIDATION.md](docs/VALIDATION.md) for actual test outcomes and unverified paths, [FEATURES.md](docs/FEATURES.md) for coverage and [REA identification investigation](docs/reference/IDENTIFICATION-ASSESSMENT.md) for shipped-artifact evidence and unknowns.
+The Node contract test uses the system `postcss` package (`node-postcss` on Debian). Live fixtures use loopback only. See [VALIDATION.md](docs/VALIDATION.md) for actual test outcomes and unverified paths, and [FEATURES.md](docs/FEATURES.md) for coverage.
 
 ## Implementation and references
 

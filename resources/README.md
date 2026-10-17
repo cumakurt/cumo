@@ -1,13 +1,17 @@
-# Reference rule data
+# Bundled data
 
-`windows-reference-rules.json` is the current primary inert catalog: 1,096 canonical-content-deduplicated JSON objects from the supplied Windows distribution. Source files and engine byte ranges are mapped in `docs/reference/windows-reference-inventory.json` (1,522 source records). `tools/inventory_reference.py` reproduces extraction without executing target code. Opaque `.poc` files remain metadata only; Go callbacks are not compiled or invoked.
+Production data used by Cumo:
 
-`reference-rules.json` preserves the historical 412-object Linux catalog and is retained for provenance/comparison. It is not evidence for the current Windows package. See `docs/reference/WINDOWS-ANALYSIS.md` for current identity and limitations.
+- `exposure-rules.json` — export compatibility fixture for the 62 built-in evidence checks (runtime definitions live in `src/builtin_rules.rs`).
+- `custom-rule-example.json` — importable passive custom-rule examples for the workbench.
+- `dictionaries/` — bundled credential dictionary profiles.
+- `cumo-reference-rules.json` — inert recovered rule catalog served by `/api/reference-rules` and used to regenerate typed PoC definitions.
+- `cumo-go-callback-overrides.json` — offline generation overlay for `tools/generate_poc_rules.py`.
 
-All original JSON is inert, untrusted reference data. Cumo does not execute its requests, exploit steps, brute-force definitions, callbacks or expressions. The independently executable catalog remains `exposure-rules.json`; custom Cumo passive rules use the different version-1 format illustrated in `custom-rule-example.json`.
+Typed rule behavior is Rust source under `src/poc.rs` / `src/poc_rules.rs`. Regenerate with:
 
-Original authorship and licensing remain with the reference product's authors. Cumo's AGPL-3.0-only license does not relicense imported third-party data. Existing historical source identity/offsets are retained in `docs/reference/embedded-rule-metadata.json`.
+```sh
+python3 tools/generate_poc_rules.py --check
+```
 
-## Compiled rule definitions
-
-Production rule behavior is Rust source: `src/builtin_rules.rs`, `src/poc.rs`, `src/poc_rules.rs` and the generated typed chunks. The original JSON catalog and callback overlay are offline generation/provenance inputs; production does not parse them to execute rules. Supported phases are run explicitly through the separate local fixture runtime; raw reference viewer data is never executed. Full per-phase support/blockers live in `docs/reference/rust-phase-coverage.json`.
+Original authorship and licensing remain with the recovered catalog authors. Cumo's AGPL-3.0-only license does not relicense imported third-party data.

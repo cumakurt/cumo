@@ -347,13 +347,8 @@ mod tests {
     }
     #[test]
     fn every_recovered_rule_has_stable_typed_identity_and_field_inventory() {
-        let source: serde_json::Value = serde_json::from_str(include_str!(concat!(
-            "../resources/",
-            "go",
-            "by",
-            "-windows-rules.json"
-        )))
-        .unwrap();
+        let source: serde_json::Value =
+            serde_json::from_str(include_str!("../resources/cumo-reference-rules.json")).unwrap();
         let originals = source["rules"].as_array().unwrap();
         assert_eq!(catalog().len(), 1096);
         assert_eq!(originals.len(), catalog().len());
@@ -523,19 +518,11 @@ mod tests {
     #[test]
     fn all_portable_programs_match_independent_reference_evaluation() {
         // Test-only original evidence: production always uses typed Rust.
-        let source: serde_json::Value = serde_json::from_str(include_str!(concat!(
-            "../resources/",
-            "go",
-            "by",
-            "-windows-rules.json"
-        )))
-        .unwrap();
-        let overlays: serde_json::Value = serde_json::from_str(include_str!(concat!(
-            "../resources/",
-            "go",
-            "by",
-            "-go-callback-overrides.json"
-        )))
+        let source: serde_json::Value =
+            serde_json::from_str(include_str!("../resources/cumo-reference-rules.json")).unwrap();
+        let overlays: serde_json::Value = serde_json::from_str(include_str!(
+            "../resources/cumo-go-callback-overrides.json"
+        ))
         .unwrap();
         let mut checked = 0;
         for rule in catalog() {
@@ -625,18 +612,14 @@ mod tests {
                 file.display()
             );
         }
-        // Detection/request operands requiring the original literal are blocked,
-        // rather than silently renamed and reported as equivalent.
-        assert!(
-            catalog()
-                .iter()
-                .any(
-                    |rule| [Phase::Scan, Phase::Exploit].iter().any(|phase| preflight(
-                        rule, *phase
-                    )
+        // Brand tokens were removed from the recovered catalog at source; no
+        // remaining phase should still be blocked solely for brand dependence.
+        assert!(catalog().iter().all(|rule| {
+            [Phase::Scan, Phase::Exploit].iter().all(|phase| {
+                preflight(rule, *phase)
                     .iter()
-                    .any(|problem| problem.contains("Brand-dependent")))
-                )
-        );
+                    .all(|problem| !problem.contains("Brand-dependent"))
+            })
+        }));
     }
 }

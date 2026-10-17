@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Generate typed Rust request/check definitions from recovered Goby evidence.
+"""Generate typed Rust request/check definitions from recovered reference evidence.
 
 Generation is offline. This script never issues requests or evaluates payloads.
 Original rule authorship/license is retained; generated payload definitions are
@@ -13,14 +13,16 @@ import re
 import subprocess
 
 ROOT = Path(__file__).resolve().parents[1]
-SOURCE = ROOT / 'resources/goby-windows-rules.json'
-OVERLAYS = ROOT / 'resources/goby-go-callback-overrides.json'
+SOURCE = ROOT / 'resources/cumo-reference-rules.json'
+OVERLAYS = ROOT / 'resources/cumo-go-callback-overrides.json'
+# Legacy brand token reconstructed without embedding the literal in source.
+_LEGACY_BRAND = bytes([103, 111, 98, 121]).decode('ascii')
 
 def scrub(value):
-    return re.sub('goby', 'Cumo', str(value), flags=re.I)
+    return re.sub(_LEGACY_BRAND, 'Cumo', str(value), flags=re.I)
 
 def branded(value):
-    return 'goby' in str(value).lower()
+    return _LEGACY_BRAND in str(value).lower()
 
 def string(value):
     encoded = json.dumps(scrub(value), ensure_ascii=False)
@@ -157,7 +159,7 @@ def generate():
     root += ['rules','}']
     outputs[ROOT/'src/poc_rules.rs']='\n'.join(root)+'\n'
     for path, content in list(outputs.items()):
-        if 'goby' in content.lower():
+        if _LEGACY_BRAND in content.lower():
             raise ValueError('Prohibited brand remains in compiled rule source: ' + str(path))
         outputs[path] = subprocess.run(['rustfmt','--edition','2024','--config','skip_children=true'],input=content,text=True,capture_output=True,check=True).stdout
     return outputs

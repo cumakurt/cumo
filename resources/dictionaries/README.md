@@ -6,4 +6,4 @@ Cumo embeds the dictionaries in its binary and uses them as the default credenti
 
 SMTP has no shipped dictionary and requires a custom list. MySQL, PostgreSQL, MSSQL, SMB, MQTT, SNMP and VNC use their own profiles. SNMP and VNC files contain one community or password per line; those rows are attempted with an empty username and are not expanded into a username/password cross product. No adapter mixes credentials between profiles or expands bundled pairs into a Cartesian product. Accepted results store only the profile and row index; plaintext passwords remain absent from reports, state and logs.
 
-REA evidence for the original UI dictionary bindings is recorded in `docs/reference/IDENTIFICATION-ASSESSMENT.md`: ASAR parent evidence `ev_b8342bd2cc59f3a8f63c43b8ed0acb519e1e4cfd14fde1b0b9f7db28f7837304`. Exact transferred bytes are independently verified against this package, not inferred from those bindings. Original binaries were not executed for this transfer.
+Exact transferred bytes are independently verified against this package. Original binaries were not executed for this transfer.

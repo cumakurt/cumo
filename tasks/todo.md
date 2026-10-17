@@ -166,3 +166,25 @@
 - Safety unchanged: `-dut`, `-ni`, `-dr`, no OAST/unsigned/DAST/headless by default
 - `cargo test` nuclei::* pass; clippy `-D warnings` pass; ui_contract pass
 
+
+# Remove unused offline reference artifacts
+
+Keep (runtime / regen): `resources/cumo-reference-rules.json`, `docs/reference/cumo-reference-inventory.json`, `resources/cumo-go-callback-overrides.json`, `tools/generate_poc_rules.py`, `install-nuclei.sh`, `build-icon-catalog.cjs`.
+
+- [x] Delete offline inventory scripts + historical REA/docs/reference dumps
+- [x] Delete unused `resources/reference-rules.json`
+- [x] Fix markdown links to removed files
+- [x] cargo test / ui_contract
+
+
+# Scrub remaining brand tokens from application code/paths
+
+- [x] Rename `goby-*` resource/inventory files to `cumo-*`
+- [x] Neutralize brand literals in embedded catalogs, overlays, dictionary manifest
+- [x] Update API includes, UI copy, generator, docs, tests
+- [x] Regenerate typed PoC rules; portable scan phases 566 → 571
+
+## Review
+
+- No contiguous brand token remains in app sources/catalogs (false-positive base64 in `ui/catalog/brands.json` only)
+- `cargo test` 256 pass / 1 ignored; `generate_poc_rules.py --check` and `ui_contract` pass

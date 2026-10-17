@@ -1,12 +1,8 @@
-# Current Windows reference comparison
-
-The current comparison is [FEATURE-COMPARISON.html](reference/FEATURE-COMPARISON.html), based on the supplied Windows reference package. The [Windows analysis](reference/WINDOWS-ANALYSIS.md) supersedes historical Linux-artifact assumptions. Recovered rule/PoC inventory lives under `docs/reference/`.
-
-New compiled runtime: all 62 independent checks and 1,096 recovered definitions have typed Rust source. The portable subset is 566 scan phases and 56 exploit phases, including 31 native scan callback ports. The workbench exposes per-phase preflight/typed structures, offline response evaluation and explicit loopback fixture execution using native TCP/OpenSSL. Unsupported phases carry exact reasons; normal discovery does not automatically execute these PoCs.
-
-New Cumo functionality: validated passive custom-rule import/export/editing and offline evaluation; immutable per-task custom definitions; portable task backups; searchable/paged current reference catalog and per-source dependency/status inventory. Application behavior remains Rust, with the existing HTML/CSS/JavaScript UI. See [RULE-WORKBENCH.md](RULE-WORKBENCH.md) and [VALIDATION.md](VALIDATION.md) for usage and exact current test limits.
-
 # Cumo feature coverage
+
+New compiled runtime: all 62 independent checks and 1,096 recovered definitions have typed Rust source. The portable subset is 571 scan phases and 56 exploit phases, including 31 native scan callback ports. The workbench exposes per-phase preflight/typed structures, offline response evaluation and explicit loopback fixture execution using native TCP/OpenSSL. Unsupported phases carry exact reasons; normal discovery does not automatically execute these PoCs.
+
+Validated passive custom-rule import/export/editing and offline evaluation; immutable per-task custom definitions; portable task backups; searchable/paged reference catalog. Application behavior remains Rust, with the existing HTML/CSS/JavaScript UI. See [RULE-WORKBENCH.md](RULE-WORKBENCH.md) and [VALIDATION.md](VALIDATION.md) for usage and exact current test limits.
 
 ## Requested and implemented
 
@@ -43,8 +39,6 @@ New Cumo functionality: validated passive custom-rule import/export/editing and 
 - Hardware manufacturer/OS/NTLM details remain unknown when unsupported or unobserved. OUI identifies an interface registrant, not the entire device; when the registrant matches a curated catalog alias, the UI shows that brand mark beside the MAC/OUI facts without claiming a verified device maker.
 - Optional FOFA searches and domain-based subdomain enrichment use request-only credentials and stage results for review before a scan. Remote Cumo servers, license/account flows, marketplace services, AI provider/task-center APIs, proxies and original proprietary file formats remain unavailable without their service contracts. Local append/merge scan and Operations recurring monitors are implemented separately and are not those remote marketplace schedules. The interface offers selectable English and Turkish. UDP, ICMP, IPv6, URL scope, OS hints, mDNS/UPnP, Cumo FID and CDN/WAF observations are available with explicit limits in `docs/ADVANCED-DISCOVERY.md`. Pcap mode remains IPv4 TCP SYN discovery, not a full raw-packet capture stack.
 - Browser capture cannot bypass application login forms or inaccessible endpoints. Cross-host top-level redirects are blocked. Capture/dependency failures are visible per endpoint.
-
-The source investigation distinguishes observed artifact facts, architectural inferences and unresolved details in `reference/IDENTIFICATION-ASSESSMENT.md`.
 
 Credential adapters, automatic product-specific factory defaults, Accounts classification and precise validation limits are documented in [CREDENTIAL-VALIDATION.md](CREDENTIAL-VALIDATION.md). Factory profiles run only when credential auditing is enabled; live interoperability has not been confirmed in the restricted build environment.
 

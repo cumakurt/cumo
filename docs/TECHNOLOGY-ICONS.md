@@ -20,8 +20,6 @@ This is a maintained catalog, not an exhaustive inventory of every industry prod
 
 REA MCP inventoried the supplied reference ASAR, SHA-256 `793ac855d30694a5d1f3c618634218aaa8b9967d0bd98c068e69a4a66872e4e1`. Inventory Evidence parent: `ev_a468e9ce30914473fb294a29ecc990fe258fdaef075dbcd59008999b9e8511a6`; summary view: `ev_b5ead344ccefa8a7ba83350e65c85aa9e259cb3fb0cdad326f1d61a890fc83cd`. The package contains 274 raster/vector image files, including dependency images; 163 are in `dist/electron/imgs`. Image filenames alone do not establish brand identity.
 
-The selected renderer analysis hit its 30-second provider timeout. Its partial parent is `ev_6db0dba3c38f86b1e2c61cdc2fda864fa78267f31b6374b7ec82224c2384e56a`; partial summary Evidence is `ev_77b60a5e793cab2524476c99fbaaa51ed0512b1e2810713a0179661197c219b7`. Raw receipts are saved in `docs/reference/rea-icons-evidence.json`. This is partial static evidence, not a successful complete renderer analysis or runtime observation.
-
 A separate read-only, format-aware ASAR source inspection found `u.title=i.product,u.company=i.company`, hardware category mappings such as `Server -> fuwuqi`, `Router -> luyouqi`, `Network Security -> anquanchanpin`, `Printer -> dayinji`, and per-protocol favicon `imgpath` attachment in `dist/electron/js/renderer.js`. This informed Cumo's separation of brands, categories and web evidence. No proprietary reference image was relabeled or copied into the catalog, and reference files were not modified.
 
 ## Regeneration

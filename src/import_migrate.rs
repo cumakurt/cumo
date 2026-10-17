@@ -10,7 +10,7 @@ pub fn normalize_cumo_import(value: &mut Value) -> Result<(), String> {
     if let Some(bytes) = value.as_str() {
         let _ = bytes;
         return Err(
-            "Import requires Cumo JSON format version 1 (object or task array); proprietary binary or proprietary Goby files are not supported"
+            "Import requires Cumo JSON format version 1 (object or task array); proprietary binary or non-Cumo task files are not supported"
                 .into(),
         );
     }
@@ -29,7 +29,7 @@ pub fn normalize_cumo_import(value: &mut Value) -> Result<(), String> {
                 object.insert("version".into(), Value::from(1));
             } else {
                 return Err(
-                    "Import requires Cumo JSON format version 1; proprietary Cumo/Goby files are not supported"
+                    "Import requires Cumo JSON format version 1; proprietary non-Cumo task files are not supported"
                         .into(),
                 );
             }

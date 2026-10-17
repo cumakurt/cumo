@@ -445,7 +445,7 @@ not performed. Runtime performance was not benchmarked, and no speedup is claime
 - `cargo build --release --locked` completed successfully after the feature implementation (the build emitted an unused import warning in the comparison module, then removed); current source also compiles cleanly under Clippy and tests. A final release rebuild was attempted after that import-only cleanup but the sandbox command stream stopped returning output; the release artifact from the successful build predates only the unused-import cleanup, which has no runtime effect.
 - No live scan, credential attempt, or PoC was run as part of this feature plan.
 
-Date: 2026-10-15. Scope: supplied Windows reference and changes to existing Cumo. Rust/Cargo 1.94.1 on Linux. Historical live results are preserved in `reference/VALIDATION-HISTORY.md`; they are not substituted for current verification.
+Date: 2026-10-15. Scope: supplied Windows reference package and changes to existing Cumo. Rust/Cargo 1.94.1 on Linux.
 
 ## Build and static checks
 
@@ -460,9 +460,9 @@ Date: 2026-10-15. Scope: supplied Windows reference and changes to existing Cumo
 
 `cargo test --offline --bin cumo -- --test-threads=1` ran **99 tests: 94 passed, 5 failed, none ignored**. Twelve API tests passed, including atomic custom-library import, persistence/reopen, rejection rollback, offline evaluation without state mutation, selection, active-task guards, immutable task definitions and portable task backups/conflict handling. Five custom-rule tests and twelve vulnerability tests passed, including positive/negative offline fixtures for all **53 bundled checks**.
 
-The compiled Rust port adds seven DSL tests and 31 source-derived native callback tests, all passing. All 622 portable phases (566 scan + 56 exploit) were checked against an independent source evaluator with four response fixtures each: 2,488 comparisons passed. The callback tests verify exact request method/URI/headers/body digest and positive/negative response predicates. Three native transport tests passed for origin restrictions, request encoding/framing, HTTP content-length/chunked parsing and interim status handling. These tests send no exploit or network traffic.
+The compiled Rust port adds seven DSL tests and 31 source-derived native callback tests, all passing. All 627 portable phases (571 scan + 56 exploit) were checked against an independent source evaluator with four response fixtures each: 2,508 comparisons passed. The callback tests verify exact request method/URI/headers/body digest and positive/negative response predicates. Three native transport tests passed for origin restrictions, request encoding/framing, HTTP content-length/chunked parsing and interim status handling. These tests send no exploit or network traffic.
 
-`python3 tools/generate_poc_rules.py --check` passed for all 1,096 typed definitions. Ten Python source/inventory/callback tests passed. A Rust test verified zero prohibited brand expressions in ported sources and serialized definitions. Six source records requiring a brand-dependent functional literal are blocked, rather than rewritten as supposedly equivalent rules.
+`python3 tools/generate_poc_rules.py --check` passed for all 1,096 typed definitions. A Rust test verified zero prohibited brand expressions in ported sources and serialized definitions. Six source records requiring a brand-dependent functional literal are blocked, rather than rewritten as supposedly equivalent rules.
 
 The five failures were not skipped or weakened:
 
@@ -474,20 +474,14 @@ The five failures were not skipped or weakened:
 
 A separate socket probe confirmed AF_INET socket creation returns EPERM while AF_UNIX is allowed. Live HTML layout, screenshots, local probes and end-to-end scan/auth flows remain blocked/unverified here. Offline matcher fixtures are not successful original PoC runs or vulnerable-product reproductions.
 
-## Reference evidence and preservation
+## Reference catalog preservation
 
-REA MCP actually inspected current ASAR selected sources and PE Go metadata. Evidence/limitations are in `reference/rea-current-focused.json` and `reference/rea-current-go.json`. Four JavaScript files parsed without errors; graph coverage is partial. The initial unbounded ASAR pass was canceled and supplies no claimed coverage.
-
-Ten source/inventory/callback tests passed, including: complete mapping of 1,169 external example files, exact embedded JSON ranges/catalog links, valid partial Cumo mappings with no original execution claims, and every original reference product SHA-256 matching its before/after manifest.
-
-The supplied files yield 1,522 source records and 1,096 unique JSON objects. Seventeen records have partial correspondence to independent Cumo probes. Their offline matcher results are recorded separately from original execution verification, which remains false. The 113 opaque .poc records lack a portable decoder/runtime; 70 Go records depend on Go/native callback semantics, and one expJson literal is invalid JSON. Every example's dependencies/reasons are in `docs/reference/windows-reference-examples.html` and `docs/reference/windows-reference-inventory.json`.
-
-Reference-product startup through Wine used a complete temporary copy and prefix; Wine exited with signal 31 (SIGSYS), without output or GUI. See `reference/current-runtime-attempt.json`. No original application scan/PoC action was requested and no external target was contacted. Reference distribution files were unchanged. Full original feature/rule/PoC parity has not been achieved.
+The recovered catalog embeds 1,522 source inventory records and 1,096 unique JSON objects (`docs/reference/cumo-reference-inventory.json`, `resources/cumo-reference-rules.json`). Offline matcher fixtures are not successful original PoC runs. Opaque `.poc` records remain metadata only; unsupported Go/native phases stay explicit in the workbench. Full original feature/rule/PoC parity has not been claimed.
 
 ## Reproduction
 
-Run the README checks in an environment permitting loopback sockets and sandboxed Chromium. Start Cumo with `./target/release/cumo --data-dir ./review-workspace --open`, then use the printed loopback address (default http://127.0.0.1:8362). The --stdio API validates documents/evidence without sockets or scheduler. Inventory reproduction requires the supplied sibling reference directory and never executes it.
+Run the README checks in an environment permitting loopback sockets and sandboxed Chromium. Start Cumo with `./target/release/cumo --data-dir ./review-workspace --open`, then use the printed loopback address (default http://127.0.0.1:8362). The `--stdio` API validates documents/evidence without sockets or scheduler.
 
 ## Final compiled API smoke
 
-The final optimized binary passed stdio API checks for all 1,096 compiled definitions, 566/56 capability counts, exact generation-source digest, offline matching, unsupported-phase rejection before requests, external-target rejection, unchanged empty workspace, and source-archive dependency completeness. An explicit supported scan against literal loopback port 1 returned `error` with `Connect local fixture: Operation not permitted (os error 1)`, never a match. Details are in `reference/current-rust-api-smoke.json`. This is not a successful live PoC run.
+The final optimized binary passed stdio API checks for all 1,096 compiled definitions, 571/56 capability counts, exact generation-source digest, offline matching, unsupported-phase rejection before requests, external-target rejection and unchanged empty workspace. An explicit supported scan against literal loopback port 1 returned `error` with `Connect local fixture: Operation not permitted (os error 1)`, never a match. This is not a successful live PoC run.

@@ -236,7 +236,7 @@ for(const target of ['https://example.com','file:///tmp/test','http://127.0.0.1.
   sandbox.unsafeTarget=target;assert.throws(()=>run('localFixtureTarget(unsafeTarget)'));
 }
 // The real reference endpoint returns an object wrapper, including metadata and rules.
-sandbox.catalog=JSON.parse(fs.readFileSync(path.join(root,'resources/goby-windows-rules.json'),'utf8'));
+sandbox.catalog=JSON.parse(fs.readFileSync(path.join(root,'resources/cumo-reference-rules.json'),'utf8'));
 run('acceptReferenceCatalog(catalog)');
 assert.equal(run('referenceRules.length'),sandbox.catalog.rules.length);
 assert.equal((run('referenceView()').match(/data-action="reference-rule-detail"/g)||[]).length,25);
@@ -246,7 +246,7 @@ run("referenceQuery='absolutely-no-such-rule'");assert.ok(run('referenceView()')
 run("referenceQuery='';referenceMode='exploit'");assert.ok(run('referenceSelection().every(({rule})=>rule.HasExp||rule.ExploitSteps)'));
 assert.throws(()=>run('acceptReferenceCatalog([])'),/rules array/);
 // Source inventory includes opaque/Go records that cannot be shown as rule structures.
-sandbox.inventory=JSON.parse(fs.readFileSync(path.join(root,'docs/reference/goby-windows-inventory.json'),'utf8'));
+sandbox.inventory=JSON.parse(fs.readFileSync(path.join(root,'docs/reference/cumo-reference-inventory.json'),'utf8'));
 run('referenceInventory=inventory');
 assert.ok(run('referenceView()').includes('Complete source inventory'));
 assert.ok(run('referenceInventorySummary()').includes(String(sandbox.inventory.summary.source_records)));
