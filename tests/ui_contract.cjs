@@ -104,6 +104,8 @@ assert.deepEqual(Array.from(run('columnPlan("asset-register",8).hidden')),[4,5,6
 assert.equal(run('taskPhaseRows({...state.tasks[0],status:"running",phase:"screenshots · 1/2"})[3].status'),'Running');
 assert.equal(run('taskPhaseRows({...state.tasks[0],status:"paused",phase:"nuclei"})[4].status'),'Paused');
 assert.equal(run('taskPhaseRows({...state.tasks[0],status:"completed",assets:[],checked:0,nuclei_report:{}})[3].status'),'Not recorded');
+assert.ok(run('evidenceEvents(state.tasks[0].findings[0].host,state.tasks[0].findings[0].port,state.tasks[0].findings[0].rule_id,state.tasks[0].findings[0].id).length')>0);
+assert.equal(run('evidenceEvents("missing-host",80,"none","none").length'),0);
 // Report links now call the backend document renderer with the selected task scope.
 sandbox.fetch=async url=>{sandbox.reportUrl=url;return {ok:true,blob:async()=>new Blob(['report'])};};
 await run("downloadReport('html')");

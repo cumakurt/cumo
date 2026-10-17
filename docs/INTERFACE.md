@@ -126,3 +126,13 @@ step navigation can return to edits without clearing inputs. Native invalid-fiel
 handling reveals its step. The final summary shows declared targets, exclusions,
 ports and check switches without credential values or inferred expanded target
 counts. Scheduling and explicit Create scan task retain the existing API behavior.
+
+## Evidence timeline
+
+Finding inspection groups recorded observations, review/work events and targeted
+verification requests/results by calendar date. Icons, labels and timestamps
+identify event kinds without relying on color. Expand an event to read evidence
+and open its source scan. Repeated copies of the same finding history event are
+deduplicated; distinct finding IDs remain separate even on a shared rule/port.
+Work events require a matching source finding, verification events require matching
+host, port, rule and finding identity. Nothing infers remediation or an attack chain.
