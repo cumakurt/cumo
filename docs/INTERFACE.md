@@ -136,3 +136,13 @@ and open its source scan. Repeated copies of the same finding history event are
 deduplicated; distinct finding IDs remain separate even on a shared rule/port.
 Work events require a matching source finding, verification events require matching
 host, port, rule and finding identity. Nothing infers remediation or an attack chain.
+
+## Scan comparison
+
+The existing offline comparison API drives a wider baseline/current interface.
+Declared scope, status and source-task time sit side by side; added, changed and
+no-longer-observed services expose each scan's recorded evidence independently.
+Finding status/evidence changes retain separate before/after columns. Categories
+paginate in groups of 25. Changing either selected source clears stale results.
+Scope/coverage mismatch warnings and the backend's omission of unsafe absence
+comparisons remain intact. No disappearance is labeled a confirmed closure.
