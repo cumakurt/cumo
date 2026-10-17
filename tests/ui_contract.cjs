@@ -96,6 +96,8 @@ run('globalThis.downloaded=null;download=(filename,mime,text)=>{globalThis.downl
 assert.ok(sandbox.downloaded.text.includes("'=HYPERLINK"));
 assert.ok(run('assetIdentity(state.tasks[0],state.tasks[0].assets[0])').includes('Source observation'));
 assert.ok(!run('assetIdentity(state.tasks[0],state.tasks[0].assets[0])').includes('<script>'));
+assert.ok(run('priorityDistribution()').includes('data-action="priority-filter"'));
+assert.ok(!run('priorityDistribution()').includes('NaN'));
 // Report links now call the backend document renderer with the selected task scope.
 sandbox.fetch=async url=>{sandbox.reportUrl=url;return {ok:true,blob:async()=>new Blob(['report'])};};
 await run("downloadReport('html')");

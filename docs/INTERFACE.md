@@ -91,3 +91,10 @@ claims, current explicitly mapped profile owner/environment, source-task time an
 open findings in that task. Multiple matching profiles remain ambiguous; absent
 metadata stays unknown. Current ownership is labeled separately from historical
 evidence, and loading/failure states do not masquerade as missing ownership.
+
+## Finding distribution
+
+Overview triage and Findings include a severity distribution of open findings in
+the selected task/search scope. Textual counts accompany the proportional bar;
+zero totals stay explicit. Selecting a severity opens Findings with that severity
+and open review status. These are observation counts, not a calculated risk score.
