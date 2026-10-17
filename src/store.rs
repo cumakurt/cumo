@@ -133,6 +133,7 @@ impl Store {
                 });
         }
         crate::operations::validate(&workspace.operations)?;
+        crate::assurance::validate(&workspace.assurance)?;
         crate::operations::bootstrap(&mut workspace);
         Ok(Self {
             workspace,

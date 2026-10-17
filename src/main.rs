@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 mod advanced;
 mod api;
+mod assurance;
+#[cfg(test)]
+mod assurance_tests;
 mod auth;
 mod auth_attempt;
 mod backup;
@@ -8,6 +11,7 @@ mod backup_crypto;
 mod builtin_rules;
 mod chromium;
 mod comparison;
+mod coverage;
 mod digest;
 mod factory_credentials;
 mod fingerprint;
@@ -28,6 +32,7 @@ mod poc_rules;
 mod poc_transport;
 mod report;
 mod rules;
+mod scan_policy;
 mod scanner;
 mod store;
 mod targets;
@@ -51,6 +56,7 @@ const MAX_BODY: usize = crate::vuln_intel::MAX_IMPORT_BYTES;
 const HTML: &str = include_str!("../ui/index.html");
 const CSS: &str = include_str!("../ui/style.css");
 const JS: &str = include_str!("../ui/app.js");
+const ASSURANCE_JS: &str = include_str!("../ui/assurance.js");
 const OPERATIONS_JS: &str = include_str!("../ui/operations.js");
 const ANALYSIS_JS: &str = include_str!("../ui/analysis.js");
 const ICON_CATALOG: &str = concat!(
@@ -446,6 +452,7 @@ fn serve(
         "/"=>respond(stream,200,"text/html; charset=utf-8",HTML.replace("__SESSION_TOKEN__",token).as_bytes()),
         "/license"=>respond(stream,200,"text/plain; charset=utf-8",include_bytes!("../LICENSE")),
         "/style.css"=>respond(stream,200,"text/css; charset=utf-8",CSS.as_bytes()),
+        "/assurance.js"=>respond(stream,200,"text/javascript; charset=utf-8",ASSURANCE_JS.as_bytes()),
         "/operations.js"=>respond(stream,200,"text/javascript; charset=utf-8",OPERATIONS_JS.as_bytes()),
         "/analysis.js"=>respond(stream,200,"text/javascript; charset=utf-8",ANALYSIS_JS.as_bytes()),
         "/app.js"=>respond(stream,200,"text/javascript; charset=utf-8",JS.as_bytes()),

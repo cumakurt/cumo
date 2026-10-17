@@ -150,6 +150,12 @@ pub fn start_scheduler(store: SharedStore) {
                     .iter()
                     .find(|t| {
                         t.status == "queued"
+                            && (!db.workspace.assurance.policy.enabled
+                                || crate::operations::in_window(
+                                    now(),
+                                    db.workspace.assurance.policy.window_start,
+                                    db.workspace.assurance.policy.window_end,
+                                ))
                             && !db
                                 .workspace
                                 .operations
@@ -208,9 +214,24 @@ struct OpenPort {
 
 fn wait_until_runnable(store: &SharedStore, id: &str) -> bool {
     loop {
-        let Ok(db) = lock_store(store) else {
+        let Ok(mut db) = lock_store(store) else {
             return false;
         };
+        if db.workspace.assurance.policy.enabled
+            && !crate::operations::in_window(
+                now(),
+                db.workspace.assurance.policy.window_start,
+                db.workspace.assurance.policy.window_end,
+            )
+        {
+            if let Some(t) = db.workspace.tasks.iter_mut().find(|t| t.id == id) {
+                t.status = "failed".into();
+                t.error = Some(
+                    "Central policy UTC window closed; remaining probes were not started".into(),
+                );
+            }
+            return false;
+        }
         let status = db
             .workspace
             .tasks
@@ -238,6 +259,9 @@ fn set_discovery(
         task.phase = format!("discovery · {mode}");
         task.random_scan_ip = settings.random_scan_ip;
         task.deep_analysis = settings.deep_analysis;
+    }
+    if let Some(run) = db.workspace.assurance.coverage.get_mut(id) {
+        run.mode = mode.into();
     }
     Ok(())
 }
@@ -276,6 +300,9 @@ fn note_fallback(store: &SharedStore, id: &str, message: &str) -> Result<(), Str
         task.discovery_mode = "socket".into();
         task.phase = "socket discovery".into();
         task.checked = 0;
+    }
+    if let Some(run) = db.workspace.assurance.coverage.get_mut(id) {
+        run.mode = "socket".into();
     }
     db.event(format!("Task {id}: {message}; continuing in socket mode"));
     Ok(())
@@ -354,7 +381,55 @@ fn discover_open(
         || wait_until_runnable(store, id),
         |sent| set_checked(store, id, sent),
     ) {
-        Ok(found) => Ok(endpoints_for(hosts, &found, ports)),
+        Ok(found) => {
+            let open = endpoints_for(hosts, &found, ports);
+            let complete = wait_until_runnable(store, id);
+            let hits = found.into_iter().collect::<std::collections::BTreeSet<_>>();
+            let mut db = lock_store(store)?;
+            for endpoint in &open {
+                crate::coverage::record(
+                    &mut db.workspace,
+                    id,
+                    &endpoint.host,
+                    &endpoint.ip.to_string(),
+                    endpoint.port,
+                    "responded",
+                );
+            }
+            if complete {
+                'hosts: for (host, ip) in hosts {
+                    let plan = crate::targets::explicit_port(host)
+                        .map_or_else(|| ports.to_vec(), |p| vec![p]);
+                    for port in plan {
+                        if db
+                            .workspace
+                            .assurance
+                            .coverage
+                            .get(id)
+                            .is_some_and(|r| r.recorded >= crate::coverage::MAX_RECORDS)
+                        {
+                            if let Some(r) = db.workspace.assurance.coverage.get_mut(id) {
+                                r.truncated = true;
+                            }
+                            break 'hosts;
+                        }
+                        if let IpAddr::V4(ip) = ip
+                            && !hits.contains(&(*ip, port))
+                        {
+                            crate::coverage::record(
+                                &mut db.workspace,
+                                id,
+                                host,
+                                &ip.to_string(),
+                                port,
+                                "no_positive_response",
+                            );
+                        }
+                    }
+                }
+            }
+            Ok(open)
+        }
         Err(crate::pcap_scan::SynScanError::Unavailable(message)) => {
             note_fallback(store, id, &message)?;
             socket_discover(store, id, hosts, ports, settings)
@@ -363,6 +438,36 @@ fn discover_open(
     }
 }
 
+struct DiscoveryCadence {
+    next: Mutex<std::time::Instant>,
+    spacing: Duration,
+}
+impl DiscoveryCadence {
+    fn new(rate: u32) -> Self {
+        Self {
+            next: Mutex::new(std::time::Instant::now()),
+            spacing: Duration::from_nanos(1_000_000_000 / u64::from(rate.max(1))),
+        }
+    }
+    fn wait(&self, active: impl Fn() -> bool) -> bool {
+        loop {
+            if !active() {
+                return false;
+            }
+            let delay = {
+                let mut next = self.next.lock().unwrap();
+                let now = std::time::Instant::now();
+                if now >= *next {
+                    *next = now + self.spacing;
+                    return true;
+                }
+                next.saturating_duration_since(now)
+                    .min(Duration::from_millis(50))
+            };
+            thread::sleep(delay);
+        }
+    }
+}
 fn socket_discover(
     store: &SharedStore,
     id: &str,
@@ -390,12 +495,19 @@ fn socket_discover(
         offsets.push(offsets.last().copied().unwrap() + plan.0.as_ref().map_or(ports.len(), |_| 1));
     }
     let total = *offsets.last().unwrap();
+    let cadence = lock_store(store)?
+        .workspace
+        .assurance
+        .policy
+        .enabled
+        .then(|| DiscoveryCadence::new(settings.scan_rate));
     let index = AtomicUsize::new(0);
     let open = Mutex::new(Vec::new());
     let failure = Mutex::new(None::<String>);
     let timeout = Duration::from_millis(settings.timeout_ms);
     thread::scope(|scope| {
         for _ in 0..settings.socket_concurrency.max(1) {
+            let cadence = &cadence;
             let plans = &plans;
             let offsets = &offsets;
             let index = &index;
@@ -415,18 +527,53 @@ fn socket_discover(
                     let (override_port, order) = &plans[host_index];
                     let selected = override_port.as_ref().map_or(ports, |p| p.as_slice());
                     let port = selected[order.index(current - offsets[host_index])];
-                    match TcpStream::connect_timeout(&SocketAddr::new(*ip, port), timeout) {
-                        Ok(_) => open.lock().unwrap().push(OpenPort {
-                            host: host.clone(),
-                            ip: *ip,
+                    if let Some(cadence) = cadence
+                        && !cadence.wait(|| wait_until_runnable(store, id))
+                    {
+                        return;
+                    }
+                    let outcome =
+                        match TcpStream::connect_timeout(&SocketAddr::new(*ip, port), timeout) {
+                            Ok(_) => {
+                                open.lock().unwrap().push(OpenPort {
+                                    host: host.clone(),
+                                    ip: *ip,
+                                    port,
+                                });
+                                "responded"
+                            }
+                            Err(error) if error.kind() == std::io::ErrorKind::ConnectionRefused => {
+                                "refused"
+                            }
+                            Err(error)
+                                if matches!(
+                                    error.kind(),
+                                    std::io::ErrorKind::TimedOut | std::io::ErrorKind::WouldBlock
+                                ) =>
+                            {
+                                "no_response"
+                            }
+                            Err(error) => {
+                                if error.kind() == std::io::ErrorKind::PermissionDenied {
+                                    *failure.lock().unwrap() =
+                                        Some(format!("Network access denied: {error}"));
+                                }
+                                "error"
+                            }
+                        };
+                    match lock_store(store) {
+                        Ok(mut db) => crate::coverage::record(
+                            &mut db.workspace,
+                            id,
+                            host,
+                            &ip.to_string(),
                             port,
-                        }),
-                        Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied => {
-                            *failure.lock().unwrap() =
-                                Some(format!("Network access denied: {error}"));
+                            outcome,
+                        ),
+                        Err(error) => {
+                            *failure.lock().unwrap() = Some(error);
                             return;
                         }
-                        Err(_) => {}
                     }
                     if let Err(error) = add_checked(store, id) {
                         *failure.lock().unwrap() = Some(error);
@@ -689,10 +836,17 @@ fn discover_advanced(
             }
         }
     }
+    let cadence = lock_store(store)?
+        .workspace
+        .assurance
+        .policy
+        .enabled
+        .then(|| DiscoveryCadence::new(settings.scan_rate));
     let index = AtomicUsize::new(0);
     let failure = Mutex::new(None::<String>);
     thread::scope(|scope| {
         for _ in 0..settings.workers.min(16) {
+            let cadence = &cadence;
             let index = &index;
             let failure = &failure;
             let ports = &ports;
@@ -720,6 +874,7 @@ fn discover_advanced(
                         if !wait_until_runnable(store, id) {
                             break;
                         }
+                        if let Some(cadence)=cadence && !cadence.wait(||wait_until_runnable(store,id)){break;}
                         report.udp.push(crate::advanced::udp_probe(
                             SocketAddr::new(*ip, *port),
                             timeout,
@@ -806,6 +961,23 @@ fn run_task(store: SharedStore, id: String, resolver: &Resolver) {
     settings.deep_analysis = true;
     let custom_rules = &task.custom_rule_snapshot;
     let result = (|| -> Result<(), String> {
+        {
+            let mut db = lock_store(&store)?;
+            crate::scan_policy::task(&db.workspace.assurance.policy, &task, Some(now()))?;
+            if db.workspace.assurance.policy.enabled {
+                settings.scan_mode = "socket".into();
+                settings.scan_rate = settings
+                    .scan_rate
+                    .min(db.workspace.assurance.policy.max_rate);
+                settings.socket_concurrency = settings
+                    .socket_concurrency
+                    .min(db.workspace.assurance.policy.max_concurrency);
+                settings.workers = settings
+                    .workers
+                    .min(db.workspace.assurance.policy.max_concurrency);
+            }
+            crate::coverage::begin(&mut db.workspace, &id);
+        }
         if task.assessments {
             lock_store(&store)?.event(format!("Task {id}: NVD catalog snapshot: {} source CVEs; complete: {}; last successful update: {}. Version-based matches remain candidates.", vulnerability_intel.source_cves, vulnerability_intel.catalog_complete, vulnerability_intel.last_success.map(|t|t.to_string()).unwrap_or_else(|| "never".into())));
         }
@@ -841,12 +1013,22 @@ fn run_task(store: SharedStore, id: String, resolver: &Resolver) {
                 return Ok(());
             }
             let target = crate::targets::Target::parse(&host)?;
-            let ip = resolver.resolve(
+            let resolved = resolver.resolve(
                 &target.host,
                 target
                     .port
                     .unwrap_or_else(|| ports.first().copied().unwrap_or(80)),
-            )?;
+            );
+            let ip = match resolved {
+                Ok(ip) => ip,
+                Err(error) => {
+                    let mut db = lock_store(&store)?;
+                    if let Some(run) = db.workspace.assurance.coverage.get_mut(&id) {
+                        run.resolution_errors.insert(host.clone(), error.clone());
+                    }
+                    return Err(error);
+                }
+            };
             resolved_hosts.push((host, ip));
         }
         if settings.random_scan_ip {
@@ -898,8 +1080,22 @@ fn run_task(store: SharedStore, id: String, resolver: &Resolver) {
         lock_store(&store)?.event(format!(
             "Task {id}: evidence analysis recorded {finding_count} findings"
         ));
-        if settings.deep_analysis {
+        if settings.deep_analysis && !lock_store(&store)?.workspace.assurance.policy.enabled {
             crate::web::capture_task(&store, &id)?;
+        } else if lock_store(&store)?.workspace.assurance.policy.enabled {
+            let mut db = lock_store(&store)?;
+            if let Some(t) = db.workspace.tasks.iter_mut().find(|t| t.id == id) {
+                for p in t
+                    .assets
+                    .iter_mut()
+                    .flat_map(|a| &mut a.services)
+                    .flat_map(|s| &mut s.web_pages)
+                {
+                    p.screenshot_error = Some(
+                        "Browser capture disabled by the enforced central network policy".into(),
+                    );
+                }
+            }
         }
         if wait_until_runnable(&store, &id) {
             crate::nuclei::scan_task(&store, &id)?;
@@ -915,7 +1111,7 @@ fn run_task(store: SharedStore, id: String, resolver: &Resolver) {
     };
     db.active_task = None;
     if let Some(task) = db.workspace.tasks.iter_mut().find(|t| t.id == id) {
-        if task.status != "stopped" {
+        if task.status != "stopped" && task.status != "failed" {
             task.status = if result.is_ok() {
                 "completed"
             } else {
@@ -931,9 +1127,12 @@ fn run_task(store: SharedStore, id: String, resolver: &Resolver) {
             "finished"
         }
         .into();
-        task.error = result.err();
+        if let Err(error) = result {
+            task.error = Some(error);
+        }
         let status = task.status.clone();
         db.event(format!("Scan {status}: {id}"));
+        crate::coverage::finish(&mut db.workspace, &id);
         crate::operations::completed(&mut db.workspace, &id);
         if let Err(error) = db.save() {
             eprintln!("Save scan results: {error}");
@@ -1068,6 +1267,60 @@ pub fn verify_version_candidate(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn central_cadence_does_not_reserve_long_uncancellable_sleeps() {
+        let cadence = DiscoveryCadence::new(1);
+        assert!(cadence.wait(|| true));
+        let started = std::time::Instant::now();
+        assert!(!cadence.wait(|| false));
+        assert!(started.elapsed() < Duration::from_millis(500));
+    }
+    #[test]
+    fn socket_discovery_records_real_loopback_outcomes() {
+        let directory = std::env::temp_dir().join(crate::operations::id("cumo-coverage-loopback"));
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let mut db = Store::open(&directory).unwrap();
+        let fixture: serde_json::Value =
+            serde_json::from_str(include_str!("../examples/sample-tasks.json")).unwrap();
+        let mut task: Task = serde_json::from_value(fixture["tasks"][0].clone()).unwrap();
+        task.targets = "127.0.0.1".into();
+        task.ports = port.to_string();
+        task.status = "running".into();
+        task.assets.clear();
+        let id = task.id.clone();
+        db.workspace.tasks.push(task);
+        crate::coverage::begin(&mut db.workspace, &id);
+        let store = Arc::new(Mutex::new(db));
+        let settings = Settings {
+            scan_mode: "socket".into(),
+            socket_concurrency: 1,
+            timeout_ms: 100,
+            ..Default::default()
+        };
+        assert_eq!(
+            socket_discover(
+                &store,
+                &id,
+                &[("127.0.0.1".into(), "127.0.0.1".parse().unwrap())],
+                &[port],
+                &settings
+            )
+            .unwrap()
+            .len(),
+            1
+        );
+        let db = store.lock().unwrap();
+        assert!(
+            db.workspace.assurance.coverage[&id].hosts["127.0.0.1"]
+                .responded
+                .contains(&port)
+        );
+        drop(db);
+        drop(store);
+        drop(listener);
+        std::fs::remove_dir_all(directory).unwrap();
+    }
     #[test]
     fn found_tcp_pairs_respect_each_url_port_scope() {
         let ip = "192.0.2.1".parse::<Ipv4Addr>().unwrap();

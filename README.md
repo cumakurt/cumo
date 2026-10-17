@@ -84,6 +84,12 @@ schedules and subscriptions explicitly; defaults send nothing and start no recur
 scans. See [Operations center](docs/OPERATIONS.md) for workflows, retention,
 verification limits and recovery behavior.
 
+**Control and assurance** adds a central native scan policy, actual endpoint
+coverage/freshness, correlated investigation files, remediation SLAs, expected-state
+drift and reviewed CSV inventory reconciliation. Strict policy is opt-in and
+intentionally restricts scanning to native IP checks; see [Assurance](docs/ASSURANCE.md)
+for enforcement boundaries, record limits, workflows and APIs.
+
 ## Discovery and analysis workflow
 
 1. Create a named scan with IPv4/IPv6 addresses, domains, CIDR, dotted IPv4 netmasks, ranges, IPv4 wildcard/octet ranges and optional exclusions.
@@ -183,6 +189,7 @@ cargo test --offline --bin cumo
 cargo clippy --offline --bin cumo -- -D warnings
 cargo build --release --locked
 node --check ui/app.js
+node --check ui/assurance.js
 node tests/ui_contract.cjs
 node tests/analysis_contract.cjs
 python3 tests/installer_update.py

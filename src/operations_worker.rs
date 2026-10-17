@@ -107,6 +107,23 @@ fn verification(store: &SharedStore, v: &Verification) -> Result<(bool, String),
             .cloned();
         (task, finding, rule)
     };
+    crate::scan_policy::check(
+        &{
+            store
+                .lock()
+                .map_err(|_| "Workspace lock failed")?
+                .workspace
+                .assurance
+                .policy
+                .clone()
+        },
+        std::slice::from_ref(&v.host),
+        &[v.port],
+        &Default::default(),
+        false,
+        finding.finding_type == "nuclei_template_match",
+        Some(now()),
+    )?;
     if finding.finding_type == "nuclei_template_match" {
         return crate::nuclei::verify_finding(&task, &finding);
     }
@@ -134,12 +151,14 @@ pub fn start(store: SharedStore) {
             if time.saturating_sub(last_maintenance) >= 15 {
                 last_maintenance = time;
                 if let Ok(mut db) = store.lock() {
+                    let check_certificates = last_certificate_hour != Some(time / 3600);
                     if needs_maintenance(&db.workspace, time)
-                        || last_certificate_hour != Some(time / 3600)
+                        || crate::assurance::needs_maintenance(&db.workspace, time)
+                        || check_certificates
                     {
-                        last_certificate_hour = Some(time / 3600);
                         let outcome = db.change(|db| {
                             maintenance(&mut db.workspace, time);
+                            crate::assurance::maintenance(&mut db.workspace, time);
                             let ids = db
                                 .workspace
                                 .tasks
@@ -152,11 +171,15 @@ pub fn start(store: SharedStore) {
                             for id in ids {
                                 completed(&mut db.workspace, &id);
                             }
-                            certificate_alerts(&mut db.workspace, time);
+                            if check_certificates {
+                                certificate_alerts(&mut db.workspace, time);
+                            }
                             Ok(())
                         });
                         if let Err(e) = outcome {
                             db.workspace.operations.error = Some(e);
+                        } else if check_certificates {
+                            last_certificate_hour = Some(time / 3600);
                         }
                     }
                 } else {

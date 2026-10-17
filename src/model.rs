@@ -269,6 +269,7 @@ pub struct Event {
 #[derive(Clone, Default, Serialize, Deserialize, Debug)]
 #[serde(default)]
 pub struct Workspace {
+    pub assurance: crate::assurance::Assurance,
     pub operations: crate::operations::Operations,
     pub version: u32,
     pub settings: Settings,

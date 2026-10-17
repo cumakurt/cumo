@@ -217,6 +217,7 @@ fn decode(db: &Store, id: &str, pass: &str) -> Result<(Snapshot, Vec<u8>), Strin
     crate::vuln_intel::validate(&snapshot.workspace.vulnerability_intel)?;
     crate::vuln_intel::validate_kev_ids(&snapshot.workspace.kev_ids)?;
     crate::operations::validate(&snapshot.workspace.operations)?;
+    crate::assurance::validate(&snapshot.workspace.assurance)?;
     for (name, text) in &snapshot.screenshots {
         if !crate::web::safe_filename(name) {
             return Err("Invalid backup screenshot filename".into());
@@ -258,7 +259,7 @@ fn decode(db: &Store, id: &str, pass: &str) -> Result<(Snapshot, Vec<u8>), Strin
 pub fn preview(db: &Store, id: &str, pass: &str) -> Result<Value, String> {
     let (snapshot, bytes) = decode(db, id, pass)?;
     Ok(
-        json!({"id":id,"sha256":crate::operations::hash(&bytes),"tasks":snapshot.workspace.tasks.len(),"current_tasks":db.workspace.tasks.len(),"screenshots":snapshot.screenshots.len(),"cases":snapshot.workspace.operations.cases.len(),"profiles":snapshot.workspace.operations.assets.len(),"monitors":snapshot.workspace.operations.monitors.len(),"integrity":"AES-256-GCM authentication verified","effect":"Replaces workspace after making an encrypted recovery checkpoint. Restored schedules and webhooks are disabled."}),
+        json!({"id":id,"sha256":crate::operations::hash(&bytes),"tasks":snapshot.workspace.tasks.len(),"current_tasks":db.workspace.tasks.len(),"screenshots":snapshot.screenshots.len(),"cases":snapshot.workspace.operations.cases.len(),"profiles":snapshot.workspace.operations.assets.len(),"monitors":snapshot.workspace.operations.monitors.len(),"integrity":"AES-256-GCM authentication verified","effect":"Replaces workspace after making an encrypted recovery checkpoint. Restored schedules, webhooks, SLA escalation and expected-state alerts are disabled. Current central scan policy is preserved."}),
     )
 }
 #[derive(Serialize, Deserialize)]
@@ -388,6 +389,11 @@ pub fn restore(db: &mut Store, id: &str, pass: &str, expected: &str) -> Result<V
         }
     }
     snapshot.workspace.operations.backup.enabled = false;
+    snapshot.workspace.assurance.policy = db.workspace.assurance.policy.clone();
+    snapshot.workspace.assurance.sla.enabled = false;
+    for rule in &mut snapshot.workspace.assurance.baselines {
+        rule.enabled = false;
+    }
     let (screenshots, previous) = (
         db.directory().join("screenshots"),
         db.directory()

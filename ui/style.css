@@ -1402,3 +1402,17 @@ html[data-theme=dark] .analysis-bar.high i{background:#e4a27a}
 .badge.not_matched,.badge.disabled,.badge.cancelled{background:var(--bg);color:var(--muted);border-color:var(--line)}
 html[data-theme=dark] .badge.inconclusive,html[data-theme=dark] .badge.expiring,html[data-theme=dark] .badge.pending{background:#423a25;color:#ebd08c;border-color:#74633d}
 html[data-theme=dark] .badge.matched,html[data-theme=dark] .badge.expired{background:#4b2731;color:#ffbdcb;border-color:#835363}
+/* Assurance: operational registers share the existing dense panel language. */
+.assurance-tabs{display:flex;gap:22px;overflow:auto;border-bottom:1px solid var(--line);margin-bottom:22px}
+.assurance-tabs button{border:0;border-bottom:3px solid transparent;padding:12px 2px;min-height:44px;background:none;color:var(--muted);font-size:13px;font-weight:600;white-space:nowrap}
+.assurance-tabs button[aria-selected=true]{border-color:var(--accent);color:var(--accent)}
+.assurance-summary{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:18px;border-bottom:1px solid var(--line);padding-bottom:20px;margin-bottom:18px}
+.assurance-summary>div{display:flex;flex-direction:column;align-items:flex-start;gap:10px}.assurance-summary small{color:var(--muted);font-size:12px}.assurance-summary strong{font-size:20px}
+.assurance-scopes{display:grid;grid-template-columns:170px minmax(0,1fr);gap:12px;font-size:13px}.assurance-scopes dd{margin:0;white-space:pre-wrap;overflow-wrap:anywhere}
+.assurance-filters{display:grid;grid-template-columns:2fr 2fr 1fr 1fr auto;gap:14px;align-items:end}.assurance-filters .field{margin:0}.assurance-filters .button{margin-bottom:2px}
+#assurance-form .log-row{font-size:12px;gap:12px}#assurance-form .log-row span{min-width:0;overflow-wrap:anywhere}#assurance-form .mono{overflow-wrap:anywhere}#assurance-form textarea{min-height:95px}#assurance-preview{margin-top:15px;overflow-wrap:anywhere}
+@media(max-width:1000px){.assurance-filters{grid-template-columns:repeat(2,minmax(0,1fr))}.assurance-filters .button{justify-self:start}}
+@media(max-width:600px){.assurance-summary{grid-template-columns:repeat(2,minmax(0,1fr))}.assurance-scopes{grid-template-columns:1fr;gap:8px}.assurance-scopes dd{margin-bottom:12px}.assurance-filters{grid-template-columns:1fr}#assurance-form .log-row{flex-direction:column}}
+
+.coverage-map-panel{border-top:1px solid var(--line);padding:16px 18px}.coverage-map-panel summary{cursor:pointer;font-weight:600;font-size:13px}
+.coverage-map{display:grid;grid-template-columns:repeat(auto-fit,minmax(155px,1fr));gap:1px;border:1px solid var(--line);background:var(--line);margin-top:16px}.coverage-cell{padding:13px;background:var(--surface);border-top:3px solid var(--muted);min-width:0}.coverage-cell strong{display:block;overflow-wrap:anywhere;font-size:12px;margin-bottom:8px}.coverage-cell span,.coverage-cell small{display:block;font-size:12px;line-height:1.6}.coverage-cell.responded,.coverage-cell.historical_observation{border-top-color:var(--accent)}.coverage-cell.no_response,.coverage-cell.no_positive_response{border-top-color:var(--amber)}.coverage-cell.error,.coverage-cell.resolution_error{border-top-color:var(--red)}

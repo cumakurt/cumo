@@ -98,6 +98,8 @@ A private local transaction journal rolls back an interrupted restore on next
 startup. Restored monitors, webhook subscriptions and scheduled backups are
 disabled; unfinished jobs are cancelled/inconclusive. Review before reenabling.
 This deliberately replaces the current workspace; it does not merge two backups.
+The current central scan policy is preserved. Restored assurance SLA escalation
+and expected-state alerts are disabled pending review; see [Assurance](ASSURANCE.md).
 
 Scheduled backups are opt-in. Create a dedicated passphrase file outside the
 workspace, owned by the account running Cumo, with permissions `0600` or stricter.

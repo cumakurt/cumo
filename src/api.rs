@@ -136,6 +136,25 @@ fn cisa_kev_update(store: &SharedStore) -> Result<Value, String> {
     })
 }
 
+fn percent_decode(value: &str) -> String {
+    let bytes = value.as_bytes();
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%'
+            && i + 2 < bytes.len()
+            && let Ok(v) =
+                u8::from_str_radix(std::str::from_utf8(&bytes[i + 1..i + 3]).unwrap_or(""), 16)
+        {
+            out.push(v);
+            i += 3;
+            continue;
+        }
+        out.push(if bytes[i] == b'+' { b' ' } else { bytes[i] });
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
 pub fn dispatch(
     store: &SharedStore,
     method: &str,
@@ -143,6 +162,20 @@ pub fn dispatch(
     body: &[u8],
 ) -> Result<Value, String> {
     let mut db = store.lock().map_err(|_| "Workspace lock failed")?;
+    if method == "GET" && path == "/api/assurance" {
+        return Ok(crate::assurance::snapshot(&db.workspace));
+    }
+    if method == "GET" && path.starts_with("/api/assurance/coverage?") {
+        let query = path
+            .split_once('?')
+            .unwrap()
+            .1
+            .split('&')
+            .filter_map(|part| part.split_once('='))
+            .map(|(k, v)| (k.to_owned(), percent_decode(v)))
+            .collect();
+        return crate::coverage::page(&db.workspace, &query);
+    }
     if method == "GET" && path == "/api/operations" {
         return Ok(crate::operations::snapshot(&db));
     }
@@ -342,6 +375,13 @@ pub fn dispatch(
     if method != "POST" {
         return Err("Method not allowed".into());
     }
+    if let Some(action) = path.strip_prefix("/api/assurance/") {
+        let value: Value = decode(body)?;
+        if ["policy-preview", "sla-preview", "inventory-preview"].contains(&action) {
+            return crate::assurance::mutate(&mut db, action, value);
+        }
+        return db.change(|db| crate::assurance::mutate(db, action, value));
+    }
     if let Some(action) = path.strip_prefix("/api/operations/") {
         let value: Value = decode(body)?;
         let pass = value["passphrase"].as_str().unwrap_or("");
@@ -407,6 +447,9 @@ pub fn dispatch(
         return cisa_kev_update(store);
     }
     if path == "/api/poc-rules/run" {
+        if db.workspace.assurance.policy.enabled {
+            return Err("Network PoC fixture execution is disabled by the central scan policy; offline evaluation remains available".into());
+        }
         #[derive(serde::Deserialize)]
         #[serde(deny_unknown_fields)]
         struct RunRequest {
@@ -536,6 +579,7 @@ pub fn dispatch(
             if request.name.trim().is_empty() || request.name.len()>120 {return Err("Task name must contain 1 to 120 characters".into());}
             if db.workspace.tasks.len()>=200 {return Err("Export and remove tasks before exceeding 200 tasks".into());}
             let (hosts,ports)=task_endpoints(&request)?;
+            crate::scan_policy::check(&db.workspace.assurance.policy,&hosts,&ports,&request.advanced,request.audit.enabled,request.nuclei.unwrap_or(db.workspace.settings.nuclei.enabled),None)?;
             let id=identifier();
             let total=total_endpoints(&request,&hosts,&ports);
             let random_scan_ip=db.workspace.settings.random_scan_ip;
@@ -672,6 +716,7 @@ pub fn dispatch(
             if action == "rerun" {
                 let task = db.workspace.tasks.iter().find(|task| task.id == id).ok_or("Task not found")?;
                 crate::rules::validate_selection(task.rule_ids.as_deref(), &task.custom_rule_snapshot)?;
+                crate::scan_policy::task(&db.workspace.assurance.policy,task,None)?;
             }
             let task=task_mut(db,id)?;
             match action {
@@ -685,7 +730,7 @@ pub fn dispatch(
                 "delete" if !["running","paused"].contains(&task.status.as_str())=>db.workspace.tasks.retain(|t|t.id!=id),
                 _=>return Err("Action is not available for the task's current state".into()),
             }
-            if action=="rerun" {db.workspace.task_logs.entry(id.into()).or_default().reset();}
+            if action=="rerun" {db.workspace.task_logs.entry(id.into()).or_default().reset();db.workspace.assurance.coverage.remove(id); }
             if action=="delete" {db.workspace.task_logs.remove(id);}
             db.event(format!("Task {action}: {id}"));Ok(json!({"ok":true}))
         }

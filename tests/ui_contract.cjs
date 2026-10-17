@@ -33,12 +33,13 @@ vm.runInContext('const technologyIconCatalog='+fs.readFileSync(path.join(root,'u
 vm.runInContext(fs.readFileSync(path.join(root,'ui/technology-icons.js'),'utf8'),sandbox);
 vm.runInContext(fs.readFileSync(path.join(root,'ui/analysis.js'),'utf8'),sandbox);
 vm.runInContext(fs.readFileSync(path.join(root,'ui/operations.js'),'utf8'),sandbox);
+vm.runInContext(fs.readFileSync(path.join(root,'ui/assurance.js'),'utf8'),sandbox);
 const source=fs.readFileSync(path.join(root,'ui/app.js'),'utf8');
 // Leave initialization to a real browser; test the same view/export functions directly.
 vm.runInContext(source.replace('hydrateIcons();refresh();setInterval(', 'hydrateIcons();setInterval('),sandbox);
 const run = code => vm.runInContext(code,sandbox);
 let checks=0;
-for(const view of ['operationsView','analysisView','iconCatalogView','overviewView','assetsView','findingsView','nvdView','accountsView','tasksView','networkView','webView','rulesView','reportsView','activityView','settingsView','capabilitiesView','connectedServicesView','aboutView']) {
+for(const view of ['assuranceView','operationsView','analysisView','iconCatalogView','overviewView','assetsView','findingsView','nvdView','accountsView','tasksView','networkView','webView','rulesView','reportsView','activityView','settingsView','capabilitiesView','connectedServicesView','aboutView']) {
   const html=run(`${view}()`);assert.ok(html.includes('<h1>'),view);assert.ok(!html.includes('undefined'),view);checks++;
 }
 // The operations view uses scoped, observed records and actionable priority order.
@@ -83,7 +84,7 @@ fixture.tasks[0].assets[0].notes='</textarea><script>alert(1)</script>';
 fixture.tasks[0].assets[0].tags='=HYPERLINK("bad")';
 sandbox.fixture=fixture;
 run('state.tasks=fixture.tasks;state.events=[{timestamp:1,message:"<script>bad</script>"}];');
-for(const view of ['operationsView','analysisView','iconCatalogView','overviewView','assetsView','findingsView','tasksView','networkView','webView','activityView']) {
+for(const view of ['assuranceView','operationsView','analysisView','iconCatalogView','overviewView','assetsView','findingsView','tasksView','networkView','webView','activityView']) {
   const html=run(`${view}()`);assert.ok(!html.includes('<img src=x'),view);assert.ok(!html.includes('<script>'),view);assert.ok(!html.includes('undefined'),view);checks++;
 }
 run('assetDetail(state.tasks[0].id,state.tasks[0].assets[0].host)');

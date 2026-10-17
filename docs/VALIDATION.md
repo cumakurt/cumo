@@ -1,5 +1,40 @@
 # Current validation record
 
+## Control and assurance expansion (2026-10-17)
+
+- Delivered the six items in [ASSURANCE-PLAN.md](ASSURANCE-PLAN.md) through
+  Operations → Control and assurance: central policy, actual probe coverage,
+  investigation files, remediation SLAs, expected-state drift and expected inventory.
+  [ASSURANCE.md](ASSURANCE.md) documents exact workflows, APIs and boundaries.
+- Full Rust suite: **234 passed, 0 failed, 1 ignored**. The ignored test requires
+  locally supplied official NVD feed files. New behavior coverage includes IPv4/IPv6
+  scope/deny membership, mixed URL/bare-host port enforcement, unsupported-executor
+  rejection, policy-aware API creation/verification/rerun, preservation of rerun
+  evidence, offline imports, current-policy preservation during restore, real
+  loopback connection outcomes, cancellation during rate waits, large-scope paging,
+  ICMP unavailable/null-port semantics, historical/truncated unknowns, SLA clocks,
+  manual deadline overrides, bounded escalation and idle maintenance, drift evidence
+  and deduplication after alert eviction, CSV quotes/BOM/alias validation and stale
+  preview rollback, explicit inventory mapping, positive-only inventory evidence,
+  and immutable/versioned investigation references.
+- `cargo clippy --locked --offline --all-targets -- -D warnings`, formatting,
+  JavaScript syntax and diff whitespace checks pass. UI contracts now cover 30
+  empty/populated views; existing analysis aggregation contracts and all eight
+  installer tests pass.
+- New Chromium test uses the real isolated stdio engine: draft policy allow/deny,
+  creation rejection before queueing, historical coverage and map, case inspection,
+  correlated review files, SLA preview and effective case deadline, baseline drift,
+  paged CSV preview without mutation, changed-input rejection, reviewed import and
+  explicit profile mapping. Source scans remain byte-for-byte unchanged.
+- All six tabs pass at 1440, 700 and 390 px, with keyboard tabs, Turkish, dark
+  appearance, escaped input and no document overflow. Existing Operations browser
+  flows (including encrypted recovery) and the general overview/analysis/navigation
+  browser tests also pass. Screenshots contain only the synthetic sample workspace.
+- Tests start no external target scans or webhook deliveries. The native coverage
+  fixture binds loopback only. Strict central policy intentionally limits execution
+  to native literal-IP checks; external executors are rejected rather than claimed
+  to be confined. The server must stay running for maintenance and schedules.
+
 ## Operations center expansion (2026-10-17)
 
 - Implemented all eight planned capabilities: recurring monitors/change alerts,

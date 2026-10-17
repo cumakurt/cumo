@@ -362,6 +362,20 @@ impl Scope {
         end > 0 && number <= intervals[end - 1].1
     }
 }
+/// Validated interval membership without expanding large CIDRs.
+pub struct NetworkScope(Scope);
+impl NetworkScope {
+    pub fn new(text: &str) -> Result<Self, String> {
+        let scope = Scope::parse(text, true)?;
+        if !scope.names.is_empty() {
+            return Err("Policy scopes accept IP addresses, networks and ranges only".into());
+        }
+        Ok(Self(scope))
+    }
+    pub fn contains(&self, host: &str) -> bool {
+        self.0.excludes(host)
+    }
+}
 pub fn expand(input: &str) -> Result<Vec<String>, String> {
     expand_with_exclusions(input, "")
 }

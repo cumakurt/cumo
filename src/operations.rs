@@ -306,6 +306,9 @@ pub fn event_kinds() -> &'static [&'static str] {
         "decision_expired",
         "case_updated",
         "verification_finished",
+        "sla_breached",
+        "sla_escalated",
+        "baseline_drift",
     ]
 }
 pub fn public(o: &Operations) -> Value {
@@ -753,6 +756,13 @@ pub fn maintenance(w: &mut Workspace, time: u64) -> bool {
             changed = true;
             continue;
         };
+        source.audit = Default::default();
+        if let Err(error) = crate::scan_policy::task(&w.assurance.policy, &source, None) {
+            w.operations.monitors[index].error = Some(error);
+            w.operations.monitors[index].next_run = time.saturating_add(m.interval_seconds);
+            changed = true;
+            continue;
+        }
         source.id = id("monitor-run");
         source.name = format!("{} · recurring", m.name);
         while source.name.len() > 120 {
@@ -800,6 +810,7 @@ pub fn snapshot(db: &Store) -> Value {
         .map(|c| {
             let mut v = json!(c);
             v["priority"] = priority(&db.workspace.operations, c);
+            v["sla"] = crate::assurance::sla_case(&db.workspace, c, now());
             v
         })
         .collect::<Vec<_>>();
@@ -1131,6 +1142,15 @@ pub fn mutate(db: &mut Store, action: &str, value: Value) -> Result<Value, Strin
                 .find(|t| t.id == c.task_id)
                 .and_then(|t| t.findings.iter().find(|f| f.id == c.finding_id))
                 .ok_or("Source finding is no longer available")?;
+            crate::scan_policy::check(
+                &db.workspace.assurance.policy,
+                std::slice::from_ref(&c.host),
+                &[c.port],
+                &Default::default(),
+                false,
+                finding.finding_type == "nuclei_template_match",
+                None,
+            )?;
             let v = Verification {
                 id: id("verification"),
                 case_key: key.into(),
