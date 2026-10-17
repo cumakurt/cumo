@@ -51,6 +51,8 @@ and partial/failure status. Settings includes executable and template paths,
 managed official/public-GitHub community updates, Balanced/Fast speed presets and
 bounded runtime options (rate, concurrency, bulk, retries, host-error skip).
 Already-captured HTTP(S) targets skip Nuclei httpx re-probing; redirects stay off.
-Headless, DAST, OAST and unsigned community templates require explicit settings.
+Headless, DAST, OAST and unsigned community templates require explicit settings;
+OAST also requires a pinned Interactsh server URL (public Interactsh is not used).
+An optional minimum template severity filters noisy info/low matches before execution.
 The integration does not enable every Nuclei protocol or arbitrary executable
 extensions. See [NUCLEI.md](NUCLEI.md) for the exact feature boundary and validation.

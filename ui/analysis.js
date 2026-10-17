@@ -67,6 +67,11 @@ function buildAnalysis(tasks,{days='all',port='all',review='all',severity='all',
   const tcp=visibleEndpoints.filter(e=>e.transport==='TCP');
   const products=analysisCount(tcp.map(e=>e.fingerprint?.product).filter(Boolean));
   const technologies=analysisCount(tcp.flatMap(e=>Array.from(new Set((e.fingerprint?.technologies||[]).map(t=>t.name)))));
+  const openBySeverity=Object.fromEntries(analysisSeverities.map(label=>[label,open.filter(f=>f.severity===label).length]));
+  const epssHot=visibleFindings.filter(f=>Number.isFinite(f.epss_percentile)&&f.epss_percentile>=0.9).length;
+  const highCvss=visibleFindings.filter(f=>Number.isFinite(f.cvss_score)&&f.cvss_score>=7).length;
+  const demoted=visibleFindings.filter(f=>['product_version_platform_conflict','version_match_distro_ambiguous'].includes(f.confidence)).length;
+  const triageBacklog=visibleFindings.filter(f=>f.status==='open'||f.status==='reviewed').length;
   return {tasks:scoped,hosts:visibleHosts,endpoints:visibleEndpoints,findings:visibleFindings,open,tcp,products,technologies,udpUnanswered,icmpResponses,
     ports:Array.from(new Set([...endpoints.values(),...observations.values()].map(e=>e.port))).sort((a,b)=>a-b),
     vendors:analysisCount(tcp.map(e=>e.fingerprint?.vendor||e.fingerprint?.hardware_vendor).filter(Boolean)),
@@ -77,6 +82,7 @@ function buildAnalysis(tasks,{days='all',port='all',review='all',severity='all',
     statuses:analysisCount(visibleFindings.map(f=>f.status||'open')),
     cves:new Set(visibleFindings.map(f=>f.vulnerability_id).filter(Boolean)).size,
     kev:visibleFindings.filter(f=>f.known_exploited).length,
+    openBySeverity,epssHot,highCvss,demoted,triageBacklog,
     identified:tcp.filter(e=>e.fingerprint?.product||e.fingerprint?.service_name).length,
     versioned:tcp.filter(e=>e.fingerprint?.version).length,
     web:tcp.filter(e=>e.web_pages?.length),
@@ -97,9 +103,52 @@ function analysisBars(rows,{action='',limit=8,severity=false}={}){
     return `<${tag} class="analysis-bar ${severity?attr(row.label):''}" ${action?`data-action="${attr(action)}" data-value="${attr(row.value??row.label)}"`:''}><span class="analysis-bar-label" ${severity?'':'data-no-translate'}>${esc(severity?tr(row.label.charAt(0).toUpperCase()+row.label.slice(1)):tr(row.label))}</span><span class="analysis-bar-track" aria-hidden="true"><i style="width:${row.count/max*100}%"></i></span><strong class="mono">${row.count.toLocaleString()}</strong></${tag}>`;
   }).join('')}</div>${rows.length>limit?`<p class="analysis-chart-note">${tr('Showing the most frequent')} ${limit} / ${rows.length}</p>`:''}`;
 }
+function analysisSeveritySplit(data){
+  return `<div class="analysis-metric-split" aria-hidden="true">${analysisSeverities.map(label=>{
+    const count=data.openBySeverity[label]||0;
+    return `<i class="${attr(label)}" style="flex:${Math.max(count,0)}" title="${attr(tr(label)+': '+count)}"></i>`;
+  }).join('')}${data.open.length?'':`<i class="empty" style="flex:1"></i>`}</div><div class="analysis-metric-split-legend">${analysisSeverities.filter(label=>(data.openBySeverity[label]||0)>0).map(label=>`<span class="${attr(label)}">${tr(label.charAt(0).toUpperCase()+label.slice(1))} <b class="mono">${data.openBySeverity[label]}</b></span>`).join('')||`<span class="muted">${tr('No open findings')}</span>`}</div>`;
+}
 function analysisMetrics(data){
-  const metrics=[['Unique targets',data.hosts.length,`${data.hosts.filter(h=>h.responded).length} ${tr('with recorded responses')}`],['Observed endpoints',data.endpoints.length,`${data.tcp.length} TCP · ${data.endpoints.length-data.tcp.length} UDP`],['Open findings',data.open.length,`${data.open.filter(f=>['critical','high'].includes(f.severity)).length} ${tr('critical / high')}`],['CVE identifiers',data.cves,`${data.kev} ${tr('KEV-referenced observations')}`]];
-  return `<div class="analysis-metrics">${metrics.map(([label,count,caption])=>`<div><span>${tr(label)}</span><strong class="mono">${count.toLocaleString()}</strong><small>${esc(caption)}</small></div>`).join('')}</div>`;
+  const urgent=(data.openBySeverity.critical||0)+(data.openBySeverity.high||0);
+  const udp=data.endpoints.length-data.tcp.length;
+  const metrics=[
+    {tone:'targets',tab:'surface',label:'Unique targets',count:data.hosts.length,caption:`${data.hosts.filter(h=>h.responded).length} ${tr('with recorded responses')}`,extra:`<div class="analysis-metric-foot"><span>${tr('In scope')}</span><b class="mono">${data.tasks.length} ${tr('scans')}</b></div>`},
+    {tone:'endpoints',tab:'surface',label:'Observed endpoints',count:data.endpoints.length,caption:`${data.tcp.length} TCP · ${udp} UDP`,extra:`<div class="analysis-metric-foot"><span>TCP</span><b class="mono">${data.tcp.length}</b><span>UDP</span><b class="mono">${udp}</b></div>`},
+    {tone:urgent?'findings-hot':'findings',tab:'exposure',label:'Open findings',count:data.open.length,caption:`${urgent} ${tr('critical / high')}`,extra:analysisSeveritySplit(data)},
+    {tone:data.kev?'intel-hot':'intel',tab:'exposure',label:'CVE identifiers',count:data.cves,caption:`${data.kev} ${tr('KEV-referenced observations')}`,extra:`<div class="analysis-metric-foot"><span>KEV</span><b class="mono">${data.kev}</b><span>EPSS ≥90%</span><b class="mono">${data.epssHot}</b></div>`}
+  ];
+  return `<div class="analysis-metrics" role="list" aria-label="${attr(tr('Analysis metrics'))}">${metrics.map(m=>`<div role="listitem" class="analysis-metric-card tone-${attr(m.tone)}" data-action="analysis-tab" data-tab="${attr(m.tab)}" tabindex="0"><span class="analysis-metric-label">${tr(m.label)}</span><strong class="mono analysis-metric-value">${m.count.toLocaleString()}</strong><small class="analysis-metric-caption">${esc(m.caption)}</small>${m.extra||''}</div>`).join('')}</div>`;
+}
+function analysisSeverityRing(data){
+  const total=data.open.length;
+  if(!total)return `<div class="analysis-ring empty"><div><strong class="mono">0</strong><small>${tr('Open')}</small></div></div>`;
+  let cursor=0;
+  const stops=analysisSeverities.map(label=>{
+    const share=(data.openBySeverity[label]||0)/total*100;
+    const start=cursor;cursor+=share;
+    const colors={critical:'#b23f45',high:'#a34b22',medium:'#966619',low:'#748575',info:'#8a9690'};
+    return share?`${colors[label]} ${start}% ${cursor}%`:null;
+  }).filter(Boolean);
+  return `<div class="analysis-ring" style="--ring:conic-gradient(${stops.join(',')})" aria-label="${attr(tr('Open findings by severity'))}"><div><strong class="mono">${total}</strong><small>${tr('Open')}</small></div></div>`;
+}
+function analysisIntelFocus(data){
+  const rows=[
+    ['CISA KEV observations',data.kev,'',''],
+    ['CVSS ≥ 7.0 observations',data.highCvss,'',''],
+    ['EPSS percentile ≥ 90%',data.epssHot,'',''],
+    ['Demoted confidence candidates',data.demoted,'',''],
+    ['Triage backlog (open + reviewed)',data.triageBacklog,'analysis-review','open']
+  ];
+  return `<ul class="analysis-intel-list">${rows.map(([label,count,action,value])=>{
+    const tag=action?'button':'div';
+    return `<li><${tag} class="analysis-intel-row" ${action?`data-action="${attr(action)}" data-value="${attr(value)}"`:''}><span>${tr(label)}</span><strong class="mono">${count.toLocaleString()}</strong></${tag}></li>`;
+  }).join('')}</ul><p class="analysis-chart-note">${tr('Intel counts are triage signals from recorded findings, not proof of exploitation.')}</p>`;
+}
+function analysisPriorityQueue(data){
+  const rows=data.open.filter(f=>['critical','high','medium'].includes(f.severity)).slice(0,8);
+  if(!rows.length)return `<p class="analysis-no-data">${tr('No open medium-or-higher findings in this scope.')}</p>`;
+  return `<div class="analysis-priority-queue">${rows.map(f=>`<button type="button" class="analysis-priority-item" data-action="finding-detail" data-task="${attr(f.taskId)}" data-id="${attr(f.id)}">${badge(f.severity)}<span class="analysis-priority-copy"><strong>${esc(f.title)}</strong><small class="mono">${esc(f.host)}:${f.port}${f.vulnerability_id?` · ${esc(f.vulnerability_id)}`:''}${f.known_exploited?' · KEV':''}${Number.isFinite(f.epss_percentile)?` · EPSS ${Math.round(f.epss_percentile*100)}%`:''}</small></span>${icon('arrow')}</button>`).join('')}</div>`;
 }
 function analysisHostTable(data){
   if(!data.hosts.length)return empty('assets','No matching assets','Change the search or analysis filters.');
@@ -129,9 +178,12 @@ function analysisTimeline(data){
   }).join('')}</div>`;
 }
 function analysisSummary(data){
-  return `<div class="analysis-grid">${analysisPanel('01 / '+tr('EXPOSURE'),'Open findings by severity','Unique latest rule observations; open review status only.',analysisBars(analysisSeverities.map(label=>({label,count:data.open.filter(f=>f.severity===label).length})),{severity:true,action:'analysis-severity'}))}${analysisPanel('02 / '+tr('SURFACE'),'Service distribution','Unique host / transport / port endpoints. Select a bar to search.',analysisBars(data.services,{action:'analysis-service'}))}</div>`+
-    analysisPanel('03 / '+tr('PRIORITY'),'Targets requiring attention','Sorted by open critical, high, then total open observations. Up to 15 targets.',analysisHostTable(data))+
-    analysisPanel('04 / '+tr('HISTORY'),'Scan observation history','Up to 12 latest tasks: TCP and finding counts per scan. Different scopes are not a growth trend.',analysisTimeline(data));
+  const coverage=`<div class="analysis-coverage-board">${analysisRatio('Identified service / product',data.identified,data.tcp.length)}${analysisRatio('Recorded product version',data.versioned,data.tcp.length)}${analysisRatio('Web endpoints',data.web.length,data.tcp.length)}${analysisRatio('Saved screenshots',data.captures,Math.max(1,data.web.reduce((n,e)=>n+(e.web_pages?.length||0),0)))}</div>`;
+  return `<div class="analysis-hero-grid">${analysisPanel('01 / '+tr('EXPOSURE'),'Open findings by severity','Unique latest rule observations; open review status only.',`<div class="analysis-exposure-hero">${analysisSeverityRing(data)}<div class="analysis-exposure-bars">${analysisBars(analysisSeverities.map(label=>({label,count:data.openBySeverity[label]||0})),{severity:true,action:'analysis-severity'})}</div></div>`)}${analysisPanel('02 / '+tr('INTEL'),'Intelligence focus','KEV, CVSS, EPSS and demoted confidence from the current finding set.',analysisIntelFocus(data))}</div>`+
+    `<div class="analysis-grid">${analysisPanel('03 / '+tr('SURFACE'),'Service distribution','Unique host / transport / port endpoints. Select a bar to search.',analysisBars(data.services,{action:'analysis-service'}))}${analysisPanel('04 / '+tr('COVERAGE'),'Collection coverage','Latest TCP endpoints only. Recorded identity is not a verified vulnerability.',coverage)}</div>`+
+    analysisPanel('05 / '+tr('QUEUE'),'Priority investigation queue','Open critical, high and medium findings first. Inspect evidence before triage.',analysisPriorityQueue(data))+
+    analysisPanel('06 / '+tr('PRIORITY'),'Targets requiring attention','Sorted by open critical, high, then total open observations. Up to 15 targets.',analysisHostTable(data))+
+    analysisPanel('07 / '+tr('HISTORY'),'Scan observation history','Up to 12 latest tasks: TCP and finding counts per scan. Different scopes are not a growth trend.',analysisTimeline(data));
 }
 function analysisSurface(data){
   return `<div class="analysis-grid">${analysisPanel('01 / TCP + UDP','Observed ports','Unique responding endpoints per transport and port. Select a bar to filter.',analysisBars(data.portCounts.map(row=>({...row,value:row.label.split(' / ')[0]})),{action:'analysis-port'}))}${analysisPanel('02 / '+tr('IDENTITY'),'Recorded products','Product identities from structured fingerprints; unknown identities are excluded.',analysisBars(data.products))}</div>`+
@@ -205,6 +257,9 @@ function handleAnalysisChange(element){
 document.addEventListener('toggle',event=>{if(event.target.matches?.('.analysis-extra-filters'))analysisFiltersOpen=event.target.open;},true);
 // Roving tab focus follows the standard horizontal tablist keyboard pattern.
 document.addEventListener('keydown',event=>{
+  if(event.target?.matches?.('.analysis-metric-card')&&(event.key==='Enter'||event.key===' ')){
+    event.preventDefault();event.target.click();return;
+  }
   if(!event.target?.matches?.('.analysis-tabs [role=tab]')||!['ArrowLeft','ArrowRight','Home','End'].includes(event.key))return;
   const tabs=Array.from(document.querySelectorAll('.analysis-tabs [role=tab]'));let index=tabs.indexOf(event.target);
   index=event.key==='Home'?0:event.key==='End'?tabs.length-1:(index+(event.key==='ArrowRight'?1:-1)+tabs.length)%tabs.length;
@@ -247,5 +302,12 @@ const analysisText={
   'No observations in this scope.':'Bu kapsamda gözlem yok.','No observed endpoints in this scope.':'Bu kapsamda gözlemlenen uç nokta yok.','Showing the most frequent':'En sık gözlemlenenler','No scans in this window':'Bu dönemde tarama yok','Choose a wider time window or create a scan.':'Daha geniş bir dönem seçin veya tarama oluşturun.','Change the search or analysis filters.':'Aramayı veya analiz filtrelerini değiştirin.',
   'Evidence class':'Kanıt sınıfı','Last observed':'Son gözlem','Critical / high':'Kritik / yüksek','Inspect':'İncele','findings':'bulgu','Unknown':'Bilinmeyen',
   'Not observed; not proof of absence':'Gözlemlenmedi; yokluk kanıtı değildir','Up to 12 targets × 10 most frequent ports. A dash means not observed, not closed.':'En fazla 12 hedef × en sık gözlemlenen 10 port. Çizgi, kapalı değil gözlemlenmemiş anlamına gelir.',
-  'exposure_observation':'Maruziyet gözlemi','version_match_candidate':'Sürüm eşleşmesi adayı','nuclei_template_match':'Nuclei şablon eşleşmesi'
+  'exposure_observation':'Maruziyet gözlemi','version_match_candidate':'Sürüm eşleşmesi adayı','nuclei_template_match':'Nuclei şablon eşleşmesi',
+  'Analysis metrics':'Analiz metrikleri','In scope':'Kapsamda','scans':'tarama','No open findings':'Açık bulgu yok','Open':'Açık',
+  'INTEL':'İSTİHBARAT','Intelligence focus':'İstihbarat odağı','KEV, CVSS, EPSS and demoted confidence from the current finding set.':'Geçerli bulgu kümesinden KEV, CVSS, EPSS ve düşürülmüş güven.',
+  'CISA KEV observations':'CISA KEV gözlemleri','CVSS ≥ 7.0 observations':'CVSS ≥ 7.0 gözlemleri','EPSS percentile ≥ 90%':'EPSS yüzdelik ≥ %90','Demoted confidence candidates':'Düşürülmüş güven adayları','Triage backlog (open + reviewed)':'İnceleme birikimi (açık + incelenen)',
+  'Intel counts are triage signals from recorded findings, not proof of exploitation.':'İstihbarat sayıları kayıtlı bulgulardan gelen inceleme sinyalleridir; sömürü kanıtı değildir.',
+  'COVERAGE':'KAPSAM','Collection coverage':'Toplama kapsamı','QUEUE':'KUYRUK','Priority investigation queue':'Öncelikli inceleme kuyruğu',
+  'Open critical, high and medium findings first. Inspect evidence before triage.':'Önce açık kritik, yüksek ve orta bulgular. İncelemeden önce kanıtı kontrol edin.',
+  'No open medium-or-higher findings in this scope.':'Bu kapsamda açık orta veya üzeri bulgu yok.','Saved screenshots':'Kaydedilen ekran görüntüleri'
 };

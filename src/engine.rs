@@ -261,6 +261,34 @@ impl Engine {
         Ok(json!({"ok": true, "active_id": id}))
     }
 
+    fn delete_block_reason(db: &crate::store::Store) -> Option<&'static str> {
+        if db.has_active_scan() {
+            return Some("Stop or finish scans in this workspace before deleting it");
+        }
+        if db.nuclei.running() {
+            return Some("Wait for Nuclei to finish in this workspace before deleting it");
+        }
+        if db
+            .workspace
+            .operations
+            .verifications
+            .iter()
+            .any(|v| matches!(v.status.as_str(), "queued" | "running"))
+        {
+            return Some("Wait for verification jobs to finish before deleting this workspace");
+        }
+        if db
+            .workspace
+            .operations
+            .deliveries
+            .iter()
+            .any(|d| d.status == "sending")
+        {
+            return Some("Wait for webhook deliveries to finish before deleting this workspace");
+        }
+        None
+    }
+
     pub fn delete(&self, id: &str) -> Result<Value, String> {
         let mut catalog = self
             .catalog
@@ -282,35 +310,8 @@ impl Engine {
                 .map_err(|_| "Workspace map lock failed")?;
             let store = stores.get(id).ok_or("Workspace store is unavailable")?;
             let db = store.lock().map_err(|_| "Workspace lock failed")?;
-            if db.has_active_scan() {
-                return Err("Stop or finish scans in this workspace before deleting it".into());
-            }
-            if db.nuclei.running() {
-                return Err(
-                    "Wait for Nuclei to finish in this workspace before deleting it".into(),
-                );
-            }
-            if db
-                .workspace
-                .operations
-                .verifications
-                .iter()
-                .any(|v| matches!(v.status.as_str(), "queued" | "running"))
-            {
-                return Err(
-                    "Wait for verification jobs to finish before deleting this workspace".into(),
-                );
-            }
-            if db
-                .workspace
-                .operations
-                .deliveries
-                .iter()
-                .any(|d| d.status == "sending")
-            {
-                return Err(
-                    "Wait for webhook deliveries to finish before deleting this workspace".into(),
-                );
+            if let Some(reason) = Self::delete_block_reason(&db) {
+                return Err(reason.into());
             }
             // Ask scheduler/ops workers to exit before the directory is removed.
             db.request_shutdown();
@@ -512,8 +513,42 @@ mod tests {
     #[test]
     fn delete_rejects_active_verification_and_sending_delivery() {
         use crate::operations::{Delivery, Verification};
-        let root = std::env::temp_dir().join(format!(
+        // Gate logic is checked on an isolated store so the ops worker cannot reclaim
+        // injected running/sending rows before delete observes them.
+        let directory = std::env::temp_dir().join(format!(
             "cumo-engine-delete-gate-{}-{}",
+            std::process::id(),
+            now()
+        ));
+        let _ = fs::remove_dir_all(&directory);
+        let mut store = crate::store::Store::open(&directory).unwrap();
+        store.workspace.operations.verifications.push(Verification {
+            id: "v1".into(),
+            status: "queued".into(),
+            ..Default::default()
+        });
+        assert!(
+            Engine::delete_block_reason(&store)
+                .unwrap()
+                .contains("verification")
+        );
+        store.workspace.operations.verifications.clear();
+        store.workspace.operations.deliveries.push(Delivery {
+            id: "d1".into(),
+            status: "sending".into(),
+            ..Default::default()
+        });
+        assert!(
+            Engine::delete_block_reason(&store)
+                .unwrap()
+                .contains("webhook")
+        );
+        store.workspace.operations.deliveries.clear();
+        assert!(Engine::delete_block_reason(&store).is_none());
+
+        // Integration path: queued verification is not reclaimed by the ops worker.
+        let root = std::env::temp_dir().join(format!(
+            "cumo-engine-delete-int-{}-{}",
             std::process::id(),
             now()
         ));
@@ -522,32 +557,22 @@ mod tests {
         let created = engine.create("Ops busy").unwrap();
         let id = created["id"].as_str().unwrap().to_owned();
         {
-            let (_, store) = engine.resolve(Some(&id)).unwrap();
-            let mut db = store.lock().unwrap();
+            let (_, shared) = engine.resolve(Some(&id)).unwrap();
+            let mut db = shared.lock().unwrap();
             db.workspace.operations.verifications.push(Verification {
-                id: "v1".into(),
-                status: "running".into(),
+                id: "v-queued".into(),
+                status: "queued".into(),
                 ..Default::default()
             });
         }
         assert!(engine.delete(&id).unwrap_err().contains("verification"));
         {
-            let (_, store) = engine.resolve(Some(&id)).unwrap();
-            let mut db = store.lock().unwrap();
+            let (_, shared) = engine.resolve(Some(&id)).unwrap();
+            let mut db = shared.lock().unwrap();
             db.workspace.operations.verifications.clear();
-            db.workspace.operations.deliveries.push(Delivery {
-                id: "d1".into(),
-                status: "sending".into(),
-                ..Default::default()
-            });
-        }
-        assert!(engine.delete(&id).unwrap_err().contains("webhook"));
-        {
-            let (_, store) = engine.resolve(Some(&id)).unwrap();
-            let mut db = store.lock().unwrap();
-            db.workspace.operations.deliveries.clear();
         }
         engine.delete(&id).unwrap();
         let _ = fs::remove_dir_all(&root);
+        let _ = fs::remove_dir_all(&directory);
     }
 }

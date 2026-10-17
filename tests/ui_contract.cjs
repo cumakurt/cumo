@@ -71,10 +71,12 @@ run('query="does-not-exist"');
 assert.ok(run('overviewView()').includes('No matching assets'));
 assert.ok(!run('priorityFindings()').includes('Critical priority fixture'));
 run('query=""');
-for(const [status,action] of [['running','task-pause'],['paused','task-resume'],['queued','task-detail'],['completed','task-detail'],['failed','task-detail']]){
+for(const [status,action] of [['running','task-pause'],['paused','task-resume'],['queued','task-stop'],['completed','task-detail'],['failed','task-detail']]){
   sandbox.operationStatus=status;
   assert.ok(run('nextScanAction({id:"fixture",status:operationStatus})').includes(`data-action="${action}"`));
 }
+assert.ok(run('nextScanAction({id:"fixture",status:"running"})').includes('data-action="task-stop"'));
+assert.ok(run('nextScanAction({id:"fixture",status:"paused"})').includes('data-action="task-stop"'));
 assert.ok(run('taskTiming({status:"completed",created_at:1,finished_at:2})').includes('Finished'));
 assert.ok(run('taskTiming({status:"queued",created_at:1,scheduled_at:2})').includes('Scheduled'));
 // Analysis exports share the spreadsheet escaping contract and never export audit secrets.
@@ -90,6 +92,26 @@ sandbox.fixture=fixture;
 run('state.tasks=fixture.tasks;state.events=[{timestamp:1,message:"<script>bad</script>"}];');
 for(const view of ['assuranceView','operationsView','analysisView','iconCatalogView','overviewView','assetsView','findingsView','tasksView','networkView','webView','activityView']) {
   const html=run(`${view}()`);assert.ok(!html.includes('<img src=x'),view);assert.ok(!html.includes('<script>'),view);assert.ok(!html.includes('undefined'),view);checks++;
+}
+{
+  const analysis=run('analysisView()');
+  assert.ok(analysis.includes('analysis-metric-card'));
+  assert.ok(analysis.includes('analysis-metric-value'));
+  assert.ok(analysis.includes('analysis-ring')||analysis.includes('No scans in this window')||analysis.includes('No matching assets'));
+  assert.ok(analysis.includes('Priority investigation queue')||analysis.includes('Öncelikli inceleme kuyruğu')||analysis.includes('No scans in this window')||analysis.includes('No matching assets'));
+}
+{
+  const previous=run('state.tasks');
+  run('state.tasks=[{id:"run-1",name:"Live",status:"running",targets:"192.0.2.1",ports:"80",checked:1,total:10,assets:[],findings:[],created_at:1,phase:"nuclei"}]');
+  const controls=run('nextScanAction(state.tasks[0])');
+  assert.ok(controls.includes('data-action="task-pause"'));
+  assert.ok(controls.includes('data-action="task-stop"'));
+  assert.ok(controls.includes('data-keep-visible="1"'));
+  const tasksHtml=run('tasksView()');
+  assert.ok(tasksHtml.includes('data-action="task-stop"'));
+  assert.ok(tasksHtml.includes('Stop scan')||tasksHtml.includes('Taramayı durdur'));
+  sandbox.previousTasks=previous;
+  run('state.tasks=previousTasks');
 }
 run('assetDetail(state.tasks[0].id,state.tasks[0].assets[0].host)');
 assert.ok(!nodes.get('dialog-content').innerHTML.includes('<script>'));
@@ -492,6 +514,9 @@ run('query="rabbitmq-factory-guest"');assert.ok(run('accountsView()').includes('
 assert.ok(run('settingsView()').includes('id="nuclei-settings-form"'));
 assert.ok(run('settingsView()').includes('/usr/local/cumo/nuclei/nuclei'));
 assert.ok(run('settingsView()').includes('data-action="nuclei-update"'));
+assert.ok(run('settingsView()').includes('name="minimum_severity"'));
+assert.ok(run('settingsView()').includes('name="interactsh_server"'));
+assert.ok(run('settingsView()').includes('pin your own server'));
 run('newScan()');assert.ok(nodes.get('dialog-content').innerHTML.includes('name="nuclei_enabled" type="checkbox" checked'));
 run('state.settings.nuclei={enabled:false}');run('newScan()');assert.ok(!nodes.get('dialog-content').innerHTML.includes('name="nuclei_enabled" type="checkbox" checked'));
 run('state.settings.nuclei=undefined;state.nuclei_status={binary_present:true,templates_present:true,update:{running:true,phase:"Downloading official Nuclei templates",log:["<script>bad</script>"]}}');

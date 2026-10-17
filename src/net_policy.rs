@@ -105,6 +105,54 @@ pub fn redact_http_proxy(proxy: &str) -> String {
     format!("{scheme}://***@{host}")
 }
 
+/// Reconcile a redacted proxy form (`scheme://***@host`) with the stored secret URL.
+///
+/// The UI shows redacted userinfo. Saving must keep credentials while still allowing the
+/// operator to change scheme/host/port without re-typing the password.
+pub fn merge_redacted_http_proxy(stored: &str, submitted: &str) -> Result<String, String> {
+    if !submitted.contains("***@") {
+        return Ok(submitted.to_owned());
+    }
+    validate_http_proxy(submitted)?;
+    if stored.is_empty() {
+        return Err(
+            "Proxy credentials were redacted; enter the full proxy URL including credentials"
+                .into(),
+        );
+    }
+    validate_http_proxy(stored)?;
+    if redact_http_proxy(stored) == submitted {
+        return Ok(stored.to_owned());
+    }
+    let Some((scheme, rest)) = submitted.split_once("://") else {
+        return Err("HTTP proxy URL is missing a scheme".into());
+    };
+    let Some((_marker, host)) = rest.rsplit_once('@') else {
+        return Err("HTTP proxy URL is missing a host".into());
+    };
+    if host.is_empty() || host.starts_with(':') {
+        return Err("HTTP proxy URL is missing a host".into());
+    }
+    let Some((_stored_scheme, stored_rest)) = stored.split_once("://") else {
+        return Err("Stored HTTP proxy URL is invalid".into());
+    };
+    let Some((userinfo, _)) = stored_rest.rsplit_once('@') else {
+        // Stored proxy had no credentials; accept the new host without inventing userinfo.
+        let merged = format!("{scheme}://{host}");
+        validate_http_proxy(&merged)?;
+        return Ok(merged);
+    };
+    if userinfo.is_empty() || userinfo.contains("***") {
+        return Err(
+            "Proxy credentials were redacted; enter the full proxy URL including credentials"
+                .into(),
+        );
+    }
+    let merged = format!("{scheme}://{userinfo}@{host}");
+    validate_http_proxy(&merged)?;
+    Ok(merged)
+}
+
 pub fn validate_report_branding(
     org: &str,
     title: &str,
@@ -484,6 +532,32 @@ mod tests {
         assert_eq!(
             redact_http_proxy("http://127.0.0.1:8080"),
             "http://127.0.0.1:8080"
+        );
+        assert_eq!(
+            merge_redacted_http_proxy(
+                "http://user:secret@127.0.0.1:8080",
+                "http://***@127.0.0.1:8080"
+            )
+            .unwrap(),
+            "http://user:secret@127.0.0.1:8080"
+        );
+        assert_eq!(
+            merge_redacted_http_proxy(
+                "http://user:secret@127.0.0.1:8080",
+                "http://***@10.0.0.1:9090"
+            )
+            .unwrap(),
+            "http://user:secret@10.0.0.1:9090"
+        );
+        assert_eq!(
+            merge_redacted_http_proxy("http://127.0.0.1:8080", "https://***@proxy.example:8443")
+                .unwrap(),
+            "https://proxy.example:8443"
+        );
+        assert!(
+            merge_redacted_http_proxy("", "http://***@127.0.0.1:8080")
+                .unwrap_err()
+                .contains("full proxy URL")
         );
         assert!(validate_interface_name("eth0").is_ok());
         assert!(validate_interface_name("../etc").is_err());

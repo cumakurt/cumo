@@ -21,6 +21,9 @@ assert.equal(run('data.findings.length'),2);
 assert.equal(run('data.rawFindings'),3);
 assert.equal(run('data.open.length'),1);
 assert.equal(run('data.cves'),1);
+assert.equal(run('data.kev'),1);
+assert.equal(run('data.openBySeverity.high'),1);
+assert.equal(run('data.triageBacklog'),1);
 assert.equal(run('data.captures'),0); // Replaced by the newest observed endpoint, not accumulated.
 assert.equal(run('data.captureErrors'),1);
 assert.equal(run('data.versioned'),0);

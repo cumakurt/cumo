@@ -111,6 +111,9 @@ fn triage_finding(db: &mut Store, task_id: &str, id: &str, status: &str) -> Resu
             status: status.into(),
             evidence: finding.evidence.clone(),
         });
+        if finding.history.len() > 64 {
+            finding.history.drain(..finding.history.len() - 64);
+        }
     }
     let reviewed = finding.clone();
     if let Some(case) = db
@@ -781,9 +784,12 @@ pub fn dispatch(
         "/api/settings"=> {
             let mut settings:Settings=decode(body)?;
             if decode::<Value>(body)?.get("nuclei").is_none() { settings.nuclei=db.workspace.settings.nuclei.clone(); }
-            // State redacts proxy userinfo as ***; keep the stored secret unless the operator replaced the URL.
+            // State redacts proxy userinfo as ***; merge host/scheme changes with stored credentials.
             if settings.http_proxy.contains("***@") {
-                settings.http_proxy = db.workspace.settings.http_proxy.clone();
+                settings.http_proxy = crate::net_policy::merge_redacted_http_proxy(
+                    &db.workspace.settings.http_proxy,
+                    &settings.http_proxy,
+                )?;
             }
             apply_scan_rate_preset(&mut settings)?;
             validate_settings(&settings)?;
@@ -915,7 +921,21 @@ pub fn dispatch(
             match action {
                 "pause" if task.status=="running"=>task.status="paused".into(),
                 "resume" if task.status=="paused"=>task.status="running".into(),
-                "stop" if ["queued","running","paused"].contains(&task.status.as_str())=>{task.status="stopped".into();task.audit.passwords.clear();task.finished_at=Some(now());task.append_mode=false;},
+                "stop" if ["queued","running","paused"].contains(&task.status.as_str())=>{
+                    task.status="stopped".into();
+                    task.phase="stopped".into();
+                    task.audit.passwords.clear();
+                    task.finished_at=Some(now());
+                    task.append_mode=false;
+                    // Surface Nuclei stop immediately so the UI does not keep a stale "running" report.
+                    if matches!(task.nuclei_report.status.as_str(), "running" | "queued") {
+                        task.nuclei_report.status="stopped".into();
+                        task.nuclei_report.finished_at=Some(now());
+                        if task.nuclei_report.error.as_ref().is_none_or(String::is_empty) {
+                            task.nuclei_report.error=Some("Nuclei scan stopped".into());
+                        }
+                    }
+                },
                 "rerun" if !["queued","running","paused"].contains(&task.status.as_str())=> {
                     if task.audit.enabled && task.audit.passwords.is_empty() && !crate::auth::uses_bundled_dictionary(&task.audit) {return Err("Credential passwords are not retained. Create a new scan and supply the credential list again".into());}
                     task.nuclei_report=Default::default();task.status="queued".into();task.phase="discovery".into();task.scheduled_at=0;task.checked=0;task.assets.clear();task.findings.clear();task.error=None;task.finished_at=None;task.append_mode=false;
@@ -1862,7 +1882,19 @@ mod tests {
         dispatch(&store, "POST", &format!("/api/tasks/{id}/pause"), b"{}").unwrap();
         assert_eq!(store.lock().unwrap().workspace.tasks[0].status, "paused");
         dispatch(&store, "POST", &format!("/api/tasks/{id}/resume"), b"{}").unwrap();
+        {
+            let mut db = store.lock().unwrap();
+            db.workspace.tasks[0].phase = "nuclei".into();
+            db.workspace.tasks[0].nuclei_report.status = "running".into();
+        }
         dispatch(&store, "POST", &format!("/api/tasks/{id}/stop"), b"{}").unwrap();
+        {
+            let task = &store.lock().unwrap().workspace.tasks[0];
+            assert_eq!(task.status, "stopped");
+            assert_eq!(task.phase, "stopped");
+            assert_eq!(task.nuclei_report.status, "stopped");
+            assert!(task.finished_at.is_some());
+        }
         assert!(dispatch(&store, "POST", &format!("/api/tasks/{id}/rerun"), b"{}").is_err());
         assert!(dispatch(&store, "POST", &format!("/api/tasks/{id}/delete"), b"{}").is_err());
         store.lock().unwrap().active_tasks.clear();
@@ -1943,6 +1975,36 @@ mod tests {
         assert!(persisted.contains("\"random_scan_ip\": false"));
         assert!(persisted.contains("\"deep_analysis\": false"));
         assert!(persisted.contains("\"language\": \"tr\""));
+        drop(store);
+        fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn settings_merge_redacted_proxy_host_changes() {
+        let directory = std::env::temp_dir().join(format!("cumo-proxy-merge-{}", identifier()));
+        let store = Arc::new(Mutex::new(Store::open(&directory).unwrap()));
+        {
+            let mut db = store.lock().unwrap();
+            db.workspace.settings.http_proxy = "http://user:super-secret@127.0.0.1:8080".into();
+            db.save().unwrap();
+        }
+        let state = dispatch(&store, "GET", "/api/state", b"").unwrap();
+        assert_eq!(state["settings"]["http_proxy"], "http://***@127.0.0.1:8080");
+        let body = serde_json::json!({
+            "workers": 16,
+            "timeout_ms": 600,
+            "theme": "light",
+            "scan_mode": "pcap",
+            "scan_rate_preset": "normal",
+            "scan_rate": 2000,
+            "socket_concurrency": 256,
+            "http_proxy": "http://***@10.0.0.1:9090"
+        });
+        dispatch(&store, "POST", "/api/settings", body.to_string().as_bytes()).unwrap();
+        assert_eq!(
+            store.lock().unwrap().workspace.settings.http_proxy,
+            "http://user:super-secret@10.0.0.1:9090"
+        );
         drop(store);
         fs::remove_dir_all(directory).unwrap();
     }

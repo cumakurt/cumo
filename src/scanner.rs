@@ -1439,6 +1439,23 @@ fn merge_web_page_screenshots(pages: &mut [WebPage], prior: &[WebPage]) {
     }
 }
 
+fn push_finding_history(
+    finding: &mut Finding,
+    stamp: u64,
+    status: &str,
+    evidence: impl Into<String>,
+) {
+    finding.history.push(FindingEvent {
+        timestamp: stamp,
+        action: "status_changed".into(),
+        status: status.into(),
+        evidence: evidence.into(),
+    });
+    if finding.history.len() > 64 {
+        finding.history.drain(..finding.history.len() - 64);
+    }
+}
+
 /// After append rediscovery, drop closed services and resolve stale open findings.
 fn retire_closed_append_endpoints(task: &mut Task, open: &[OpenPort], scanned_hosts: &[String]) {
     use std::collections::HashSet;
@@ -1467,12 +1484,12 @@ fn retire_closed_append_endpoints(task: &mut Task, open: &[OpenPort], scanned_ho
             continue;
         }
         finding.status = "resolved".into();
-        finding.history.push(FindingEvent {
-            timestamp: stamp,
-            action: "resolved".into(),
-            status: "resolved".into(),
-            evidence: "Endpoint not observed open during append rediscovery".into(),
-        });
+        push_finding_history(
+            finding,
+            stamp,
+            "resolved",
+            "Endpoint not observed open during append rediscovery",
+        );
     }
 }
 
@@ -1502,6 +1519,27 @@ fn merge_append_findings(
             finding.history = old.history;
         }
         findings.push(finding);
+    }
+    // Rules that no longer match must not erase operator triage.
+    let stamp = now();
+    for mut leftover in prior.into_values() {
+        match leftover.status.as_str() {
+            "accepted" | "not_applicable" => findings.push(leftover),
+            "open" | "reviewed" => {
+                leftover.status = "resolved".into();
+                push_finding_history(
+                    &mut leftover,
+                    stamp,
+                    "resolved",
+                    "Observation no longer matched during append rediscovery",
+                );
+                findings.push(leftover);
+            }
+            _ => {
+                // Already resolved/closed decisions stay visible for audit.
+                findings.push(leftover);
+            }
+        }
     }
 }
 
@@ -2236,6 +2274,73 @@ mod tests {
     }
 
     #[test]
+    fn merge_append_findings_keeps_accepted_and_resolves_stale_open() {
+        let mut findings = vec![
+            Finding {
+                id: "keep-accepted".into(),
+                host: "192.0.2.1".into(),
+                port: 80,
+                title: "Accepted exposure".into(),
+                severity: "low".into(),
+                evidence: "old".into(),
+                recommendation: "review".into(),
+                rule_id: "exposure-gone".into(),
+                status: "accepted".into(),
+                history: vec![],
+                finding_type: "exposure_observation".into(),
+                confidence: "observed".into(),
+                vulnerability_id: None,
+                cvss_score: None,
+                known_exploited: false,
+                epss_score: None,
+                epss_percentile: None,
+                references: vec![],
+            },
+            Finding {
+                id: "resolve-open".into(),
+                host: "192.0.2.1".into(),
+                port: 80,
+                title: "Stale open".into(),
+                severity: "info".into(),
+                evidence: "old".into(),
+                recommendation: "review".into(),
+                rule_id: "exposure-stale".into(),
+                status: "open".into(),
+                history: vec![],
+                finding_type: "exposure_observation".into(),
+                confidence: "observed".into(),
+                vulnerability_id: None,
+                cvss_score: None,
+                known_exploited: false,
+                epss_score: None,
+                epss_percentile: None,
+                references: vec![],
+            },
+        ];
+        merge_append_findings(&mut findings, "192.0.2.1", 80, Vec::new());
+        assert_eq!(findings.len(), 2);
+        let accepted = findings
+            .iter()
+            .find(|finding| finding.id == "keep-accepted")
+            .unwrap();
+        assert_eq!(accepted.status, "accepted");
+        let resolved = findings
+            .iter()
+            .find(|finding| finding.id == "resolve-open")
+            .unwrap();
+        assert_eq!(resolved.status, "resolved");
+        assert_eq!(resolved.history.last().unwrap().action, "status_changed");
+        assert!(
+            resolved
+                .history
+                .last()
+                .unwrap()
+                .evidence
+                .contains("no longer matched")
+        );
+    }
+
+    #[test]
     fn retire_closed_append_endpoints_resolves_stale_open_findings() {
         let fixture: serde_json::Value =
             serde_json::from_str(include_str!("../examples/sample-tasks.json")).unwrap();
@@ -2348,12 +2453,9 @@ mod tests {
             .find(|finding| finding.id == "f-open")
             .unwrap();
         assert_eq!(closed.status, "resolved");
-        assert!(
-            closed
-                .history
-                .iter()
-                .any(|event| event.evidence.contains("append rediscovery"))
-        );
+        assert!(closed.history.iter().any(|event| {
+            event.action == "status_changed" && event.evidence.contains("append rediscovery")
+        }));
         assert_eq!(
             task.findings
                 .iter()

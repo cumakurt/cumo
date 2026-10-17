@@ -48,7 +48,16 @@ pub struct Config {
     pub headless: bool,
     pub fuzzing: bool,
     pub oast: bool,
+    /// Required HTTPS Interactsh/OAST server when `oast` is enabled (never the public default).
+    #[serde(default)]
+    pub interactsh_server: String,
+    /// Lowest template severity retained (`info` keeps Nuclei's full severity set).
+    #[serde(default = "default_minimum_severity")]
+    pub minimum_severity: String,
     pub allow_unsigned: bool,
+}
+fn default_minimum_severity() -> String {
+    "info".into()
 }
 impl Default for Config {
     fn default() -> Self {
@@ -70,9 +79,56 @@ impl Default for Config {
             headless: false,
             fuzzing: false,
             oast: false,
+            interactsh_server: String::new(),
+            minimum_severity: default_minimum_severity(),
             allow_unsigned: false,
         }
     }
+}
+fn severity_rank(severity: &str) -> u8 {
+    match severity {
+        "critical" => 5,
+        "high" => 4,
+        "medium" => 3,
+        "low" => 2,
+        "info" | "unknown" => 1,
+        _ => 0,
+    }
+}
+fn severity_cli_list(minimum: &str) -> &'static str {
+    match minimum {
+        "critical" => "critical",
+        "high" => "critical,high",
+        "medium" => "critical,high,medium",
+        "low" => "critical,high,medium,low",
+        _ => "critical,high,medium,low,info",
+    }
+}
+fn validate_interactsh_server(server: &str) -> Result<(), String> {
+    if server.is_empty() {
+        return Ok(());
+    }
+    if server.len() > 512 {
+        return Err("Interactsh server URL must be at most 512 characters".into());
+    }
+    let lower = server.to_ascii_lowercase();
+    if !(lower.starts_with("https://") || lower.starts_with("http://")) {
+        return Err("Interactsh server must use http:// or https://".into());
+    }
+    if server.chars().any(char::is_control) || server.contains(' ') {
+        return Err("Interactsh server URL is invalid".into());
+    }
+    let host = server
+        .split_once("://")
+        .map(|(_, rest)| rest)
+        .unwrap_or(server)
+        .split('/')
+        .next()
+        .unwrap_or("");
+    if host.is_empty() || host.starts_with(':') || host.contains('@') {
+        return Err("Interactsh server URL must not include credentials".into());
+    }
+    Ok(())
 }
 fn path_valid(value: &str) -> bool {
     let p = Path::new(value);
@@ -140,6 +196,20 @@ pub fn validate(config: &Config) -> Result<(), String> {
             "Nuclei limits: 1–500 requests/s, 1–50 workers, 1–50 bulk size, 1–60 s request timeout, 0–2 retries, 1–50 host errors, 1–1440 minutes per task"
                 .into(),
         );
+    }
+    if !["info", "low", "medium", "high", "critical"].contains(&config.minimum_severity.as_str()) {
+        return Err("Nuclei minimum severity must be info, low, medium, high, or critical".into());
+    }
+    validate_interactsh_server(&config.interactsh_server)?;
+    if config.oast {
+        if config.interactsh_server.is_empty() {
+            return Err(
+                "OAST requires an explicit Interactsh server URL; the public Interactsh service is not used"
+                    .into(),
+            );
+        }
+    } else if !config.interactsh_server.is_empty() {
+        return Err("Interactsh server is only used when OAST is enabled".into());
     }
     Ok(())
 }
@@ -384,9 +454,18 @@ fn run_process(
         loop {
             let desired = control();
             if desired == Control::Stop {
+                // SIGKILL the process group immediately (works even after SIGSTOP pause).
+                unsafe {
+                    kill(-(child.0.id() as i32), 9);
+                }
+                let _ = child.0.try_wait();
                 return Err("Nuclei scan stopped".into());
             }
             if start.elapsed() > deadline {
+                unsafe {
+                    kill(-(child.0.id() as i32), 9);
+                }
+                let _ = child.0.try_wait();
                 return Err("Nuclei execution deadline exceeded; results are partial".into());
             }
             if desired == Control::Pause && !paused {
@@ -646,6 +725,8 @@ fn scan_args(config: &Config, targets: &Path, proxy: &str) -> Vec<String> {
             "dos,bruteforce,fuzz"
         }
         .into(),
+        "-severity".into(),
+        severity_cli_list(&config.minimum_severity).into(),
     ];
     if !proxy.is_empty() {
         args.extend(["-proxy".into(), proxy.to_owned()]);
@@ -665,7 +746,9 @@ fn scan_args(config: &Config, targets: &Path, proxy: &str) -> Vec<String> {
             ]);
         }
     }
-    if !config.oast {
+    if config.oast {
+        args.extend(["-iserver".into(), config.interactsh_server.clone()]);
+    } else {
         args.push("-ni".into());
     }
     if !config.allow_unsigned {
@@ -715,7 +798,11 @@ fn bounded(value: &Value, max: usize) -> String {
     }
     result
 }
-fn parse_finding(value: &Value, targets: &[WebTarget]) -> Result<Option<Finding>, String> {
+fn parse_finding(
+    value: &Value,
+    targets: &[WebTarget],
+    minimum_severity: &str,
+) -> Result<Option<Finding>, String> {
     if !matches!(value["type"].as_str(), Some("http" | "ssl" | "headless")) {
         return Err("Unsupported Nuclei result protocol".into());
     }
@@ -775,6 +862,14 @@ fn parse_finding(value: &Value, targets: &[WebTarget]) -> Result<Option<Finding>
     if !["critical", "high", "medium", "low", "info", "unknown"].contains(&severity) {
         return Err("Invalid Nuclei severity".into());
     }
+    let normalized = if severity == "unknown" {
+        "info"
+    } else {
+        severity
+    };
+    if severity_rank(normalized) < severity_rank(minimum_severity) {
+        return Ok(None);
+    }
     let matcher = bounded(&value["matcher-name"], 100);
     let rule_id = format!("nuclei-{id}");
     let evidence = format!(
@@ -821,12 +916,7 @@ fn parse_finding(value: &Value, targets: &[WebTarget]) -> Result<Option<Finding>
         host: target.host.clone(),
         port: target.port,
         title: format!("Nuclei · {}", bounded(&info["name"], 180)),
-        severity: if severity == "unknown" {
-            "info"
-        } else {
-            severity
-        }
-        .into(),
+        severity: normalized.into(),
         evidence: evidence.clone(),
         recommendation: if info["remediation"].is_string() {
             bounded(&info["remediation"], 2000)
@@ -970,7 +1060,7 @@ pub fn scan_task(store: &SharedStore, id: &str) -> Result<(), String> {
                                 task.nuclei_report.last_matched_host =
                                     Some(host.chars().take(512).collect());
                             }
-                            match parse_finding(&value, &targets) {
+                            match parse_finding(&value, &targets, &config.minimum_severity) {
                                 Ok(Some(mut finding)) => {
                                     if seen.insert(finding.id.clone()) {
                                         if task.findings.len() >= 10000 {
@@ -1193,8 +1283,11 @@ pub fn verify_finding(task: &Task, finding: &Finding) -> Result<(bool, String), 
         |stdout, line| {
             if let Ok(value) = serde_json::from_str::<Value>(line) {
                 if value.get("template-id").is_some() {
-                    if let Some(found) = parse_finding(&value, std::slice::from_ref(&target))?
-                        && found.id == finding.id
+                    if let Some(found) = parse_finding(
+                        &value,
+                        std::slice::from_ref(&target),
+                        &config.minimum_severity,
+                    )? && found.id == finding.id
                     {
                         observed = Some(found.evidence);
                     }

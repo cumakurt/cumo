@@ -43,8 +43,11 @@ fn validation_and_cli_keep_settings_typed_and_bounded() {
     config.retries = 1;
     config.headless = true;
     config.oast = true;
+    config.interactsh_server = "https://oast.example".into();
     config.fuzzing = true;
     config.allow_unsigned = true;
+    config.minimum_severity = "medium".into();
+    validate(&config).unwrap();
     let args = scan_args(&config, Path::new("/tmp/input"), "http://127.0.0.1:8080");
     assert!(args.contains(&"-headless".into()));
     assert!(args.contains(&"-dast".into()));
@@ -52,8 +55,27 @@ fn validation_and_cli_keep_settings_typed_and_bounded() {
         args.windows(2)
             .any(|w| w == ["-proxy", "http://127.0.0.1:8080"])
     );
+    assert!(
+        args.windows(2)
+            .any(|w| w == ["-iserver", "https://oast.example"])
+    );
+    assert!(
+        args.windows(2)
+            .any(|w| w == ["-severity", "critical,high,medium"])
+    );
     assert!(!args.contains(&"-dut".into()));
     assert!(!args.contains(&"-ni".into()));
+    config.interactsh_server.clear();
+    assert!(validate(&config).unwrap_err().contains("Interactsh"));
+    config.oast = false;
+    config.interactsh_server = "https://oast.example".into();
+    assert!(
+        validate(&config)
+            .unwrap_err()
+            .contains("only used when OAST")
+    );
+    config.interactsh_server.clear();
+    config.minimum_severity = "info".into();
     for url in [
         "file:///tmp/repo",
         "https://github.com/user/repo?x",
@@ -75,7 +97,14 @@ fn validation_and_cli_keep_settings_typed_and_bounded() {
 #[test]
 fn evidence_is_scoped_redacted_and_deduplicable() {
     let record = matched();
-    let finding = parse_finding(&record, &[target()]).unwrap().unwrap();
+    let finding = parse_finding(&record, &[target()], "info")
+        .unwrap()
+        .unwrap();
+    assert!(
+        parse_finding(&record, &[target()], "critical")
+            .unwrap()
+            .is_none()
+    );
     assert_eq!(finding.finding_type, "nuclei_template_match");
     assert_eq!(finding.port, 8443);
     assert_eq!(finding.vulnerability_id.as_deref(), Some("CVE-2024-12345"));
@@ -87,7 +116,10 @@ fn evidence_is_scoped_redacted_and_deduplicable() {
     );
     assert_eq!(
         finding.id,
-        parse_finding(&record, &[target()]).unwrap().unwrap().id
+        parse_finding(&record, &[target()], "info")
+            .unwrap()
+            .unwrap()
+            .id
     );
     for endpoint in [
         "https://other.invalid:8443/",
@@ -97,26 +129,34 @@ fn evidence_is_scoped_redacted_and_deduplicable() {
     ] {
         let mut altered = record.clone();
         altered["matched-at"] = endpoint.into();
-        assert!(parse_finding(&altered, &[target()]).is_err());
+        assert!(parse_finding(&altered, &[target()], "info").is_err());
     }
     let mut denied = record.clone();
     denied["matcher-status"] = false.into();
-    assert!(parse_finding(&denied, &[target()]).unwrap().is_none());
+    assert!(
+        parse_finding(&denied, &[target()], "info")
+            .unwrap()
+            .is_none()
+    );
     denied["matcher-status"] = Value::Null;
-    assert!(parse_finding(&denied, &[target()]).unwrap().is_none());
+    assert!(
+        parse_finding(&denied, &[target()], "info")
+            .unwrap()
+            .is_none()
+    );
     let mut tls = record;
     tls["type"] = "ssl".into();
     tls["matched-at"] = "fixture.invalid:8443".into();
-    assert!(parse_finding(&tls, &[target()]).unwrap().is_some());
+    assert!(parse_finding(&tls, &[target()], "info").unwrap().is_some());
     tls["matched-at"] = "fixture.invalid".into();
     tls["port"] = "8443".into();
-    assert!(parse_finding(&tls, &[target()]).unwrap().is_some());
+    assert!(parse_finding(&tls, &[target()], "info").unwrap().is_some());
     tls["port"] = "443".into();
-    assert!(parse_finding(&tls, &[target()]).is_err());
+    assert!(parse_finding(&tls, &[target()], "info").is_err());
     tls["port"] = "invalid".into();
-    assert!(parse_finding(&tls, &[target()]).is_err());
+    assert!(parse_finding(&tls, &[target()], "info").is_err());
     tls["type"] = "code".into();
-    assert!(parse_finding(&tls, &[target()]).is_err());
+    assert!(parse_finding(&tls, &[target()], "info").is_err());
     assert!(bounded(&Value::String("ü".repeat(300)), 180).len() <= 180);
 }
 #[test]

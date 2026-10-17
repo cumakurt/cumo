@@ -88,7 +88,11 @@ Advanced options are explicit:
 - Headless browser templates use an installed Chrome/Chromium, with two concurrent
   browser templates/hosts. No automatic browser download is requested.
 - DAST/fuzzing enables Nuclei's `-dast` mode.
-- OAST enables external Interactsh communication; it is disabled by default.
+- OAST enables Interactsh callbacks only when an explicit Interactsh server URL is
+  configured (`-iserver`). The public Interactsh service is never selected by
+  default; OAST stays off unless both the checkbox and server URL are set.
+- Minimum template severity (`info` by default) maps to Nuclei's `-severity` filter
+  so operators can drop noisy info/low template matches before execution.
 - Unsigned local/community templates can be enabled explicitly. By default,
   `-dut` rejects unsigned or signature-mismatched templates.
 
