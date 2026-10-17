@@ -1,3 +1,38 @@
+## Authorized lab subnet campaign · 2026-10-17
+
+Live validation on operator-owned `192.168.1.0/24` (host `192.168.1.200`,
+gateway `192.168.1.1`) using an isolated `--data-dir /tmp/cumo-lab-ws`.
+
+- Host liveness kept inventory at **6** responding hosts (not a /24 false-positive flood).
+- Advanced UDP/NetBIOS/LLMNR: silence recorded as `unknown`; DNS reply observed on gateway.
+- Web screenshots, built-in exposures, Nuclei (`partial` completion with template matches),
+  deep ports `1–1024` on live hosts only, conservative credential audit (no false accepts),
+  pause/resume/stop, append, scan compare `meaningful_changes`, bulk finding triage,
+  JSON/HTML/PDF export, Operations TLS inventory and encrypted backup create all exercised.
+- Fix applied: authenticated HTTP form follow-up now uses configured form field names.
+- Not claimed here: FOFA, external webhooks, accepted form-login crawl on this lab.
+
+See `tasks/todo.md` for the per-step matrix.
+
+## Five advanced MVP slices · 2026-10-17
+
+- Identity fusion: `os_confidence` + `device_class` on fingerprints; UI prefers device glyphs.
+- CVE confidence demotion on platform conflict / distro-ambiguous versions; Findings confidence filter.
+- Scan compare `meaningful_changes` including TLS cert fingerprint/expiry deltas; UI chips + toast.
+- Opt-in directed NetBIOS/LLMNR UDP probes; silence stays unknown.
+- Post-audit same-origin authenticated crawl ≤8 with `WebPage.authenticated` badge.
+- Validation: `cargo fmt`, `cargo clippy --offline --bin cumo -- -D warnings`,
+  `cargo test --offline --bin cumo -- --test-threads=1` (247 passed, 1 ignored),
+  `node tests/ui_contract.cjs`.
+
+## OUI manufacturer + OS logos · 2026-10-17
+
+- Curated catalog aliases map common IEEE OUI registrant strings to licensed brand
+  marks; fingerprint MAC/OUI/OS rows and asset identity show logos when matched.
+- OS banner/header hints extended (Darwin/Android/Alpine family markers); still
+  unverified evidence, not confirmed OS.
+- Validation: `cargo test --offline --bin cumo identification::`, `node tests/ui_contract.cjs`.
+
 ## Host liveness + screenshot-first · 2026-10-17
 
 - Host liveness gate (default on): ICMP-first, then open TCP only; refused/ARP are

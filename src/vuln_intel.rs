@@ -471,10 +471,11 @@ fn analyze_records<'a>(
         if seen_cves.contains(&record.cve_id) {
             continue;
         }
-        if record
+        let platform_conflict = record
             .platform
-            .is_some_and(|required| observed_platform != Some(required))
-        {
+            .is_some_and(|required| observed_platform.is_some_and(|observed| observed != required));
+        // Skip when a platform CPE is required but no OS family was observed at all.
+        if record.platform.is_some() && observed_platform.is_none() {
             continue;
         }
         let Some(observation) = observations.iter().find(|observed| {
@@ -492,9 +493,31 @@ fn analyze_records<'a>(
         seen_cves.insert(record.cve_id.clone());
         let known_exploited = record.known_exploited || kev_ids.contains(&record.cve_id);
         let version_display = range_summary(record);
-        let platform_evidence = record.platform.map(|platform| format!(" Required CPE target platform {platform:?} matched an observed OS-family hint; this platform hint is unverified.")).unwrap_or_default();
+        let distro_ambiguous = version_looks_distro_packaged(v);
+        let confidence = if platform_conflict {
+            "product_version_platform_conflict"
+        } else if distro_ambiguous {
+            "version_match_distro_ambiguous"
+        } else if record.platform.is_some() {
+            "product_and_version_and_platform_hint"
+        } else {
+            "product_and_version_match"
+        };
+        let platform_evidence = if platform_conflict {
+            format!(
+                " Required CPE platform {:?} conflicts with observed OS-family hint {:?}; confidence is demoted.",
+                record.platform, observed_platform
+            )
+        } else {
+            record.platform.map(|platform| format!(" Required CPE target platform {platform:?} matched an observed OS-family hint; this platform hint is unverified.")).unwrap_or_default()
+        };
+        let distro_note = if distro_ambiguous {
+            " Observed version looks like a distribution package build; vendor backports may not match NVD ranges."
+        } else {
+            ""
+        };
         let evidence = format!(
-            "Observed product/version: {observed} {v}. NVD CPE product matched {}:{} with affected range {version_display}.{platform_evidence} NVD summary: {} This is a version-based CVE candidate; remote fingerprint evidence may be inaccurate and the vulnerability was not exploit-tested.{}",
+            "Observed product/version: {observed} {v}. NVD CPE product matched {}:{} with affected range {version_display}.{platform_evidence}{distro_note} NVD summary: {} This is a version-based CVE candidate; remote fingerprint evidence may be inaccurate and the vulnerability was not exploit-tested.{}",
             record.vendor,
             record.product,
             record.summary,
@@ -509,9 +532,19 @@ fn analyze_records<'a>(
             record.cve_id.to_ascii_lowercase(),
             service.port
         );
-        findings.push(Finding{id:format!("{host}:{}:{rule_id}",service.port),host:host.into(),port:service.port,title:format!("{} · {}",record.cve_id,record.product),severity:record.severity.clone(),evidence:evidence.clone(),recommendation:format!("Check the vendor advisory and upgrade to a fixed release. Verify the installed build and vendor backports before remediation. {}",record.references.first().cloned().unwrap_or_default()),rule_id,status:"open".into(),history:vec![crate::model::FindingEvent{timestamp:crate::store::now(),action:"observed".into(),status:"open".into(),evidence}],finding_type:"version_match_candidate".into(),confidence:if record.platform.is_some() {"product_and_version_and_platform_hint"} else {"product_and_version_match"}.into(),vulnerability_id:Some(record.cve_id.clone()),cvss_score:record.cvss_score,known_exploited,references:record.references.clone()});
+        findings.push(Finding{id:format!("{host}:{}:{rule_id}",service.port),host:host.into(),port:service.port,title:format!("{} · {}",record.cve_id,record.product),severity:record.severity.clone(),evidence:evidence.clone(),recommendation:format!("Check the vendor advisory and upgrade to a fixed release. Verify the installed build and vendor backports before remediation. {}",record.references.first().cloned().unwrap_or_default()),rule_id,status:"open".into(),history:vec![crate::model::FindingEvent{timestamp:crate::store::now(),action:"observed".into(),status:"open".into(),evidence}],finding_type:"version_match_candidate".into(),confidence:confidence.into(),vulnerability_id:Some(record.cve_id.clone()),cvss_score:record.cvss_score,known_exploited,references:record.references.clone()});
     }
     findings
+}
+
+fn version_looks_distro_packaged(version: &str) -> bool {
+    let lower = version.to_ascii_lowercase();
+    lower.contains("+deb")
+        || lower.contains("ubuntu")
+        || lower.contains(".el")
+        || lower.contains("rpm")
+        || lower.contains("~dfsg")
+        || lower.contains("+git")
 }
 
 struct ObservedProduct {
@@ -987,10 +1020,13 @@ mod tests {
                 .is_empty()
         );
         service.fingerprint.operating_system = Some("Linux".into());
+        let demoted = indexed.analyze("192.0.2.1", &service, &BTreeSet::new());
+        assert_eq!(demoted.len(), 1);
+        assert_eq!(demoted[0].confidence, "product_version_platform_conflict");
         assert!(
-            indexed
-                .analyze("192.0.2.1", &service, &BTreeSet::new())
-                .is_empty()
+            demoted[0]
+                .evidence
+                .contains("conflicts with observed OS-family")
         );
         service.fingerprint.operating_system = Some("Windows".into());
         let hits = indexed.analyze("192.0.2.1", &service, &BTreeSet::new());
@@ -1010,6 +1046,12 @@ mod tests {
                 .analyze("192.0.2.1", &service, &BTreeSet::new())
                 .is_empty()
         );
+    }
+    #[test]
+    fn distro_packaged_versions_are_demoted() {
+        assert!(version_looks_distro_packaged("2.4.58+deb11u1"));
+        assert!(version_looks_distro_packaged("1.2.3.el7"));
+        assert!(!version_looks_distro_packaged("2.4.58"));
     }
     #[test]
     fn bounded_version_match_produces_candidate_not_confirmed_finding() {

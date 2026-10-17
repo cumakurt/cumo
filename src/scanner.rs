@@ -1034,7 +1034,7 @@ fn audit_discovered_services(
             // Host hints only select default-credential profiles. Stored port fingerprints
             // retain their own evidence and are never rewritten from sibling ports.
             service.fingerprint.technologies.extend(hints.clone());
-            let report = crate::auth::audit_service(
+            let mut report = crate::auth::audit_service(
                 &asset.host,
                 &service,
                 config,
@@ -1042,6 +1042,63 @@ fn audit_discovered_services(
                 &control,
                 &progress,
             );
+            for matched in &mut report.matches {
+                if !matches!(
+                    matched.protocol.as_str(),
+                    "http-basic" | "https-basic" | "http-form" | "https-form"
+                ) {
+                    continue;
+                }
+                let Some(password) = crate::auth::matched_password(config, matched, &dictionaries)
+                else {
+                    continue;
+                };
+                let scheme = if matched.protocol.starts_with("https") {
+                    "https"
+                } else {
+                    "http"
+                };
+                let path = config.http_path.as_str();
+                let (pages, cookie_names) = crate::web::authenticated_followup(
+                    &asset.host,
+                    service.port,
+                    scheme,
+                    path,
+                    &matched.username,
+                    &password,
+                    &matched.protocol,
+                    &config.form_username_field,
+                    &config.form_password_field,
+                    Duration::from_secs(5),
+                );
+                matched.cookie_names = cookie_names;
+                if pages.is_empty() {
+                    continue;
+                }
+                let mut db = lock_store(store)?;
+                if let Some(task) = db.workspace.tasks.iter_mut().find(|t| t.id == id)
+                    && let Some(saved) = task
+                        .assets
+                        .iter_mut()
+                        .find(|a| a.host == asset.host)
+                        .and_then(|a| a.services.iter_mut().find(|s| s.port == service.port))
+                {
+                    for page in pages {
+                        if !saved
+                            .web_pages
+                            .iter()
+                            .any(|existing| existing.url == page.url)
+                        {
+                            saved.web_pages.push(page);
+                        }
+                    }
+                }
+                db.event(format!(
+                    "Task {id}: authenticated web follow-up on port {} · cookie names recorded without values",
+                    service.port
+                ));
+                db.save()?;
+            }
             let mut db = lock_store(store)?;
             db.event(format!(
                 "Task {id}: credential audit on port {} · {} attempts · {} matches · {} errors",
@@ -1073,7 +1130,7 @@ fn discover_advanced(
     options: &crate::advanced::Options,
 ) -> Result<(), String> {
     let ports = crate::advanced::ports(options)?;
-    if ports.is_empty() && !options.icmp_ping {
+    if ports.is_empty() && !options.icmp_ping && !options.netbios && !options.llmnr {
         return Ok(());
     }
     {
@@ -1153,6 +1210,30 @@ fn discover_advanced(
                             SocketAddr::new(*ip, *port),
                             timeout,
                         ));
+                        if let Err(error) = add_checked(store, id) {
+                            *failure.lock().unwrap() = Some(error);
+                            return;
+                        }
+                    }
+                    if options.netbios {
+                        if !wait_until_runnable(store, id) {
+                            return;
+                        }
+                        if let Some(observation) = crate::advanced::netbios_probe(*ip, timeout) {
+                            report.udp.push(observation);
+                        }
+                        if let Err(error) = add_checked(store, id) {
+                            *failure.lock().unwrap() = Some(error);
+                            return;
+                        }
+                    }
+                    if options.llmnr {
+                        if !wait_until_runnable(store, id) {
+                            return;
+                        }
+                        if let Some(observation) = crate::advanced::llmnr_probe(*ip, timeout) {
+                            report.udp.push(observation);
+                        }
                         if let Err(error) = add_checked(store, id) {
                             *failure.lock().unwrap() = Some(error);
                             return;

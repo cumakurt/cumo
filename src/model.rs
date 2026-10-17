@@ -46,6 +46,9 @@ pub struct WebPage {
     pub screenshot: Option<String>,
     #[serde(default)]
     pub screenshot_error: Option<String>,
+    /// True when captured after an accepted HTTP(S) Basic/form credential audit.
+    #[serde(default)]
+    pub authenticated: bool,
 }
 
 #[derive(Clone, Serialize, Deserialize, Debug)]

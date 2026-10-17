@@ -6,7 +6,7 @@ use crate::{
 use serde::Serialize;
 use std::{
     io::{Read, Write},
-    net::SocketAddr,
+    net::{SocketAddr, ToSocketAddrs},
     path::Path,
     process::{Command, Stdio},
     sync::Mutex,
@@ -21,16 +21,30 @@ pub fn valid_page(page: &WebPage, host: &str, port: u16) -> bool {
         return false;
     };
     let expected = crate::targets::http_url(&page.scheme, &target.host, port, &target.path);
+    let url_ok = if page.authenticated {
+        same_origin_http_url(&page.url, &page.scheme, &target.host, port)
+    } else {
+        page.url == expected
+    };
     matches!(page.scheme.as_str(), "http" | "https")
         && target
             .scheme
             .as_ref()
             .is_none_or(|scheme| *scheme == page.scheme)
         && target.port.is_none_or(|selected| selected == port)
-        && page.url == expected
+        && url_ok
         && (100..=599).contains(&page.status_code)
         && page.title.len() <= 2000
         && page.content_type.len() <= 512
+}
+
+fn same_origin_http_url(url: &str, scheme: &str, host: &str, port: u16) -> bool {
+    let prefix = crate::targets::http_url(scheme, host, port, "/");
+    let prefix = prefix.trim_end_matches('/');
+    url.starts_with(prefix)
+        && url
+            .get(prefix.len()..)
+            .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
 }
 fn resolve_target(command: &mut Command, host: &str, address: SocketAddr) {
     if host.parse::<std::net::IpAddr>().is_err() {
@@ -146,6 +160,7 @@ pub fn discover(service: &mut Service, address: SocketAddr, host: &str, timeout:
                         title: String::new(),
                         screenshot: None,
                         screenshot_error: None,
+                        authenticated: false,
                     });
                     if service.web_pages.len() == 1 {
                         service.name = scheme.to_uppercase();
@@ -164,6 +179,384 @@ pub fn discover(service: &mut Service, address: SocketAddr, host: &str, timeout:
             }
         }
     }
+}
+
+const AUTH_FOLLOWUP_MAX_PAGES: usize = 8;
+
+/// After an accepted HTTP(S) Basic or form audit, GET the landing page and up to
+/// seven same-origin `href` targets (depth 1). Cookie values stay only in this call.
+#[allow(clippy::too_many_arguments)]
+pub fn authenticated_followup(
+    host: &str,
+    port: u16,
+    scheme: &str,
+    path: &str,
+    username: &str,
+    password: &str,
+    protocol: &str,
+    form_username_field: &str,
+    form_password_field: &str,
+    timeout: Duration,
+) -> (Vec<WebPage>, Vec<String>) {
+    let Ok(target) = crate::targets::Target::parse(host) else {
+        return (Vec::new(), Vec::new());
+    };
+    let host = target.host.as_str();
+    let path = if path.starts_with('/') { path } else { "/" };
+    let landing = crate::targets::http_url(scheme, host, port, path);
+    let address = match format!("{host}:{port}").to_socket_addrs() {
+        Ok(mut addrs) => addrs.next(),
+        Err(_) => None,
+    };
+    let Some(address) = address else {
+        return (Vec::new(), Vec::new());
+    };
+
+    let mut cookie_jar: Vec<(String, String)> = Vec::new();
+    let mut cookie_names = Vec::new();
+
+    if protocol.ends_with("-form") {
+        let _ = establish_form_session(
+            scheme,
+            host,
+            port,
+            address,
+            path,
+            username,
+            password,
+            form_username_field,
+            form_password_field,
+            timeout,
+            &mut cookie_jar,
+            &mut cookie_names,
+        );
+    }
+
+    let mut pages = Vec::new();
+    let mut seen = std::collections::BTreeSet::new();
+    let mut queue = vec![landing.clone()];
+
+    while let Some(url) = queue.pop() {
+        if pages.len() >= AUTH_FOLLOWUP_MAX_PAGES || !seen.insert(url.clone()) {
+            continue;
+        }
+        let Some((status, content_type, title, body, set_cookies)) = fetch_authenticated(
+            scheme,
+            host,
+            port,
+            address,
+            &url,
+            username,
+            password,
+            protocol,
+            &cookie_jar,
+            timeout,
+        ) else {
+            continue;
+        };
+        for (name, value) in set_cookies {
+            if !cookie_names.iter().any(|existing| existing == &name) {
+                cookie_names.push(name.clone());
+            }
+            if let Some(existing) = cookie_jar.iter_mut().find(|(n, _)| n == &name) {
+                existing.1 = value;
+            } else {
+                cookie_jar.push((name, value));
+            }
+        }
+        let title = if title.is_empty() {
+            format!("[authenticated] {url}")
+        } else if !title.starts_with("[authenticated]") {
+            format!("[authenticated] {title}")
+        } else {
+            title
+        };
+        pages.push(WebPage {
+            url: url.clone(),
+            scheme: scheme.into(),
+            status_code: status,
+            content_type,
+            title: title.chars().take(2000).collect(),
+            screenshot: None,
+            screenshot_error: None,
+            authenticated: true,
+        });
+        if pages.len() >= AUTH_FOLLOWUP_MAX_PAGES {
+            break;
+        }
+        if url == landing {
+            for href in same_origin_hrefs(&body, scheme, host, port) {
+                if pages.len() + queue.len() >= AUTH_FOLLOWUP_MAX_PAGES {
+                    break;
+                }
+                if !seen.contains(&href) {
+                    queue.push(href);
+                }
+            }
+        }
+    }
+
+    cookie_jar.clear();
+    (pages, cookie_names)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn establish_form_session(
+    scheme: &str,
+    host: &str,
+    port: u16,
+    address: SocketAddr,
+    path: &str,
+    username: &str,
+    password: &str,
+    form_username_field: &str,
+    form_password_field: &str,
+    timeout: Duration,
+    cookie_jar: &mut Vec<(String, String)>,
+    cookie_names: &mut Vec<String>,
+) -> bool {
+    let url = crate::targets::http_url(scheme, host, port, path);
+    let user_field = if form_username_field.is_empty() {
+        "username"
+    } else {
+        form_username_field
+    };
+    let pass_field = if form_password_field.is_empty() {
+        "password"
+    } else {
+        form_password_field
+    };
+    let body = format!(
+        "{}={}&{}={}",
+        form_encode(user_field),
+        form_encode(username),
+        form_encode(pass_field),
+        form_encode(password)
+    );
+    let mut command = Command::new("curl");
+    resolve_target(&mut command, host, address);
+    let output = command
+        .args([
+            "--disable",
+            "--silent",
+            "--show-error",
+            "--http1.1",
+            "--noproxy",
+            "*",
+            "--proto",
+            "=http,https",
+            "--insecure",
+            "--connect-timeout",
+            &format!("{:.3}", timeout.as_secs_f64()),
+            "--max-time",
+            "5",
+            "-D",
+            "-",
+            "-o",
+            "/dev/null",
+            "-X",
+            "POST",
+            "-H",
+            "Content-Type: application/x-www-form-urlencoded",
+            "--data-binary",
+            &body,
+            "--user-agent",
+            "Cumo/0.1",
+            "--url",
+            &url,
+        ])
+        .output();
+    let Ok(output) = output else {
+        return false;
+    };
+    let headers = String::from_utf8_lossy(&output.stdout);
+    merge_set_cookies(&headers, cookie_jar, cookie_names);
+    !cookie_jar.is_empty() || output.status.success()
+}
+
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
+fn fetch_authenticated(
+    scheme: &str,
+    host: &str,
+    port: u16,
+    address: SocketAddr,
+    url: &str,
+    username: &str,
+    password: &str,
+    protocol: &str,
+    cookie_jar: &[(String, String)],
+    timeout: Duration,
+) -> Option<(u16, String, String, String, Vec<(String, String)>)> {
+    if !same_origin_http_url(url, scheme, host, port) {
+        return None;
+    }
+    let mut command = Command::new("curl");
+    resolve_target(&mut command, host, address);
+    command.args([
+        "--disable",
+        "--silent",
+        "--show-error",
+        "--http1.1",
+        "--noproxy",
+        "*",
+        "--proto",
+        "=http,https",
+        "--insecure",
+        "--connect-timeout",
+        &format!("{:.3}", timeout.as_secs_f64()),
+        "--max-time",
+        "5",
+        "-D",
+        "-",
+        "-o",
+        "-",
+        "--user-agent",
+        "Cumo/0.1",
+    ]);
+    if protocol.ends_with("-basic") {
+        command.args(["-u", &format!("{username}:{password}")]);
+    }
+    if !cookie_jar.is_empty() {
+        let cookie = cookie_jar
+            .iter()
+            .map(|(n, v)| format!("{n}={v}"))
+            .collect::<Vec<_>>()
+            .join("; ");
+        command.args(["-H", &format!("Cookie: {cookie}")]);
+    }
+    command.args(["--url", url]);
+    let output = command.output().ok()?;
+    let text = String::from_utf8_lossy(&output.stdout);
+    let (headers, body) = text.split_once("\r\n\r\n").unwrap_or((text.as_ref(), ""));
+    let (status, content_type, _) = response_headers(headers)?;
+    let mut set_cookies = Vec::new();
+    let mut names = Vec::new();
+    merge_set_cookies(headers, &mut set_cookies, &mut names);
+    let title = html_title(body);
+    let body = body.chars().take(65536).collect::<String>();
+    Some((status, content_type, title, body, set_cookies))
+}
+
+fn merge_set_cookies(headers: &str, jar: &mut Vec<(String, String)>, names: &mut Vec<String>) {
+    for line in headers.lines() {
+        let Some((name, value)) = line.split_once(':') else {
+            continue;
+        };
+        if !name.eq_ignore_ascii_case("set-cookie") {
+            continue;
+        }
+        let cookie = value.split(';').next().unwrap_or("").trim();
+        let Some((cookie_name, cookie_value)) = cookie.split_once('=') else {
+            continue;
+        };
+        let cookie_name = cookie_name.trim();
+        if cookie_name.is_empty() || cookie_name.len() > 128 {
+            continue;
+        }
+        if !names.iter().any(|n| n == cookie_name) {
+            names.push(cookie_name.to_owned());
+        }
+        if let Some(existing) = jar.iter_mut().find(|(n, _)| n == cookie_name) {
+            existing.1 = cookie_value.to_owned();
+        } else {
+            jar.push((cookie_name.to_owned(), cookie_value.to_owned()));
+        }
+    }
+}
+
+fn form_encode(value: &str) -> String {
+    let mut out = String::with_capacity(value.len());
+    for byte in value.bytes() {
+        match byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                out.push(byte as char);
+            }
+            b' ' => out.push('+'),
+            _ => out.push_str(&format!("%{byte:02X}")),
+        }
+    }
+    out
+}
+
+fn html_title(body: &str) -> String {
+    let lower = body.to_ascii_lowercase();
+    let Some(start) = lower.find("<title") else {
+        return String::new();
+    };
+    let after = &body[start..];
+    let Some(gt) = after.find('>') else {
+        return String::new();
+    };
+    let rest = &after[gt + 1..];
+    let lower_rest = rest.to_ascii_lowercase();
+    let end = lower_rest.find("</title>").unwrap_or(rest.len().min(200));
+    rest[..end].trim().chars().take(200).collect()
+}
+
+fn same_origin_hrefs(body: &str, scheme: &str, host: &str, port: u16) -> Vec<String> {
+    let mut links = Vec::new();
+    let lower = body.to_ascii_lowercase();
+    let mut search = 0;
+    while let Some(rel) = lower[search..].find("href=") {
+        let at = search + rel + 5;
+        let bytes = body.as_bytes();
+        if at >= bytes.len() {
+            break;
+        }
+        let (quote, start) = match bytes[at] {
+            b'"' | b'\'' => (Some(bytes[at] as char), at + 1),
+            _ => (None, at),
+        };
+        let end = if let Some(quote) = quote {
+            body[start..]
+                .find(quote)
+                .map(|n| start + n)
+                .unwrap_or(body.len())
+        } else {
+            body[start..]
+                .find(|c: char| c.is_whitespace() || c == '>')
+                .map(|n| start + n)
+                .unwrap_or(body.len())
+        };
+        let href = body[start..end].trim();
+        search = end.max(at + 1);
+        if let Some(url) = normalize_same_origin_href(href, scheme, host, port)
+            && !links.contains(&url)
+        {
+            links.push(url);
+        }
+        if links.len() >= AUTH_FOLLOWUP_MAX_PAGES {
+            break;
+        }
+    }
+    links
+}
+
+fn normalize_same_origin_href(href: &str, scheme: &str, host: &str, port: u16) -> Option<String> {
+    if href.is_empty()
+        || href.starts_with('#')
+        || href.starts_with("javascript:")
+        || href.starts_with("mailto:")
+        || href.starts_with("data:")
+    {
+        return None;
+    }
+    let path = if href.starts_with("http://") || href.starts_with("https://") {
+        if !same_origin_http_url(href, scheme, host, port) {
+            return None;
+        }
+        return Some(href.split('#').next()?.split('?').next()?.to_owned());
+    } else if href.starts_with("//") {
+        return None;
+    } else if href.starts_with('/') {
+        href.split('#').next()?.split('?').next()?.to_owned()
+    } else {
+        format!("/{}", href.split('#').next()?.split('?').next()?)
+    };
+    if path.len() > 2048 || path.contains("://") {
+        return None;
+    }
+    Some(crate::targets::http_url(scheme, host, port, &path))
 }
 
 /// Runs selected catalog exposure probes. Only marker hits are stored; bodies are discarded.
@@ -842,6 +1235,7 @@ mod tests {
             title: String::new(),
             screenshot: None,
             screenshot_error: None,
+            authenticated: false,
         };
         assert!(valid_page(&page, "https://[::1]:8443/app?q=1", 8443));
         assert!(!valid_page(&page, "https://[::1]:8443/other", 8443));
@@ -914,6 +1308,7 @@ mod tests {
                 title: String::new(),
                 screenshot: None,
                 screenshot_error: None,
+                authenticated: false,
             }],
             web_probe_error: None,
             fingerprint: Default::default(),

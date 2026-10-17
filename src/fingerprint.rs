@@ -25,6 +25,12 @@ pub struct Fingerprint {
     pub product: Option<String>,
     pub version: Option<String>,
     pub operating_system: Option<String>,
+    /// `unverified_hint`, `consistent_hints`, `conflicting`, or empty when no OS signal.
+    #[serde(default)]
+    pub os_confidence: String,
+    /// Coarse device class from product/vendor/service keywords (not from OUI alone as OS).
+    #[serde(default)]
+    pub device_class: Option<String>,
     pub os_hints: Vec<crate::identification::OsHint>,
     pub edge_services: Vec<crate::identification::EdgeSignal>,
     pub fid: Option<String>,

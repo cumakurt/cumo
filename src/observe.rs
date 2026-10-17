@@ -874,6 +874,7 @@ mod tests {
             title: String::new(),
             screenshot: None,
             screenshot_error: None,
+            authenticated: false,
         };
         let http = run(
             "fixture.invalid",

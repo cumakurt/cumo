@@ -10,8 +10,14 @@ for(const [key,record]of Object.entries(technologyIconCatalog.icons))for(const a
 function technologyBrand(value){
  const text=String(value||'').trim().slice(0,256);
  const normalized=normalizeTechnology(text);
- const candidates=[normalized,normalizeTechnology(text.replace(/\s*\(unverified banner hint\)\s*$/i,'')),normalizeTechnology(text.replace(/(?:[\/ _-]v?)(?=\d)[\d][\s\S]*$/i,'')),normalized.replace(/\s+(?:inc|incorporated|corporation|corp|limited|ltd)(?:\s.*)?$/,'')];
- for(const candidate of candidates){const key=technologyAliases.get(candidate);if(key)return key;}
+ const withoutHint=normalizeTechnology(text.replace(/\s*\(unverified banner hint\)\s*$/i,''));
+ const withoutVersion=normalizeTechnology(text.replace(/(?:[\/ _-]v?)(?=\d)[\d][\s\S]*$/i,''));
+ let registrant=withoutHint.replace(/\s+(?:inc|incorporated|corporation|corp|limited|ltd|llc|co|company)(?:\s.*)?$/,'');
+ for(const trailer of ['electronics','technologies','technology','computer','trading','semiconductor','communications','manufacturing','networks','systems','device','group','foundation']){
+  if(registrant.endsWith(' '+trailer))registrant=registrant.slice(0,-(trailer.length+1));
+ }
+ const candidates=[normalized,withoutHint,withoutVersion,registrant,registrant.replace(/\s+/g,'')];
+ for(const candidate of candidates){if(!candidate)continue;const key=technologyAliases.get(candidate);if(key)return key;}
  return null;
 }
 const protocolGlyphs={
@@ -50,7 +56,7 @@ const deviceClassKeywords={
  firewall:['firewall','utm','next-gen firewall','fortigate','palo alto','sophos xg'],
  server:['esxi','proxmox','hyper-v','windows server','domain controller','nas ','synology','qnap'],
 };
-const osBrandKeys=new Set(['windows','linux','macos','ubuntu','debian','fedora','centos','redhat','android','ios','freebsd','openbsd']);
+const osBrandKeys=new Set(['windows','windows11','linux','macos','ubuntu','debian','fedora','centos','redhat','almalinux','rockylinux','archlinux','opensuse','alpine','android','ios','freebsd','openbsd','netbsd','proxmox','openwrt']);
 const protocolAliases=new Map(Object.entries(protocolGroups).flatMap(([key,values])=>values.map(v=>[normalizeTechnology(v),key])));
 function technologyLogo(key){
  const record=technologyIconCatalog.icons[key];if(!record)return '';
@@ -82,6 +88,10 @@ function matchDeviceClass(text){
 }
 function assetIdentityIcon(asset){
  const services=asset?.services||[];
+ for(const service of services){
+  const kind=service.fingerprint?.device_class;
+  if(kind)return deviceGlyph(kind,kind);
+ }
  const osKeys=new Set();
  for(const service of services){
   const f=service.fingerprint||{};
@@ -93,6 +103,11 @@ function assetIdentityIcon(asset){
  if(osKeys.size===1){
   const [key]=osKeys;
   return technologyLogo(key);
+ }
+ for(const service of services){
+  const vendor=service.fingerprint?.hardware_vendor;
+  const key=technologyBrand(vendor);
+  if(key)return technologyLogo(key);
  }
  for(const service of services){
   const f=service.fingerprint||{};

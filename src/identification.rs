@@ -50,14 +50,17 @@ pub fn banner(text: &str, result: &mut Fingerprint) {
         return;
     }
     let lower = text.to_ascii_lowercase();
-    if lower.contains("openssh_for_windows") {
+    if lower.contains("openssh_for_windows") || lower.contains("cygwin") || lower.contains("mingw")
+    {
         os_hint(
             result,
             "Windows",
-            "SSH identification contains OpenSSH_for_Windows",
+            "SSH identification contains a Windows marker; service claim, not verified host OS",
         );
     }
-    for distribution in ["Ubuntu", "Debian"] {
+    for distribution in [
+        "Ubuntu", "Debian", "Alpine", "Fedora", "CentOS", "RedHat", "RHEL",
+    ] {
         if lower.contains(&distribution.to_ascii_lowercase()) {
             os_hint(
                 result,
@@ -67,6 +70,20 @@ pub fn banner(text: &str, result: &mut Fingerprint) {
                 ),
             );
         }
+    }
+    if lower.contains("android") {
+        os_hint(
+            result,
+            "Android",
+            "SSH identification contains Android; service claim, not verified host OS",
+        );
+    }
+    if lower.contains("darwin") || lower.contains("macos") {
+        os_hint(
+            result,
+            "macOS",
+            "SSH identification contains Darwin/macOS; service claim, not verified host OS",
+        );
     }
     if lower.contains("freebsd") {
         os_hint(result, "FreeBSD", "SSH package advertises FreeBSD");
@@ -98,18 +115,40 @@ pub fn http(header: &str, body: &str, result: &mut Fingerprint) {
         .collect::<BTreeMap<_, _>>();
     let value = |name: &str| headers.get(name).map(String::as_str).unwrap_or("");
     let server = value("server");
-    if server.contains("microsoft-iis/") || server.contains("microsoft-httpapi/") {
+    if server.contains("microsoft-iis/")
+        || server.contains("microsoft-httpapi/")
+        || server.contains("win32")
+        || !value("x-aspnet-version").is_empty()
+    {
         os_hint(
             result,
             "Windows",
-            "HTTP Server advertises a Microsoft Windows HTTP stack; backend OS unverified",
+            "HTTP headers advertise a Microsoft Windows HTTP stack; backend OS unverified",
         );
     }
-    if server.contains("ubuntu") || server.contains("debian") || server.contains("linux/") {
+    if server.contains("ubuntu")
+        || server.contains("debian")
+        || server.contains("centos")
+        || server.contains("fedora")
+        || server.contains("redhat")
+        || server.contains("alpine")
+        || server.contains("linux/")
+    {
         os_hint(
             result,
             "Linux",
             "HTTP Server advertises a Linux distribution/OS marker; backend OS unverified",
+        );
+    }
+    if server.contains("darwin")
+        || headers
+            .keys()
+            .any(|key| key == "x-apple" || key.starts_with("x-apple-"))
+    {
+        os_hint(
+            result,
+            "macOS",
+            "HTTP headers advertise Darwin/Apple markers; backend OS unverified",
         );
     }
     if headers.contains_key("cf-ray") || server == "cloudflare" {
@@ -231,6 +270,7 @@ pub fn apply_options(result: &mut Fingerprint, options: &crate::advanced::Option
     if !options.os_fingerprinting {
         result.os_hints.clear();
         result.operating_system = None;
+        result.os_confidence.clear();
     }
     if !options.fid {
         result.fid = None;
@@ -239,6 +279,115 @@ pub fn apply_options(result: &mut Fingerprint, options: &crate::advanced::Option
     if !options.cdn_waf {
         result.edge_services.clear();
     }
+    fuse_identity(result);
+}
+
+/// Merge OS hints and product/vendor/service keywords into confidence + device class.
+/// OUI registrant alone never sets operating_system.
+pub fn fuse_identity(result: &mut Fingerprint) {
+    let families: BTreeSet<_> = result
+        .os_hints
+        .iter()
+        .map(|hint| hint.family.as_str())
+        .collect();
+    if families.is_empty() {
+        result.os_confidence.clear();
+        if result.operating_system.is_some() {
+            result.os_confidence = "unverified_hint".into();
+        }
+    } else if families.len() == 1 {
+        result.os_confidence = "consistent_hints".into();
+        if result.operating_system.is_none() {
+            let family = *families.iter().next().unwrap();
+            result.operating_system = Some(format!("{family} (unverified banner hint)"));
+        }
+    } else {
+        result.os_confidence = "conflicting".into();
+        result.operating_system = None;
+    }
+
+    let haystack = [
+        result.product.as_deref(),
+        result.vendor.as_deref(),
+        result.service_name.as_deref(),
+        result.hardware_vendor.as_deref(),
+        result.hostname.as_deref(),
+    ]
+    .into_iter()
+    .flatten()
+    .chain(result.technologies.iter().map(|t| t.name.as_str()))
+    .map(|s| s.to_ascii_lowercase())
+    .collect::<Vec<_>>()
+    .join(" ");
+
+    result.device_class = classify_device(&haystack);
+}
+
+fn classify_device(text: &str) -> Option<String> {
+    const RULES: &[(&str, &[&str])] = &[
+        (
+            "camera",
+            &[
+                "camera",
+                "hikvision",
+                "dahua",
+                "onvif",
+                "rtsp",
+                "nvr",
+                "dvr",
+            ],
+        ),
+        (
+            "printer",
+            &[
+                "printer",
+                "laserjet",
+                "deskjet",
+                "cups",
+                "jetdirect",
+                "xerox",
+                "brother",
+            ],
+        ),
+        (
+            "firewall",
+            &["firewall", "fortigate", "palo alto", "sophos", "utm", "asa"],
+        ),
+        ("switch", &["switch", "catalyst", "prosafe", "unifi switch"]),
+        (
+            "router",
+            &[
+                "router",
+                "routeros",
+                "mikrotik",
+                "openwrt",
+                "gateway",
+                "wireless router",
+            ],
+        ),
+        (
+            "nas",
+            &["synology", "qnap", "truenas", "nas ", "diskstation"],
+        ),
+        ("phone", &["iphone", "android phone", "smartphone", "ipad"]),
+        (
+            "server",
+            &[
+                "esxi",
+                "proxmox",
+                "windows server",
+                "domain controller",
+                "hyper-v",
+            ],
+        ),
+        ("modem", &["modem", "docsis", "ont ", "dsl modem"]),
+    ];
+    for (class, keywords) in RULES {
+        if keywords.iter().any(|keyword| text.contains(keyword)) {
+            return Some((*class).into());
+        }
+    }
+    None
 }
 
 pub fn validate_fingerprint(result: &Fingerprint) -> Result<(), String> {
@@ -257,6 +406,9 @@ pub fn validate_fingerprint(result: &Fingerprint) -> Result<(), String> {
             .os_hints
             .iter()
             .any(|h| h.family.len() > 80 || h.evidence.len() > 1024 || h.confidence.len() > 80)
+        || !["", "unverified_hint", "consistent_hints", "conflicting"]
+            .contains(&result.os_confidence.as_str())
+        || result.device_class.as_ref().is_some_and(|c| c.len() > 40)
         || result.edge_services.len() > 32
         || result.edge_services.iter().any(|e| {
             !["cdn", "waf"].contains(&e.kind.as_str())
@@ -333,5 +485,53 @@ mod tests {
         );
         assert!(f.os_hints.is_empty());
         assert!(f.fid.is_none());
+    }
+    #[test]
+    fn fuse_identity_marks_conflict_and_device_class() {
+        let mut f = Fingerprint {
+            product: Some("UniFi Switch 24".into()),
+            os_hints: vec![
+                OsHint {
+                    family: "Linux".into(),
+                    evidence: "a".into(),
+                    confidence: "banner_hint_unverified".into(),
+                },
+                OsHint {
+                    family: "Windows".into(),
+                    evidence: "b".into(),
+                    confidence: "banner_hint_unverified".into(),
+                },
+            ],
+            ..Fingerprint::default()
+        };
+        fuse_identity(&mut f);
+        assert_eq!(f.os_confidence, "conflicting");
+        assert!(f.operating_system.is_none());
+        assert_eq!(f.device_class.as_deref(), Some("switch"));
+    }
+
+    #[test]
+    fn banner_and_http_os_hints_cover_additional_families() {
+        let mut ssh = Fingerprint::default();
+        banner("SSH-2.0-OpenSSH_9.0 Darwin-arm64", &mut ssh);
+        assert!(ssh.operating_system.as_deref().unwrap().contains("macOS"));
+        let mut android = Fingerprint::default();
+        banner("SSH-2.0-dropbear_android", &mut android);
+        assert!(
+            android
+                .operating_system
+                .as_deref()
+                .unwrap()
+                .contains("Android")
+        );
+        let mut http_os = Fingerprint::default();
+        http(
+            "HTTP/1.1 200 OK\r\nServer: nginx/1.24 (Alpine)\r\nX-Apple-Request-UUID: fixture",
+            "",
+            &mut http_os,
+        );
+        assert!(http_os.os_hints.iter().any(|h| h.family == "Linux"));
+        assert!(http_os.os_hints.iter().any(|h| h.family == "macOS"));
+        assert!(http_os.operating_system.is_none());
     }
 }

@@ -70,19 +70,19 @@ overviewView=function(){
 
 const _findingsView=findingsView;
 findingsView=function(){
-  const filtered=findings().filter(f=>matches(f.title,f.host,f.taskName,f.rule_id)&&(severityFilter==='all'||f.severity===severityFilter)&&(statusFilter==='all'||f.status===statusFilter));
+  const filtered=findings().filter(f=>matches(f.title,f.host,f.taskName,f.rule_id)&&(severityFilter==='all'||f.severity===severityFilter)&&(statusFilter==='all'||f.status===statusFilter)&&(confidenceFilter==='all'||findingConfidenceBucket(f)===confidenceFilter));
   const groups=new Map();
   for(const f of filtered){const key=f.rule_id||f.title;if(!groups.has(key))groups.set(key,[]);groups.get(key).push(f);}
   const views=savedViews().findings||{};
   const viewControls=`<div class="saved-views">${Object.keys(views).map(name=>`<button class="button small" data-action="saved-view-load" data-scope="findings" data-name="${attr(name)}">${esc(name)}</button>`).join('')}${button('saved-view-save','Save view','download',false,'data-scope="findings"')}${Object.keys(views).length?button('saved-view-delete','Delete view','trash',false,'data-scope="findings"'):''}</div>`;
   const toolbarExtras=`<div class="bulk-triage" role="toolbar" aria-label="${attr(tr('Bulk triage'))}">${['open','reviewed','accepted','resolved'].map(s=>button('bulk-triage',s,'check',false,`data-status="${s}"`)).join('')}${button('findings-group-toggle',findingGroupByRule?'Show list':'Group by rule','layers')}</div>`;
   const rows=findingGroupByRule?[...groups.entries()].flatMap(([rule,items])=>[`<tr class="finding-group"><td colspan="9"><strong>${esc(rule)}</strong> · ${items.length} ${tr('hosts')}</td></tr>`,...items.map((f,i)=>findingRow(f,i))]):filtered.map((f,i)=>findingRow(f,i));
-  return heading('Findings & exposure','Review observations, inspect evidence, and track your decisions.',button('go-nvd','NVD catalog & updates','download',true)+button('go-rules','View detection rules','rules'))+`<div class="notice">${icon('info')}<span>Built-in rules flag exposed services. An open port does not establish exploitability, missing authentication, or a confirmed CVE. ${tr('Keyboard: j/k move, o/r/a set open/reviewed/accepted.')}</span></div>${priorityDistribution()}<section class="panel">${toolbar(`<select id="severity-filter" aria-label="Filter by severity"><option value="all">All severities</option>${['critical','high','medium','low','info'].map(s=>`<option ${s===severityFilter?'selected':''}>${s}</option>`).join('')}</select><select id="status-filter" aria-label="Filter by finding status"><option value="all">All statuses</option>${['open','reviewed','accepted','resolved'].map(s=>`<option ${s===statusFilter?'selected':''}>${s}</option>`).join('')}</select>${toolbarExtras}`,`<span class="muted">${filtered.length} findings</span>`)}${viewControls}${filtered.length?table(['','Finding','Severity','Age','Affected endpoint','Triage','Owner','Effective SLA deadline',''],rows,'finding-register'):empty('shield','No findings in this view','All supported exposure checks run automatically. Adjust your filters or inspect a completed task.')}</section>`;
+  return heading('Findings & exposure','Review observations, inspect evidence, and track your decisions.',button('go-nvd','NVD catalog & updates','download',true)+button('go-rules','View detection rules','rules'))+`<div class="notice">${icon('info')}<span>Built-in rules flag exposed services. An open port does not establish exploitability, missing authentication, or a confirmed CVE. ${tr('Keyboard: j/k move, o/r/a set open/reviewed/accepted.')}</span></div>${priorityDistribution()}<section class="panel">${toolbar(`<select id="severity-filter" aria-label="Filter by severity"><option value="all">All severities</option>${['critical','high','medium','low','info'].map(s=>`<option ${s===severityFilter?'selected':''}>${s}</option>`).join('')}</select><select id="status-filter" aria-label="Filter by finding status"><option value="all">All statuses</option>${['open','reviewed','accepted','resolved'].map(s=>`<option ${s===statusFilter?'selected':''}>${s}</option>`).join('')}</select><select id="confidence-filter" aria-label="Filter by confidence"><option value="all" ${confidenceFilter==='all'?'selected':''}>All confidence</option><option value="high" ${confidenceFilter==='high'?'selected':''}>High confidence</option><option value="demoted" ${confidenceFilter==='demoted'?'selected':''}>Demoted candidates</option></select>${toolbarExtras}`,`<span class="muted">${filtered.length} findings</span>`)}${viewControls}${filtered.length?table(['','Finding','Severity','Age','Affected endpoint','Triage','Owner','Effective SLA deadline',''],rows,'finding-register'):empty('shield','No findings in this view','All supported exposure checks run automatically. Adjust your filters or inspect a completed task.')}</section>`;
 };
 
 function findingRow(f,index){
   const age=findingAgeDays(f);
-  return `<tr class="finding-row-select ${findingFocusIndex===index?'focused':''}" data-finding-index="${index}" data-task="${attr(f.taskId)}" data-id="${attr(f.id)}"><td><input type="checkbox" class="finding-select" data-task="${attr(f.taskId)}" data-id="${attr(f.id)}" aria-label="${attr(tr('Select finding'))}"></td><td><button class="text-link" data-action="finding-detail" data-task="${attr(f.taskId)}" data-id="${attr(f.id)}"><strong>${esc(f.title)}</strong></button><small>${esc(f.rule_id)}</small>${f.vulnerability_id?`<small>${esc(f.finding_type)} · CVSS ${esc(f.cvss_score??'n/a')}${f.known_exploited?' · CISA KEV':''}</small>`:''}</td><td><span class="severity-rail ${esc(f.severity)}"></span>${badge(f.severity)}</td><td class="mono">${age==null?'—':age+'d'}</td><td class="mono">${esc(f.host)}:${f.port}</td><td>${badge(f.status)}</td><td>${esc(currentOwner(f.host))}</td><td class="mono">${date((opsData?.cases||[]).find(c=>c.task_id===f.taskId&&c.finding_id===f.id)?.sla?.deadline||(opsData?.cases||[]).find(c=>c.task_id===f.taskId&&c.finding_id===f.id)?.due_at)}</td><td><button class="icon-button" data-action="finding-detail" data-task="${attr(f.taskId)}" data-id="${attr(f.id)}" aria-label="Inspect ${attr(f.title)}">${icon('arrow')}</button></td></tr>`;
+  return `<tr class="finding-row-select ${findingFocusIndex===index?'focused':''}" data-finding-index="${index}" data-task="${attr(f.taskId)}" data-id="${attr(f.id)}"><td><input type="checkbox" class="finding-select" data-task="${attr(f.taskId)}" data-id="${attr(f.id)}" aria-label="${attr(tr('Select finding'))}"></td><td><button class="text-link" data-action="finding-detail" data-task="${attr(f.taskId)}" data-id="${attr(f.id)}"><strong>${esc(f.title)}</strong></button><small>${esc(f.rule_id)}</small>${f.vulnerability_id?`<small>${esc(f.finding_type)} · CVSS ${esc(f.cvss_score??'n/a')}${f.known_exploited?' · CISA KEV':''}</small><span class="badge ${findingConfidenceBucket(f)==='demoted'?'outline muted-badge':'outline'}">${esc(tr('Confidence'))}: ${esc(f.confidence)}</span>`:''}</td><td><span class="severity-rail ${esc(f.severity)}"></span>${badge(f.severity)}</td><td class="mono">${age==null?'—':age+'d'}</td><td class="mono">${esc(f.host)}:${f.port}</td><td>${badge(f.status)}</td><td>${esc(currentOwner(f.host))}</td><td class="mono">${date((opsData?.cases||[]).find(c=>c.task_id===f.taskId&&c.finding_id===f.id)?.sla?.deadline||(opsData?.cases||[]).find(c=>c.task_id===f.taskId&&c.finding_id===f.id)?.due_at)}</td><td><button class="icon-button" data-action="finding-detail" data-task="${attr(f.taskId)}" data-id="${attr(f.id)}" aria-label="Inspect ${attr(f.title)}">${icon('arrow')}</button></td></tr>`;
 }
 
 const _assetsView=assetsView;
@@ -134,6 +134,18 @@ scanActions=function(task,omitPrimary=false){
   if(['queued','running','paused'].includes(task.status))return base;
   return base.replace('</div>',`${button('task-append','Append scan','plus',false,`data-id="${attr(task.id)}"`)}</div>`);
 };
+
+function openSavedViewSaveDialog(scope){
+  showDialog(dialogHeader(tr('Save view'),tr('Name this view'))+`<form id="saved-view-save-form" data-scope="${attr(scope||'findings')}"><div class="dialog-body"><div class="field"><label for="saved-view-name">${tr('View name')}</label><input id="saved-view-name" name="name" required maxlength="80" autocomplete="off" autofocus placeholder="${attr(tr('e.g. Critical open findings'))}"><small>${tr('Saved in this browser only.')}</small></div><p class="error-inline" id="saved-view-save-error" role="alert"></p></div><div class="dialog-footer"><button class="button" type="button" data-action="close">${tr('Cancel')}</button><button class="button primary" type="submit">${icon('download')}${tr('Save view')}</button></div></form>`);
+  queueMicrotask(()=>document.getElementById('saved-view-name')?.focus({preventScroll:true}));
+}
+function openSavedViewDeleteDialog(scope){
+  const key=scope||'findings';
+  const names=Object.keys(savedViews()[key]||{});
+  if(!names.length){toast(tr('No saved views to delete'));return;}
+  const options=names.map(name=>`<option value="${attr(name)}">${esc(name)}</option>`).join('');
+  showDialog(dialogHeader(tr('Delete view'),tr('Choose a saved view to remove.'))+`<form id="saved-view-delete-form" data-scope="${attr(key)}"><div class="dialog-body"><div class="field"><label for="saved-view-delete-name">${tr('Saved view')}</label><select id="saved-view-delete-name" name="name" required>${options}</select></div></div><div class="dialog-footer"><button class="button" type="button" data-action="close">${tr('Cancel')}</button><button class="button primary" type="submit">${icon('trash')}${tr('Delete view')}</button></div></form>`);
+}
 
 const _rulesView=rulesView;
 rulesView=function(){
@@ -232,13 +244,7 @@ document.addEventListener('click',async event=>{
   if(action==='findings-group-toggle'){findingGroupByRule=!findingGroupByRule;render();return;}
   if(action==='web-filter'){webGalleryFilter=el.dataset.filter;render();return;}
   if(action==='cert-filter-expiring'){certExpiringOnly=!certExpiringOnly;render();return;}
-  if(action==='saved-view-save'){
-    const name=prompt(tr('Name this view'));if(!name)return;
-    const map=savedViews();
-    map[el.dataset.scope]=map[el.dataset.scope]||{};
-    map[el.dataset.scope][name]={query,severityFilter,statusFilter,taskFilter,columns:tableColumnPreferences};
-    storeSavedViews(map);toast(tr('Saved view'));render();return;
-  }
+  if(action==='saved-view-save'){openSavedViewSaveDialog(el.dataset.scope);return;}
   if(action==='saved-view-load'){
     const view=savedViews()[el.dataset.scope]?.[el.dataset.name];if(!view)return;
     query=view.query||'';severityFilter=view.severityFilter||'all';statusFilter=view.statusFilter||'all';taskFilter=view.taskFilter||'all';
@@ -246,10 +252,7 @@ document.addEventListener('click',async event=>{
     const search=document.getElementById('global-search');if(search)search.value=query;
     render();return;
   }
-  if(action==='saved-view-delete'){
-    const name=prompt(tr('Delete which saved view?'));if(!name)return;
-    const map=savedViews();if(map[el.dataset.scope]){delete map[el.dataset.scope][name];storeSavedViews(map);}render();return;
-  }
+  if(action==='saved-view-delete'){openSavedViewDeleteDialog(el.dataset.scope);return;}
   if(action==='command-run'){
     const items=document.getElementById('command-palette-results')?._items||[];
     const item=items[Number(el.dataset.index)];dialog.close();item?.run();return;
@@ -294,6 +297,27 @@ const _newScan=newScan;
 // Hook scan form submit to include form field names — patch via form submit listener
 document.addEventListener('submit',event=>{
   const form=event.target;
+  if(form?.id==='saved-view-save-form'){
+    event.preventDefault();
+    event.stopImmediatePropagation();
+    const name=String(new FormData(form).get('name')||'').trim();
+    const error=document.getElementById('saved-view-save-error');
+    if(!name){if(error)error.textContent=tr('Name this view');return;}
+    const scope=form.dataset.scope||'findings';
+    const map=savedViews();
+    map[scope]=map[scope]||{};
+    map[scope][name]={query,severityFilter,statusFilter,taskFilter,columns:tableColumnPreferences};
+    storeSavedViews(map);dialog.close();toast(tr('Saved view'));render();return;
+  }
+  if(form?.id==='saved-view-delete-form'){
+    event.preventDefault();
+    event.stopImmediatePropagation();
+    const name=String(new FormData(form).get('name')||'');
+    const scope=form.dataset.scope||'findings';
+    const map=savedViews();
+    if(map[scope]){delete map[scope][name];storeSavedViews(map);}
+    dialog.close();toast(tr('Saved view deleted'));render();return;
+  }
   if(form?.id!=='scan-form')return;
   const named=form.elements?.namedItem?.bind(form.elements);
   form.__cumoFormFields={
@@ -308,7 +332,7 @@ if(originalApi){
 }
 
 Object.assign(trText,{
-  'Needs attention':'İlgi gerektirenler','What needs attention today':'Bugün ne yapılmalı','Waiting for NVD':'NVD bekleniyor','Vulnerability scan queued until catalog is ready':'Katalog hazır olana kadar zafiyet taraması kuyrukta','Get started with Cumo':'Cumo ile başlayın','Three local steps. Nothing leaves this device.':'Üç yerel adım. Hiçbir veri cihazdan çıkmaz.','Create a scan':'Tarama oluştur','Define targets and ports. Vulnerability scanning is on by default.':'Hedef ve portları tanımlayın. Zafiyet taraması varsayılan olarak açıktır.','Review findings':'Bulguları inceleyin','Triage exposure observations and keep decisions with the evidence.':'Maruziyet gözlemlerini inceleyin ve kararları kanıtla birlikte tutun.','Operate the workspace':'Çalışma alanını yönetin','Use Operations for monitors, cases and encrypted backups.':'İzleyiciler, işler ve şifreli yedekler için Operasyon merkezini kullanın.','Dismiss':'Kapat','Open findings':'Bulguları aç','Bulk triage':'Toplu inceleme','Group by rule':'Kurala göre grupla','Show list':'Listeyi göster','Select finding':'Bulguyu seç','hosts':'hedef','Save view':'Görünümü kaydet','Delete view':'Görünümü sil','Name this view':'Bu görünüme ad verin','Delete which saved view?':'Hangi kayıtlı görünüm silinsin?','Saved view':'Görünüm kaydedildi','Estimated workload':'Tahmini iş yükü','target lines':'hedef satırı','TCP ports':'TCP portları','Small scope':'Küçük kapsam','Medium scope':'Orta kapsam','Large scope':'Büyük kapsam','Vulnerability scan enabled':'Zafiyet taraması açık','Vulnerability scan disabled':'Zafiyet taraması kapalı','Nuclei web assessment enabled':'Nuclei web değerlendirmesi açık','Nuclei disabled for this task':'Bu görevde Nuclei kapalı','Credential auditing enabled · lockout risk':'Kimlik denetimi açık · kilitlenme riski','Credential auditing disabled':'Kimlik denetimi kapalı','Strict assurance policy is enabled. Prefer literal IP targets so external tools cannot escape the approved scope.':'Katı güvence politikası açık. Onaylı kapsam dışına çıkmamak için düz metin IP hedefleri kullanın.','Command palette':'Komut paleti','Jump to a page, action, asset, finding or task.':'Sayfa, işlem, varlık, bulgu veya göreve atlayın.','Type a command…':'Bir komut yazın…','No matching commands.':'Eşleşen komut yok.','Focus':'Odak','Focus on':'Odak açık','Toggle focus mode':'Odak modunu aç/kapat','All':'Tümü','Captured':'Yakalanan','Missing / error':'Eksik / hata','Auth challenges':'Kimlik doğrulama','Append scan':'Taramaya ekle','Append scan keeps previous assets and findings, then upserts the same host:port observations. Continue?':'Önceki varlıklar ve bulgular korunur; aynı host:port gözlemleri güncellenir. Devam edilsin mi?','Form username field':'Form kullanıcı adı alanı','Form password field':'Form parola alanı','HTTP form login posts to the protected path. CSRF tokens and multi-step SPA logins are not supported.':'HTTP form girişi korumalı yola POST eder. CSRF ve çok adımlı SPA girişleri desteklenmez.','Show supported phases only':'Yalnızca desteklenen fazları göster','Expires within 30 days':'30 gün içinde sona erenler','Show all certificates':'Tüm sertifikaları göster','Verify':'Doğrula','No finding case is linked to this certificate endpoint yet':'Bu sertifika uç noktasına bağlı bulgu işi yok','Executive HTML':'Yönetici HTML','Remediation HTML':'Düzeltme HTML','Cover and summary only for operator briefings.':'Operatör özeti için yalnızca kapak ve özet.','Finding-focused remediation table.':'Bulgu odaklı düzeltme tablosu.','Keyboard: j/k move, o/r/a set open/reviewed/accepted.':'Klavye: j/k gezinme, o/r/a open/reviewed/accepted.'
+  'Needs attention':'İlgi gerektirenler','What needs attention today':'Bugün ne yapılmalı','Waiting for NVD':'NVD bekleniyor','Vulnerability scan queued until catalog is ready':'Katalog hazır olana kadar zafiyet taraması kuyrukta','Get started with Cumo':'Cumo ile başlayın','Three local steps. Nothing leaves this device.':'Üç yerel adım. Hiçbir veri cihazdan çıkmaz.','Create a scan':'Tarama oluştur','Define targets and ports. Vulnerability scanning is on by default.':'Hedef ve portları tanımlayın. Zafiyet taraması varsayılan olarak açıktır.','Review findings':'Bulguları inceleyin','Triage exposure observations and keep decisions with the evidence.':'Maruziyet gözlemlerini inceleyin ve kararları kanıtla birlikte tutun.','Operate the workspace':'Çalışma alanını yönetin','Use Operations for monitors, cases and encrypted backups.':'İzleyiciler, işler ve şifreli yedekler için Operasyon merkezini kullanın.','Dismiss':'Kapat','Open findings':'Bulguları aç','Bulk triage':'Toplu inceleme','Group by rule':'Kurala göre grupla','Show list':'Listeyi göster','Select finding':'Bulguyu seç','hosts':'hedef','Save view':'Görünümü kaydet','Delete view':'Görünümü sil','Name this view':'Bu görünüme ad verin','View name':'Görünüm adı','Saved in this browser only.':'Yalnızca bu tarayıcıda saklanır.','e.g. Critical open findings':'ör. Kritik açık bulgular','Choose a saved view to remove.':'Silinecek kayıtlı görünümü seçin.','No saved views to delete':'Silinecek kayıtlı görünüm yok','Saved view deleted':'Kayıtlı görünüm silindi','Saved view':'Görünüm kaydedildi','Estimated workload':'Tahmini iş yükü','target lines':'hedef satırı','TCP ports':'TCP portları','Small scope':'Küçük kapsam','Medium scope':'Orta kapsam','Large scope':'Büyük kapsam','Vulnerability scan enabled':'Zafiyet taraması açık','Vulnerability scan disabled':'Zafiyet taraması kapalı','Nuclei web assessment enabled':'Nuclei web değerlendirmesi açık','Nuclei disabled for this task':'Bu görevde Nuclei kapalı','Credential auditing enabled · lockout risk':'Kimlik denetimi açık · kilitlenme riski','Credential auditing disabled':'Kimlik denetimi kapalı','Strict assurance policy is enabled. Prefer literal IP targets so external tools cannot escape the approved scope.':'Katı güvence politikası açık. Onaylı kapsam dışına çıkmamak için düz metin IP hedefleri kullanın.','Command palette':'Komut paleti','Jump to a page, action, asset, finding or task.':'Sayfa, işlem, varlık, bulgu veya göreve atlayın.','Type a command…':'Bir komut yazın…','No matching commands.':'Eşleşen komut yok.','Focus':'Odak','Focus on':'Odak açık','Toggle focus mode':'Odak modunu aç/kapat','All':'Tümü','Captured':'Yakalanan','Missing / error':'Eksik / hata','Auth challenges':'Kimlik doğrulama','Append scan':'Taramaya ekle','Append scan keeps previous assets and findings, then upserts the same host:port observations. Continue?':'Önceki varlıklar ve bulgular korunur; aynı host:port gözlemleri güncellenir. Devam edilsin mi?','Form username field':'Form kullanıcı adı alanı','Form password field':'Form parola alanı','HTTP form login posts to the protected path. CSRF tokens and multi-step SPA logins are not supported.':'HTTP form girişi korumalı yola POST eder. CSRF ve çok adımlı SPA girişleri desteklenmez.','Show supported phases only':'Yalnızca desteklenen fazları göster','Expires within 30 days':'30 gün içinde sona erenler','Show all certificates':'Tüm sertifikaları göster','Verify':'Doğrula','No finding case is linked to this certificate endpoint yet':'Bu sertifika uç noktasına bağlı bulgu işi yok','Executive HTML':'Yönetici HTML','Remediation HTML':'Düzeltme HTML','Cover and summary only for operator briefings.':'Operatör özeti için yalnızca kapak ve özet.','Finding-focused remediation table.':'Bulgu odaklı düzeltme tablosu.','Keyboard: j/k move, o/r/a set open/reviewed/accepted.':'Klavye: j/k gezinme, o/r/a open/reviewed/accepted.'
 });
 
 applyFocusMode();

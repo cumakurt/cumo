@@ -830,6 +830,24 @@ td .mono {
   background:none;
   color:var(--muted)
 }
+.badge.muted-badge {
+  opacity:.62;
+  font-weight:500
+}
+.meaningful-summary {
+  display:flex;
+  flex-wrap:wrap;
+  align-items:center;
+  gap:10px 14px
+}
+.meaningful-chips {
+  display:flex;
+  flex-wrap:wrap;
+  gap:8px
+}
+.meaningful-chip {
+  font-size:11px
+}
 .empty {
   padding:38px 22px
 }
@@ -1601,3 +1619,131 @@ html[data-focus="1"] .section-bottom,html[data-focus="1"] .stats{grid-template-c
 .workspace-dialog .notice{align-items:flex-start;gap:12px;margin:0}
 .workspace-dialog #workspace-name{font-size:15px;min-height:42px;letter-spacing:-.2px}
 .workspace-dialog .dialog-footer .button.primary{min-width:160px}
+
+/* Wider portal dialogs: one scroll surface, no text bleed */
+dialog[open]:not(.inspection-dialog):not(.capture-dialog){
+  width:min(920px,calc(100vw - 28px));
+  max-height:min(92vh,960px);
+  display:flex;
+  flex-direction:column;
+  overflow:hidden;
+  padding:0;
+}
+dialog[open].task-dialog,
+dialog[open].scan-dialog,
+dialog[open].asset-dialog{
+  width:min(1120px,calc(100vw - 28px));
+}
+dialog[open].comparison-dialog{width:min(1120px,calc(100vw - 28px))}
+dialog[open]:not(.inspection-dialog):not(.capture-dialog) > #dialog-content{
+  display:flex;
+  flex-direction:column;
+  min-height:0;
+  max-height:inherit;
+  flex:1 1 auto;
+  overflow:hidden;
+}
+dialog[open]:not(.inspection-dialog):not(.capture-dialog) > #dialog-content > .dialog-header,
+dialog[open]:not(.inspection-dialog):not(.capture-dialog) > #dialog-content > .dialog-footer,
+dialog[open]:not(.inspection-dialog):not(.capture-dialog) > #dialog-content > form > .dialog-footer{
+  flex-shrink:0;
+}
+dialog[open]:not(.inspection-dialog):not(.capture-dialog) > #dialog-content > .dialog-body,
+dialog[open]:not(.inspection-dialog):not(.capture-dialog) > #dialog-content > form{
+  display:flex;
+  flex-direction:column;
+  min-height:0;
+  flex:1 1 auto;
+  overflow:hidden;
+}
+dialog[open]:not(.inspection-dialog):not(.capture-dialog) > #dialog-content > .dialog-body,
+dialog[open]:not(.inspection-dialog):not(.capture-dialog) > #dialog-content > form > .dialog-body{
+  overflow-x:hidden;
+  overflow-y:auto;
+  overscroll-behavior:contain;
+  min-width:0;
+}
+.dialog-header h2,
+.dialog-header p,
+.dialog-body,
+.dialog-body p,
+.dialog-body small,
+.dialog-meta,
+.status-line,
+.task-phase-strip,
+.task-phase-strip li,
+.task-phase-strip li > div,
+.task-phase-strip small,
+.task-phase-strip strong{
+  min-width:0;
+  overflow-wrap:anywhere;
+  word-break:break-word;
+}
+.dialog-body pre{
+  max-height:none;
+  overflow-x:hidden;
+  overflow-y:visible;
+  white-space:pre-wrap;
+  overflow-wrap:anywhere;
+  word-break:break-word;
+}
+.dialog-body pre.long-evidence{
+  max-height:min(40vh,320px);
+  overflow-y:auto;
+}
+.task-phase-strip ol{
+  grid-template-columns:repeat(5,minmax(0,1fr));
+}
+.task-phase-strip li{
+  align-items:flex-start;
+  min-width:0;
+}
+.task-phase-strip li > div{
+  display:flex;
+  flex-direction:column;
+  gap:4px;
+  min-width:0;
+  flex:1 1 auto;
+}
+.task-phase-strip li span:not(.stage-number){
+  margin:0;
+  line-height:1.35;
+}
+.task-phase-strip small{
+  line-height:1.4;
+}
+@media(max-width:1100px){
+  .task-phase-strip ol{grid-template-columns:repeat(3,minmax(0,1fr))}
+  .task-phase-strip li{border-right:1px solid var(--line);border-bottom:1px solid var(--line)}
+  .task-phase-strip li:nth-child(3n){border-right:0}
+}
+@media(max-width:760px){
+  dialog[open],
+  dialog[open].task-dialog,
+  dialog[open].scan-dialog,
+  dialog[open].asset-dialog{
+    width:calc(100vw - 16px);
+    max-height:min(96vh,100%);
+  }
+  .task-phase-strip ol{grid-template-columns:1fr}
+  .task-phase-strip li{border-right:0}
+  .scan-flow-nav{grid-template-columns:1fr 1fr}
+}
+.scan-flow-nav button{
+  min-width:0;
+  overflow-wrap:anywhere;
+  word-break:break-word;
+}
+.dialog-footer .actions,
+.dialog-body .actions{
+  display:flex;
+  flex-wrap:wrap;
+  gap:8px;
+  min-width:0;
+}
+.dialog-footer .button,
+.dialog-body .actions .button{
+  white-space:normal;
+  text-align:center;
+  max-width:100%;
+}

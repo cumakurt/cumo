@@ -168,12 +168,34 @@ assert.ok(run('settingsView()').includes('value="very_high"'));
 assert.ok(run('settingsView()').includes('data-action="workspace-create"'));
 assert.ok(typeof sandbox.openWorkspaceCreateDialog==='function');
 assert.ok(typeof sandbox.openWorkspaceDeleteDialog==='function');
+assert.ok(typeof sandbox.openTaskAppendDialog==='function');
+assert.ok(typeof sandbox.openSavedViewSaveDialog==='function');
+assert.ok(typeof sandbox.openSavedViewDeleteDialog==='function');
 assert.ok(typeof sandbox.adoptWorkspace==='function');
+assert.ok(source.includes("'task-dialog'"));
+assert.ok(source.includes("'scan-dialog'"));
+const styleSource=fs.readFileSync(path.join(root,'ui/style.css'),'utf8');
+assert.ok(styleSource.includes('dialog[open].task-dialog'));
+assert.ok(styleSource.includes('overflow-wrap:anywhere'));
+run('state.tasks=[{id:"wide-fixture",name:"Wide fixture",status:"running",phase:"host liveness",checked:1,total:10,targets:"192.168.1.0/24",ports:"1-65535",advanced:{tcp:true,host_liveness:true},assets:[],findings:[],created_at:1,discovery_mode:"pcap"}];taskDetail("wide-fixture")');
+assert.ok(node('dialog-content').innerHTML.includes('task-phase-strip'));
+assert.ok(node('dialog-content').innerHTML.includes('192.168.1.0/24'));
 assert.ok(!source.includes("prompt(tr('Name the new workspace'))"));
 assert.ok(!source.includes("confirm(tr('Delete workspace"));
+assert.ok(!source.includes('confirm(tr('));
+assert.ok(!/\bconfirm\s*\(/.test(source));
+assert.ok(!/\bprompt\s*\(/.test(source));
+const uxSource=fs.readFileSync(path.join(root,'ui/ux.js'),'utf8');
+assert.ok(!/\bconfirm\s*\(/.test(uxSource));
+assert.ok(!/\bprompt\s*\(/.test(uxSource));
+assert.ok(uxSource.includes('openSavedViewSaveDialog'));
+assert.ok(uxSource.includes('saved-view-save-form'));
 run('state.workspace={id:"default-ws",name:"Default"};adoptWorkspace("new-ws")');
 assert.equal(run('currentWorkspaceId()'),'new-ws');
 assert.equal(sandbox.localStorage.getItem('cumo.workspaceId'),'new-ws');
+run('state.tasks=[{id:"append-fixture",name:"Append fixture",status:"finished",assets:[],findings:[]}];openTaskAppendDialog("append-fixture")');
+assert.ok(node('dialog-content').innerHTML.includes('task-append-confirm'));
+assert.ok(node('dialog-content').innerHTML.includes('Append scan'));
 assert.ok(run('settingsView()').includes('data-action="workspace-create"'));
 assert.ok(!run('settingsView()').includes('id="scan-rate"'));
 assert.ok(!run('settingsView()').includes('Interface quality check'));
@@ -293,7 +315,7 @@ await listeners.get('submit')({preventDefault(){},target:runForm});
 assert.equal(sandbox.calls.length,1);assert.ok(node('poc-run-error').textContent.includes('unsupported'));
 // Advanced options serialize independently; UDP-only evidence remains visible and escaped.
 run("newScan('Minimal')");
-for (const key of ['tcp','udp','icmp_ping','mdns','upnp','os_fingerprinting','fid','cdn_waf']) {
+for (const key of ['tcp','udp','icmp_ping','mdns','upnp','netbios','llmnr','os_fingerprinting','fid','cdn_waf']) {
   assert.ok(nodes.get('dialog-content').innerHTML.includes(`name="advanced_${key}"`));
 }
 sandbox.FormData=class {
@@ -350,6 +372,8 @@ assert.ok(run("technologyIcon('SSH',{brand:false})").includes('data-protocol="te
 assert.ok(!run("serviceIdentityIcon({name:'HTTP',port:443,evidence:'Fortinet'})").includes('data-brand='));
 assert.ok(run("serviceIdentityIcon({name:'HTTP',fingerprint:{vendor:'Fortinet'}})").includes('data-brand="fortinet"'));
 assert.ok(run("assetIdentityIcon({services:[{fingerprint:{operating_system:'Windows (unverified banner hint)'}}]})").includes('data-brand="windows"'));
+assert.ok(run("assetIdentityIcon({services:[{fingerprint:{hardware_vendor:'Apple, Inc.',mac_address:'aa:bb:cc:dd:ee:ff'}}]})").includes('data-brand="apple"'));
+assert.ok(run("assetIdentityIcon({services:[{fingerprint:{hardware_vendor:'Intel Corporate'}}]})").includes('data-brand="intel"'));
 assert.ok(run("assetIdentityIcon({services:[{fingerprint:{product:'MikroTik RouterOS'}}]})").includes('data-device="router"')||run("assetIdentityIcon({services:[{fingerprint:{product:'MikroTik RouterOS'}}]})").includes('data-brand='));
 assert.ok(run("assetIdentityIcon({services:[{fingerprint:{product:'UniFi Switch 24'}}]})").includes('data-device="switch"'));
 assert.ok(run("assetIdentityIcon({services:[{name:'RTSP',fingerprint:{service_name:'RTSP'}}]})").includes('data-device="camera"'));
@@ -359,6 +383,13 @@ assert.ok(run("serviceTechnologyBadges({fingerprint:{product:'WordPress',vendor:
 assert.ok(!run('technologyIcon("<img src=x onerror=bad>")').includes('<img src=x'));
 assert.ok(run("fingerprintPanel({fingerprint:{vendor:'Fortinet',product:'FortiGate',technologies:[{name:'PHP'}],edge_services:[{name:'Cloudflare',kind:'cdn'}]}})").includes('data-brand="fortinet"'));
 assert.ok(run("fingerprintPanel({fingerprint:{technologies:[{name:'WordPress'}]}})").includes('data-brand="wordpress"'));
+for(const [value,key]of [['Apple, Inc.','apple'],['Intel Corporate','intel'],['Samsung Electronics Co.,Ltd','samsung'],['TP-LINK TECHNOLOGIES CO.,LTD.','tplink'],['ASUSTek COMPUTER INC.','asus'],['Raspberry Pi Trading Ltd','raspberrypi'],['Huawei Technologies Co.,Ltd','huawei']])assert.equal(run(`technologyBrand(${JSON.stringify(value)})`),key);
+const ouiPanel=run("fingerprintPanel({fingerprint:{mac_address:'00:11:22:33:44:55',hardware_vendor:'Apple, Inc.',operating_system:'Linux (unverified banner hint)'}})");
+assert.ok(ouiPanel.includes('data-brand="apple"'));
+assert.ok(ouiPanel.includes('data-brand="linux"'));
+assert.ok(ouiPanel.includes('00:11:22:33:44:55'));
+assert.equal(run("technologyBrand('Android (unverified banner hint)')"),'android');
+assert.equal(run("technologyBrand('macOS (unverified banner hint)')"),'macos');
 run('state.settings.language="tr"');assert.equal(run("tr('Technology icon catalog')"),'Teknoloji ikon kataloğu');assert.equal(run("tr('Protocol symbols')"),'Protokol simgeleri');run('state.settings.language="en"');
 const manifest=JSON.parse(fs.readFileSync(path.join(root,'ui/catalog/brands.json'),'utf8'));
 assert.equal(Object.keys(manifest.icons).length,309);

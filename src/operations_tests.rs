@@ -297,6 +297,7 @@ fn backup_restores_referenced_png_and_rejects_tampering_without_mutation() {
         title: "Fixture".into(),
         screenshot: Some(name.into()),
         screenshot_error: None,
+        authenticated: false,
     }];
     let pass = "fixture-backup-passphrase";
     let backup = crate::backup::create(db, pass).unwrap();

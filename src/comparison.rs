@@ -18,6 +18,18 @@ pub struct ScanComparison {
     pub missing_services: Vec<ServiceObservation>,
     pub changed_services: Vec<ChangedService>,
     pub finding_changes: Vec<FindingChange>,
+    /// Operator-facing categorized deltas (TLS, findings, hosts/services).
+    #[serde(default)]
+    pub meaningful_changes: Vec<MeaningfulChange>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct MeaningfulChange {
+    pub kind: String,
+    pub host: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub port: Option<u16>,
+    pub detail: String,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -49,6 +61,21 @@ pub struct FindingChange {
     pub evidence_changed: bool,
 }
 
+fn tls_token(service: &crate::model::Service) -> String {
+    service
+        .fingerprint
+        .certificate
+        .as_ref()
+        .map(|cert| {
+            format!(
+                "tls:{}:{}",
+                cert.sha256,
+                cert.not_after.map(|n| n.to_string()).unwrap_or_default()
+            )
+        })
+        .unwrap_or_default()
+}
+
 fn service_summary(service: &crate::model::Service) -> String {
     let fingerprint = &service.fingerprint;
     let vendor = fingerprint.vendor.as_deref().unwrap_or("");
@@ -77,6 +104,7 @@ fn service_summary(service: &crate::model::Service) -> String {
     edge_services.dedup();
     let edge_services = edge_services.join(", ");
     let feature_id = fingerprint.fid.as_deref().unwrap_or("");
+    let tls = tls_token(service);
     [
         service.name.as_str(),
         vendor,
@@ -86,11 +114,25 @@ fn service_summary(service: &crate::model::Service) -> String {
         technologies.as_str(),
         feature_id,
         edge_services.as_str(),
+        tls.as_str(),
     ]
     .into_iter()
     .filter(|value| !value.is_empty())
     .collect::<Vec<_>>()
     .join(" · ")
+}
+
+fn cert_map(task: &Task) -> BTreeMap<(String, u16), String> {
+    let mut map = BTreeMap::new();
+    for asset in &task.assets {
+        for service in &asset.services {
+            let token = tls_token(service);
+            if !token.is_empty() {
+                map.insert((asset.host.clone(), service.port), token);
+            }
+        }
+    }
+    map
 }
 
 fn service_map(task: &Task) -> BTreeMap<(String, u16, String), String> {
@@ -179,10 +221,10 @@ pub fn compare(baseline: &Task, current: &Task) -> Result<ScanComparison, String
     }
 
     let same_scope = same_scope(baseline, current);
-    let baseline_hosts: BTreeSet<_> = baseline.assets.iter().map(|a| a.host.clone()).collect();
-    let current_hosts: BTreeSet<_> = current.assets.iter().map(|a| a.host.clone()).collect();
-    let added_hosts = current_hosts.difference(&baseline_hosts).cloned().collect();
-    let missing_hosts = if same_scope {
+    let baseline_hosts: BTreeSet<String> = baseline.assets.iter().map(|a| a.host.clone()).collect();
+    let current_hosts: BTreeSet<String> = current.assets.iter().map(|a| a.host.clone()).collect();
+    let added_hosts: Vec<String> = current_hosts.difference(&baseline_hosts).cloned().collect();
+    let missing_hosts: Vec<String> = if same_scope {
         baseline_hosts.difference(&current_hosts).cloned().collect()
     } else {
         Vec::new()
@@ -284,6 +326,84 @@ pub fn compare(baseline: &Task, current: &Task) -> Result<ScanComparison, String
             .then(a.rule_id.cmp(&b.rule_id))
     });
 
+    let mut meaningful_changes: Vec<MeaningfulChange> = Vec::new();
+    for host in &added_hosts {
+        meaningful_changes.push(MeaningfulChange {
+            kind: "host_added".into(),
+            host: host.clone(),
+            port: None,
+            detail: "Host present only in the current scan".into(),
+        });
+    }
+    for host in &missing_hosts {
+        meaningful_changes.push(MeaningfulChange {
+            kind: "host_removed".into(),
+            host: host.clone(),
+            port: None,
+            detail: "Host absent in the current scan under matching scope".into(),
+        });
+    }
+    for service in &added_services {
+        meaningful_changes.push(MeaningfulChange {
+            kind: "service_added".into(),
+            host: service.host.clone(),
+            port: Some(service.port),
+            detail: format!("{} {}", service.protocol, service.name),
+        });
+    }
+    for service in &missing_services {
+        meaningful_changes.push(MeaningfulChange {
+            kind: "service_removed".into(),
+            host: service.host.clone(),
+            port: Some(service.port),
+            detail: format!("{} {}", service.protocol, service.name),
+        });
+    }
+    let before_certs = cert_map(baseline);
+    let after_certs = cert_map(current);
+    for ((host, port), after_token) in &after_certs {
+        match before_certs.get(&(host.clone(), *port)) {
+            Some(before_token) if before_token != after_token => {
+                meaningful_changes.push(MeaningfulChange {
+                    kind: "tls_changed".into(),
+                    host: host.clone(),
+                    port: Some(*port),
+                    detail: "TLS certificate fingerprint or expiry changed".into(),
+                });
+            }
+            None => {}
+            _ => {}
+        }
+    }
+    for change in &changed_services {
+        let before_non_tls = non_tls_portion(&change.before);
+        let after_non_tls = non_tls_portion(&change.after);
+        if before_non_tls == after_non_tls {
+            // TLS-only churn is already recorded via cert_map as tls_changed.
+            continue;
+        }
+        meaningful_changes.push(MeaningfulChange {
+            kind: "fingerprint_changed".into(),
+            host: change.host.clone(),
+            port: Some(change.port),
+            detail: format!("{} → {}", change.before, change.after),
+        });
+    }
+    for finding in &finding_changes {
+        let kind = match finding.change.as_str() {
+            "added" => "finding_opened",
+            "no_longer_observed" => "finding_closed",
+            "status_changed" => "finding_status_changed",
+            _ => continue,
+        };
+        meaningful_changes.push(MeaningfulChange {
+            kind: kind.into(),
+            host: finding.host.clone(),
+            port: Some(finding.port),
+            detail: finding.title.clone(),
+        });
+    }
+
     Ok(ScanComparison {
         baseline_id: baseline.id.clone(),
         baseline_name: baseline.name.clone(),
@@ -296,7 +416,16 @@ pub fn compare(baseline: &Task, current: &Task) -> Result<ScanComparison, String
         missing_services,
         changed_services,
         finding_changes,
+        meaningful_changes,
     })
+}
+
+fn non_tls_portion(summary: &str) -> String {
+    summary
+        .split(" · ")
+        .filter(|part| !part.starts_with("tls:"))
+        .collect::<Vec<_>>()
+        .join(" · ")
 }
 
 #[cfg(test)]
@@ -414,6 +543,69 @@ mod tests {
             .unwrap();
         assert_eq!(changed.change, "status_changed");
         assert!(changed.evidence_changed);
+        assert!(
+            result
+                .meaningful_changes
+                .iter()
+                .any(|row| row.kind == "host_added" && row.host == "new-host")
+        );
+        assert!(
+            result
+                .meaningful_changes
+                .iter()
+                .any(|row| row.kind == "service_removed" && row.port == Some(22))
+        );
+        assert!(
+            result
+                .meaningful_changes
+                .iter()
+                .any(|row| row.kind == "fingerprint_changed")
+        );
+        assert!(
+            result
+                .meaningful_changes
+                .iter()
+                .any(|row| row.kind == "finding_opened")
+        );
+    }
+
+    #[test]
+    fn tls_certificate_change_is_a_meaningful_tls_kind() {
+        let mut old = task("old");
+        let mut before = service(443, "HTTPS", None);
+        before.fingerprint.certificate = Some(crate::tls::CertificateInfo {
+            sha256: "aaa".into(),
+            not_after: Some(1_700_000_000),
+            ..Default::default()
+        });
+        old.assets = vec![Asset {
+            host: "host".into(),
+            services: vec![before],
+            notes: String::new(),
+            tags: String::new(),
+            discovery: Default::default(),
+        }];
+        let mut current = task("new");
+        let mut after = service(443, "HTTPS", None);
+        after.fingerprint.certificate = Some(crate::tls::CertificateInfo {
+            sha256: "bbb".into(),
+            not_after: Some(1_800_000_000),
+            ..Default::default()
+        });
+        current.assets = vec![Asset {
+            host: "host".into(),
+            services: vec![after],
+            notes: String::new(),
+            tags: String::new(),
+            discovery: Default::default(),
+        }];
+        let result = compare(&old, &current).unwrap();
+        assert!(
+            result
+                .meaningful_changes
+                .iter()
+                .any(|row| row.kind == "tls_changed" && row.port == Some(443))
+        );
     }
 
     #[test]

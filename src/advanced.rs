@@ -21,6 +21,12 @@ pub struct Options {
     pub host_liveness: bool,
     pub mdns: bool,
     pub upnp: bool,
+    /// Directed unicast NetBIOS name/status query (UDP/137). Silence stays unknown.
+    #[serde(default)]
+    pub netbios: bool,
+    /// Directed unicast LLMNR A query (UDP/5355). Silence stays unknown.
+    #[serde(default)]
+    pub llmnr: bool,
     pub os_fingerprinting: bool,
     pub fid: bool,
     pub cdn_waf: bool,
@@ -38,6 +44,8 @@ impl Default for Options {
             host_liveness: true,
             mdns: false,
             upnp: false,
+            netbios: false,
+            llmnr: false,
             os_fingerprinting: true,
             fid: true,
             cdn_waf: true,
@@ -68,14 +76,22 @@ pub fn validate(options: &Options) -> Result<(), String> {
     if options.udp_ports.len() > 1024 {
         return Err("UDP port expression exceeds 1024 bytes".into());
     }
-    if !options.tcp && !options.icmp_ping && ports(options)?.is_empty() {
-        return Err("Enable TCP, UDP, ICMP, mDNS or UPnP discovery".into());
+    if !options.tcp
+        && !options.icmp_ping
+        && !options.netbios
+        && !options.llmnr
+        && ports(options)?.is_empty()
+    {
+        return Err("Enable TCP, UDP, ICMP, mDNS, UPnP, NetBIOS or LLMNR discovery".into());
     }
     ports(options)?;
     Ok(())
 }
 pub fn probe_count(options: &Options) -> usize {
-    ports(options).map_or(0, |p| p.len()) + usize::from(options.icmp_ping)
+    ports(options).map_or(0, |p| p.len())
+        + usize::from(options.icmp_ping)
+        + usize::from(options.netbios)
+        + usize::from(options.llmnr)
 }
 
 /// Maximum progress units reserved per host for the liveness gate.
@@ -413,6 +429,161 @@ fn ssdp_query(address: SocketAddr) -> Vec<u8> {
     )
     .into_bytes()
 }
+/// Encode a NetBIOS name (15 chars + suffix) into the 32-byte first-level encoding.
+fn netbios_encode(name: &str, suffix: u8) -> [u8; 34] {
+    let mut padded = [b' '; 16];
+    let bytes = name.as_bytes();
+    let copy = bytes.len().min(15);
+    padded[..copy].copy_from_slice(&bytes[..copy]);
+    padded[15] = suffix;
+    let mut out = [0u8; 34];
+    out[0] = 32;
+    for (index, byte) in padded.iter().enumerate() {
+        out[1 + index * 2] = b'A' + (byte >> 4);
+        out[2 + index * 2] = b'A' + (byte & 0x0f);
+    }
+    out[33] = 0;
+    out
+}
+
+fn netbios_nbstat_query(transaction_id: u16) -> Vec<u8> {
+    let mut packet = Vec::with_capacity(50);
+    packet.extend(transaction_id.to_be_bytes());
+    packet.extend([0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00]);
+    packet.extend(netbios_encode("*", 0x00));
+    packet.extend(0x0021u16.to_be_bytes()); // NBSTAT
+    packet.extend(0x0001u16.to_be_bytes());
+    packet
+}
+
+fn llmnr_a_query(transaction_id: u16, label: &str) -> Vec<u8> {
+    let mut packet = Vec::with_capacity(64);
+    packet.extend(transaction_id.to_be_bytes());
+    packet.extend([0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00]);
+    let label = label.as_bytes();
+    let len = label.len().min(63);
+    packet.push(len as u8);
+    packet.extend(&label[..len]);
+    packet.push(0);
+    packet.extend(1u16.to_be_bytes()); // A
+    packet.extend(1u16.to_be_bytes()); // IN
+    packet
+}
+
+fn udp_exchange(
+    address: SocketAddr,
+    packet: &[u8],
+    timeout: Duration,
+) -> Result<Vec<u8>, std::io::Error> {
+    let bind = if address.is_ipv4() {
+        "0.0.0.0:0"
+    } else {
+        "[::]:0"
+    };
+    let socket = UdpSocket::bind(bind)?;
+    socket.set_read_timeout(Some(timeout))?;
+    socket.set_write_timeout(Some(timeout))?;
+    socket.connect(address)?;
+    socket.send(packet)?;
+    let mut reply = [0u8; 8192];
+    let n = socket.recv(&mut reply)?;
+    Ok(reply[..n].to_vec())
+}
+
+fn udp_error_observation(port: u16, protocol: &str, error: std::io::Error) -> UdpObservation {
+    UdpObservation {
+        port,
+        status: match error.kind() {
+            std::io::ErrorKind::ConnectionRefused => "closed",
+            std::io::ErrorKind::TimedOut | std::io::ErrorKind::WouldBlock => "unknown",
+            _ => "error",
+        }
+        .into(),
+        protocol: protocol.into(),
+        evidence: if matches!(
+            error.kind(),
+            std::io::ErrorKind::TimedOut | std::io::ErrorKind::WouldBlock
+        ) {
+            format!(
+                "No {protocol} response; open/filtered/unsupported probe cannot be distinguished"
+            )
+        } else {
+            format!("{protocol} probe: {error}")
+        },
+        records: vec![],
+    }
+}
+
+/// Directed IPv4 NetBIOS node-status query. Does not invent TCP services or hosts.
+pub fn netbios_probe(ip: IpAddr, timeout: Duration) -> Option<UdpObservation> {
+    let IpAddr::V4(v4) = ip else {
+        return None;
+    };
+    let address = SocketAddr::new(IpAddr::V4(v4), 137);
+    let id = u16::from_be_bytes([nonce()[6], nonce()[7]]);
+    let packet = netbios_nbstat_query(id);
+    Some(match udp_exchange(address, &packet, timeout) {
+        Ok(reply) if reply.len() >= 12 && reply[..2] == packet[..2] && reply[2] & 0x80 != 0 => {
+            UdpObservation {
+                port: 137,
+                status: "responded".into(),
+                protocol: "netbios".into(),
+                evidence: format!(
+                    "Correlated NetBIOS node-status reply · {} bytes · directed unicast only",
+                    reply.len()
+                ),
+                records: vec![],
+            }
+        }
+        Ok(reply) => UdpObservation {
+            port: 137,
+            status: "responded".into(),
+            protocol: "netbios".into(),
+            evidence: format!(
+                "UDP reply on 137 without correlated NBSTAT header · {} bytes",
+                reply.len()
+            ),
+            records: vec![],
+        },
+        Err(error) => udp_error_observation(137, "netbios", error),
+    })
+}
+
+/// Directed IPv4 LLMNR A query. Silence remains unknown; never creates assets alone.
+pub fn llmnr_probe(ip: IpAddr, timeout: Duration) -> Option<UdpObservation> {
+    let IpAddr::V4(v4) = ip else {
+        return None;
+    };
+    let address = SocketAddr::new(IpAddr::V4(v4), 5355);
+    let id = u16::from_be_bytes([nonce()[6], nonce()[7]]);
+    let packet = llmnr_a_query(id, "cumo-probe");
+    Some(match udp_exchange(address, &packet, timeout) {
+        Ok(reply) if reply.len() >= 12 && reply[..2] == packet[..2] && reply[2] & 0x80 != 0 => {
+            UdpObservation {
+                port: 5355,
+                status: "responded".into(),
+                protocol: "llmnr".into(),
+                evidence: format!(
+                    "Correlated LLMNR A reply · RCODE {} · directed unicast only",
+                    reply[3] & 15
+                ),
+                records: vec![],
+            }
+        }
+        Ok(reply) => UdpObservation {
+            port: 5355,
+            status: "responded".into(),
+            protocol: "llmnr".into(),
+            evidence: format!(
+                "UDP reply on 5355 without correlated LLMNR header · {} bytes",
+                reply.len()
+            ),
+            records: vec![],
+        },
+        Err(error) => udp_error_observation(5355, "llmnr", error),
+    })
+}
+
 pub fn udp_probe(address: SocketAddr, timeout: Duration) -> UdpObservation {
     let port = address.port();
     let packet = if port == 1900 {
@@ -425,42 +596,9 @@ pub fn udp_probe(address: SocketAddr, timeout: Duration) -> UdpObservation {
     } else {
         timeout
     };
-    let attempted = (|| -> Result<Vec<u8>, std::io::Error> {
-        let bind = if address.is_ipv4() {
-            "0.0.0.0:0"
-        } else {
-            "[::]:0"
-        };
-        let socket = UdpSocket::bind(bind)?;
-        socket.set_read_timeout(Some(timeout))?;
-        socket.set_write_timeout(Some(timeout))?;
-        socket.connect(address)?;
-        socket.send(&packet)?;
-        let mut reply = [0u8; 8192];
-        let n = socket.recv(&mut reply)?;
-        Ok(reply[..n].to_vec())
-    })();
-    match attempted {
+    match udp_exchange(address, &packet, timeout) {
         Ok(reply) => classify(port, &packet, &reply),
-        Err(error) => UdpObservation {
-            port,
-            status: match error.kind() {
-                std::io::ErrorKind::ConnectionRefused => "closed",
-                std::io::ErrorKind::TimedOut | std::io::ErrorKind::WouldBlock => "unknown",
-                _ => "error",
-            }
-            .into(),
-            protocol: "UDP".into(),
-            evidence: if matches!(
-                error.kind(),
-                std::io::ErrorKind::TimedOut | std::io::ErrorKind::WouldBlock
-            ) {
-                "No UDP response; open/filtered/unsupported probe cannot be distinguished".into()
-            } else {
-                format!("UDP probe: {error}")
-            },
-            records: vec![],
-        },
+        Err(error) => udp_error_observation(port, "UDP", error),
     }
 }
 fn classify(port: u16, query: &[u8], reply: &[u8]) -> UdpObservation {
@@ -914,6 +1052,26 @@ mod tests {
             assert!(packet.ends_with("\r\n\r\n"));
         }
     }
+    #[test]
+    fn netbios_nbstat_query_fixture_bytes_are_well_formed() {
+        let packet = netbios_nbstat_query(0x1234);
+        assert_eq!(&packet[..2], &[0x12, 0x34]);
+        assert_eq!(packet[12], 32);
+        assert_eq!(&packet[46..48], &0x0021u16.to_be_bytes());
+        let encoded = netbios_encode("*", 0x00);
+        assert_eq!(encoded[0], 32);
+        assert_eq!(encoded[1], b'A' + (b'*' >> 4));
+    }
+
+    #[test]
+    fn llmnr_a_query_fixture_bytes_are_well_formed() {
+        let packet = llmnr_a_query(0xabcd, "cumo-probe");
+        assert_eq!(&packet[..2], &[0xab, 0xcd]);
+        assert_eq!(packet[12], 10);
+        assert_eq!(&packet[13..23], b"cumo-probe");
+        assert_eq!(&packet[24..26], &1u16.to_be_bytes());
+    }
+
     #[test]
     fn udp_loopback_fixture_returns_actual_datagram_evidence() {
         let server = UdpSocket::bind("127.0.0.1:0").unwrap();

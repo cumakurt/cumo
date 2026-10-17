@@ -154,6 +154,9 @@ pub struct CredentialMatch {
     pub dictionary_profile: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub factory_profile: Option<String>,
+    /// Redacted cookie names observed on an accepted HTTP(S) session (values never stored).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub cookie_names: Vec<String>,
 }
 
 pub fn validate_report(report: &AuditReport) -> Result<(), String> {
@@ -603,6 +606,7 @@ fn audit_service_with(
                         password_index,
                         dictionary_profile: dictionary_profile.map(str::to_owned),
                         factory_profile: factory_profile.map(str::to_owned),
+                        cookie_names: Vec::new(),
                     });
                     break;
                 }
@@ -897,6 +901,7 @@ mod tests {
             password_index: 0,
             dictionary_profile: Some("rdp".into()),
             factory_profile: None,
+            cookie_names: Vec::new(),
         };
         assert_eq!(
             matched_password(&config, &matched, &BTreeMap::new()).as_deref(),
