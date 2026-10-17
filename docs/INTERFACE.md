@@ -107,3 +107,13 @@ current ownership and source observation time; Findings can also show the effect
 case deadline. Preferences are validated against supported columns and stored in
 this browser. Reset restores the original compact selection. Mobile labels follow
 the same order and visibility; exports continue to use the documented full schema.
+
+## Scan stage strip
+
+Task details show discovery, identification, credential audit, capture and Nuclei
+stages using actual engine phase, enabled checks and stored evidence/report state.
+Active and paused stages are explicit; counts refer to recorded probes, services,
+attempts and captures. Earlier phases indicate engine progression, not successful
+checks. Historical gaps stay Not recorded, disabled checks stay Disabled, and
+capture errors/partial results stay visible. The strip refreshes with task state
+without rebuilding the surrounding dialog or changing controls.
