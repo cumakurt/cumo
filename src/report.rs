@@ -18,19 +18,69 @@ pub fn pdf_report(store: &SharedStore, path: &str) -> Result<Vec<u8>, String> {
     Ok(bytes)
 }
 
+fn report_template(path: &str) -> &'static str {
+    let Some(query) = path.split_once('?').map(|(_, query)| query) else {
+        return "technical";
+    };
+    for pair in query.split('&') {
+        let Some((key, value)) = pair.split_once('=') else {
+            continue;
+        };
+        if key == "template" {
+            return match value {
+                "executive" => "executive",
+                "remediation" => "remediation",
+                "technical" => "technical",
+                _ => "technical",
+            };
+        }
+    }
+    "technical"
+}
+
 fn render_html(db: &Store, path: &str) -> Result<String, String> {
     let tasks = selected_tasks(db, path)?;
+    let template = report_template(path);
     let mut document = String::new();
     document.push_str(STYLE);
     document.push_str(&cover(&tasks));
     document.push_str(&summary(db, &tasks));
-    document.push_str(&method(&tasks));
-    for task in &tasks {
-        document.push_str(&task_section(db, task));
+    if template != "executive" {
+        document.push_str(&method(&tasks));
     }
-    document.push_str(&activity(db));
+    if template == "remediation" {
+        document.push_str(&remediation_chapter(&tasks));
+    } else {
+        for task in &tasks {
+            document.push_str(&task_section(db, task));
+        }
+        if template == "technical" {
+            document.push_str(&activity(db));
+        }
+    }
     document.push_str("<section class=\"chapter\"><h2>Limitations</h2><ul><li>UDP discovery is opt-in; silence means unknown, not open. ICMP silence does not establish a down host. OS/edge signatures are unverified service claims. Cumo FID v1 groups features rather than establishing product identity.</li><li>A conventional port name is not proof of the service.</li><li>Exposure findings are observations. They are not confirmed vulnerabilities or exploit results.</li><li>Credential results retain the username and password-list index only. Password values and dictionary rows are omitted.</li><li>Screenshots show the captured page at scan time. A missing image is reported with its capture error.</li></ul></section></body></html>");
     Ok(document)
+}
+
+fn remediation_chapter(tasks: &[&Task]) -> String {
+    let mut rows = String::new();
+    for task in tasks {
+        for finding in &task.findings {
+            rows.push_str(&format!(
+                "<tr><td>{}</td><td class=\"mono\">{}:{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td></tr>",
+                esc(&finding.severity),
+                esc(&finding.host),
+                finding.port,
+                esc(&finding.title),
+                esc(&finding.status),
+                esc(&finding.evidence),
+                esc(&finding.recommendation)
+            ));
+        }
+    }
+    format!(
+        "<section class=\"chapter\"><h2>Remediation plan</h2><p>Findings selected for operator follow-up. Passwords are never included.</p><table><thead><tr><th>Severity</th><th>Endpoint</th><th>Finding</th><th>Status</th><th>Evidence</th><th>Recommended action</th></tr></thead><tbody>{rows}</tbody></table></section>"
+    )
 }
 
 fn selected_tasks<'a>(db: &'a Store, path: &str) -> Result<Vec<&'a Task>, String> {
@@ -693,6 +743,14 @@ mod tests {
         assert!(html.contains("1970-01-01"));
         assert!(!html.contains("secret-report-value"));
         assert!(html_report(&store, "/api/report.html?tasks=missing").is_err());
+        let executive =
+            html_report(&store, "/api/report.html?tasks=task-1&template=executive").unwrap();
+        assert!(executive.contains("Network assessment report"));
+        assert!(!executive.contains("Activity appendix"));
+        let remediation =
+            html_report(&store, "/api/report.html?tasks=task-1&template=remediation").unwrap();
+        assert!(remediation.contains("Remediation plan"));
+        assert!(remediation.contains("Example &lt;exposure&gt;"));
         drop(store);
         fs::remove_dir_all(directory).unwrap();
     }
@@ -738,6 +796,7 @@ mod tests {
             random_scan_ip: true,
             deep_analysis: true,
             audit: crate::auth::AuditConfig::default(),
+            append_mode: false,
         }
     }
 }

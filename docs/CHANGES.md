@@ -1,5 +1,13 @@
 # Changes for the supplied Windows Goby reference
 
+This file is a **historical port log** for the Windows Goby reference work.
+It records what that migration delivered and what remained absent at the time.
+For the **current** Cumo capability matrix, use [FEATURES.md](FEATURES.md),
+[OPERATIONS.md](OPERATIONS.md), [ASSURANCE.md](ASSURANCE.md) and
+[ADVANCED-DISCOVERY.md](ADVANCED-DISCOVERY.md). Built-in exposure checks are now
+**55** (Apache server-status and Spring environment-metadata were added after
+the 53-check port described below).
+
 All implementation and report changes are under Cumo. Every Goby source file matches the recorded SHA-256 manifest; its runtime attempt used a separate temporary copy.
 
 ## Analysis and results
@@ -10,20 +18,20 @@ All implementation and report changes are under Cumo. Every Goby source file mat
 - [Validation](VALIDATION.md): exact current build/test results and environment failures.
 - [Usage/API guide](RULE-WORKBENCH.md): rule editor, formats, offline validation, task backups and runtime instructions.
 
-Full original parity has not been achieved. In particular, proprietary fingerprint/PoC runtimes, arbitrary Go callbacks and exploit expressions, opaque .poc execution, HTTP form authentication, UDP/IPv6 discovery, remote engines/proxies, FOFA/cloud integrations, extension marketplace, original report/task formats, recurring schedules and append scans remain absent. The table distinguishes source-backed reference features from Cumo implementation. Unavailable proprietary semantics, missing isolated product fixtures and this sandbox's socket/browser restrictions prevent declaring those examples validated.
+Full original Goby parity has not been achieved. At the time of this port log, proprietary fingerprint/PoC runtimes, arbitrary Go callbacks and exploit expressions, opaque `.poc` execution, HTTP form authentication, remote engines/proxies, extension marketplace, original report/task formats and append-scan semantics remained absent. Later Cumo work added UDP/ICMP/IPv6/URL/mDNS discovery (with documented limits), FOFA staging, local Operations recurring monitors and Assurance controls; those are not part of the original Goby product surface and must not be read as absent from current Cumo. The comparison table distinguishes source-backed reference features from Cumo implementation. Unavailable proprietary semantics, missing isolated product fixtures and sandbox socket/browser restrictions still prevent declaring full original-example validation.
 
 ## Final Rust rule port
 
-The later user instruction expanded the port beyond an inert catalog and then limited it to suitable/permitted rules. All 53 independent definitions now live in `src/builtin_rules.rs`. `src/poc.rs`, `src/poc_rules.rs` and 35 generated chunks implement 1,096 typed constructors, with 566 supported scan phases and 56 supported exploit phases. Thirty-one real native scan callbacks were translated. Unsupported phases are blocked with exact reasons. Generated runtime rule files and serialized typed definitions contain no prohibited original brand expression.
+The later user instruction expanded the port beyond an inert catalog and then limited it to suitable/permitted rules. At completion of that pass, **53** independent definitions lived in `src/builtin_rules.rs` (the tree now has **55**). `src/poc.rs`, `src/poc_rules.rs` and 35 generated chunks implement 1,096 typed constructors, with 566 supported scan phases and 56 supported exploit phases. Thirty-one real native scan callbacks were translated. Unsupported phases are blocked with exact reasons. Generated runtime rule files and serialized typed definitions contain no prohibited original brand expression.
 
-`src/poc_transport.rs` provides bounded native TCP/OpenSSL HTTP(S) execution for explicitly selected loopback fixtures. `src/poc_callback_tests.rs` verifies each of the 31 callback ports against source-derived requests/predicates. The API and UI expose actual compiled capabilities, typed definitions, offline response evaluation and local fixture run results. Original PoCs do not run automatically during discovery. The transport has not passed live socket validation in this sandbox; full original parity remains unachieved.
+`src/poc_transport.rs` provides bounded native TCP/OpenSSL HTTP(S) execution for explicitly selected loopback fixtures. `src/poc_callback_tests.rs` verifies each of the 31 callback ports against source-derived requests/predicates. The API and UI expose actual compiled capabilities, typed definitions, offline response evaluation and local fixture run results. Original PoCs do not run automatically during discovery. The original sandbox could not exercise live loopback sockets; a later host campaign recorded in [VALIDATION.md](VALIDATION.md) passed those fixtures. Full original Goby parity remains unachieved.
 
 `tools/generate_poc_rules.py`, callback inventory/generation tools, `resources/goby-go-callback-overrides.json` (generation input only), `docs/reference/rust-phase-coverage.json`, `GO-CALLBACKS.md` and per-source callback/opaque analyses document reproducibility and exact boundaries. The final compiled API smoke is recorded in `docs/reference/current-rust-api-smoke.json`.
 
 ## Application files
 
 - `src/rules.rs` (new): bounded version-1 passive rule validation/import/export and combined ID selection.
-- `src/vulnerability.rs`: custom rules reuse the observation matcher; all 53 bundled rules have positive/negative offline fixtures.
+- `src/vulnerability.rs`: custom rules reuse the observation matcher; at port time all 53 bundled rules had positive/negative offline fixtures (now 55).
 - `src/model.rs`: workspace custom library and immutable per-task custom definitions; backwards-compatible defaults.
 - `src/store.rs`: validate persisted libraries/task definitions before use.
 - `src/scanner.rs`: use task rule definitions and preserve normal discovery/analysis flow.

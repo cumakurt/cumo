@@ -73,6 +73,26 @@ fn dispatch(request: &Value) -> Result<bool, AttemptError> {
                 .unwrap_or("/"),
             timeout,
         ),
+        "http-form" | "https-form" => http_form(
+            protocol == "https-form",
+            host,
+            port,
+            username,
+            password,
+            request
+                .get("path")
+                .and_then(|value| value.as_str())
+                .unwrap_or("/"),
+            request
+                .get("form_username_field")
+                .and_then(|value| value.as_str())
+                .unwrap_or("username"),
+            request
+                .get("form_password_field")
+                .and_then(|value| value.as_str())
+                .unwrap_or("password"),
+            timeout,
+        ),
         "ssh" => ssh(host, port, username, password),
         "mysql" => mysql(host, port, username, password, timeout),
         "postgres" => postgres(host, port, username, password, timeout),
@@ -779,6 +799,13 @@ fn http(
     path: &str,
     timeout: Duration,
 ) -> Result<bool, AttemptError> {
+    validate_http_path(path)?;
+    http_authenticate(username, password, |basic| {
+        http_exchange(tls, host, port, path, basic, timeout)
+    })
+}
+
+fn validate_http_path(path: &str) -> Result<(), AttemptError> {
     if !path.starts_with('/')
         || path.starts_with("//")
         || path.len() > 2048
@@ -787,9 +814,243 @@ fn http(
     {
         return Err(AttemptError::Generic);
     }
-    http_authenticate(username, password, |basic| {
-        http_exchange(tls, host, port, path, basic, timeout)
-    })
+    Ok(())
+}
+
+fn validate_form_field(name: &str) -> Result<(), AttemptError> {
+    if name.is_empty()
+        || name.len() > 64
+        || !name
+            .chars()
+            .all(|ch| ch.is_ascii_alphanumeric() || ch == '_' || ch == '-')
+    {
+        return Err(AttemptError::Message(
+            "HTTP form field names must be 1–64 ASCII letters, digits, '_' or '-'.".into(),
+        ));
+    }
+    Ok(())
+}
+
+fn form_encode(value: &str) -> String {
+    let mut out = String::with_capacity(value.len());
+    for byte in value.bytes() {
+        match byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                out.push(byte as char);
+            }
+            b' ' => out.push('+'),
+            _ => out.push_str(&format!("%{byte:02X}")),
+        }
+    }
+    out
+}
+
+#[allow(clippy::too_many_arguments)]
+fn http_form(
+    tls: bool,
+    host: &str,
+    port: u16,
+    username: &str,
+    password: &str,
+    path: &str,
+    username_field: &str,
+    password_field: &str,
+    timeout: Duration,
+) -> Result<bool, AttemptError> {
+    validate_http_path(path)?;
+    validate_form_field(username_field)?;
+    validate_form_field(password_field)?;
+    if username_field == password_field {
+        return Err(AttemptError::Message(
+            "HTTP form username and password field names must differ.".into(),
+        ));
+    }
+    let (status, body) = http_get_body(tls, host, port, path, timeout)?;
+    if !(200..=399).contains(&status) {
+        return Err(AttemptError::Message(
+            "HTTP form login page did not return a usable status.".into(),
+        ));
+    }
+    let lower = body.to_ascii_lowercase();
+    if !lower.contains("<form")
+        || (!lower.contains(&format!("name=\"{username_field}\""))
+            && !lower.contains(&format!("name='{username_field}'"))
+            && !lower.contains(&format!("name={username_field}")))
+    {
+        return Err(AttemptError::Message(
+            "HTTP form login page did not expose the configured username field.".into(),
+        ));
+    }
+    let body = format!(
+        "{}={}&{}={}",
+        form_encode(username_field),
+        form_encode(username),
+        form_encode(password_field),
+        form_encode(password)
+    );
+    let (status, location) = http_post_form(tls, host, port, path, &body, timeout)?;
+    match status {
+        200..=299 => Ok(true),
+        301 | 302 | 303 | 307 | 308 => {
+            let location = location.to_ascii_lowercase();
+            if location.is_empty() {
+                return Err(AttemptError::Message(
+                    "HTTP form authentication redirected without a Location header.".into(),
+                ));
+            }
+            let path_lower = path.to_ascii_lowercase();
+            if location.contains(&path_lower) {
+                Err(AttemptError::Rejected)
+            } else {
+                Ok(true)
+            }
+        }
+        401 | 403 => Err(AttemptError::Rejected),
+        _ => Err(AttemptError::Message(
+            "HTTP form authentication did not return a conclusive authentication result.".into(),
+        )),
+    }
+}
+
+fn http_get_body(
+    tls: bool,
+    host: &str,
+    port: u16,
+    path: &str,
+    timeout: Duration,
+) -> Result<(u16, String), AttemptError> {
+    let stream = connect(host, port, timeout)?;
+    let mut stream = if tls {
+        Io::Tls(
+            crate::tls::TlsStream::wrap_socket(stream, host, true, &[]).map_err(|error| {
+                tls_map(
+                    error,
+                    "HTTPS certificate is not trusted.",
+                    "HTTPS handshake could not be completed.",
+                )
+            })?,
+        )
+    } else {
+        Io::Tcp(stream)
+    };
+    http_read_response(
+        &mut stream,
+        host,
+        port,
+        &format!(
+            "GET {path} HTTP/1.1\r\nHost: {}:{port}\r\nConnection: close\r\n\r\n",
+            crate::targets::authority(host)
+        ),
+        true,
+    )
+}
+
+fn http_post_form(
+    tls: bool,
+    host: &str,
+    port: u16,
+    path: &str,
+    body: &str,
+    timeout: Duration,
+) -> Result<(u16, String), AttemptError> {
+    let stream = connect(host, port, timeout)?;
+    let mut stream = if tls {
+        Io::Tls(
+            crate::tls::TlsStream::wrap_socket(stream, host, true, &[]).map_err(|error| {
+                tls_map(
+                    error,
+                    "HTTPS certificate is not trusted.",
+                    "HTTPS handshake could not be completed.",
+                )
+            })?,
+        )
+    } else {
+        Io::Tcp(stream)
+    };
+    let authority = format!("{}:{port}", crate::targets::authority(host));
+    let request = format!(
+        "POST {path} HTTP/1.1\r\nHost: {authority}\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        body.len()
+    );
+    let (status, headers) = http_read_response(&mut stream, host, port, &request, false)?;
+    Ok((status, headers))
+}
+
+fn http_read_response(
+    stream: &mut Io,
+    _host: &str,
+    _port: u16,
+    request: &str,
+    include_body: bool,
+) -> Result<(u16, String), AttemptError> {
+    stream
+        .write_all(request.as_bytes())
+        .map_err(|_| AttemptError::Generic)?;
+    let mut buffer = Vec::new();
+    while !buffer.windows(4).any(|window| window == b"\r\n\r\n") {
+        if buffer.len() >= 65536 {
+            return Err(AttemptError::Generic);
+        }
+        let mut byte = [0];
+        stream
+            .read_exact(&mut byte)
+            .map_err(|_| AttemptError::Generic)?;
+        buffer.push(byte[0]);
+    }
+    let split = buffer
+        .windows(4)
+        .position(|window| window == b"\r\n\r\n")
+        .ok_or(AttemptError::Generic)?;
+    let header_bytes = &buffer[..split];
+    let text = std::str::from_utf8(header_bytes).map_err(|_| AttemptError::Generic)?;
+    let mut lines = text.split("\r\n");
+    let mut status_line = lines
+        .next()
+        .ok_or(AttemptError::Generic)?
+        .split_whitespace();
+    if !matches!(status_line.next(), Some("HTTP/1.0" | "HTTP/1.1")) {
+        return Err(AttemptError::Generic);
+    }
+    let code = status_line.next().ok_or(AttemptError::Generic)?;
+    let status = code.parse::<u16>().map_err(|_| AttemptError::Generic)?;
+    if !(200..=599).contains(&status) {
+        return Err(AttemptError::Generic);
+    }
+    let mut location = String::new();
+    let mut content_length = None;
+    for line in lines {
+        if let Some((name, value)) = line.split_once(':') {
+            if name.eq_ignore_ascii_case("location") {
+                location = value.trim().to_owned();
+            }
+            if name.eq_ignore_ascii_case("content-length") {
+                content_length = value.trim().parse::<usize>().ok();
+            }
+        }
+    }
+    if !include_body {
+        return Ok((status, location));
+    }
+    let mut body = buffer[split + 4..].to_vec();
+    let limit = content_length.unwrap_or(65536).min(65536);
+    while body.len() < limit {
+        let mut chunk = [0u8; 1024];
+        match stream.read(&mut chunk) {
+            Ok(0) => break,
+            Ok(n) => {
+                body.extend_from_slice(&chunk[..n]);
+                if body.len() >= limit {
+                    break;
+                }
+            }
+            Err(_) => break,
+        }
+    }
+    if body.len() > limit {
+        body.truncate(limit);
+    }
+    let body = String::from_utf8_lossy(&body).into_owned();
+    Ok((status, body))
 }
 fn http_authenticate(
     username: &str,
@@ -2779,6 +3040,84 @@ mod tests {
                 assert!(!error.contains("audit-secret"));
             }
         }
+    }
+
+    #[test]
+    fn http_form_fixture_accepts_redirect_away_from_login_path() {
+        use std::io::{BufRead, BufReader, Read};
+        use std::net::TcpListener;
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            for stream in listener.incoming().take(8) {
+                let Ok(mut stream) = stream else { continue };
+                let mut reader = BufReader::new(stream.try_clone().unwrap());
+                let mut request = String::new();
+                while let Ok(size) = reader.read_line(&mut request) {
+                    if size <= 2 {
+                        break;
+                    }
+                }
+                if request.starts_with("GET /login ") {
+                    let body = r#"<html><form method="post"><input name="username"><input name="password"></form></html>"#;
+                    let _ = stream.write_all(
+                        format!(
+                            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                            body.len()
+                        )
+                        .as_bytes(),
+                    );
+                    continue;
+                }
+                if request.starts_with("POST /login ") {
+                    let mut content_length = 0usize;
+                    for line in request.lines() {
+                        if let Some(value) = line
+                            .strip_prefix("Content-Length:")
+                            .or_else(|| line.strip_prefix("content-length:"))
+                        {
+                            content_length = value.trim().parse().unwrap_or(0);
+                        }
+                    }
+                    let mut body = vec![0u8; content_length];
+                    let _ = reader.read_exact(&mut body);
+                    let body = String::from_utf8_lossy(&body);
+                    let response = if body.contains("username=tester")
+                        && body.contains("password=provided")
+                    {
+                        "HTTP/1.1 302 Found\r\nLocation: /dashboard\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                    } else {
+                        "HTTP/1.1 302 Found\r\nLocation: /login\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                    };
+                    let _ = stream.write_all(response.as_bytes());
+                    continue;
+                }
+                let _ = stream.write_all(
+                    b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                );
+            }
+        });
+        let accepted = serde_json::json!({
+            "protocol":"http-form","host":"127.0.0.1","port":port,
+            "username":"tester","password":"provided","path":"/login"
+        });
+        assert!(perform(&accepted).unwrap());
+        let rejected = serde_json::json!({
+            "protocol":"http-form","host":"127.0.0.1","port":port,
+            "username":"tester","password":"wrong-secret","path":"/login"
+        });
+        assert!(!perform(&rejected).unwrap());
+        let missing_form = serde_json::json!({
+            "protocol":"http-form","host":"127.0.0.1","port":port,
+            "username":"tester","password":"provided","path":"/missing"
+        });
+        let error = perform(&missing_form).unwrap_err();
+        assert!(error.contains("form") || error.contains("usable") || error.contains("status"));
+        assert!(!error.contains("provided"));
+        assert!(!error.contains("wrong-secret"));
+        assert_eq!(form_encode("a b"), "a+b");
+        assert!(validate_form_field("user_name").is_ok());
+        assert!(validate_form_field("").is_err());
     }
 }
 

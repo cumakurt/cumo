@@ -1,3 +1,66 @@
+## UX feature sprint · 2026-10-17
+
+Operator-speed, visual/UX and feature work from the UX sprint plan:
+
+- Overview today-queue, bulk finding triage API/UI/keyboard, scan review risk
+  summary, command palette, empty-workspace onboarding.
+- Typography/focus mode, severity age cues, web finder gallery filters, saved
+  views (`cumo.*` localStorage only).
+- HTTP(S) form login adapter, append/merge scan, TLS certificate expiry actions,
+  HTML report templates (`technical`/`executive`/`remediation`), PoC supported-only
+  filter.
+
+Validation on this host:
+
+- `cargo fmt --check`, `cargo clippy --offline --bin cumo -- -D warnings`,
+  `cargo test --offline --bin cumo -- --test-threads=1`: **237 passed**, 0 failed,
+  1 ignored (official NVD feed fixture). New coverage includes
+  `http_form_fixture_accepts_redirect_away_from_login_path`,
+  `append_scan_preserves_assets_and_sets_append_mode`, bulk finding triage and
+  report template smoke assertions.
+- `node --check ui/app.js ui/operations.js ui/ux.js`,
+  `node tests/ui_contract.cjs`, `node tests/analysis_contract.cjs` passed.
+
+Not claimed: live CSRF/SPA form logins, proprietary Goby append-scan/proxy
+parity, or external marketplace schedules.
+
+## Live host validation campaign · 2026-10-17
+
+Re-ran the honesty/doc sync and previously sandbox-blocked fixtures on a normal
+Linux host (`cargo`/`Chromium`/`Nuclei`/`FreeRDP`/`OpenSSH` present). Results:
+
+- `cargo fmt --check`, `cargo clippy --offline --bin cumo -- -D warnings`, and
+  `cargo build --release --locked` succeeded.
+- `cargo test --offline --bin cumo -- --test-threads=1`: **234 passed**, 0 failed,
+  1 ignored (official NVD feed fixture requiring local annual files). Previously
+  environment-blocked paths now pass here: UDP loopback evidence, HTTP Basic and
+  fingerprint loopback fixtures, Chromium screenshot/PDF pipe, PDF report bytes,
+  web exposure probes and socket discovery loopback outcomes.
+- UI contracts: `node --check ui/app.js ui/assurance.js ui/operations.js`,
+  `node tests/ui_contract.cjs`, `node tests/analysis_contract.cjs` passed
+  (Capabilities now list Operations recurring monitors as available).
+- Release/CLI smokes: `python3 tests/credential_cli_smoke.py`,
+  `python3 tests/task_log_cli_smoke.py`,
+  `python3 tests/nuclei_smoke.py --loopback /usr/local/cumo/nuclei/nuclei`,
+  `python3 tests/installer_update.py`, `bash -n install.sh` passed.
+- Stdio smoke: `GET /api/state` and `GET /api/operations` returned ok on a fresh
+  temporary workspace.
+
+Not exercised in this campaign: live webhook delivery to an external ticket sink,
+full NVD network mirror refresh, live FreeRDP/SSH authentication against real
+services, or non-loopback target scans. Those remain operator-scoped.
+
+## Evidence interface additions · 2026-10-17
+
+Eight interface additions are documented in [INTERFACE.md](INTERFACE.md): asset
+identity, severity distribution, configurable columns, scan stages, reviewed scan
+configuration, dated evidence history, before/after scan evidence, and saved-image
+history comparison. UI/analysis contracts and the dedicated evidence, visual,
+general, Operations and Assurance browser suites pass. Browser fixtures cover
+normal/missing-image paths, persisted preferences, native dialog workflows,
+390–1440px widths, English/Turkish and light/dark themes. No target scans,
+authentication attempts, live captures or external deliveries were started.
+
 ## Interface usability update · 2026-10-17
 
 The presentation update is documented in [INTERFACE.md](INTERFACE.md). UI and

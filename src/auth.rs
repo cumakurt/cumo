@@ -20,6 +20,8 @@ const PROTOCOLS: &[&str] = &[
     "ftps",
     "http-basic",
     "https-basic",
+    "http-form",
+    "https-form",
     "ssh",
     "rdp",
     "mysql",
@@ -49,8 +51,18 @@ pub struct AuditConfig {
     pub passwords: Vec<String>,
     pub domain: String,
     pub http_path: String,
+    #[serde(default = "default_form_username_field")]
+    pub form_username_field: String,
+    #[serde(default = "default_form_password_field")]
+    pub form_password_field: String,
     pub max_attempts: usize,
     pub delay_ms: u64,
+}
+fn default_form_username_field() -> String {
+    "username".into()
+}
+fn default_form_password_field() -> String {
+    "password".into()
 }
 impl std::fmt::Debug for AuditConfig {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -64,6 +76,8 @@ impl std::fmt::Debug for AuditConfig {
             .field("passwords", &"[REDACTED]")
             .field("domain", &self.domain)
             .field("http_path", &self.http_path)
+            .field("form_username_field", &self.form_username_field)
+            .field("form_password_field", &self.form_password_field)
             .field("max_attempts", &self.max_attempts)
             .field("delay_ms", &self.delay_ms)
             .finish()
@@ -81,6 +95,8 @@ impl Default for AuditConfig {
             passwords: vec![],
             domain: String::new(),
             http_path: "/".into(),
+            form_username_field: default_form_username_field(),
+            form_password_field: default_form_password_field(),
             max_attempts: 3,
             delay_ms: 2000,
         }
@@ -233,7 +249,25 @@ pub fn validate(config: &AuditConfig) -> Result<(), String> {
         || config.http_path.len() > 2048
         || config.http_path.chars().any(char::is_control)
     {
-        return Err("HTTP Basic path must be a relative server path starting with / and contain no control characters".into());
+        return Err("HTTP Basic/form path must be a relative server path starting with / and contain no control characters".into());
+    }
+    for (label, field) in [
+        ("username", &config.form_username_field),
+        ("password", &config.form_password_field),
+    ] {
+        if field.is_empty()
+            || field.len() > 64
+            || !field
+                .chars()
+                .all(|ch| ch.is_ascii_alphanumeric() || ch == '_' || ch == '-')
+        {
+            return Err(format!(
+                "HTTP form {label} field names must be 1–64 ASCII letters, digits, '_' or '-'."
+            ));
+        }
+    }
+    if config.form_username_field == config.form_password_field {
+        return Err("HTTP form username and password field names must differ.".into());
     }
     if !["auto", "bundled", "custom"].contains(&config.dictionary_source.as_str()) {
         return Err("Unknown credential dictionary source; choose auto, bundled or custom.".into());
@@ -345,21 +379,26 @@ fn detected_protocols(service: &Service) -> Vec<&'static str> {
         protocols.push("vnc");
     }
     for page in &service.web_pages {
-        let protocol = if page.scheme == "https" {
+        let basic = if page.scheme == "https" {
             "https-basic"
         } else {
             "http-basic"
         };
-        if !protocols.contains(&protocol) {
-            protocols.push(protocol);
+        let form = if page.scheme == "https" {
+            "https-form"
+        } else {
+            "http-form"
+        };
+        for protocol in [basic, form] {
+            if !protocols.contains(&protocol) {
+                protocols.push(protocol);
+            }
         }
     }
     if service.web_pages.is_empty() && name.contains("http") {
-        protocols.push(if name.contains("https") {
-            "https-basic"
-        } else {
-            "http-basic"
-        });
+        let https = name.contains("https");
+        protocols.push(if https { "https-basic" } else { "http-basic" });
+        protocols.push(if https { "https-form" } else { "http-form" });
     }
     protocols
 }
@@ -543,7 +582,17 @@ fn audit_service_with(
                 format!("{}\\{}", config.domain, username)
             };
             // Keep requests on the selected host/port; only a validated relative path is accepted.
-            let request = serde_json::json!({"host":host,"port":service.port,"protocol":protocol,"username":login,"password":password,"path":path,"domain":config.domain});
+            let request = serde_json::json!({
+                "host":host,
+                "port":service.port,
+                "protocol":protocol,
+                "username":login,
+                "password":password,
+                "path":path,
+                "domain":config.domain,
+                "form_username_field":config.form_username_field,
+                "form_password_field":config.form_password_field
+            });
             report.attempts += 1;
             on_progress(report.attempts, protocol);
             match attempt(&request, should_continue) {

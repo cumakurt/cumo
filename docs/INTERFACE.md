@@ -151,10 +151,42 @@ comparisons remain intact. No disappearance is labeled a confirmed closure.
 
 Web cards share image dimensions, host/port, saved/error/pending state and source
 scan time. A completed/imported observation without a file is not labeled pending.
-Capture history opens a viewport-sized viewer with fit/actual-pixel inspection,
-original-image access and two recorded observations side by side. History matches
-exact host, TCP port and URL across workspace tasks; the automatic baseline uses
-an older saved capture, not an inferred identity. Failed/missing images remain
-explicit. Independent capture timestamps are unavailable, so scan observation time
-is labeled accordingly. Returning from asset inspection preserves its unsaved
-drafts. The gallery never revisits the target URL or initiates a capture.
+Gallery filters cover all / captured / missing-or-error / auth-challenge cards;
+keyboard lightbox reuse opens the existing capture dialog. Capture history opens a
+viewport-sized viewer with fit/actual-pixel inspection, original-image access and
+two recorded observations side by side. History matches exact host, TCP port and
+URL across workspace tasks; the automatic baseline uses an older saved capture,
+not an inferred identity. Failed/missing images remain explicit. Independent
+capture timestamps are unavailable, so scan observation time is labeled
+accordingly. Returning from asset inspection preserves its unsaved drafts. The
+gallery never revisits the target URL or initiates a capture.
+
+## Operator speed and focus
+
+Overview **Needs attention** lists live/failed/queued scans, NVD-waiting tasks,
+overdue Operations cases and the top critical/high open findings with deep links.
+Empty workspaces show a dismissible three-step onboarding panel
+(`cumo.onboardingDone`). Findings support checkbox bulk triage, optional group-by
+rule rows, severity age cues from first history/observation time, and keyboard
+`j`/`k` row focus with `o`/`r`/`a` status shortcuts. Scan review shows estimated
+workload bands and a policy warning when Assurance is strict and targets are not
+literal IPs. `Ctrl`/`Cmd`+`K` opens a command palette for pages, New scan, Compare,
+NVD and first matching assets/findings/tasks. Focus mode (`cumo.focusMode`)
+collapses the sidebar rail and prefers a single content column. Named saved views
+for Findings and Assets store filter/column snapshots in `cumo.savedViews`.
+Typography uses the local UI stack (`Segoe UI` / Helvetica Neue / system-ui);
+no CDN webfonts. Reports offer technical, executive and remediation HTML downloads
+plus PDF. Task details expose Append scan. Operations certificates can filter
+expires-within-30-days and queue targeted verification when a matching case exists.
+The PoC workbench can show supported phases only.
+
+## Evidence workflow validation
+
+`tests/evidence_browser.cjs` covers identity context, severity drill-down, dated
+verification events, stage rendering, before/after service evidence, stale
+comparison clearing, screenshot history, fit/native-pixel modes, missing local
+images, inspector draft return, and mobile/Turkish/dark presentation. It asserts
+zero API mutations and zero requests to external origins. Its scan-comparison
+response is a synthetic rendering fixture; the comparison calculation remains the
+existing backend implementation, covered by Rust tests. Source profile ambiguity
+and disabled TCP/UDP states remain explicit in optional columns and scan review.

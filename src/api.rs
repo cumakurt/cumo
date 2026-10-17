@@ -29,6 +29,44 @@ fn task_mut<'a>(db: &'a mut Store, id: &str) -> Result<&'a mut Task, String> {
         .ok_or_else(|| "Task not found".into())
 }
 
+fn triage_finding(db: &mut Store, task_id: &str, id: &str, status: &str) -> Result<(), String> {
+    if !["open", "reviewed", "accepted", "resolved"].contains(&status) {
+        return Err("Unsupported finding status".into());
+    }
+    let finding = task_mut(db, task_id)?
+        .findings
+        .iter_mut()
+        .find(|finding| finding.id == id)
+        .ok_or("Finding not found")?;
+    if finding.status != status {
+        finding.status = status.into();
+        finding.history.push(FindingEvent {
+            timestamp: now(),
+            action: "status_changed".into(),
+            status: status.into(),
+            evidence: finding.evidence.clone(),
+        });
+    }
+    let reviewed = finding.clone();
+    if let Some(case) = db
+        .workspace
+        .operations
+        .cases
+        .get_mut(&crate::operations::finding_key(&reviewed))
+    {
+        case.state = status.into();
+        case.history.push(crate::operations::CaseEvent {
+            timestamp: now(),
+            action: "legacy_triage".into(),
+            note: format!("Review state changed to {status} in the evidence dialog"),
+        });
+        if case.history.len() > 128 {
+            case.history.remove(0);
+        }
+    }
+    Ok(())
+}
+
 fn merge_vulnerability_intel(
     db: &mut Store,
     incoming: Vec<crate::vuln_intel::VulnerabilityRecord>,
@@ -586,7 +624,7 @@ pub fn dispatch(
             let deep_analysis=true;
             let assessments=request.assessments;
             let nuclei=if request.nuclei.unwrap_or(db.workspace.settings.nuclei.enabled) {Some(db.workspace.settings.nuclei.clone())} else {None};
-            db.workspace.tasks.insert(0,Task{nuclei,nuclei_report:Default::default(),id:id.clone(),name:request.name.trim().into(),targets:request.targets,ports:request.ports,exclusions:request.exclusions,status:"queued".into(),created_at:now(),scheduled_at:request.scheduled_at,finished_at:None,checked:0,total,assets:vec![],findings:vec![],error:None,phase:"discovery".into(),discovery_mode:String::new(),random_scan_ip,deep_analysis,advanced:request.advanced,audit:request.audit,rule_ids:None,custom_rule_snapshot:db.workspace.custom_rules.clone(),assessments});
+            db.workspace.tasks.insert(0,Task{nuclei,nuclei_report:Default::default(),id:id.clone(),name:request.name.trim().into(),targets:request.targets,ports:request.ports,exclusions:request.exclusions,status:"queued".into(),created_at:now(),scheduled_at:request.scheduled_at,finished_at:None,checked:0,total,assets:vec![],findings:vec![],error:None,phase:"discovery".into(),discovery_mode:String::new(),random_scan_ip,deep_analysis,advanced:request.advanced,audit:request.audit,rule_ids:None,custom_rule_snapshot:db.workspace.custom_rules.clone(),assessments,append_mode:false});
             db.event(format!("Task created: {id}"));Ok(json!({"id":id}))
         },
         "/api/nuclei/settings"=> {
@@ -617,19 +655,23 @@ pub fn dispatch(
             let task_id=value["task_id"].as_str().ok_or("Missing task_id")?;
             let id=value["id"].as_str().ok_or("Missing finding id")?;
             let status=value["status"].as_str().ok_or("Missing status")?;
-            if !["open","reviewed","accepted","resolved"].contains(&status) {return Err("Unsupported finding status".into());}
-            let finding = task_mut(db,task_id)?.findings.iter_mut().find(|finding| finding.id == id).ok_or("Finding not found")?;
-            if finding.status != status {
-                finding.status = status.into();
-                finding.history.push(FindingEvent {
-                    timestamp: now(),
-                    action: "status_changed".into(),
-                    status: status.into(),
-                    evidence: finding.evidence.clone(),
-                });
-            }
-            let reviewed=finding.clone();if let Some(case)=db.workspace.operations.cases.get_mut(&crate::operations::finding_key(&reviewed)){case.state=status.into();case.history.push(crate::operations::CaseEvent{timestamp:now(),action:"legacy_triage".into(),note:format!("Review state changed to {status} in the evidence dialog")});if case.history.len()>128{case.history.remove(0);}}
+            triage_finding(db, task_id, id, status)?;
             db.event(format!("Finding triaged: {id} → {status}"));Ok(json!({"ok":true}))
+        },
+        "/api/findings/bulk"=> {
+            let value:Value=decode(body)?;
+            let status=value["status"].as_str().ok_or("Missing status")?;
+            let items=value["items"].as_array().ok_or("Missing items")?;
+            if items.is_empty(){return Err("Select at least one finding".into());}
+            if items.len()>100{return Err("Bulk triage is limited to 100 findings".into());}
+            let mut updated=0usize;
+            for item in items {
+                let task_id=item["task_id"].as_str().ok_or("Missing task_id")?;
+                let id=item["id"].as_str().ok_or("Missing finding id")?;
+                triage_finding(db, task_id, id, status)?;
+                updated+=1;
+            }
+            db.event(format!("Bulk finding triage: {updated} → {status}"));Ok(json!({"ok":true,"updated":updated}))
         },
         "/api/import"=> {
             let mut value:Value=decode(body)?;
@@ -713,7 +755,7 @@ pub fn dispatch(
             if ["rerun","delete"].contains(&action) && db.active_task.as_deref()==Some(id) {
                 return Err("The scan is still stopping. Wait for in-flight connections to finish".into());
             }
-            if action == "rerun" {
+            if action == "rerun" || action == "append" {
                 let task = db.workspace.tasks.iter().find(|task| task.id == id).ok_or("Task not found")?;
                 crate::rules::validate_selection(task.rule_ids.as_deref(), &task.custom_rule_snapshot)?;
                 crate::scan_policy::task(&db.workspace.assurance.policy,task,None)?;
@@ -722,15 +764,19 @@ pub fn dispatch(
             match action {
                 "pause" if task.status=="running"=>task.status="paused".into(),
                 "resume" if task.status=="paused"=>task.status="running".into(),
-                "stop" if ["queued","running","paused"].contains(&task.status.as_str())=>{task.status="stopped".into();task.audit.passwords.clear();task.finished_at=Some(now());},
+                "stop" if ["queued","running","paused"].contains(&task.status.as_str())=>{task.status="stopped".into();task.audit.passwords.clear();task.finished_at=Some(now());task.append_mode=false;},
                 "rerun" if !["queued","running","paused"].contains(&task.status.as_str())=> {
                     if task.audit.enabled && task.audit.passwords.is_empty() && !crate::auth::uses_bundled_dictionary(&task.audit) {return Err("Credential passwords are not retained. Create a new scan and supply the credential list again".into());}
-                    task.nuclei_report=Default::default();task.status="queued".into();task.phase="discovery".into();task.scheduled_at=0;task.checked=0;task.assets.clear();task.findings.clear();task.error=None;task.finished_at=None;
+                    task.nuclei_report=Default::default();task.status="queued".into();task.phase="discovery".into();task.scheduled_at=0;task.checked=0;task.assets.clear();task.findings.clear();task.error=None;task.finished_at=None;task.append_mode=false;
+                },
+                "append" if !["queued","running","paused"].contains(&task.status.as_str())=> {
+                    if task.audit.enabled && task.audit.passwords.is_empty() && !crate::auth::uses_bundled_dictionary(&task.audit) {return Err("Credential passwords are not retained. Create a new scan and supply the credential list again".into());}
+                    task.nuclei_report=Default::default();task.status="queued".into();task.phase="discovery".into();task.scheduled_at=0;task.checked=0;task.error=None;task.finished_at=None;task.append_mode=true;
                 },
                 "delete" if !["running","paused"].contains(&task.status.as_str())=>db.workspace.tasks.retain(|t|t.id!=id),
                 _=>return Err("Action is not available for the task's current state".into()),
             }
-            if action=="rerun" {db.workspace.task_logs.entry(id.into()).or_default().reset();db.workspace.assurance.coverage.remove(id); }
+            if action=="rerun" || action=="append" {db.workspace.task_logs.entry(id.into()).or_default().reset();db.workspace.assurance.coverage.remove(id); }
             if action=="delete" {db.workspace.task_logs.remove(id);}
             db.event(format!("Task {action}: {id}"));Ok(json!({"ok":true}))
         }
@@ -907,6 +953,127 @@ mod tests {
         assert_eq!(result["current_id"], ids[1]);
         assert_eq!(dispatch(&store, "GET", "/api/state", b"").unwrap(), before);
         assert!(dispatch(&store, "GET", &format!("{path}&current={}", ids[0]), b"").is_err());
+        drop(store);
+        fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn bulk_finding_triage_updates_many_records() {
+        let (directory, store) = rule_test_store();
+        let response = dispatch(
+            &store,
+            "POST",
+            "/api/tasks",
+            br#"{"name":"Bulk triage","targets":"192.0.2.1","ports":"80"}"#,
+        )
+        .unwrap();
+        let task_id = response["id"].as_str().unwrap().to_owned();
+        {
+            let mut db = store.lock().unwrap();
+            for index in 1..=3 {
+                db.workspace.tasks[0].findings.push(Finding {
+                    id: format!("f-{index}"),
+                    host: "192.0.2.1".into(),
+                    port: 80,
+                    title: format!("Fixture {index}"),
+                    severity: "low".into(),
+                    evidence: "fixture".into(),
+                    recommendation: "Review".into(),
+                    rule_id: format!("fixture-{index}"),
+                    status: "open".into(),
+                    history: vec![],
+                    finding_type: "exposure_observation".into(),
+                    confidence: "observed".into(),
+                    vulnerability_id: None,
+                    cvss_score: None,
+                    known_exploited: false,
+                    references: Vec::new(),
+                });
+            }
+        }
+        let body = json!({"status":"reviewed","items":[
+            {"task_id":task_id,"id":"f-1"},
+            {"task_id":task_id,"id":"f-2"},
+            {"task_id":task_id,"id":"f-3"}
+        ]});
+        let result = dispatch(
+            &store,
+            "POST",
+            "/api/findings/bulk",
+            &serde_json::to_vec(&body).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(result["updated"], 3);
+        let db = store.lock().unwrap();
+        assert!(
+            db.workspace.tasks[0]
+                .findings
+                .iter()
+                .all(|finding| finding.status == "reviewed")
+        );
+        drop(db);
+        drop(store);
+        fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn append_scan_preserves_assets_and_sets_append_mode() {
+        let (directory, store) = rule_test_store();
+        let response = dispatch(
+            &store,
+            "POST",
+            "/api/tasks",
+            br#"{"name":"Append fixture","targets":"192.0.2.1","ports":"80"}"#,
+        )
+        .unwrap();
+        let task_id = response["id"].as_str().unwrap().to_owned();
+        {
+            let mut db = store.lock().unwrap();
+            let task = &mut db.workspace.tasks[0];
+            task.status = "completed".into();
+            task.finished_at = Some(now());
+            task.assets.push(crate::model::Asset {
+                host: "192.0.2.1".into(),
+                services: vec![],
+                notes: "keep-me".into(),
+                tags: String::new(),
+                discovery: Default::default(),
+            });
+            task.findings.push(Finding {
+                id: "f-keep".into(),
+                host: "192.0.2.1".into(),
+                port: 80,
+                title: "Prior finding".into(),
+                severity: "low".into(),
+                evidence: "prior".into(),
+                recommendation: "Review".into(),
+                rule_id: "fixture-rule".into(),
+                status: "reviewed".into(),
+                history: vec![],
+                finding_type: "exposure_observation".into(),
+                confidence: "observed".into(),
+                vulnerability_id: None,
+                cvss_score: None,
+                known_exploited: false,
+                references: Vec::new(),
+            });
+        }
+        dispatch(
+            &store,
+            "POST",
+            &format!("/api/tasks/{task_id}/append"),
+            b"{}",
+        )
+        .unwrap();
+        let db = store.lock().unwrap();
+        let task = &db.workspace.tasks[0];
+        assert_eq!(task.status, "queued");
+        assert!(task.append_mode);
+        assert_eq!(task.assets.len(), 1);
+        assert_eq!(task.assets[0].notes, "keep-me");
+        assert_eq!(task.findings.len(), 1);
+        assert_eq!(task.findings[0].id, "f-keep");
+        drop(db);
         drop(store);
         fs::remove_dir_all(directory).unwrap();
     }

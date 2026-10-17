@@ -56,6 +56,7 @@ const MAX_BODY: usize = crate::vuln_intel::MAX_IMPORT_BYTES;
 const HTML: &str = include_str!("../ui/index.html");
 const CSS: &str = include_str!("../ui/style.css");
 const JS: &str = include_str!("../ui/app.js");
+const UX_JS: &str = include_str!("../ui/ux.js");
 const ASSURANCE_JS: &str = include_str!("../ui/assurance.js");
 const OPERATIONS_JS: &str = include_str!("../ui/operations.js");
 const ANALYSIS_JS: &str = include_str!("../ui/analysis.js");
@@ -456,6 +457,7 @@ fn serve(
         "/operations.js"=>respond(stream,200,"text/javascript; charset=utf-8",OPERATIONS_JS.as_bytes()),
         "/analysis.js"=>respond(stream,200,"text/javascript; charset=utf-8",ANALYSIS_JS.as_bytes()),
         "/app.js"=>respond(stream,200,"text/javascript; charset=utf-8",JS.as_bytes()),
+        "/ux.js"=>respond(stream,200,"text/javascript; charset=utf-8",UX_JS.as_bytes()),
         "/icon-catalog.js"=>respond(stream,200,"text/javascript; charset=utf-8",ICON_CATALOG.as_bytes()),
         "/technology-icons.js"=>respond(stream,200,"text/javascript; charset=utf-8",ICON_JS.as_bytes()),
         "/icon-attribution"=>respond(stream,200,"text/plain; charset=utf-8",concat!("Simple Icons\n",include_str!("../ui/catalog/LICENSE-SIMPLE-ICONS.md"),"\n",include_str!("../ui/catalog/TRADEMARKS.md"),"\nDashboard Icons\n",include_str!("../ui/catalog/LICENSE-DASHBOARD-ICONS.txt")).as_bytes()),

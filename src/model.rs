@@ -159,6 +159,9 @@ pub struct Task {
     pub deep_analysis: bool,
     #[serde(default)]
     pub audit: crate::auth::AuditConfig,
+    /// When true, discovery upserts services/findings instead of replacing the whole inventory.
+    #[serde(default)]
+    pub append_mode: bool,
 }
 
 fn default_scan_mode() -> String {

@@ -25,7 +25,10 @@ const sandbox = {
   location:{hash:'#overview'}, setTimeout(){},clearTimeout(){},setInterval(){},
   matchMedia(){return {matches:false,addEventListener(){}};},
   document:{querySelector:node,querySelectorAll(){return [];},getElementById:node,
-    addEventListener(type,handler){listeners.set(type,handler);},createElement:node,documentElement:{dataset:{}},body:{dataset:{},append(){},classList:{remove(){},toggle(){},contains(){return false;}}}},
+    addEventListener(type,handler){
+      const previous=listeners.get(type);
+      listeners.set(type, previous ? async event=>{await previous(event);return handler(event);} : handler);
+    },createElement:node,documentElement:{dataset:{}},body:{dataset:{},append(){},classList:{remove(){},toggle(){},contains(){return false;}}}},
   window:{addEventListener(){},scrollTo(){}},
 };
 vm.createContext(sandbox);
@@ -37,6 +40,7 @@ vm.runInContext(fs.readFileSync(path.join(root,'ui/assurance.js'),'utf8'),sandbo
 const source=fs.readFileSync(path.join(root,'ui/app.js'),'utf8');
 // Leave initialization to a real browser; test the same view/export functions directly.
 vm.runInContext(source.replace('hydrateIcons();refresh();setInterval(', 'hydrateIcons();setInterval('),sandbox);
+vm.runInContext(fs.readFileSync(path.join(root,'ui/ux.js'),'utf8').replace('hydrateIcons();refresh();',''),sandbox);
 const run = code => vm.runInContext(code,sandbox);
 let checks=0;
 for(const view of ['assuranceView','operationsView','analysisView','iconCatalogView','overviewView','assetsView','findingsView','nvdView','accountsView','tasksView','networkView','webView','rulesView','reportsView','activityView','settingsView','capabilitiesView','connectedServicesView','aboutView']) {
@@ -151,6 +155,11 @@ await run('configureDesktopNotifications({checked:true})');assert.equal(sandbox.
 run("toast=message=>{globalThis.lastToast=message};notifyTaskCompletions(transitionBefore,transitionAfter)");assert.equal(sandbox.lastNotification.title,'Scan completed');assert.ok(sandbox.lastToast.includes('2 findings'));
 assert.ok(run('capabilitiesView()').includes('The default-on scan option runs all 55 supported built-in evidence checks'));assert.ok(run('capabilitiesView()').includes('accepted accounts separately'));assert.ok(run('capabilitiesView()').includes('Safe Rust PoC tooling is available'));
 assert.ok(run('capabilitiesView()').includes('Open Rust PoC workbench'));
+assert.ok(run('capabilitiesView()').includes('Operations center & assurance'));
+assert.ok(run('capabilitiesView()').includes('Recurring scan monitors with change alerts'));
+assert.ok(!run('capabilitiesView()').includes('Recurring schedules, append-scan'));
+assert.ok(run('capabilitiesView()').includes('Append scan merge is available'));
+assert.ok(run('capabilitiesView()').includes('What needs attention today')||run('overviewView()').includes('Needs attention'));
 assert.ok(run('settingsView()').includes('value="tr"'));
 assert.ok(run('settingsView()').includes('id="desktop-notifications"'));
 assert.ok(!run('settingsView()').includes('Interface quality check'));

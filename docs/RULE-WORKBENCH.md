@@ -18,7 +18,7 @@ Task JSON backups include the current custom library and per-task definitions. I
 
 ## Compiled Rust phases and local runner
 
-All 53 bundled executable checks are typed Rust source definitions. The recovered catalog is also translated into 1,096 typed Rust rule constructors (`src/poc_rules.rs` and 35 chunks). Supported request/response programs run through `src/poc.rs`; the original JSON is not a runtime interpreter input. The constructors use neutral Cumo IDs/names, and forbidden brand-dependent functional operands are rejected with explicit reasons.
+All 55 bundled executable checks are typed Rust source definitions. The recovered catalog is also translated into 1,096 typed Rust rule constructors (`src/poc_rules.rs` and 35 chunks). Supported request/response programs run through `src/poc.rs`; the original JSON is not a runtime interpreter input. The constructors use neutral Cumo IDs/names, and forbidden brand-dependent functional operands are rejected with explicit reasons.
 
 There are 566 portable scan phases and 56 portable exploit phases, including 31 native scan callback ports. AND/OR groups and status/body/header comparisons support equality, inequality, contains, not-contains and starts-with. Nonempty dynamic assignments, templates, regex, missing original callbacks, BruteForce/NetTest/RemoteExec and absent phases are explicitly unsupported. Structural support is separate from live product validation.
 

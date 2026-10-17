@@ -688,7 +688,13 @@ fn analyze_open(
                         task.phase = format!("{phase_name} · {finished}/{}", open.len());
                     }
                     if let Some(service) = service {
+                        let port = service.port;
                         if assessments {
+                            if task.append_mode {
+                                task.findings.retain(|finding| {
+                                    !(finding.host == endpoint.host && finding.port == port)
+                                });
+                            }
                             task.findings
                                 .extend(crate::vulnerability::analyze_mandatory(
                                     &endpoint.host,
@@ -708,7 +714,13 @@ fn analyze_open(
                             .iter_mut()
                             .find(|asset| asset.host == endpoint.host)
                         {
-                            asset.services.push(service);
+                            if let Some(existing) =
+                                asset.services.iter_mut().find(|entry| entry.port == port)
+                            {
+                                *existing = service;
+                            } else {
+                                asset.services.push(service);
+                            }
                             asset.services.sort_by_key(|service| service.port);
                         } else {
                             task.assets.push(Asset {
@@ -1120,6 +1132,7 @@ fn run_task(store: SharedStore, id: String, resolver: &Resolver) {
             .into();
         }
         task.audit.passwords.clear();
+        task.append_mode = false;
         task.finished_at = Some(now());
         task.phase = if task.status == "stopped" {
             "stopped"

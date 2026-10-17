@@ -37,3 +37,14 @@ This plan adds six workflow improvements to the existing local Rust application.
 
 - Run formatting, focused tests, the full Rust suite, Clippy, release build, UI syntax/contracts, and the localization/accessibility audit.
 - Update feature documentation and `docs/VALIDATION.md` with passing checks and any environment-blocked tests.
+
+## Delivered
+
+All six phases are implemented in the local engine and embedded UI. Scan
+comparison, remediation CSV export, credential-audit profiles, completion
+summaries with opt-in desktop notifications, and English/Turkish accessibility
+coverage are available. Interface quality checks remain in development
+validation rather than an in-app menu. Acceptance is checked with Rust tests and
+UI contract fixtures; environment-blocked live paths are recorded in
+[VALIDATION.md](VALIDATION.md). Feature coverage and remaining intentional gaps
+are documented in [FEATURES.md](FEATURES.md).
