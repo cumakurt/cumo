@@ -102,18 +102,13 @@ fn merge_vulnerability_intel(
 }
 
 fn scans_are_stopped(db: &Store) -> Result<(), String> {
-    if db.active_task.is_some()
+    if db.has_active_scan()
         || db
             .workspace
             .operations
             .verifications
             .iter()
             .any(|v| ["queued", "running"].contains(&v.status.as_str()))
-        || db
-            .workspace
-            .tasks
-            .iter()
-            .any(|task| ["queued", "running", "paused"].contains(&task.status.as_str()))
     {
         Err("Stop queued and active scans before updating vulnerability intelligence".into())
     } else {
@@ -579,7 +574,7 @@ pub fn dispatch(
         }
         match path {
         "/api/vulnerability-intel/nvd/import" => {
-            if db.active_task.is_some() || db.workspace.tasks.iter().any(|task| ["queued", "running", "paused"].contains(&task.status.as_str())) { return Err("Stop queued and active scans before importing vulnerability intelligence".into()); }
+            if db.has_active_scan() { return Err("Stop queued and active scans before importing vulnerability intelligence".into()); }
             let incoming=crate::vuln_intel::import_nvd(body,&db.workspace.kev_ids)?;
             if incoming.is_empty(){return Err("The NVD document contained no unambiguous product/version ranges to import".into());}
             let updated=merge_vulnerability_intel(db,incoming)?;
@@ -589,7 +584,7 @@ pub fn dispatch(
             Ok(json!({"ok":true,"imported":updated,"records":total}))
         },
         "/api/vulnerability-intel/kev/import" => {
-            if db.active_task.is_some() || db.workspace.tasks.iter().any(|task| ["queued", "running", "paused"].contains(&task.status.as_str())) { return Err("Stop queued and active scans before importing vulnerability intelligence".into()); }
+            if db.has_active_scan() { return Err("Stop queued and active scans before importing vulnerability intelligence".into()); }
             let incoming=crate::vuln_intel::import_kev(body)?;
             db.workspace.kev_ids = incoming;
             db.workspace.kev_imported_at=Some(now());
@@ -600,7 +595,7 @@ pub fn dispatch(
             Ok(json!({"ok":true,"kev_ids":ids,"matched_cves":matched}))
         },
         "/api/rules/import" => {
-            if db.active_task.is_some() || db.workspace.tasks.iter().any(|task| ["queued", "running", "paused"].contains(&task.status.as_str())) {
+            if db.has_active_scan() {
                 return Err("Stop queued and active tasks before replacing the custom rule library".into());
             }
             let rules = crate::rules::import(body)?;
@@ -636,6 +631,7 @@ pub fn dispatch(
         "/api/settings"=> {
             let mut settings:Settings=decode(body)?;
             if decode::<Value>(body)?.get("nuclei").is_none() { settings.nuclei=db.workspace.settings.nuclei.clone(); }
+            apply_scan_rate_preset(&mut settings)?;
             validate_settings(&settings)?;
             if settings.nuclei != db.workspace.settings.nuclei { scans_are_stopped(db)?; if db.nuclei.running() {return Err("Wait for the Nuclei template update before changing settings".into());} }
             db.workspace.settings=settings;db.event("Settings updated".into());Ok(json!({"ok":true}))
@@ -691,7 +687,7 @@ pub fn dispatch(
                     }
                 }
                 crate::rules::validate(&combined)?;
-                if combined.len() != db.workspace.custom_rules.len() && (db.active_task.is_some() || db.workspace.tasks.iter().any(|task| ["queued", "running", "paused"].contains(&task.status.as_str()))) {
+                if combined.len() != db.workspace.custom_rules.len() && db.has_active_scan() {
                     return Err("Stop queued and active tasks before importing additional custom rules".into());
                 }
                 db.workspace.custom_rules = combined;
@@ -700,7 +696,7 @@ pub fn dispatch(
                 let records:Vec<crate::vuln_intel::VulnerabilityRecord>=serde_json::from_value(incoming.clone()).map_err(|e|format!("Invalid vulnerability intelligence in backup: {e}"))?;
                 crate::vuln_intel::validate(&records)?;
                 if !records.is_empty(){
-                    if db.active_task.is_some()||db.workspace.tasks.iter().any(|task|["queued","running","paused"].contains(&task.status.as_str())) { return Err("Stop queued and active scans before importing vulnerability intelligence".into()); }
+                    if db.has_active_scan() { return Err("Stop queued and active scans before importing vulnerability intelligence".into()); }
                     merge_vulnerability_intel(db,records)?;
                     db.workspace.nvd_imported_at=value.get("nvd_imported_at").and_then(Value::as_u64).or(Some(now()));
                 }
@@ -709,7 +705,7 @@ pub fn dispatch(
                 let ids:std::collections::BTreeSet<String>=serde_json::from_value(incoming.clone()).map_err(|e|format!("Invalid KEV identifiers in backup: {e}"))?;
                 crate::vuln_intel::validate_kev_ids(&ids)?;
                 if !ids.is_empty(){
-                    if db.active_task.is_some()||db.workspace.tasks.iter().any(|task|["queued","running","paused"].contains(&task.status.as_str())) { return Err("Stop queued and active scans before importing vulnerability intelligence".into()); }
+                    if db.has_active_scan() { return Err("Stop queued and active scans before importing vulnerability intelligence".into()); }
                     db.workspace.kev_ids.extend(ids);
                     crate::vuln_intel::validate_kev_ids(&db.workspace.kev_ids)?;
                     db.workspace.kev_imported_at=value.get("kev_imported_at").and_then(Value::as_u64).max(db.workspace.kev_imported_at).or(Some(now()));
@@ -727,7 +723,7 @@ pub fn dispatch(
                 crate::rules::validate_selection(task.rule_ids.as_deref(), &task.custom_rule_snapshot)?;
                 if task.name.is_empty() || task.name.len()>120 || task.assets.len()>crate::targets::MAX_TARGETS || task.findings.len()>10000 {return Err("Imported task exceeds workspace limits".into());}
                 let (hosts,ports)=task_endpoints(&NewTask{nuclei:Some(false),name:task.name.clone(),targets:task.targets.clone(),ports:task.ports.clone(),exclusions:task.exclusions.clone(),scheduled_at:0,assessments:true,rule_ids:None,advanced:task.advanced.clone(),audit:Default::default()})?;
-                task.total=hosts.iter().map(|host| if task.advanced.tcp {crate::targets::port_count(host,&ports)}else{0}).sum::<usize>()+hosts.len()*crate::advanced::probe_count(&task.advanced);
+                task.total=hosts.iter().map(|host| if task.advanced.tcp {crate::targets::port_count(host,&ports)}else{0}).sum::<usize>()+hosts.len()*crate::advanced::probe_count(&task.advanced)+hosts.len()*crate::advanced::liveness_probe_budget(&task.advanced,&ports);
                 if task.checked>task.total {return Err("Imported progress exceeds task size".into());}
                 for asset in &mut task.assets {
                     crate::advanced::validate_report(&asset.discovery)?;
@@ -752,7 +748,7 @@ pub fn dispatch(
             let parts:Vec<_>=path.split('/').collect();
             if parts.len()!=5 || parts[1]!="api" || parts[2]!="tasks" {return Err("Route not found".into());}
             let id=parts[3];let action=parts[4];
-            if ["rerun","delete"].contains(&action) && db.active_task.as_deref()==Some(id) {
+            if ["rerun","delete"].contains(&action) && db.active_tasks.contains(id) {
                 return Err("The scan is still stopping. Wait for in-flight connections to finish".into());
             }
             if action == "rerun" || action == "append" {
@@ -1146,7 +1142,8 @@ mod tests {
         )
         .unwrap();
         let backup = dispatch(&store, "GET", "/api/export", b"").unwrap();
-        assert_eq!(backup["tasks"][0]["total"], 17);
+        // 17 discovery probes + 3 hosts × (ICMP+ARP+2 preferred TCP liveness ports).
+        assert_eq!(backup["tasks"][0]["total"], 29);
         assert_eq!(backup["tasks"][0]["advanced"]["udp"], true);
         dispatch(
             &store,
@@ -1176,7 +1173,8 @@ mod tests {
     fn udp_only_and_ipv6_url_imports_preserve_evidence_and_reject_off_scope_pages() {
         let (directory, store) = rule_test_store();
         dispatch(&store,"POST","/api/tasks",br#"{"name":"Datagram only","targets":"::1","advanced":{"tcp":false,"udp":true,"udp_ports":"53"}}"#).unwrap();
-        assert_eq!(store.lock().unwrap().workspace.tasks[0].total, 1);
+        // One UDP probe plus default host-liveness ICMP+ARP budget.
+        assert_eq!(store.lock().unwrap().workspace.tasks[0].total, 3);
         let mut backup = dispatch(&store, "GET", "/api/export", b"").unwrap();
         backup["tasks"][0]["assets"] = json!([{"host":"::1","services":[],"notes":"","tags":"","discovery":{"address":"::1","udp":[{"port":53,"status":"responded","protocol":"DNS","evidence":"controlled fixture","records":[]}]}}]);
         dispatch(
@@ -1516,7 +1514,8 @@ mod tests {
         )
         .unwrap();
         let backup = dispatch(&source, "GET", "/api/export", b"").unwrap();
-        assert_eq!(backup["tasks"][0]["total"], 510u64 * 65535);
+        // Full TCP matrix plus per-host liveness budget (ICMP+ARP+8 TCP probes).
+        assert_eq!(backup["tasks"][0]["total"], 510u64 * 65535 + 510 * 10);
         assert_eq!(backup["tasks"][0]["status"], "queued");
         dispatch(
             &target,
@@ -1526,7 +1525,7 @@ mod tests {
         )
         .unwrap();
         let saved = dispatch(&target, "GET", "/api/export", b"").unwrap();
-        assert_eq!(saved["tasks"][0]["total"], 510u64 * 65535);
+        assert_eq!(saved["tasks"][0]["total"], 510u64 * 65535 + 510 * 10);
         assert_eq!(saved["tasks"][0]["status"], "imported");
         assert!(saved["tasks"][0]["assets"].as_array().unwrap().is_empty());
         drop(source);
@@ -1681,7 +1680,7 @@ mod tests {
         {
             let mut db = store.lock().unwrap();
             db.workspace.tasks[0].status = "running".into();
-            db.active_task = Some(id.into());
+            db.active_tasks.insert(id.into());
         }
         dispatch(&store, "POST", &format!("/api/tasks/{id}/pause"), b"{}").unwrap();
         assert_eq!(store.lock().unwrap().workspace.tasks[0].status, "paused");
@@ -1689,7 +1688,7 @@ mod tests {
         dispatch(&store, "POST", &format!("/api/tasks/{id}/stop"), b"{}").unwrap();
         assert!(dispatch(&store, "POST", &format!("/api/tasks/{id}/rerun"), b"{}").is_err());
         assert!(dispatch(&store, "POST", &format!("/api/tasks/{id}/delete"), b"{}").is_err());
-        store.lock().unwrap().active_task = None;
+        store.lock().unwrap().active_tasks.clear();
         dispatch(&store, "POST", &format!("/api/tasks/{id}/rerun"), b"{}").unwrap();
         drop(store);
         fs::remove_dir_all(directory).unwrap();
@@ -1732,7 +1731,7 @@ mod tests {
                 &store,
                 "POST",
                 "/api/settings",
-                br#"{"workers":16,"timeout_ms":600,"theme":"light","scan_mode":"raw","scan_rate":2000,"socket_concurrency":256}"#
+                br#"{"workers":16,"timeout_ms":600,"theme":"light","scan_mode":"raw","scan_rate_preset":"normal","scan_rate":2000,"socket_concurrency":256}"#
             )
             .is_err()
         );
@@ -1740,22 +1739,27 @@ mod tests {
             &store,
             "POST",
             "/api/settings",
-            br#"{"workers":16,"timeout_ms":600,"theme":"dark","scan_mode":"socket","scan_rate":5000,"socket_concurrency":512}"#,
+            br#"{"workers":16,"timeout_ms":600,"theme":"dark","scan_mode":"socket","scan_rate_preset":"high","scan_rate":5000,"socket_concurrency":512}"#,
         )
         .unwrap();
         assert_eq!(store.lock().unwrap().workspace.settings.scan_mode, "socket");
+        assert_eq!(
+            store.lock().unwrap().workspace.settings.scan_rate_preset,
+            "high"
+        );
         assert_eq!(store.lock().unwrap().workspace.settings.scan_rate, 5000);
         let persisted = fs::read_to_string(directory.join("workspace.json")).unwrap();
         assert!(persisted.contains("\"scan_mode\": \"socket\""));
         assert!(persisted.contains("\"socket_concurrency\": 512"));
         assert!(persisted.contains("\"scan_rate\": 5000"));
+        assert!(persisted.contains("\"scan_rate_preset\": \"high\""));
         assert!(persisted.contains("\"random_scan_ip\": true"));
         assert!(persisted.contains("\"deep_analysis\": true"));
         dispatch(
             &store,
             "POST",
             "/api/settings",
-            br#"{"workers":16,"timeout_ms":600,"theme":"dark","language":"tr","scan_mode":"socket","scan_rate":5000,"socket_concurrency":512,"random_scan_ip":false,"deep_analysis":false}"#,
+            br#"{"workers":16,"timeout_ms":600,"theme":"dark","language":"tr","scan_mode":"socket","scan_rate_preset":"high","scan_rate":5000,"socket_concurrency":512,"random_scan_ip":false,"deep_analysis":false}"#,
         )
         .unwrap();
         let persisted = fs::read_to_string(directory.join("workspace.json")).unwrap();

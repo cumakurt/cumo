@@ -1,3 +1,33 @@
+## Host liveness + screenshot-first · 2026-10-17
+
+- Host liveness gate (default on): ICMP + TCP connect/refuse + best-effort ARP;
+  unconfirmed hosts skip full TCP port scanning; evidence on `asset.discovery.liveness`.
+- Web screenshots run immediately when HTTP(S) is detected (shared Chromium queue),
+  before fingerprint/exposures; gap-fill after credential audit.
+- Validation: `cargo fmt --check`, `cargo clippy --offline --bin cumo -- -D warnings`,
+  `cargo test --offline --bin cumo -- --test-threads=1` (241 passed, 1 ignored),
+  `node tests/ui_contract.cjs`.
+
+## Concurrent tasks per workspace · 2026-10-17
+
+- Scheduler spawns each `run_task` on its own thread; `active_tasks` tracks up to
+  eight concurrent scans per workspace (`MAX_ACTIVE_TASKS`).
+- Docs/UI updated: multi-task concurrency within a workspace; Nuclei still global.
+- Validation: `cargo fmt --check`, `cargo clippy --offline --bin cumo -- -D warnings`,
+  `cargo test --offline --bin cumo -- --test-threads=1` (239 passed, 1 ignored),
+  `node tests/ui_contract.cjs`.
+
+## Pcap presets and multi-workspace · 2026-10-17
+
+- Settings: pcap speed presets (`low`/`normal`/`high`/`very_high`) map to
+  500/2000/5000/10000 pps; legacy `scan_rate`-only files migrate to the nearest
+  preset.
+- Engine: `workspaces.json` + `workspaces/<slug>/` layout with shared NVD/Nuclei;
+  per-workspace scheduler; create/select/delete APIs; `X-Cumo-Workspace` and
+  screenshot `?workspace=` selection.
+- Validation: `cargo fmt --check`, `cargo clippy --offline --bin cumo -- -D warnings`,
+  `cargo test --offline --bin cumo -- --test-threads=1`, UI/analysis contracts.
+
 ## UX feature sprint · 2026-10-17
 
 Operator-speed, visual/UX and feature work from the UX sprint plan:

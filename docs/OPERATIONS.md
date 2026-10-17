@@ -17,7 +17,7 @@ Intervals range from 15 minutes to 365 days. Maintenance windows use UTC hours;
 equal start/end permits all day, and overnight windows are supported. The running
 server checks schedules every 15 seconds. Missed runs are coalesced, with at most
 one queued/running/paused run per monitor. `Last run` records enqueue time. The
-ordinary scan scheduler still runs one scan at a time. A 200-task limit produces a
+ordinary scan scheduler can run up to eight scans at once per workspace. A 200-task limit produces a
 visible monitor error; export/remove old scans to continue. Cumo must be running;
 this is not an operating-system timer.
 

@@ -715,6 +715,7 @@ mod tests {
                 discovery: crate::advanced::Report {
                     address: Some("::1".into()),
                     ping: None,
+                    liveness: None,
                     udp: vec![crate::advanced::UdpObservation {
                         port: 1900,
                         status: "responded".into(),

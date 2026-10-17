@@ -210,7 +210,10 @@ if(!_downloadReport){
     const tasks=selectedTasks().map(t=>t.id).join(',');
     const query=tasks?`tasks=${encodeURIComponent(tasks)}&template=${encodeURIComponent(template||'technical')}`:`template=${encodeURIComponent(template||'technical')}`;
     const url=format==='pdf'?`/api/report.pdf?${query}`:`/api/report.html?${query}`;
-    const response=await fetch(url,{headers:{'X-Cumo-Token':document.querySelector('meta[name=cumo-token]')?.content||''}});
+    const headers={'X-Cumo-Token':document.querySelector('meta[name=cumo-token]')?.content||''};
+    const workspaceId=typeof currentWorkspaceId==='function'?currentWorkspaceId():'';
+    if(workspaceId)headers['X-Cumo-Workspace']=workspaceId;
+    const response=await fetch(url,{headers});
     if(!response.ok)throw new Error(await response.text());
     const blob=await response.blob();
     const link=document.createElement('a');link.href=URL.createObjectURL(blob);link.download=format==='pdf'?'cumo-report.pdf':`cumo-report-${template||'technical'}.html`;link.click();URL.revokeObjectURL(link.href);

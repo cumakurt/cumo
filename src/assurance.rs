@@ -786,7 +786,7 @@ fn history(items: &mut Vec<CaseEvent>, action: &str, note: &str) {
 pub fn mutate(db: &mut Store, action: &str, value: Value) -> Result<Value, String> {
     match action {
         "policy" => {
-            if db.active_task.is_some()
+            if !db.active_tasks.is_empty()
                 || db
                     .workspace
                     .tasks

@@ -9,6 +9,7 @@ use std::{
     net::SocketAddr,
     path::Path,
     process::{Command, Stdio},
+    sync::Mutex,
     thread,
     time::{Duration, Instant},
 };
@@ -407,6 +408,9 @@ struct BrowserWorker {
     browser: crate::chromium::Browser,
 }
 
+/// Process-wide lock so parallel analysis workers share one Chromium instance.
+static CAPTURE_QUEUE: Mutex<Option<Result<BrowserWorker, String>>> = Mutex::new(None);
+
 impl BrowserWorker {
     fn start() -> Result<Self, String> {
         crate::chromium::Browser::launch()
@@ -451,9 +455,104 @@ fn stopped(store: &SharedStore, id: &str) -> bool {
         .is_none_or(|t| t.status == "stopped")
 }
 
-pub fn capture_task(store: &SharedStore, id: &str) -> Result<(), String> {
+fn wait_while_paused(store: &SharedStore, id: &str) -> bool {
+    loop {
+        if stopped(store, id) {
+            return false;
+        }
+        let paused = store
+            .lock()
+            .unwrap()
+            .workspace
+            .tasks
+            .iter()
+            .find(|t| t.id == id)
+            .is_some_and(|t| t.status == "paused");
+        if !paused {
+            return true;
+        }
+        thread::sleep(Duration::from_millis(100));
+    }
+}
+
+fn with_browser_worker<T>(
+    f: impl FnOnce(&mut Result<BrowserWorker, String>) -> Result<T, String>,
+) -> Result<T, String> {
+    let mut slot = CAPTURE_QUEUE
+        .lock()
+        .map_err(|_| "Screenshot queue lock was poisoned; restart Cumo".to_string())?;
+    if slot.is_none() {
+        *slot = Some(BrowserWorker::start());
+    }
+    let worker = slot.as_mut().expect("browser worker slot");
+    f(worker)
+}
+
+struct CaptureApply<'a> {
+    store: &'a SharedStore,
+    id: &'a str,
+    host: &'a str,
+    port: u16,
+    url: &'a str,
+    filename: &'a str,
+    output: &'a Path,
+}
+
+fn apply_capture_result(
+    target: CaptureApply<'_>,
+    result: Result<CaptureResult, String>,
+    worker: &mut Result<BrowserWorker, String>,
+) -> Result<(), String> {
+    let (title, error) = match result {
+        Ok(result) if !result.fatal => (result.title, result.error),
+        Ok(result) => {
+            let error = result.error.unwrap_or("Screenshot browser failed".into());
+            *worker = Err(error.clone());
+            (String::new(), Some(error))
+        }
+        Err(error) => {
+            *worker = Err(error.clone());
+            (String::new(), Some(error))
+        }
+    };
+    let error = error.or_else(|| validate_png(target.output).err());
+    let mut db = target.store.lock().unwrap();
+    let task = db
+        .workspace
+        .tasks
+        .iter_mut()
+        .find(|t| t.id == target.id)
+        .ok_or("Task disappeared")?;
+    if let Some(page) = task
+        .assets
+        .iter_mut()
+        .find(|a| a.host == target.host)
+        .and_then(|a| a.services.iter_mut().find(|s| s.port == target.port))
+        .and_then(|s| s.web_pages.iter_mut().find(|p| p.url == target.url))
+    {
+        page.title = title;
+        page.screenshot = if error.is_none() {
+            Some(target.filename.to_string())
+        } else {
+            None
+        };
+        page.screenshot_error = error;
+    }
+    Ok(())
+}
+
+/// Capture web pages for one service as soon as HTTP(S) is detected.
+pub fn capture_service_pages(
+    store: &SharedStore,
+    id: &str,
+    host: &str,
+    port: u16,
+) -> Result<(), String> {
     let (directory, jobs) = {
         let mut db = store.lock().unwrap();
+        if db.workspace.assurance.policy.enabled {
+            return Ok(());
+        }
         let directory = db.screenshot_dir()?;
         let task = db
             .workspace
@@ -461,6 +560,88 @@ pub fn capture_task(store: &SharedStore, id: &str) -> Result<(), String> {
             .iter_mut()
             .find(|t| t.id == id)
             .ok_or("Task disappeared")?;
+        if task.status == "stopped" || !task.deep_analysis {
+            return Ok(());
+        }
+        let asset_index = task
+            .assets
+            .iter()
+            .position(|a| a.host == host)
+            .ok_or("Asset disappeared")?;
+        let pages: Vec<(String, String)> = task.assets[asset_index]
+            .services
+            .iter()
+            .find(|s| s.port == port)
+            .map(|s| {
+                s.web_pages
+                    .iter()
+                    .filter(|p| p.screenshot.is_none())
+                    .map(|p| {
+                        (
+                            p.url.clone(),
+                            format!("{id}-{asset_index}-{port}-{}.png", p.scheme),
+                        )
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        if pages.is_empty() {
+            return Ok(());
+        }
+        task.phase = format!("screenshots · {host}:{port}");
+        db.event(format!(
+            "Task {id}: priority web capture for {host}:{port} · {} page(s)",
+            pages.len()
+        ));
+        db.save()?;
+        (directory, pages)
+    };
+    with_browser_worker(|worker| {
+        for (url, filename) in jobs {
+            if !wait_while_paused(store, id) {
+                return Ok(());
+            }
+            let output = directory.join(&filename);
+            let result = match worker {
+                Ok(browser) => browser.capture(
+                    &CaptureJob {
+                        url: url.clone(),
+                        strict_origin: host.contains("://"),
+                        output: output.to_string_lossy().into_owned(),
+                        credentials: None,
+                    },
+                    store,
+                    id,
+                ),
+                Err(error) => Err(error.clone()),
+            };
+            apply_capture_result(
+                CaptureApply {
+                    store,
+                    id,
+                    host,
+                    port,
+                    url: &url,
+                    filename: &filename,
+                    output: &output,
+                },
+                result,
+                worker,
+            )?;
+            store.lock().unwrap().save()?;
+        }
+        Ok(())
+    })
+}
+
+/// Gap-fill remaining pages and re-capture when HTTP(S) Basic credentials were accepted.
+pub fn capture_task(store: &SharedStore, id: &str) -> Result<(), String> {
+    let (directory, jobs) = {
+        let mut db = store.lock().unwrap();
+        let directory = db.screenshot_dir()?;
+        let Some(task) = db.workspace.tasks.iter_mut().find(|t| t.id == id) else {
+            return Err("Task disappeared".into());
+        };
         if task.status == "stopped" {
             return Ok(());
         }
@@ -471,19 +652,29 @@ pub fn capture_task(store: &SharedStore, id: &str) -> Result<(), String> {
             .enumerate()
             .flat_map(|(index, a)| {
                 a.services.iter().flat_map(move |s| {
-                    s.web_pages.iter().map(move |p| {
-                        (
+                    s.web_pages.iter().filter_map(move |p| {
+                        let expected = if p.url.starts_with("https:") {
+                            "https-basic"
+                        } else {
+                            "http-basic"
+                        };
+                        let has_basic = s.audit.matches.iter().any(|m| m.protocol == expected);
+                        // Skip pages already captured unless Basic auth can upgrade them.
+                        if p.screenshot.is_some() && !has_basic {
+                            return None;
+                        }
+                        Some((
                             a.host.clone(),
                             s.port,
                             p.url.clone(),
                             format!("{id}-{index}-{}-{}.png", s.port, p.scheme),
-                        )
+                        ))
                     })
                 })
             })
             .collect::<Vec<_>>();
         db.event(format!(
-            "Task {id}: web capture started for {} endpoints",
+            "Task {id}: web capture gap-fill for {} endpoints",
             jobs.len()
         ));
         db.save()?;
@@ -492,128 +683,93 @@ pub fn capture_task(store: &SharedStore, id: &str) -> Result<(), String> {
     if jobs.is_empty() {
         return Ok(());
     }
-    let mut worker = BrowserWorker::start();
     let total = jobs.len();
-    for (index, (host, port, url, filename)) in jobs.into_iter().enumerate() {
-        {
-            let mut db = store.lock().map_err(|_| "Workspace lock failed")?;
-            if let Some(task) = db.workspace.tasks.iter_mut().find(|task| task.id == id) {
-                task.phase = format!("screenshots · {}/{total}", index + 1);
+    with_browser_worker(|worker| {
+        for (index, (host, port, url, filename)) in jobs.into_iter().enumerate() {
+            {
+                let mut db = store.lock().map_err(|_| "Workspace lock failed")?;
+                if let Some(task) = db.workspace.tasks.iter_mut().find(|task| task.id == id) {
+                    task.phase = format!("screenshots · {}/{total}", index + 1);
+                }
+                db.task_progress(id);
             }
-            db.task_progress(id);
-        }
-        loop {
-            if stopped(store, id) {
+            if !wait_while_paused(store, id) {
                 return Ok(());
             }
-            let paused = store
-                .lock()
-                .unwrap()
-                .workspace
-                .tasks
-                .iter()
-                .find(|t| t.id == id)
-                .is_some_and(|t| t.status == "paused");
-            if !paused {
-                break;
-            }
-            thread::sleep(Duration::from_millis(100));
-        }
-        let output = directory.join(&filename);
-        let credentials = {
-            let db = store.lock().unwrap();
-            let dictionaries = db.workspace.dictionary_overrides.clone();
-            db.workspace
-                .tasks
-                .iter()
-                .find(|t| t.id == id)
-                .and_then(|task| {
-                    let expected = if url.starts_with("https:") {
-                        "https-basic"
-                    } else {
-                        "http-basic"
-                    };
-                    let matched = task
-                        .assets
-                        .iter()
-                        .find(|a| a.host == host)?
-                        .services
-                        .iter()
-                        .find(|s| s.port == port)?
-                        .audit
-                        .matches
-                        .iter()
-                        .find(|m| m.protocol == expected)?;
-                    Some(BrowserCredentials {
-                        username: matched.username.clone(),
-                        password: crate::auth::matched_password(
-                            &task.audit,
-                            matched,
-                            &dictionaries,
-                        )?,
+            let output = directory.join(&filename);
+            let credentials = {
+                let db = store.lock().unwrap();
+                let dictionaries = db.workspace.dictionary_overrides.clone();
+                db.workspace
+                    .tasks
+                    .iter()
+                    .find(|t| t.id == id)
+                    .and_then(|task| {
+                        let expected = if url.starts_with("https:") {
+                            "https-basic"
+                        } else {
+                            "http-basic"
+                        };
+                        let matched = task
+                            .assets
+                            .iter()
+                            .find(|a| a.host == host)?
+                            .services
+                            .iter()
+                            .find(|s| s.port == port)?
+                            .audit
+                            .matches
+                            .iter()
+                            .find(|m| m.protocol == expected)?;
+                        Some(BrowserCredentials {
+                            username: matched.username.clone(),
+                            password: crate::auth::matched_password(
+                                &task.audit,
+                                matched,
+                                &dictionaries,
+                            )?,
+                        })
                     })
-                })
-        };
-        let result = match &mut worker {
-            Ok(worker) => worker.capture(
-                &CaptureJob {
-                    url: url.clone(),
-                    strict_origin: host.contains("://"),
-                    output: output.to_string_lossy().into_owned(),
-                    credentials,
-                },
-                store,
-                id,
-            ),
-            Err(error) => Err(error.clone()),
-        };
-        let (title, error) = match result {
-            Ok(result) if !result.fatal => (result.title, result.error),
-            Ok(result) => {
-                let error = result.error.unwrap_or("Screenshot browser failed".into());
-                worker = Err(error.clone());
-                (String::new(), Some(error))
-            }
-            Err(error) => {
-                worker = Err(error.clone());
-                (String::new(), Some(error))
-            }
-        };
-        let error = error.or_else(|| validate_png(&output).err());
-        let capture_status = if error.is_some() {
-            "failed"
-        } else {
-            "completed"
-        };
-        let mut db = store.lock().unwrap();
-        let task = db
-            .workspace
-            .tasks
-            .iter_mut()
-            .find(|t| t.id == id)
-            .ok_or("Task disappeared")?;
-        if let Some(page) = task
-            .assets
-            .iter_mut()
-            .find(|a| a.host == host)
-            .and_then(|a| a.services.iter_mut().find(|s| s.port == port))
-            .and_then(|s| s.web_pages.iter_mut().find(|p| p.url == url))
-        {
-            page.title = title;
-            page.screenshot = if error.is_none() {
-                Some(filename)
-            } else {
-                None
             };
-            page.screenshot_error = error;
+            let result = match worker {
+                Ok(browser) => browser.capture(
+                    &CaptureJob {
+                        url: url.clone(),
+                        strict_origin: host.contains("://"),
+                        output: output.to_string_lossy().into_owned(),
+                        credentials,
+                    },
+                    store,
+                    id,
+                ),
+                Err(error) => Err(error.clone()),
+            };
+            let capture_status = match &result {
+                Ok(r) if r.error.is_none() && !r.fatal => "completed",
+                _ => "failed",
+            };
+            apply_capture_result(
+                CaptureApply {
+                    store,
+                    id,
+                    host: &host,
+                    port,
+                    url: &url,
+                    filename: &filename,
+                    output: &output,
+                },
+                result,
+                worker,
+            )?;
+            let mut db = store.lock().unwrap();
+            db.event(format!(
+                "Task {id}: web capture {}/{total} · port {port} · {capture_status}",
+                index + 1
+            ));
+            db.save()?;
         }
-        db.event(format!(
-            "Task {id}: web capture {}/{total} · port {port} · {capture_status}",
-            index + 1
-        ));
-        db.save()?;
-    }
-    Ok(())
+        Ok(())
+    })
 }
 
 fn validate_png(path: &Path) -> Result<(), String> {

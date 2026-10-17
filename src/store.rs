@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 use crate::model::*;
 use std::{
+    collections::BTreeSet,
     fs::{self, File},
     io::Write,
     path::{Path, PathBuf},
@@ -17,7 +18,8 @@ pub fn now() -> u64 {
 pub struct Store {
     pub workspace: Workspace,
     path: PathBuf,
-    pub active_task: Option<String>,
+    /// Task ids currently executing discovery/analysis in this workspace.
+    pub active_tasks: BTreeSet<String>,
     pub nuclei: crate::nuclei::Runtime,
     pub nvd_mirror: crate::nvd_mirror::Mirror,
     _lock: File,
@@ -45,7 +47,18 @@ fn lock_workspace(directory: &Path) -> Result<File, String> {
 }
 
 impl Store {
+    /// Opens a standalone workspace directory (used by tests and single-store helpers).
+    #[allow(dead_code)]
     pub fn open(directory: &Path) -> Result<Self, String> {
+        Self::open_with(directory, None, None)
+    }
+
+    /// Open a workspace directory. Shared NVD/Nuclei come from the data-dir root when provided.
+    pub fn open_with(
+        directory: &Path,
+        nvd_mirror: Option<crate::nvd_mirror::Mirror>,
+        nuclei: Option<crate::nuclei::Runtime>,
+    ) -> Result<Self, String> {
         fs::create_dir_all(directory).map_err(|e| format!("Create workspace: {e}"))?;
         let lock = lock_workspace(directory)?;
         crate::backup::recover_interrupted(directory)?;
@@ -67,6 +80,7 @@ impl Store {
         if workspace.version != 1 {
             return Err("Unsupported workspace format version".into());
         }
+        migrate_scan_rate_preset(&mut workspace.settings);
         if validate_persisted_settings(&workspace.settings).is_err() {
             return Err(
                 "Workspace has invalid scanner settings; preserve the file before recovery".into(),
@@ -138,12 +152,22 @@ impl Store {
         Ok(Self {
             workspace,
             path,
-            active_task: None,
-            nuclei: Default::default(),
-            nvd_mirror: crate::nvd_mirror::Mirror::new(directory),
+            active_tasks: BTreeSet::new(),
+            nuclei: nuclei.unwrap_or_default(),
+            nvd_mirror: nvd_mirror.unwrap_or_else(|| crate::nvd_mirror::Mirror::new(directory)),
             _lock: lock,
         })
     }
+
+    pub fn has_active_scan(&self) -> bool {
+        !self.active_tasks.is_empty()
+            || self
+                .workspace
+                .tasks
+                .iter()
+                .any(|task| ["queued", "running", "paused"].contains(&task.status.as_str()))
+    }
+
     pub fn directory(&self) -> &Path {
         self.path.parent().expect("workspace directory")
     }

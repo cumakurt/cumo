@@ -15,6 +15,9 @@ use std::{
 };
 pub type SharedStore = Arc<Mutex<Store>>;
 
+/// Upper bound on simultaneous running/paused scan workers inside one workspace.
+pub const MAX_ACTIVE_TASKS: usize = 8;
+
 fn lock_store(store: &SharedStore) -> Result<MutexGuard<'_, Store>, String> {
     store
         .lock()
@@ -22,10 +25,11 @@ fn lock_store(store: &SharedStore) -> Result<MutexGuard<'_, Store>, String> {
 }
 
 type DnsRequest = (String, u16, std::sync::mpsc::Sender<Result<IpAddr, String>>);
+#[derive(Clone)]
 struct Resolver(std::sync::mpsc::SyncSender<DnsRequest>);
 impl Resolver {
     fn start() -> Self {
-        let (sender, receiver) = std::sync::mpsc::sync_channel::<DnsRequest>(1);
+        let (sender, receiver) = std::sync::mpsc::sync_channel::<DnsRequest>(64);
         thread::spawn(move || {
             while let Ok((host, port, reply)) = receiver.recv() {
                 let result = (host.as_str(), port)
@@ -134,7 +138,7 @@ fn probe(
 
 pub fn start_scheduler(store: SharedStore) {
     thread::spawn(move || {
-        let resolver = Resolver::start();
+        let resolver = Arc::new(Resolver::start());
         loop {
             let next = {
                 let mut db = match lock_store(&store) {
@@ -144,62 +148,71 @@ pub fn start_scheduler(store: SharedStore) {
                         return;
                     }
                 };
-                let next = db
-                    .workspace
-                    .tasks
-                    .iter()
-                    .find(|t| {
-                        t.status == "queued"
-                            && (!db.workspace.assurance.policy.enabled
-                                || crate::operations::in_window(
-                                    now(),
-                                    db.workspace.assurance.policy.window_start,
-                                    db.workspace.assurance.policy.window_end,
-                                ))
-                            && !db
-                                .workspace
-                                .operations
-                                .verifications
-                                .iter()
-                                .any(|v| v.status == "running")
-                            && t.scheduled_at <= now()
-                            && (t.nuclei.is_none() || !db.nuclei.running())
-                            && (!t.assessments || db.nvd_mirror.scan_ready())
-                    })
-                    .map(|t| t.id.clone());
-                if let Some(id) = &next {
-                    let result = db.change(|db| {
-                        let task = db.workspace.tasks.iter_mut().find(|t| &t.id == id).unwrap();
-                        task.status = "running".into();
-                        db.event(format!("Scan started: {id}"));
-                        Ok(())
-                    });
-                    if let Err(error) = result {
-                        eprintln!("Start scan: {error}");
-                        if let Some(task) = db.workspace.tasks.iter_mut().find(|t| &t.id == id) {
-                            task.status = "failed".into();
-                            task.audit.passwords.clear();
-                            task.error = Some(format!("Could not persist task startup: {error}"));
-                        }
-                    }
-                    if db
+                if db.active_tasks.len() >= MAX_ACTIVE_TASKS {
+                    None
+                } else {
+                    let next = db
                         .workspace
                         .tasks
                         .iter()
-                        .find(|t| &t.id == id)
-                        .is_some_and(|t| t.status != "running")
-                    {
-                        None
+                        .find(|t| {
+                            t.status == "queued"
+                                && !db.active_tasks.contains(&t.id)
+                                && (!db.workspace.assurance.policy.enabled
+                                    || crate::operations::in_window(
+                                        now(),
+                                        db.workspace.assurance.policy.window_start,
+                                        db.workspace.assurance.policy.window_end,
+                                    ))
+                                && !db
+                                    .workspace
+                                    .operations
+                                    .verifications
+                                    .iter()
+                                    .any(|v| v.status == "running")
+                                && t.scheduled_at <= now()
+                                && (t.nuclei.is_none() || !db.nuclei.running())
+                                && (!t.assessments || db.nvd_mirror.scan_ready())
+                        })
+                        .map(|t| t.id.clone());
+                    if let Some(id) = &next {
+                        let result = db.change(|db| {
+                            let task = db.workspace.tasks.iter_mut().find(|t| &t.id == id).unwrap();
+                            task.status = "running".into();
+                            db.event(format!("Scan started: {id}"));
+                            Ok(())
+                        });
+                        if let Err(error) = result {
+                            eprintln!("Start scan: {error}");
+                            if let Some(task) = db.workspace.tasks.iter_mut().find(|t| &t.id == id)
+                            {
+                                task.status = "failed".into();
+                                task.audit.passwords.clear();
+                                task.error =
+                                    Some(format!("Could not persist task startup: {error}"));
+                            }
+                        }
+                        if db
+                            .workspace
+                            .tasks
+                            .iter()
+                            .find(|t| &t.id == id)
+                            .is_some_and(|t| t.status != "running")
+                        {
+                            None
+                        } else {
+                            db.active_tasks.insert(id.clone());
+                            next
+                        }
                     } else {
-                        db.active_task = next.clone();
-                        next
+                        None
                     }
-                } else {
-                    None
                 }
             };
             if let Some(id) = next {
-                run_task(store.clone(), id, &resolver);
+                let store = store.clone();
+                let resolver = resolver.clone();
+                thread::spawn(move || run_task(store, id, &resolver));
             }
             thread::sleep(Duration::from_millis(500));
         }
@@ -339,6 +352,95 @@ fn endpoints_for(
     }
     open.sort_by(|left, right| left.host.cmp(&right.host).then(left.port.cmp(&right.port)));
     open
+}
+
+/// Multi-method host gate: only confirmed hosts continue to full TCP port scanning.
+fn confirm_alive_hosts(
+    store: &SharedStore,
+    id: &str,
+    hosts: &[(String, IpAddr)],
+    ports: &[u16],
+    settings: &Settings,
+    options: &crate::advanced::Options,
+) -> Result<Vec<(String, IpAddr)>, String> {
+    if !options.host_liveness {
+        return Ok(hosts.to_vec());
+    }
+    {
+        let mut db = lock_store(store)?;
+        if let Some(task) = db.workspace.tasks.iter_mut().find(|task| task.id == id) {
+            task.phase = "host liveness".into();
+        }
+        db.event(format!(
+            "Task {id}: host liveness started for {} targets",
+            hosts.len()
+        ));
+    }
+    let allow_icmp = !lock_store(store)?.workspace.assurance.policy.enabled;
+    let timeout = Duration::from_millis(settings.timeout_ms.min(3000));
+    let budget = crate::advanced::liveness_probe_budget(options, ports);
+    let mut alive = Vec::new();
+    let mut skipped = 0usize;
+    for (index, (host, ip)) in hosts.iter().enumerate() {
+        if !wait_until_runnable(store, id) {
+            return Ok(alive);
+        }
+        {
+            let mut db = lock_store(store)?;
+            if let Some(task) = db.workspace.tasks.iter_mut().find(|task| task.id == id) {
+                task.phase = format!("host liveness · {}/{}", index + 1, hosts.len());
+            }
+        }
+        let report = crate::advanced::check_host(*ip, ports, timeout, allow_icmp);
+        for _ in 0..budget {
+            add_checked(store, id)?;
+        }
+        let confirmed = report.outcome == "alive";
+        let outcome = report.outcome.clone();
+        {
+            let mut db = lock_store(store)?;
+            if let Some(task) = db.workspace.tasks.iter_mut().find(|task| task.id == id) {
+                let discovery = crate::advanced::Report {
+                    address: Some(ip.to_string()),
+                    ping: report.icmp.clone(),
+                    liveness: Some(report),
+                    udp: Vec::new(),
+                };
+                if let Some(asset) = task.assets.iter_mut().find(|asset| asset.host == *host) {
+                    asset.discovery.address = discovery.address.clone();
+                    if asset.discovery.ping.is_none() {
+                        asset.discovery.ping = discovery.ping.clone();
+                    }
+                    asset.discovery.liveness = discovery.liveness.clone();
+                } else {
+                    task.assets.push(Asset {
+                        host: host.clone(),
+                        services: vec![],
+                        notes: String::new(),
+                        tags: String::new(),
+                        discovery,
+                    });
+                    task.assets
+                        .sort_by(|left, right| left.host.cmp(&right.host));
+                }
+            }
+            db.event(format!("Task {id}: host liveness for {host} · {outcome}"));
+            if (index + 1) % 32 == 0 {
+                db.save()?;
+            }
+        }
+        if confirmed {
+            alive.push((host.clone(), *ip));
+        } else {
+            skipped += 1;
+        }
+    }
+    lock_store(store)?.event(format!(
+        "Task {id}: host liveness confirmed {} hosts · skipped {skipped} unconfirmed",
+        alive.len()
+    ));
+    lock_store(store)?.save()?;
+    Ok(alive)
 }
 
 fn discover_open(
@@ -647,6 +749,48 @@ fn analyze_open(
                             return;
                         }
                     };
+                    // Screenshot first when a web application is detected, before fingerprint work.
+                    if let Some(service) = service.as_mut()
+                        && settings.deep_analysis
+                        && !service.web_pages.is_empty()
+                    {
+                        if let Err(error) =
+                            upsert_service(store, id, &endpoint.host, service.clone())
+                        {
+                            *failure.lock().unwrap() = Some(error);
+                            return;
+                        }
+                        if let Err(error) = crate::web::capture_service_pages(
+                            store,
+                            id,
+                            &endpoint.host,
+                            service.port,
+                        ) {
+                            *failure.lock().unwrap() = Some(error);
+                            return;
+                        }
+                        if let Ok(db) = lock_store(store)
+                            && let Some(pages) = db
+                                .workspace
+                                .tasks
+                                .iter()
+                                .find(|task| task.id == id)
+                                .and_then(|task| {
+                                    task.assets
+                                        .iter()
+                                        .find(|asset| asset.host == endpoint.host)
+                                        .and_then(|asset| {
+                                            asset
+                                                .services
+                                                .iter()
+                                                .find(|entry| entry.port == service.port)
+                                        })
+                                })
+                                .map(|entry| entry.web_pages.clone())
+                        {
+                            service.web_pages = pages;
+                        }
+                    }
                     if let Some(service) = service.as_mut()
                         && settings.deep_analysis
                     {
@@ -752,6 +896,51 @@ fn analyze_open(
         audit_discovered_services(store, id, &task.audit)?;
     }
     Ok(())
+}
+
+fn upsert_service(
+    store: &SharedStore,
+    id: &str,
+    host: &str,
+    service: Service,
+) -> Result<(), String> {
+    let mut db = lock_store(store)?;
+    let Some(task) = db.workspace.tasks.iter_mut().find(|task| task.id == id) else {
+        return Ok(());
+    };
+    let port = service.port;
+    if let Some(asset) = task.assets.iter_mut().find(|asset| asset.host == host) {
+        if let Some(existing) = asset.services.iter_mut().find(|entry| entry.port == port) {
+            // Keep screenshots already written by a concurrent capture.
+            let prior_pages = existing.web_pages.clone();
+            *existing = service;
+            for page in &mut existing.web_pages {
+                if page.screenshot.is_none()
+                    && let Some(prior) = prior_pages.iter().find(|p| p.url == page.url)
+                {
+                    page.screenshot = prior.screenshot.clone();
+                    page.screenshot_error = prior.screenshot_error.clone();
+                    if page.title.is_empty() {
+                        page.title = prior.title.clone();
+                    }
+                }
+            }
+        } else {
+            asset.services.push(service);
+            asset.services.sort_by_key(|entry| entry.port);
+        }
+    } else {
+        task.assets.push(Asset {
+            host: host.into(),
+            services: vec![service],
+            notes: String::new(),
+            tags: String::new(),
+            discovery: Default::default(),
+        });
+        task.assets
+            .sort_by(|left, right| left.host.cmp(&right.host));
+    }
+    db.save()
 }
 
 fn audit_discovered_services(
@@ -870,13 +1059,38 @@ fn discover_advanced(
                     let Some((host, ip)) = hosts.get(index.fetch_add(1, Ordering::Relaxed)) else {
                         return;
                     };
+                    let timeout = Duration::from_millis(settings.timeout_ms.min(3000));
+                    let prior = {
+                        let db = match lock_store(store) {
+                            Ok(db) => db,
+                            Err(error) => {
+                                if let Ok(mut failure) = failure.lock() {
+                                    *failure = Some(error);
+                                }
+                                return;
+                            }
+                        };
+                        db.workspace
+                            .tasks
+                            .iter()
+                            .find(|task| task.id == id)
+                            .and_then(|task| {
+                                task.assets
+                                    .iter()
+                                    .find(|asset| asset.host == *host)
+                                    .map(|asset| asset.discovery.clone())
+                            })
+                    };
                     let mut report = crate::advanced::Report {
                         address: Some(ip.to_string()),
-                        ..Default::default()
+                        liveness: prior.as_ref().and_then(|d| d.liveness.clone()),
+                        ping: prior.as_ref().and_then(|d| d.ping.clone()),
+                        udp: Vec::new(),
                     };
-                    let timeout = Duration::from_millis(settings.timeout_ms.min(3000));
                     if options.icmp_ping {
-                        report.ping = Some(crate::advanced::ping(*ip, timeout));
+                        if report.ping.is_none() {
+                            report.ping = Some(crate::advanced::ping(*ip, timeout));
+                        }
                         if let Err(error) = add_checked(store, id) {
                             *failure.lock().unwrap() = Some(error);
                             return;
@@ -915,6 +1129,12 @@ fn discover_advanced(
                             task.discovery_mode = "UDP/ICMP".into();
                         }
                         if let Some(asset) = task.assets.iter_mut().find(|a| a.host == *host) {
+                            if report.liveness.is_none() {
+                                report.liveness = asset.discovery.liveness.clone();
+                            }
+                            if report.ping.is_none() {
+                                report.ping = asset.discovery.ping.clone();
+                            }
                             asset.discovery = report;
                         } else {
                             task.assets.push(Asset {
@@ -1056,9 +1276,20 @@ fn run_task(store: SharedStore, id: String, resolver: &Resolver) {
                 "Deep analysis is off; open ports are recorded without fingerprint, exposure checks or web capture.{audit_note}"
             ));
         }
+        let scan_hosts = confirm_alive_hosts(
+            &store,
+            &id,
+            &resolved_hosts,
+            &ports,
+            &settings,
+            &task.advanced,
+        )?;
+        if !wait_until_runnable(&store, &id) {
+            return Ok(());
+        }
         lock_store(&store)?.event(format!("Task {id}: target discovery started"));
         let open = if task.advanced.tcp {
-            discover_open(&store, &id, &resolved_hosts, &ports, &settings)?
+            discover_open(&store, &id, &scan_hosts, &ports, &settings)?
         } else {
             Vec::new()
         };
@@ -1066,7 +1297,7 @@ fn run_task(store: SharedStore, id: String, resolver: &Resolver) {
             "Task {id}: TCP discovery recorded {} open services",
             open.len()
         ));
-        discover_advanced(&store, &id, &resolved_hosts, &settings, &task.advanced)?;
+        discover_advanced(&store, &id, &scan_hosts, &settings, &task.advanced)?;
         if !wait_until_runnable(&store, &id) {
             return Ok(());
         }
@@ -1121,7 +1352,7 @@ fn run_task(store: SharedStore, id: String, resolver: &Resolver) {
             return;
         }
     };
-    db.active_task = None;
+    db.active_tasks.remove(&id);
     if let Some(task) = db.workspace.tasks.iter_mut().find(|t| t.id == id) {
         if task.status != "stopped" && task.status != "failed" {
             task.status = if result.is_ok() {
@@ -1430,6 +1661,29 @@ mod tests {
         let before = ordered.clone();
         shuffle_hosts(&mut ordered, 1);
         assert_ne!(ordered, before);
+    }
+
+    #[test]
+    fn active_tasks_track_multiple_concurrent_ids_up_to_cap() {
+        let directory = std::env::temp_dir().join(format!(
+            "cumo-active-tasks-{}-{}",
+            std::process::id(),
+            now()
+        ));
+        let mut db = Store::open(&directory).unwrap();
+        assert_eq!(MAX_ACTIVE_TASKS, 8);
+        for index in 0..MAX_ACTIVE_TASKS {
+            assert!(db.active_tasks.insert(format!("task-{index}")));
+        }
+        assert_eq!(db.active_tasks.len(), MAX_ACTIVE_TASKS);
+        assert!(db.has_active_scan());
+        // Cap is enforced by the scheduler before insert, not by the set type.
+        assert!(db.active_tasks.len() >= MAX_ACTIVE_TASKS);
+        db.active_tasks.remove("task-0");
+        assert_eq!(db.active_tasks.len(), MAX_ACTIVE_TASKS - 1);
+        assert!(db.active_tasks.insert("task-overflow".into()));
+        drop(db);
+        std::fs::remove_dir_all(directory).unwrap();
     }
 
     #[test]

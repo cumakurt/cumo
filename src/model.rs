@@ -173,11 +173,55 @@ fn default_language() -> String {
 fn default_scan_rate() -> u32 {
     2000
 }
+fn default_scan_rate_preset() -> String {
+    "normal".into()
+}
 fn default_socket_concurrency() -> usize {
     256
 }
 fn default_true() -> bool {
     true
+}
+
+/// Named pcap SYN rates. The numeric `scan_rate` is always derived from this preset.
+pub fn scan_rate_for_preset(preset: &str) -> Option<u32> {
+    Some(match preset {
+        "low" => 500,
+        "normal" => 2000,
+        "high" => 5000,
+        "very_high" => 10_000,
+        _ => return None,
+    })
+}
+
+pub fn nearest_scan_rate_preset(rate: u32) -> &'static str {
+    let candidates = [
+        ("low", 500u32),
+        ("normal", 2000),
+        ("high", 5000),
+        ("very_high", 10_000),
+    ];
+    candidates
+        .iter()
+        .min_by_key(|(_, value)| rate.abs_diff(*value))
+        .map(|(name, _)| *name)
+        .unwrap_or("normal")
+}
+
+/// Align preset and rate when loading older workspaces that only stored `scan_rate`.
+pub fn migrate_scan_rate_preset(settings: &mut Settings) {
+    if scan_rate_for_preset(&settings.scan_rate_preset) != Some(settings.scan_rate) {
+        settings.scan_rate_preset = nearest_scan_rate_preset(settings.scan_rate).into();
+    }
+    settings.scan_rate = scan_rate_for_preset(&settings.scan_rate_preset).unwrap_or(2000);
+}
+
+/// Force `scan_rate` from the selected preset before validation/save.
+pub fn apply_scan_rate_preset(settings: &mut Settings) -> Result<(), String> {
+    settings.scan_rate = scan_rate_for_preset(&settings.scan_rate_preset).ok_or_else(|| {
+        "Pcap scan rate preset must be low, normal, high or very_high".to_string()
+    })?;
+    Ok(())
 }
 
 #[derive(Clone, Serialize, Deserialize, Debug)]
@@ -193,7 +237,10 @@ pub struct Settings {
     /// `pcap` sends rate-limited SYN probes. `socket` uses concurrent TCP connections.
     #[serde(default = "default_scan_mode")]
     pub scan_mode: String,
-    /// Packets per second. Used by pcap mode; retained while socket mode is selected.
+    /// Named pcap rate: low, normal, high, or very_high.
+    #[serde(default = "default_scan_rate_preset")]
+    pub scan_rate_preset: String,
+    /// Packets per second derived from `scan_rate_preset`. Used by pcap mode.
     #[serde(default = "default_scan_rate")]
     pub scan_rate: u32,
     /// In-flight TCP connections for socket mode and for the pcap fallback.
@@ -215,6 +262,7 @@ impl Default for Settings {
             theme: "light".into(),
             language: default_language(),
             scan_mode: default_scan_mode(),
+            scan_rate_preset: default_scan_rate_preset(),
             scan_rate: default_scan_rate(),
             socket_concurrency: default_socket_concurrency(),
             random_scan_ip: true,
@@ -254,8 +302,10 @@ fn validate_scan_settings(settings: &Settings) -> Result<(), String> {
     if settings.scan_mode != "pcap" && settings.scan_mode != "socket" {
         return Err("Scan mode must be pcap or socket".into());
     }
-    if !(100..=20_000).contains(&settings.scan_rate) {
-        return Err("Pcap scan rate must be between 100 and 20000 packets per second".into());
+    let expected = scan_rate_for_preset(&settings.scan_rate_preset)
+        .ok_or("Pcap scan rate preset must be low, normal, high or very_high")?;
+    if settings.scan_rate != expected {
+        return Err("Pcap scan rate must match the selected preset".into());
     }
     if !(16..=1024).contains(&settings.socket_concurrency) {
         return Err("Socket concurrency must be between 16 and 1024".into());
@@ -360,6 +410,7 @@ pub fn total_endpoints(request: &NewTask, hosts: &[String], ports: &[u16]) -> us
         })
         .sum::<usize>()
         + hosts.len() * crate::advanced::probe_count(&request.advanced)
+        + hosts.len() * crate::advanced::liveness_probe_budget(&request.advanced, ports)
 }
 
 pub fn task_endpoints(request: &NewTask) -> Result<(Vec<String>, Vec<u16>), String> {
@@ -379,6 +430,11 @@ pub fn task_endpoints(request: &NewTask) -> Result<(Vec<String>, Vec<u16>), Stri
         .sum::<usize>();
     tcp_count
         .checked_add(hosts.len() * crate::advanced::probe_count(&request.advanced))
+        .and_then(|n| {
+            n.checked_add(
+                hosts.len() * crate::advanced::liveness_probe_budget(&request.advanced, &ports),
+            )
+        })
         .ok_or("Task endpoint count exceeds platform capacity")?;
     Ok((hosts, ports))
 }
@@ -486,11 +542,18 @@ mod tests {
             serde_json::from_str(r#"{"timeout_ms":600,"workers":16,"theme":"light"}"#).unwrap();
         assert_eq!(settings.scan_mode, "pcap");
         assert_eq!(settings.language, "en");
+        assert_eq!(settings.scan_rate_preset, "normal");
         assert_eq!(settings.scan_rate, 2000);
         assert_eq!(settings.socket_concurrency, 256);
         assert!(settings.random_scan_ip);
         assert!(settings.deep_analysis);
         validate_settings(&settings).unwrap();
+        let mut high = Settings::default();
+        high.scan_rate_preset = "high".into();
+        apply_scan_rate_preset(&mut high).unwrap();
+        assert_eq!(high.scan_rate, 5000);
+        validate_settings(&high).unwrap();
+        assert_eq!(nearest_scan_rate_preset(4800), "high");
         let disabled: Settings = serde_json::from_str(
             r#"{"timeout_ms":600,"workers":16,"theme":"light","random_scan_ip":false,"deep_analysis":false}"#,
         )
@@ -520,6 +583,7 @@ mod tests {
         invalid.scan_mode = "syn".into();
         assert!(validate_settings(&invalid).is_err());
         invalid.scan_mode = "socket".into();
+        invalid.scan_rate_preset = "normal".into();
         invalid.scan_rate = 50;
         assert!(validate_settings(&invalid).is_err());
         invalid.scan_rate = 2000;

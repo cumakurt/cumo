@@ -13,6 +13,7 @@ mod chromium;
 mod comparison;
 mod coverage;
 mod digest;
+mod engine;
 mod factory_credentials;
 mod fingerprint;
 mod identification;
@@ -42,7 +43,6 @@ mod vuln_intel;
 mod vulnerability;
 mod web;
 
-use scanner::SharedStore;
 use std::{
     io::{BufRead, Read, Write},
     net::{TcpListener, TcpStream},
@@ -147,14 +147,9 @@ fn run() -> Result<(), String> {
     if stdio && update_nvd {
         return Err("--stdio and --update-nvd cannot be combined".into());
     }
-    let store = Arc::new(Mutex::new(store::Store::open(&directory)?));
+    let engine = engine::Engine::open(&directory)?;
     if update_nvd {
-        let mirror = store
-            .lock()
-            .map_err(|_| "Workspace lock failed")?
-            .nvd_mirror
-            .clone();
-        let status = mirror.update_blocking()?;
+        let status = engine.nvd().update_blocking()?;
         println!(
             "NVD complete: {} source CVEs, {} indexed CVEs, {} product/version ranges across {} years",
             status.source_cves, status.indexed_cves, status.ranges, status.cached_years
@@ -170,11 +165,13 @@ fn run() -> Result<(), String> {
                 }
                 let request: serde_json::Value =
                     serde_json::from_str(&line).map_err(|e| e.to_string())?;
-                api::dispatch(
-                    &store,
+                let workspace = request["workspace"].as_str();
+                dispatch_request(
+                    &engine,
                     request["method"].as_str().ok_or("Missing method")?,
                     request["path"].as_str().ok_or("Missing path")?,
                     &serde_json::to_vec(&request["body"]).map_err(|e| e.to_string())?,
+                    workspace,
                 )
             })();
             println!(
@@ -201,18 +198,12 @@ fn run() -> Result<(), String> {
             .map(|b| format!("{b:02x}"))
             .collect::<String>(),
     );
-    let mirror = store
-        .lock()
-        .map_err(|_| "Workspace lock failed")?
-        .nvd_mirror
-        .clone();
-    if let Err(error) = mirror.start() {
+    if let Err(error) = engine.nvd().start() {
         eprintln!("Automatic NVD update: {error}");
     }
-    scanner::start_scheduler(store.clone());
-    operations_worker::start(store.clone());
+    engine.start_workers();
     println!(
-        "Cumo is ready: http://{host}\nWorkspace: {}",
+        "Cumo is ready: http://{host}\nData directory: {}",
         directory.display()
     );
     if open {
@@ -225,7 +216,7 @@ fn run() -> Result<(), String> {
     let receiver = Arc::new(Mutex::new(receiver));
     for _ in 0..4 {
         let receiver = receiver.clone();
-        let store = store.clone();
+        let engine = engine.clone();
         let token = token.clone();
         let host = host.clone();
         thread::spawn(move || {
@@ -240,7 +231,7 @@ fn run() -> Result<(), String> {
                 let Ok(mut stream) = stream else {
                     return;
                 };
-                if let Err(error) = serve(&mut stream, &store, &host, &token) {
+                if let Err(error) = serve(&mut stream, &engine, &host, &token) {
                     eprintln!("HTTP connection: {error}");
                 }
             }
@@ -290,9 +281,48 @@ fn respond(stream: &mut TcpStream, status: u16, mime: &str, body: &[u8]) -> std:
     stream.write_all(body)
 }
 
+fn dispatch_request(
+    engine: &engine::Engine,
+    method: &str,
+    path: &str,
+    body: &[u8],
+    workspace: Option<&str>,
+) -> Result<serde_json::Value, String> {
+    if method == "GET" && path == "/api/workspaces" {
+        return engine.list();
+    }
+    if method == "POST" && path == "/api/workspaces" {
+        let value: serde_json::Value =
+            serde_json::from_slice(body).map_err(|e| format!("Invalid request: {e}"))?;
+        return engine.create(value["name"].as_str().unwrap_or(""));
+    }
+    if method == "POST" && path == "/api/workspaces/select" {
+        let value: serde_json::Value =
+            serde_json::from_slice(body).map_err(|e| format!("Invalid request: {e}"))?;
+        return engine.select(value["id"].as_str().ok_or("Missing workspace id")?);
+    }
+    if method == "POST"
+        && let Some(rest) = path.strip_prefix("/api/workspaces/")
+        && let Some(id) = rest.strip_suffix("/delete")
+    {
+        return engine.delete(id);
+    }
+    let (entry, store) = engine.resolve(workspace)?;
+    let mut value = api::dispatch(&store, method, path, body)?;
+    if method == "GET" && path == "/api/state" {
+        value["workspace"] = serde_json::json!({
+            "id": entry.id,
+            "name": entry.name,
+            "slug": entry.slug,
+        });
+        value["workspaces"] = engine.list()?["workspaces"].clone();
+    }
+    Ok(value)
+}
+
 fn serve(
     stream: &mut TcpStream,
-    store: &SharedStore,
+    engine: &engine::Engine,
     host: &str,
     token: &str,
 ) -> std::io::Result<()> {
@@ -378,13 +408,30 @@ fn serve(
         }
         request.extend_from_slice(&buffer[..n]);
     }
+    let workspace_query = path
+        .split_once('?')
+        .map(|(_, query)| query)
+        .and_then(|query| {
+            query.split('&').find_map(|part| {
+                let (key, value) = part.split_once('=')?;
+                (key == "workspace").then_some(value)
+            })
+        });
+    let workspace_header = field("x-cumo-workspace").or(workspace_query);
+    let path_base = path.split_once('?').map(|(base, _)| base).unwrap_or(path);
     if method == "GET"
-        && (path.starts_with("/api/report.html") || path.starts_with("/api/report.pdf"))
+        && (path_base.starts_with("/api/report.html") || path_base.starts_with("/api/report.pdf"))
     {
         stream.set_write_timeout(Some(Duration::from_secs(180)))?;
-        let pdf = path.starts_with("/api/report.pdf");
+        let pdf = path_base.starts_with("/api/report.pdf");
+        let store = match engine.resolve(workspace_header) {
+            Ok((_, store)) => store,
+            Err(error) => {
+                return respond(stream, 400, "text/plain; charset=utf-8", error.as_bytes());
+            }
+        };
         let rendered = if pdf {
-            report::pdf_report(store, path).map(|bytes| {
+            report::pdf_report(&store, path).map(|bytes| {
                 (
                     "application/pdf".to_owned(),
                     "cumo-assessment.pdf".to_owned(),
@@ -392,7 +439,7 @@ fn serve(
                 )
             })
         } else {
-            report::html_report(store, path).map(|html| {
+            report::html_report(&store, path).map(|html| {
                 (
                     "text/html; charset=utf-8".to_owned(),
                     "cumo-assessment.html".to_owned(),
@@ -408,21 +455,24 @@ fn serve(
     if method == "GET"
         && let Some(id) = path.strip_prefix("/backups/")
     {
-        let result = store
-            .lock()
-            .map_err(|_| "Workspace lock failed".to_string())
-            .and_then(|db| backup::download(&db, id));
+        let result = engine.resolve(workspace_header).and_then(|(_, store)| {
+            store
+                .lock()
+                .map_err(|_| "Workspace lock failed".to_string())
+                .and_then(|db| backup::download(&db, id))
+        });
         return match result {
             Ok(bytes) => respond_attachment(stream, "application/octet-stream", id, &bytes),
             Err(error) => respond(stream, 400, "text/plain", error.as_bytes()),
         };
     }
-    if path.starts_with("/api/") {
-        let (status, value) = match api::dispatch(
-            store,
+    if path_base.starts_with("/api/") {
+        let (status, value) = match dispatch_request(
+            engine,
             method,
             path,
             &request[header_end..header_end + length],
+            workspace_header,
         ) {
             Ok(v) => (200, v),
             Err(e) => (400, serde_json::json!({"error":e})),
@@ -438,18 +488,18 @@ fn serve(
         return respond(stream, 400, "text/plain", b"Use GET");
     }
     match path {
-        path if path.starts_with("/screenshots/") => match store.lock() {
-            Ok(db) => match db.read_screenshot(&path[13..]) {
+        _ if path_base.starts_with("/screenshots/") => {
+            let name = path_base.trim_start_matches("/screenshots/");
+            match engine.resolve(workspace_header).and_then(|(_, store)| {
+                store
+                    .lock()
+                    .map_err(|_| "Workspace lock failed".to_string())
+                    .and_then(|db| db.read_screenshot(name))
+            }) {
                 Ok(bytes) => respond(stream, 200, "image/png", &bytes),
                 Err(_) => respond(stream, 404, "text/plain", b"Screenshot not found"),
-            },
-            Err(_) => respond(
-                stream,
-                500,
-                "text/plain",
-                b"Workspace is unavailable; restart Cumo to recover it",
-            ),
-        },
+            }
+        }
         "/"=>respond(stream,200,"text/html; charset=utf-8",HTML.replace("__SESSION_TOKEN__",token).as_bytes()),
         "/license"=>respond(stream,200,"text/plain; charset=utf-8",include_bytes!("../LICENSE")),
         "/style.css"=>respond(stream,200,"text/css; charset=utf-8",CSS.as_bytes()),

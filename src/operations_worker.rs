@@ -188,14 +188,7 @@ pub fn start(store: SharedStore) {
                 }
             }
             let verify = if let Ok(mut db) = store.lock() {
-                if db.active_task.is_none()
-                    && !db.nuclei.running()
-                    && !db
-                        .workspace
-                        .tasks
-                        .iter()
-                        .any(|t| ["queued", "running", "paused"].contains(&t.status.as_str()))
-                {
+                if !db.has_active_scan() && !db.nuclei.running() {
                     let job = db
                         .workspace
                         .operations

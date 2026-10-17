@@ -317,12 +317,7 @@ pub fn recover_interrupted(directory: &Path) -> Result<(), String> {
 }
 pub fn restore(db: &mut Store, id: &str, pass: &str, expected: &str) -> Result<Value, String> {
     if db.nuclei.running()
-        || db.active_task.is_some()
-        || db
-            .workspace
-            .tasks
-            .iter()
-            .any(|t| ["running", "paused", "queued"].contains(&t.status.as_str()))
+        || db.has_active_scan()
         || db
             .workspace
             .operations

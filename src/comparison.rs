@@ -159,6 +159,7 @@ fn same_scope(baseline: &Task, current: &Task) -> bool {
         && baseline.advanced.tcp == current.advanced.tcp
         && baseline.advanced.udp == current.advanced.udp
         && baseline.advanced.icmp_ping == current.advanced.icmp_ping
+        && baseline.advanced.host_liveness == current.advanced.host_liveness
         && baseline.advanced.udp_ports == current.advanced.udp_ports
         && baseline.advanced.mdns == current.advanced.mdns
         && baseline.advanced.upnp == current.advanced.upnp

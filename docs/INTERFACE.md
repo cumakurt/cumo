@@ -161,6 +161,27 @@ capture timestamps are unavailable, so scan observation time is labeled
 accordingly. Returning from asset inspection preserves its unsaved drafts. The
 gallery never revisits the target URL or initiates a capture.
 
+## Pcap scanning speed presets
+
+When scan mode is Pcap, Settings offers a single choice among Low (500 pps),
+Normal (2000, default), High (5000) and Very high (10000). The numeric packet
+rate is derived from that preset and stored with workspace settings. Socket
+mode hides the preset and keeps the concurrency field.
+
+## Multiple workspaces
+
+The data directory holds `workspaces.json` and one subdirectory per workspace
+under `workspaces/<slug>/` (JSON, screenshots, lock). The sidebar switcher and
+Settings workspaces panel create, select and delete workspaces. API calls send
+`X-Cumo-Workspace`; screenshot URLs include `?workspace=`. Each workspace has
+independent tasks, findings and settings. NVD mirror and Nuclei template paths
+are shared at the data-dir root. Discovery can run in parallel across
+workspaces; up to eight discovery scans can run at once inside one workspace.
+Nuclei template runs remain one-at-a-time process-wide. Deleting a workspace
+requires no queued/running/paused tasks there and keeps at least one workspace.
+Legacy single `workspace.json` installs migrate into `workspaces/default/` on
+first open.
+
 ## Operator speed and focus
 
 Overview **Needs attention** lists live/failed/queued scans, NVD-waiting tasks,
