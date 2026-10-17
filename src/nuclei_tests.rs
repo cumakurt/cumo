@@ -15,7 +15,7 @@ fn validation_and_cli_keep_settings_typed_and_bounded() {
     let mut config = Config::default();
     validate(&config).unwrap();
     assert!(config.enabled);
-    let args = scan_args(&config, Path::new("/tmp/input with spaces"));
+    let args = scan_args(&config, Path::new("/tmp/input with spaces"), "");
     for flag in ["-dut", "-ni", "-duc", "-dr", "-or", "-ot", "-stats-json"] {
         assert!(args.iter().any(|s| s == flag));
     }
@@ -25,9 +25,10 @@ fn validation_and_cli_keep_settings_typed_and_bounded() {
     config.oast = true;
     config.fuzzing = true;
     config.allow_unsigned = true;
-    let args = scan_args(&config, Path::new("/tmp/input"));
+    let args = scan_args(&config, Path::new("/tmp/input"), "http://127.0.0.1:8080");
     assert!(args.contains(&"-headless".into()));
     assert!(args.contains(&"-dast".into()));
+    assert!(args.windows(2).any(|w| w == ["-proxy", "http://127.0.0.1:8080"]));
     assert!(!args.contains(&"-dut".into()));
     assert!(!args.contains(&"-ni".into()));
     for url in [

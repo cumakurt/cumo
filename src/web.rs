@@ -111,7 +111,13 @@ fn response_headers(text: &str) -> Option<(u16, String, String)> {
         .last()
 }
 
-pub fn discover(service: &mut Service, address: SocketAddr, host: &str, timeout: Duration) {
+pub fn discover(
+    service: &mut Service,
+    address: SocketAddr,
+    host: &str,
+    timeout: Duration,
+    proxy: &str,
+) {
     let Ok(target) = crate::targets::Target::parse(host) else {
         service.web_probe_error = Some("Invalid web target".into());
         return;
@@ -125,15 +131,16 @@ pub fn discover(service: &mut Service, address: SocketAddr, host: &str, timeout:
         let url = crate::targets::http_url(scheme, host, address.port(), &target.path);
         let mut command = Command::new("curl");
         resolve_target(&mut command, host, address);
+        command.args([
+            "--disable",
+            "--silent",
+            "--show-error",
+            "--head",
+            "--http1.1",
+        ]);
+        crate::net_policy::apply_curl_proxy(&mut command, proxy);
         let output = command
             .args([
-                "--disable",
-                "--silent",
-                "--show-error",
-                "--head",
-                "--http1.1",
-                "--noproxy",
-                "*",
                 "--proto",
                 "=http,https",
                 "--insecure",
@@ -566,6 +573,7 @@ pub fn probe_exposures(
     host: &str,
     timeout: Duration,
     selected: Option<&[String]>,
+    proxy: &str,
 ) {
     let (http_checks, tcp_probes) = crate::vulnerability::exposure_probe_plan(selected);
     let mut schemes = Vec::new();
@@ -579,7 +587,9 @@ pub fn probe_exposures(
             continue;
         }
         for scheme in &schemes {
-            let Some((status, body)) = http_get(host, address, scheme, &check.path, timeout) else {
+            let Some((status, body)) =
+                http_get(host, address, scheme, &check.path, timeout, proxy)
+            else {
                 continue;
             };
             if let Some(observation) = observe_http_exposure(&check, scheme, status, &body) {
@@ -614,22 +624,24 @@ fn http_get(
     scheme: &str,
     path: &str,
     timeout: Duration,
+    proxy: &str,
 ) -> Option<(u16, Vec<u8>)> {
     let url = crate::targets::http_url(scheme, host, address.port(), path);
     let connect = format!("{:.3}", timeout.as_secs_f64().max(0.2));
     let mut command = Command::new("curl");
     resolve_target(&mut command, host, address);
+    command.args([
+        "--disable",
+        "--silent",
+        "--http1.1",
+        "--path-as-is",
+        "--max-redirs",
+        "0",
+        "--include",
+    ]);
+    crate::net_policy::apply_curl_proxy(&mut command, proxy);
     let mut child = command
         .args([
-            "--disable",
-            "--silent",
-            "--http1.1",
-            "--path-as-is",
-            "--max-redirs",
-            "0",
-            "--include",
-            "--noproxy",
-            "*",
             "--proto",
             "=http,https",
             "--insecure",
@@ -1325,6 +1337,7 @@ mod tests {
             "127.0.0.1",
             Duration::from_secs(2),
             Some(&selected),
+            "",
         );
         let hit = service
             .exposure_observations
@@ -1362,6 +1375,7 @@ mod tests {
             "127.0.0.1",
             Duration::from_secs(2),
             Some(&["exposure-redis-unauthenticated".into()]),
+            "",
         );
         assert!(
             redis

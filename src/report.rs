@@ -43,7 +43,7 @@ fn render_html(db: &Store, path: &str) -> Result<String, String> {
     let template = report_template(path);
     let mut document = String::new();
     document.push_str(STYLE);
-    document.push_str(&cover(&tasks));
+    document.push_str(&cover(db, &tasks));
     document.push_str(&summary(db, &tasks));
     if template != "executive" {
         document.push_str(&method(&tasks));
@@ -158,14 +158,40 @@ fn percent_decode(value: &str) -> Result<String, String> {
     String::from_utf8(decoded).map_err(|_| "Task selection is invalid".into())
 }
 
-fn cover(tasks: &[&Task]) -> String {
+fn cover(db: &Store, tasks: &[&Task]) -> String {
+    let settings = &db.workspace.settings;
+    let heading = if settings.report_cover_title.trim().is_empty() {
+        "Network assessment report".to_owned()
+    } else {
+        esc(settings.report_cover_title.trim())
+    };
     let title = if tasks.len() == 1 {
         esc(&tasks[0].name)
     } else {
         format!("{} assessment tasks", tasks.len())
     };
+    let blurb = if settings.report_cover_blurb.trim().is_empty() {
+        "This document records discovery scope, open services, identification evidence, exposure observations, credential-audit outcomes and captured web interfaces.".to_owned()
+    } else {
+        esc(settings.report_cover_blurb.trim())
+    };
+    let org = if settings.report_org_name.trim().is_empty() {
+        String::new()
+    } else {
+        format!("<p class=\"cover-org\">{}</p>", esc(settings.report_org_name.trim()))
+    };
+    let logo = if settings.report_logo_png_base64.trim().is_empty() {
+        String::new()
+    } else {
+        let compact: String = settings
+            .report_logo_png_base64
+            .chars()
+            .filter(|c| !c.is_ascii_whitespace())
+            .collect();
+        format!("<img class=\"cover-logo\" alt=\"Organization logo\" src=\"data:image/png;base64,{compact}\">")
+    };
     format!(
-        "<section class=\"cover\"><p class=\"eyebrow\">Cumo · Attack Surface Mapping</p><h1>Network assessment report</h1><p class=\"lede\">{title}</p><p>This document records discovery scope, open services, identification evidence, exposure observations, credential-audit outcomes and captured web interfaces.</p><p class=\"prepared\">Generated {now} UTC<br>Cumo 0.1.0 · Cuma KURT · AGPL-3.0-only</p></section>",
+        "<section class=\"cover\">{logo}{org}<p class=\"eyebrow\">Cumo · Attack Surface Mapping</p><h1>{heading}</h1><p class=\"lede\">{title}</p><p>{blurb}</p><p class=\"prepared\">Generated {now} UTC<br>Cumo 0.1.0 · Cuma KURT · AGPL-3.0-only</p></section>",
         now = format_unix(crate::store::now())
     )
 }
@@ -657,7 +683,7 @@ fn base64(data: &[u8]) -> String {
 const STYLE: &str = r#"<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Cumo network assessment</title><style>
 body{margin:0;color:#1d2b26;font:12.5px/1.55 "Segoe UI",sans-serif;background:#fff}
 h1,h2,h3,h4,h5,p{margin:0 0 10px}h1{font-size:34px;line-height:1.15;letter-spacing:-.4px}h2{font-size:20px;margin-top:4px;padding-bottom:6px;border-bottom:2px solid #167861}h3{font-size:16px;margin-top:18px}h4{font-size:14px;margin-top:14px}h5{font-size:12px;margin-top:12px;color:#31584b}
-.cover{min-height:250mm;padding:18mm 8mm;background:linear-gradient(165deg,#0f3d32 0%,#167861 58%,#e7f3ee 58%,#fff 100%);color:#fff;page-break-after:always}
+.cover{min-height:250mm;padding:18mm 8mm;background:linear-gradient(165deg,#0f3d32 0%,#167861 58%,#e7f3ee 58%,#fff 100%);color:#fff;page-break-after:always}.cover-logo{display:block;max-height:28mm;max-width:70mm;margin:0 0 10mm;object-fit:contain}.cover-org{font-size:16px;font-weight:650;margin:0 0 8mm;color:#e7f3ee}
 .cover .lede,.cover p:not(.eyebrow):not(.prepared){max-width:130mm;color:#e7f3ee}.eyebrow{letter-spacing:.16em;text-transform:uppercase;font-size:11px;color:#b7e0d2}
 .prepared{margin-top:28mm;color:#23483c!important}.chapter{page-break-before:always}
 table{width:100%;border-collapse:collapse;margin:8px 0 16px}th,td{border:1px solid #d5e2db;padding:6px 8px;vertical-align:top;text-align:left}th{background:#eef6f2;font-weight:650}
@@ -798,6 +824,8 @@ mod tests {
             deep_analysis: true,
             audit: crate::auth::AuditConfig::default(),
             append_mode: false,
+            network_interface: String::new(),
+            http_proxy: String::new(),
         }
     }
 }

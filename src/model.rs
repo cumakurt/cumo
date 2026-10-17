@@ -165,6 +165,12 @@ pub struct Task {
     /// When true, discovery upserts services/findings instead of replacing the whole inventory.
     #[serde(default)]
     pub append_mode: bool,
+    /// Snapshot of workspace interface selection when the task was created.
+    #[serde(default)]
+    pub network_interface: String,
+    /// Snapshot of workspace HTTP(S) proxy when the task was created.
+    #[serde(default)]
+    pub http_proxy: String,
 }
 
 fn default_scan_mode() -> String {
@@ -255,6 +261,27 @@ pub struct Settings {
     /// Identify services, check exposures and capture web pages after a port is open.
     #[serde(default = "default_true")]
     pub deep_analysis: bool,
+    /// Optional Linux network interface for outbound discovery probes (empty = default route).
+    #[serde(default)]
+    pub network_interface: String,
+    /// Optional HTTP(S) proxy for curl web probes and Nuclei. Screenshots stay direct.
+    #[serde(default)]
+    pub http_proxy: String,
+    /// Default for new scans: exclude common printer ports and printer-class deep assessment.
+    #[serde(default)]
+    pub exclude_printers: bool,
+    /// Optional organization name shown on HTML/PDF report covers.
+    #[serde(default)]
+    pub report_org_name: String,
+    /// Optional cover title override for HTML/PDF reports.
+    #[serde(default)]
+    pub report_cover_title: String,
+    /// Optional cover blurb for HTML/PDF reports.
+    #[serde(default)]
+    pub report_cover_blurb: String,
+    /// Optional base64 PNG logo for HTML/PDF report covers (max ~90 KiB decoded).
+    #[serde(default)]
+    pub report_logo_png_base64: String,
 }
 impl Default for Settings {
     fn default() -> Self {
@@ -270,6 +297,13 @@ impl Default for Settings {
             socket_concurrency: default_socket_concurrency(),
             random_scan_ip: true,
             deep_analysis: true,
+            network_interface: String::new(),
+            http_proxy: String::new(),
+            exclude_printers: false,
+            report_org_name: String::new(),
+            report_cover_title: String::new(),
+            report_cover_blurb: String::new(),
+            report_logo_png_base64: String::new(),
         }
     }
 }
@@ -297,6 +331,12 @@ fn validate_presentation_settings(settings: &Settings) -> Result<(), String> {
     if !["en", "tr"].contains(&settings.language.as_str()) {
         return Err("Language must be en or tr".into());
     }
+    crate::net_policy::validate_report_branding(
+        &settings.report_org_name,
+        &settings.report_cover_title,
+        &settings.report_cover_blurb,
+        &settings.report_logo_png_base64,
+    )?;
     Ok(())
 }
 
@@ -313,6 +353,8 @@ fn validate_scan_settings(settings: &Settings) -> Result<(), String> {
     if !(16..=1024).contains(&settings.socket_concurrency) {
         return Err("Socket concurrency must be between 16 and 1024".into());
     }
+    crate::net_policy::validate_interface_name(&settings.network_interface)?;
+    crate::net_policy::validate_http_proxy(&settings.http_proxy)?;
     Ok(())
 }
 
@@ -420,10 +462,16 @@ pub fn task_endpoints(request: &NewTask) -> Result<(Vec<String>, Vec<u16>), Stri
     crate::advanced::validate(&request.advanced)?;
     let hosts = crate::targets::expand_with_exclusions(&request.targets, &request.exclusions)?;
     let ports = if request.advanced.tcp {
-        parse_ports(&request.ports)?
+        crate::net_policy::filter_tcp_ports(
+            parse_ports(&request.ports)?,
+            request.advanced.exclude_printers,
+        )
     } else {
         Vec::new()
     };
+    if request.advanced.tcp && ports.is_empty() {
+        return Err("TCP discovery needs at least one non-printer port when printer exclusion is enabled".into());
+    }
     if hosts.is_empty() {
         return Err("Exclusions remove every target".into());
     }

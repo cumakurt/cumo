@@ -212,6 +212,9 @@ pub fn dispatch(
     if method == "GET" && path == "/api/operations" {
         return Ok(crate::operations::snapshot(&db));
     }
+    if method == "GET" && path == "/api/network-interfaces" {
+        return Ok(json!({"interfaces": crate::net_policy::list_interfaces()}));
+    }
     if method == "GET" {
         if let Some(tail) = path.strip_prefix("/api/tasks/") {
             let (route, query) = tail.split_once('?').unwrap_or((tail, ""));
@@ -618,8 +621,12 @@ pub fn dispatch(
             let random_scan_ip=db.workspace.settings.random_scan_ip;
             let deep_analysis=true;
             let assessments=request.assessments;
+            let network_interface=db.workspace.settings.network_interface.clone();
+            let http_proxy=db.workspace.settings.http_proxy.clone();
+            crate::net_policy::validate_interface_name(&network_interface)?;
+            crate::net_policy::validate_http_proxy(&http_proxy)?;
             let nuclei=if request.nuclei.unwrap_or(db.workspace.settings.nuclei.enabled) {Some(db.workspace.settings.nuclei.clone())} else {None};
-            db.workspace.tasks.insert(0,Task{nuclei,nuclei_report:Default::default(),id:id.clone(),name:request.name.trim().into(),targets:request.targets,ports:request.ports,exclusions:request.exclusions,status:"queued".into(),created_at:now(),scheduled_at:request.scheduled_at,finished_at:None,checked:0,total,assets:vec![],findings:vec![],error:None,phase:"discovery".into(),discovery_mode:String::new(),random_scan_ip,deep_analysis,advanced:request.advanced,audit:request.audit,rule_ids:None,custom_rule_snapshot:db.workspace.custom_rules.clone(),assessments,append_mode:false});
+            db.workspace.tasks.insert(0,Task{nuclei,nuclei_report:Default::default(),id:id.clone(),name:request.name.trim().into(),targets:request.targets,ports:request.ports,exclusions:request.exclusions,status:"queued".into(),created_at:now(),scheduled_at:request.scheduled_at,finished_at:None,checked:0,total,assets:vec![],findings:vec![],error:None,phase:"discovery".into(),discovery_mode:String::new(),random_scan_ip,deep_analysis,advanced:request.advanced,audit:request.audit,rule_ids:None,custom_rule_snapshot:db.workspace.custom_rules.clone(),assessments,append_mode:false,network_interface,http_proxy});
             db.event(format!("Task created: {id}"));Ok(json!({"id":id}))
         },
         "/api/nuclei/settings"=> {
@@ -671,6 +678,7 @@ pub fn dispatch(
         },
         "/api/import"=> {
             let mut value:Value=decode(body)?;
+            crate::import_migrate::normalize_cumo_import(&mut value)?;
             if value["version"]!=1 {return Err("Import requires Cumo JSON format version 1; proprietary Cumo files are not supported".into());}
             if let Some(incoming) = value.get("custom_rules") {
                 let incoming: Vec<crate::vulnerability::ExposureRule> = serde_json::from_value(incoming.clone())

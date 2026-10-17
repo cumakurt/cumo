@@ -108,3 +108,20 @@
 - `node tests/analysis_contract.cjs`: pass
 - UI-only change; cargo suite not required
 
+# Legacy workflows MVP (Cumo-native)
+
+- [x] Network interface selection (list + Linux SO_BINDTODEVICE / source bind)
+- [x] Printer exclusion (ports + device_class skip deep assessment)
+- [x] HTTP(S) proxy for curl web probes + Nuclei (Chromium screenshots stay direct)
+- [x] Tolerant Cumo JSON import migration (not proprietary Goby)
+- [x] Branded HTML/PDF cover (org, title, blurb, optional logo)
+- [x] UI settings/scan + capabilities + docs
+- [x] Tests + review
+
+## Review
+
+- `cargo clippy --offline --bin cumo -- -D warnings`: pass
+- `cargo test --offline --bin cumo -- --test-threads=1`: **251 passed**, 1 ignored
+- `node --check ui/app.js`, `node tests/ui_contract.cjs`: pass
+- Not in scope (by design): proprietary Goby binaries, DOCX Word templates, SOCKS proxies, Chromium-through-proxy screenshots
+

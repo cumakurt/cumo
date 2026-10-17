@@ -565,7 +565,7 @@ fn web_targets(task: &Task) -> Vec<WebTarget> {
     }
     result
 }
-fn scan_args(config: &Config, targets: &Path) -> Vec<String> {
+fn scan_args(config: &Config, targets: &Path, proxy: &str) -> Vec<String> {
     let mut args = vec![
         "-l".into(),
         targets.to_string_lossy().into_owned(),
@@ -608,6 +608,9 @@ fn scan_args(config: &Config, targets: &Path) -> Vec<String> {
         }
         .into(),
     ];
+    if !proxy.is_empty() {
+        args.extend(["-proxy".into(), proxy.to_owned()]);
+    }
     for path in &config.extra_template_paths {
         args.extend(["-t".into(), path.clone()]);
     }
@@ -808,7 +811,7 @@ fn parse_finding(value: &Value, targets: &[WebTarget]) -> Result<Option<Finding>
     }))
 }
 pub fn scan_task(store: &SharedStore, id: &str) -> Result<(), String> {
-    let (config, targets) = {
+    let (config, targets, proxy) = {
         let db = store.lock().map_err(|_| "Workspace lock failed")?;
         let task = db
             .workspace
@@ -819,7 +822,8 @@ pub fn scan_task(store: &SharedStore, id: &str) -> Result<(), String> {
         let Some(config) = task.nuclei.clone() else {
             return Ok(());
         };
-        (config, web_targets(task))
+        crate::net_policy::validate_http_proxy(&task.http_proxy)?;
+        (config, web_targets(task), task.http_proxy.clone())
     };
     let result = (|| {
         validate(&config)?;
@@ -870,7 +874,7 @@ pub fn scan_task(store: &SharedStore, id: &str) -> Result<(), String> {
             .join("\n");
         let path = scratch.write("targets.txt", input.as_bytes())?;
         let mut command = base_command(&config, &scratch)?;
-        command.args(scan_args(&config, &path));
+        command.args(scan_args(&config, &path, &proxy));
         let mut seen = BTreeSet::new();
         let mut saved = Instant::now();
         run_process(
@@ -1046,7 +1050,7 @@ pub fn verify_finding(task: &Task, finding: &Finding) -> Result<(bool, String), 
     let input = scratch.write("target.txt", target.url.as_bytes())?;
     let mut command = base_command(&config, &scratch)?;
     command
-        .args(scan_args(&config, &input))
+        .args(scan_args(&config, &input, ""))
         .args(["-id", template]);
     let mut observed = None;
     let mut errors = 0u64;

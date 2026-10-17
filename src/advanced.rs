@@ -30,6 +30,9 @@ pub struct Options {
     pub os_fingerprinting: bool,
     pub fid: bool,
     pub cdn_waf: bool,
+    /// Skip common printer ports and deep assessment of printer-class devices.
+    #[serde(default)]
+    pub exclude_printers: bool,
 }
 fn default_host_liveness() -> bool {
     true
@@ -49,6 +52,7 @@ impl Default for Options {
             os_fingerprinting: true,
             fid: true,
             cdn_waf: true,
+            exclude_printers: false,
         }
     }
 }

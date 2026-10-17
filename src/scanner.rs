@@ -76,13 +76,19 @@ fn probe(
     address: std::net::SocketAddr,
     host: &str,
     timeout: Duration,
+    interface: &str,
+    proxy: &str,
 ) -> Result<Option<Service>, String> {
-    let mut stream = match TcpStream::connect_timeout(&address, timeout) {
+    let mut stream = match crate::net_policy::tcp_connect(address, timeout, interface) {
         Ok(stream) => stream,
-        Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => {
+        Err(e) if e.contains("denied") || e.contains("Permission") => {
             return Err(format!("Network access denied: {e}"));
         }
-        Err(_) => return Ok(None),
+        Err(_) if interface.is_empty() => return Ok(None),
+        Err(e) if e.contains("timed out") || e.contains("failed") || e.contains("Network is unreachable") => {
+            return Ok(None);
+        }
+        Err(e) => return Err(e),
     };
     stream
         .set_read_timeout(Some(Duration::from_millis(250)))
@@ -132,7 +138,7 @@ fn probe(
     }
     // Release the passive connection before TLS probes; some appliances serialize handshakes.
     drop(stream);
-    crate::web::discover(&mut service, address, host, timeout);
+    crate::web::discover(&mut service, address, host, timeout, proxy);
     Ok(Some(service))
 }
 
@@ -790,6 +796,8 @@ fn analyze_open(
                         address,
                         &endpoint.host,
                         Duration::from_millis(settings.timeout_ms),
+                        &task.network_interface,
+                        &task.http_proxy,
                     ) {
                         Ok(value) => value,
                         Err(error) => {
@@ -851,13 +859,26 @@ fn analyze_open(
                             &mut service.fingerprint,
                             &task.advanced,
                         );
-                        if assessments && target.scheme.is_none() {
+                        let printer_skip = task.advanced.exclude_printers
+                            && (crate::net_policy::is_printer_port(service.port)
+                                || crate::net_policy::is_printer_device(
+                                    service.fingerprint.device_class.as_deref(),
+                                    &service.name,
+                                ));
+                        if printer_skip {
+                            service.basis = format!(
+                                "{}; printer exclusion skipped deep exposure probes",
+                                service.basis
+                            );
+                        }
+                        if assessments && target.scheme.is_none() && !printer_skip {
                             crate::web::probe_exposures(
                                 service,
                                 address,
                                 &target.host,
                                 Duration::from_millis(settings.timeout_ms),
                                 rule_ids,
+                                &task.http_proxy,
                             );
                         }
                     }
@@ -881,7 +902,13 @@ fn analyze_open(
                     }
                     if let Some(service) = service {
                         let port = service.port;
-                        if assessments {
+                        let printer_skip = task.advanced.exclude_printers
+                            && (crate::net_policy::is_printer_port(port)
+                                || crate::net_policy::is_printer_device(
+                                    service.fingerprint.device_class.as_deref(),
+                                    &service.name,
+                                ));
+                        if assessments && !printer_skip {
                             if task.append_mode {
                                 task.findings.retain(|finding| {
                                     !(finding.host == endpoint.host && finding.port == port)
@@ -1567,7 +1594,7 @@ pub fn verify_endpoint(
     let resolver = Resolver::start();
     let ip = resolver.resolve(&target.host, port)?;
     let address = SocketAddr::new(ip, port);
-    let mut service = probe(address, host, Duration::from_secs(2))?
+    let mut service = probe(address, host, Duration::from_secs(2), "", "")?
         .ok_or("Service did not accept a connection; absence is inconclusive")?;
     service.fingerprint = crate::fingerprint::enrich(host, address, &service);
     let selected = vec![rule.id.clone()];
@@ -1577,6 +1604,7 @@ pub fn verify_endpoint(
         &target.host,
         Duration::from_secs(2),
         Some(&selected),
+        "",
     );
     verification_evidence(host, &service, rule)
 }
@@ -1610,7 +1638,7 @@ pub fn verify_version_candidate(
     let resolver = Resolver::start();
     let ip = resolver.resolve(&target.host, finding.port)?;
     let address = SocketAddr::new(ip, finding.port);
-    let mut service = probe(address, &finding.host, Duration::from_secs(2))?
+    let mut service = probe(address, &finding.host, Duration::from_secs(2), "", "")?
         .ok_or("Service unavailable; version verification is inconclusive")?;
     service.fingerprint = crate::fingerprint::enrich(&finding.host, address, &service);
     if service.fingerprint.product.is_none()
