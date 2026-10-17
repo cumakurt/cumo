@@ -3,6 +3,12 @@
 const {chromium}=require(process.env.CUMO_PLAYWRIGHT_MODULE||'playwright');
 const fs=require('node:fs');
 const path=require('node:path');
+async function chooseTab(page,name){
+ const tab=page.getByRole('tab',{name,exact:true});
+ if(await tab.isVisible())return tab.click();
+ const picker=page.locator('#content .mobile-section-picker select').first();
+ await picker.selectOption({label:name});
+}
 const root=path.resolve(__dirname,'..');
 const output=fs.mkdtempSync(path.join(require('node:os').tmpdir(),'cumo-ui-'));
 const screenshot=name=>path.join(output,name);
@@ -76,23 +82,24 @@ await page.getByRole('heading',{name:'Analysis',exact:true}).waitFor();
 assert.equal(await page.locator('.analysis-metrics>div').nth(0).locator('strong').textContent(),'2');
 assert.equal(await page.locator('.analysis-metrics>div').nth(1).locator('strong').textContent(),'3');
 for(const name of ['General analysis','Attack surface','Findings analysis','Evidence quality']){
- await page.getByRole('tab',{name,exact:true}).click();
+ await chooseTab(page,name);
  await page.screenshot({path:screenshot(`analysis-${name.toLowerCase().replaceAll(' ','-')}.png`),fullPage:true});
 }
-await page.getByRole('tab',{name:'General analysis',exact:true}).click();
+await chooseTab(page,'General analysis');
 await page.keyboard.press('ArrowRight');
 assert.equal(await page.getByRole('tab',{name:'Attack surface',exact:true}).getAttribute('aria-selected'),'true');
+await page.locator('.analysis-extra-filters summary').click();
 await page.locator('#analysis-port').selectOption('23');
 assert.equal(await page.locator('.analysis-metrics>div').nth(1).locator('strong').textContent(),'1');
 await page.getByRole('button',{name:'Reset filters',exact:true}).click();
-await page.getByRole('tab',{name:'General analysis',exact:true}).click();
+await chooseTab(page,'General analysis');
 await page.locator('[data-action=analysis-severity][data-value=medium]').click();
 assert.equal(await page.locator('#analysis-severity').inputValue(),'medium');
 assert.equal(await page.locator('#analysis-review').inputValue(),'open');
 await page.getByRole('button',{name:'Inspect evidence',exact:true}).first().click();
 assert(await page.locator('dialog').isVisible());await page.keyboard.press('Escape');
 await page.getByRole('button',{name:'Reset filters',exact:true}).click();
-await page.getByRole('tab',{name:'Attack surface',exact:true}).click();
+await chooseTab(page,'Attack surface');
 await page.locator('.analysis-matrix-hit').first().click();
 assert(await page.locator('dialog').isVisible());await page.keyboard.press('Escape');
 const downloadPromise=page.waitForEvent('download');
@@ -101,10 +108,10 @@ const analysisDownload=await downloadPromise;assert.equal(analysisDownload.sugge
 for(const width of [1440,700,390]){
  await page.setViewportSize({width,height:1050});
  for(const name of ['General analysis','Attack surface','Findings analysis','Evidence quality']){
-  await page.getByRole('tab',{name,exact:true}).click();
+  await chooseTab(page,name);
   assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),`Analysis ${name} overflows at ${width}`);
  }
- await page.getByRole('tab',{name:'General analysis',exact:true}).click();
+ await chooseTab(page,'General analysis');
  await page.screenshot({path:screenshot(`analysis-${width}.png`),fullPage:true});
 }
 await page.setViewportSize({width:1440,height:1050});
@@ -118,7 +125,7 @@ assert.equal(await page.locator('html').getAttribute('lang'),'tr');
 await page.screenshot({path:screenshot('tr.png'),fullPage:true});
 await page.goto('http://127.0.0.1:8362/#analysis');
 await page.getByRole('heading',{name:'Analiz',exact:true}).waitFor();
-await page.getByRole('tab',{name:'Kanıt kalitesi',exact:true}).click();
+await chooseTab(page,'Kanıt kalitesi');
 await page.screenshot({path:screenshot('analysis-dark-tr.png'),fullPage:true});
 await page.goto('http://127.0.0.1:8362/#overview');
 Object.assign(state.settings,{theme:'light',language:'en'});state.tasks=[];await page.reload();

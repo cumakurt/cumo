@@ -1,0 +1,85 @@
+# Cumo interface
+
+The interface uses the existing embedded HTML/CSS/JavaScript stack. Its pine
+navigation, warm neutral surfaces and restrained green accent are shared across
+Overview, Analysis, Operations and Assurance. Risk labels retain separate colors
+and readable text in light and dark themes. No additional data collection or
+external frontend dependencies are introduced.
+
+## Implemented improvements
+
+1. **Task-oriented navigation.** Overview, scans, network, assets, findings and
+   analysis remain immediately visible. Operations management and reference tools
+   expand independently. The active destination opens its group automatically.
+   Group and rail preferences stay in this browser; compact navigation keeps all
+   destination links available with descriptive titles.
+2. **Actionable overview.** The central map and severity-ordered findings remain
+   the main workspace. A current-work strip opens recorded running, paused,
+   queued or failed tasks and overdue cases. Cases use effective SLA deadlines or
+   manual due dates and exclude resolved/accepted/false-positive work. Failure to
+   load work data is distinguished from an empty queue. The strip shows at most
+   three tasks and two overdue cases; the work-queue link opens the full list.
+3. **Shared inspection.** Assets, ports and findings open in a native modal drawer
+   with previous/next navigation and related-record back navigation. Available
+   records follow the originating rendered list/map where possible, otherwise the
+   current asset/finding filters. The underlying page, filters and scroll position
+   remain intact. Asset notes/tags and review selections survive navigation inside
+   the inspector as in-memory drafts; closing discards unsaved drafts. Saving
+   still requires the existing explicit save action. Other forms retain their
+   existing dialogs. On mobile the drawer occupies the viewport.
+4. **Compact analysis controls.** Task and time scopes stay visible; port, review
+   and severity live under More filters. Selected scopes and search appear as
+   removable chips. Counts retain their original denominators and historical
+   semantics. The interpretation disclosure includes the latest recorded task
+   timestamp and explains that observations are not live availability.
+5. **Expandable network groups.** Task groups and, on the full map, lexical IPv4
+   /24 address groups can be collapsed independently. Other address forms remain
+   explicitly grouped as other recorded addresses. Expansion survives view refresh
+   during the current session. Groups show recorded-host counts and preserve
+   service/evidence actions. Selected assets are highlighted during inspection.
+   Address groups are navigation aids, not discovered routes or physical links.
+6. **Consistent record tables.** Tables share sticky headers in bounded desktop
+   scroll regions, readable technical data, row hover/focus, and labeled mobile
+   records. Comfortable/compact density is a browser preference in the top bar.
+   Multiple row actions keep the first action visible and put additional actions
+   under More actions, without removing the existing handlers or confirmations.
+7. **Typography and state language.** Panel titles, descriptions, technical values,
+   risk badges and focus rings use shared styles. Long informational notices keep
+   their opening sentence visible and expose the full explanation in a disclosure.
+   Empty, initial loading and connection-error states retain explicit next actions.
+8. **Responsive section navigation.** Analysis, Operations, Assurance and port
+   tabs become labeled section selectors at widths up to 760px. Desktop tabs retain
+   arrow/Home/End keyboard navigation. Mobile tables prioritize identity and
+   labeled details with the primary inspection action available.
+9. **Shared visual treatment.** Graphics retain textual counts, captions and scope
+   explanations. Zero observations remain empty/unknown as appropriate; no
+   placeholder metrics, inferred topology or simulated availability are added.
+   New controls and explanations support English/Turkish and both themes.
+
+## Validation
+
+`tests/visual_browser.cjs` exercises real presentation controls with synthetic
+local records: grouped/compact navigation, overdue-case opening, persisted table
+density, expansion through refresh, inspection navigation/drafts/return paths,
+retained search, filter chips, desktop keyboard tabs, full-viewport mobile
+inspection and English/Turkish themes. It asserts that no mutation API requests
+are sent. Screenshots are written to a temporary directory.
+
+The existing general, Operations and Assurance browser suites continue to test
+their original workflows. Their tab helper uses desktop tabs or the mobile
+section selector according to the viewport. Operations/Assurance suites use an
+isolated stdio engine with no target-scan or delivery worker.
+
+```sh
+node tests/ui_contract.cjs
+node tests/analysis_contract.cjs
+CUMO_PLAYWRIGHT_MODULE=/path/to/playwright-core node tests/visual_browser.cjs
+CUMO_PLAYWRIGHT_MODULE=/path/to/playwright-core node tests/ui_browser.cjs
+CUMO_PLAYWRIGHT_MODULE=/path/to/playwright-core node tests/operations_browser.cjs
+CUMO_PLAYWRIGHT_MODULE=/path/to/playwright-core node tests/assurance_browser.cjs
+```
+
+Cumo embeds the UI in its binary. Rebuild and restart the intended application
+instance to load interface changes; browser refresh alone cannot update an older
+running binary. No system installation, running-workspace restart, external scan
+or webhook delivery is part of these presentation checks.

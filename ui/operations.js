@@ -3,7 +3,7 @@
 let opsData=null,opsLoading=false,opsError='',opsLastLoad=0,opsTab='monitoring',opsCasePage=0,opsCaseState='active';
 async function refreshOperations(force=false){
  if(opsLoading||(!force&&Date.now()-opsLastLoad<4000))return;
- opsLoading=true;try{const next=await api('/api/operations',undefined,30000);const changed=JSON.stringify(next)!==JSON.stringify(opsData);opsData=next;opsError='';opsLastLoad=Date.now();if(page==='operations'&&(force||changed))render();}catch(error){opsError=error.message;if(page==='operations')render();}finally{opsLoading=false;}
+ opsLoading=true;try{const next=await api('/api/operations',undefined,30000);const changed=JSON.stringify(next)!==JSON.stringify(opsData);opsData=next;opsError='';opsLastLoad=Date.now();if((page==='operations'||page==='overview')&&(force||changed))render();}catch(error){opsError=error.message;if(page==='operations'||page==='overview')render();}finally{opsLoading=false;}
 }
 const opsOperations=()=>opsData?.operations||{monitors:[],assets:[],alerts:[],webhooks:[],deliveries:[],verifications:[],backup:{}};
 function opsEmpty(title,message){return empty('layers',tr(title),tr(message));}

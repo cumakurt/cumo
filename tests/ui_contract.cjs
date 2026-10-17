@@ -13,7 +13,7 @@ function node(id) {
     attributes:{},setAttribute(key,value){this.attributes[key]=String(value);},getAttribute(key){return this.attributes[key];},
     content: 'test-session', innerHTML: '', textContent: '', value: '',
     classList: {toggle(){},add(){},remove(){}},
-    querySelector(){return null;}, querySelectorAll(){return [];},
+    contains(){return false;}, querySelector(){return null;}, querySelectorAll(){return [];},
     focus(){},setSelectionRange(){},click(){},remove(){},addEventListener(){}, append(){}, close(){this.open=false;},
     showModal(){this.open=true;},
   });
@@ -25,7 +25,7 @@ const sandbox = {
   location:{hash:'#overview'}, setTimeout(){},clearTimeout(){},setInterval(){},
   matchMedia(){return {matches:false,addEventListener(){}};},
   document:{querySelector:node,querySelectorAll(){return [];},getElementById:node,
-    addEventListener(type,handler){listeners.set(type,handler);},createElement:node,documentElement:{dataset:{}},body:{append(){},classList:{remove(){},toggle(){},contains(){return false;}}}},
+    addEventListener(type,handler){listeners.set(type,handler);},createElement:node,documentElement:{dataset:{}},body:{dataset:{},append(){},classList:{remove(){},toggle(){},contains(){return false;}}}},
   window:{addEventListener(){},scrollTo(){}},
 };
 vm.createContext(sandbox);

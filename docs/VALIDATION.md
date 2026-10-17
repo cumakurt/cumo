@@ -1,3 +1,14 @@
+## Interface usability update · 2026-10-17
+
+The presentation update is documented in [INTERFACE.md](INTERFACE.md). UI and
+analysis contracts pass. The general, Operations, Assurance and dedicated visual
+browser suites pass using synthetic records; the last two functional modules use
+isolated stdio workspaces. Presentation checks cover 390–1440px, light/dark and
+English/Turkish, native inspection focus containment, mobile section selection,
+retained filters/drafts, expandable map groups and table density preferences.
+No external target scans, webhook deliveries, system installation or live
+workspace restart were performed.
+
 # Current validation record
 
 ## Control and assurance expansion (2026-10-17)

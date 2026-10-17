@@ -16,6 +16,9 @@ and explicit headless/DAST/OAST options. Matches are classified in Findings, wit
 per-task progress and partial/failure status. See [NUCLEI.md](docs/NUCLEI.md) for
 supported protocols, limitations, installation and local validation.
 
+The interface provides grouped navigation, a shared evidence inspector, compact table
+density and mobile section selectors. See [interface behavior and validation](docs/INTERFACE.md).
+
 ## Automatic Linux installation
 
 Run the installer from the Cumo project directory, as your regular user:
