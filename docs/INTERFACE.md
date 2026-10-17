@@ -83,3 +83,11 @@ Cumo embeds the UI in its binary. Rebuild and restart the intended application
 instance to load interface changes; browser refresh alone cannot update an older
 running binary. No system installation, running-workspace restart, external scan
 or webhook delivery is part of these presentation checks.
+
+## Asset identity
+
+Asset and port inspection includes a shared identity header: structured product
+claims, current explicitly mapped profile owner/environment, source-task time and
+open findings in that task. Multiple matching profiles remain ambiguous; absent
+metadata stays unknown. Current ownership is labeled separately from historical
+evidence, and loading/failure states do not masquerade as missing ownership.
