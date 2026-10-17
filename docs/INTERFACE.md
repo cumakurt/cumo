@@ -98,3 +98,12 @@ Overview triage and Findings include a severity distribution of open findings in
 the selected task/search scope. Textual counts accompany the proportional bar;
 zero totals stay explicit. Selecting a severity opens Findings with that severity
 and open review status. These are observation counts, not a calculated risk score.
+
+## Inventory columns
+
+Assets and Findings provide a Columns disclosure with visibility and order controls
+for optional fields. Identity and inspection stay fixed. Optional columns expose
+current ownership and source observation time; Findings can also show the effective
+case deadline. Preferences are validated against supported columns and stored in
+this browser. Reset restores the original compact selection. Mobile labels follow
+the same order and visibility; exports continue to use the documented full schema.
