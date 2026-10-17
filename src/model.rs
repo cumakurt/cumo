@@ -269,6 +269,7 @@ pub struct Event {
 #[derive(Clone, Default, Serialize, Deserialize, Debug)]
 #[serde(default)]
 pub struct Workspace {
+    pub operations: crate::operations::Operations,
     pub version: u32,
     pub settings: Settings,
     pub tasks: Vec<Task>,

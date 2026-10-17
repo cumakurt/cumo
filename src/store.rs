@@ -48,6 +48,7 @@ impl Store {
     pub fn open(directory: &Path) -> Result<Self, String> {
         fs::create_dir_all(directory).map_err(|e| format!("Create workspace: {e}"))?;
         let lock = lock_workspace(directory)?;
+        crate::backup::recover_interrupted(directory)?;
         let path = directory.join("workspace.json");
         let mut workspace: Workspace = if path.exists() {
             let bytes = fs::read(&path).map_err(|e| format!("Read workspace: {e}"))?;
@@ -131,6 +132,8 @@ impl Store {
                     log
                 });
         }
+        crate::operations::validate(&workspace.operations)?;
+        crate::operations::bootstrap(&mut workspace);
         Ok(Self {
             workspace,
             path,
@@ -139,6 +142,9 @@ impl Store {
             nvd_mirror: crate::nvd_mirror::Mirror::new(directory),
             _lock: lock,
         })
+    }
+    pub fn directory(&self) -> &Path {
+        self.path.parent().expect("workspace directory")
     }
     pub fn save(&self) -> Result<(), String> {
         let bytes = serde_json::to_vec_pretty(&self.workspace)

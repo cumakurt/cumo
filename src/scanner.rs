@@ -150,6 +150,12 @@ pub fn start_scheduler(store: SharedStore) {
                     .iter()
                     .find(|t| {
                         t.status == "queued"
+                            && !db
+                                .workspace
+                                .operations
+                                .verifications
+                                .iter()
+                                .any(|v| v.status == "running")
                             && t.scheduled_at <= now()
                             && (t.nuclei.is_none() || !db.nuclei.running())
                             && (!t.assessments || db.nvd_mirror.scan_ready())
@@ -928,6 +934,7 @@ fn run_task(store: SharedStore, id: String, resolver: &Resolver) {
         task.error = result.err();
         let status = task.status.clone();
         db.event(format!("Scan {status}: {id}"));
+        crate::operations::completed(&mut db.workspace, &id);
         if let Err(error) = db.save() {
             eprintln!("Save scan results: {error}");
             if let Some(task) = db.workspace.tasks.iter_mut().find(|t| t.id == id) {
@@ -966,6 +973,98 @@ fn randomize_hosts(hosts: &mut [(String, IpAddr)]) {
     shuffle_hosts(hosts, seed);
 }
 
+/// Explicit operations check: one recorded host/port, no authentication or screenshots.
+pub fn verify_endpoint(
+    host: &str,
+    port: u16,
+    rule: &crate::vulnerability::ExposureRule,
+) -> Result<(bool, String), String> {
+    if matches!(
+        rule.matcher,
+        crate::vulnerability::Matcher::HttpExposure { .. }
+            | crate::vulnerability::Matcher::TcpExposure { .. }
+    ) && !crate::vulnerability::catalog()
+        .iter()
+        .any(|r| r.id == rule.id)
+    {
+        return Err(
+            "This custom active probe has no supported single-rule verification transport".into(),
+        );
+    }
+    let target = crate::targets::Target::parse(host)?;
+    let resolver = Resolver::start();
+    let ip = resolver.resolve(&target.host, port)?;
+    let address = SocketAddr::new(ip, port);
+    let mut service = probe(address, host, Duration::from_secs(2))?
+        .ok_or("Service did not accept a connection; absence is inconclusive")?;
+    service.fingerprint = crate::fingerprint::enrich(host, address, &service);
+    let selected = vec![rule.id.clone()];
+    crate::web::probe_exposures(
+        &mut service,
+        address,
+        &target.host,
+        Duration::from_secs(2),
+        Some(&selected),
+    );
+    verification_evidence(host, &service, rule)
+}
+fn verification_evidence(
+    host: &str,
+    service: &Service,
+    rule: &crate::vulnerability::ExposureRule,
+) -> Result<(bool, String), String> {
+    let matched = crate::vulnerability::verify_rule(host, service, rule);
+    if let Some(finding) = matched.first() {
+        Ok((true, finding.evidence.clone()))
+    } else if !service.fingerprint.errors.is_empty() || service.web_probe_error.is_some() {
+        Err("Some endpoint evidence could not be collected; verification is inconclusive".into())
+    } else {
+        Ok((
+            false,
+            format!(
+                "Rule {} did not match freshly collected service evidence. This is not automatic remediation confirmation. {}",
+                rule.id,
+                service.evidence.chars().take(2000).collect::<String>()
+            ),
+        ))
+    }
+}
+
+pub fn verify_version_candidate(
+    store: &SharedStore,
+    finding: &Finding,
+) -> Result<(bool, String), String> {
+    let target = crate::targets::Target::parse(&finding.host)?;
+    let resolver = Resolver::start();
+    let ip = resolver.resolve(&target.host, finding.port)?;
+    let address = SocketAddr::new(ip, finding.port);
+    let mut service = probe(address, &finding.host, Duration::from_secs(2))?
+        .ok_or("Service unavailable; version verification is inconclusive")?;
+    service.fingerprint = crate::fingerprint::enrich(&finding.host, address, &service);
+    if service.fingerprint.product.is_none()
+        || service.fingerprint.version.is_none()
+        || !service.fingerprint.errors.is_empty()
+    {
+        return Err("Current product/version could not be established; candidate verification is inconclusive".into());
+    }
+    let snapshot = {
+        let db = lock_store(store)?;
+        db.nvd_mirror.snapshot(
+            db.workspace.vulnerability_intel.clone(),
+            db.workspace.kev_ids.clone(),
+        )?
+    };
+    let found = snapshot
+        .analyze(&finding.host, &service)
+        .into_iter()
+        .find(|f| f.rule_id == finding.rule_id);
+    if let Some(f) = found {
+        Ok((true, f.evidence))
+    } else {
+        Ok((false,"Freshly observed product/version does not match this CVE candidate in the current intelligence snapshot. Vendor backports and applicability still require review; no automatic resolution was applied.".into()))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -982,6 +1081,39 @@ mod tests {
             result
                 .iter()
                 .all(|port| port.host.contains("https://") == (port.port == 8443))
+        );
+    }
+    #[test]
+    fn targeted_verification_keeps_positive_proof_and_rejects_incomplete_negatives() {
+        let mut service = Service {
+            port: 23,
+            protocol: "TCP".into(),
+            name: "Telnet".into(),
+            evidence: "Connected fixture".into(),
+            basis: "Port convention".into(),
+            web_pages: vec![],
+            web_probe_error: None,
+            fingerprint: Default::default(),
+            audit: Default::default(),
+            exposure_observations: vec![],
+        };
+        let mut rule=crate::vulnerability::catalog().iter().find(|r|matches!(&r.matcher,crate::vulnerability::Matcher::Port{ports} if ports.contains(&23))).unwrap().clone();
+        service
+            .fingerprint
+            .errors
+            .push("Unrelated protocol identification failed".into());
+        assert!(
+            verification_evidence("192.0.2.10", &service, &rule)
+                .unwrap()
+                .0
+        );
+        rule.matcher = crate::vulnerability::Matcher::Port { ports: vec![22] };
+        assert!(verification_evidence("192.0.2.10", &service, &rule).is_err());
+        service.fingerprint.errors.clear();
+        assert!(
+            !verification_evidence("192.0.2.10", &service, &rule)
+                .unwrap()
+                .0
         );
     }
     #[test]

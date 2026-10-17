@@ -18,7 +18,8 @@ Builds Cumo and installs:
   /usr/local/cumo          (default workspace, owned by the installing user)
   /usr/local/cumo/nuclei   (verified static Nuclei binary and official templates)
 
-Re-running replaces the binary at the same prefix. Workspace data is kept.
+Re-running updates changed binaries only. Current Nuclei/templates are kept.
+Workspace data, existing ownership and community templates are preserved.
 Restart a running Cumo process to load an update.
 
 Run as your regular user. sudo is used only for system packages and installation.
@@ -304,21 +305,27 @@ replace_binary() {
   rm -f -- "$stage"
 }
 
-step "Installing to $PREFIX"
+if $updating; then step "Updating existing installation at $PREFIX"; else step "Installing to $PREFIX"; fi
 if [[ -e "$PREFIX/lib/cumo" ]]; then
   warn "Removing legacy Python runtime at $PREFIX/lib/cumo"
   as_root rm -rf -- "$PREFIX/lib/cumo"
 fi
-as_root install -d -m 0755 "$PREFIX/bin"
-replace_binary "$PROJECT_DIR/target/release/cumo" "$PREFIX/bin/cumo"
+if [[ ! -d "$PREFIX/bin" ]]; then as_root install -d -m 0755 "$PREFIX/bin"; fi
+if $DRY_RUN; then
+  note "would compare the built Cumo binary and replace it only if changed"
+elif [[ -x "$PREFIX/bin/cumo" ]] && cmp -s -- "$PROJECT_DIR/target/release/cumo" "$PREFIX/bin/cumo"; then
+  ok "Cumo binary is already current; no replacement needed"
+else
+  replace_binary "$PROJECT_DIR/target/release/cumo" "$PREFIX/bin/cumo"
+fi
 ok "Binary: $PREFIX/bin/cumo"
 
 step "Workspace directory $DATA_DIR"
-as_root install -d -m 0750 -o "$OWNER" -g "$OWNER_GROUP" "$DATA_DIR"
-ok "Data dir: $DATA_DIR (owner $OWNER)"
+if [[ ! -d "$DATA_DIR" ]]; then as_root install -d -m 0750 -o "$OWNER" -g "$OWNER_GROUP" "$DATA_DIR"; fi
+ok "Data dir: $DATA_DIR (existing data and ownership preserved)"
 
-step "Installing verified static Nuclei and official templates"
-as_root install -d -m 0750 -o "$OWNER" -g "$OWNER_GROUP" "$DATA_DIR/nuclei"
+step "Checking Nuclei and official templates; installing only missing components or updates"
+if [[ ! -d "$DATA_DIR/nuclei" ]]; then as_root install -d -m 0750 -o "$OWNER" -g "$OWNER_GROUP" "$DATA_DIR/nuclei"; fi
 as_root bash "$PROJECT_DIR/tools/install-nuclei.sh" "$DATA_DIR/nuclei" "$OWNER"
 ok "Nuclei: $DATA_DIR/nuclei/nuclei"
 

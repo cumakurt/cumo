@@ -10,6 +10,7 @@ const listeners = new Map();
 (async()=>{
 function node(id) {
   if (!nodes.has(id)) nodes.set(id, {
+    attributes:{},setAttribute(key,value){this.attributes[key]=String(value);},getAttribute(key){return this.attributes[key];},
     content: 'test-session', innerHTML: '', textContent: '', value: '',
     classList: {toggle(){},add(){},remove(){}},
     querySelector(){return null;}, querySelectorAll(){return [];},
@@ -24,27 +25,65 @@ const sandbox = {
   location:{hash:'#overview'}, setTimeout(){},clearTimeout(){},setInterval(){},
   matchMedia(){return {matches:false,addEventListener(){}};},
   document:{querySelector:node,querySelectorAll(){return [];},getElementById:node,
-    addEventListener(type,handler){listeners.set(type,handler);},createElement:node,documentElement:{dataset:{}},body:{append(){},classList:{remove(){},toggle(){}}}},
+    addEventListener(type,handler){listeners.set(type,handler);},createElement:node,documentElement:{dataset:{}},body:{append(){},classList:{remove(){},toggle(){},contains(){return false;}}}},
   window:{addEventListener(){},scrollTo(){}},
 };
 vm.createContext(sandbox);
 vm.runInContext('const technologyIconCatalog='+fs.readFileSync(path.join(root,'ui/catalog/brands.json'),'utf8')+';',sandbox);
 vm.runInContext(fs.readFileSync(path.join(root,'ui/technology-icons.js'),'utf8'),sandbox);
+vm.runInContext(fs.readFileSync(path.join(root,'ui/analysis.js'),'utf8'),sandbox);
+vm.runInContext(fs.readFileSync(path.join(root,'ui/operations.js'),'utf8'),sandbox);
 const source=fs.readFileSync(path.join(root,'ui/app.js'),'utf8');
 // Leave initialization to a real browser; test the same view/export functions directly.
 vm.runInContext(source.replace('hydrateIcons();refresh();setInterval(', 'hydrateIcons();setInterval('),sandbox);
 const run = code => vm.runInContext(code,sandbox);
 let checks=0;
-for(const view of ['iconCatalogView','overviewView','assetsView','findingsView','nvdView','accountsView','tasksView','networkView','webView','rulesView','reportsView','activityView','settingsView','capabilitiesView','connectedServicesView','aboutView']) {
+for(const view of ['operationsView','analysisView','iconCatalogView','overviewView','assetsView','findingsView','nvdView','accountsView','tasksView','networkView','webView','rulesView','reportsView','activityView','settingsView','capabilitiesView','connectedServicesView','aboutView']) {
   const html=run(`${view}()`);assert.ok(html.includes('<h1>'),view);assert.ok(!html.includes('undefined'),view);checks++;
 }
+// The operations view uses scoped, observed records and actionable priority order.
+sandbox.operationFixture=JSON.parse(fs.readFileSync(path.join(root,'examples/sample-tasks.json'),'utf8'));
+run(`state.tasks=operationFixture.tasks;taskFilter='all';query='';
+  state.tasks[0].findings.push(
+    {id:'high-priority',host:'192.0.2.10',port:80,title:'High priority fixture',severity:'high',status:'open'},
+    {id:'critical-priority',host:'192.0.2.10',port:22,title:'Critical priority fixture',severity:'critical',status:'open'},
+    {id:'resolved-priority',host:'192.0.2.10',port:80,title:'Resolved fixture',severity:'critical',status:'resolved'});
+`);
+const operations=run('overviewView()');
+assert.ok(!operations.includes('coverage-ring'));
+assert.ok(operations.includes('192.0.2.10'));
+assert.ok(operations.includes('data-action="port-detail"'));
+assert.ok(operations.includes('Physical links are not inferred'));
+assert.ok(operations.indexOf('Critical priority fixture')<operations.indexOf('High priority fixture'));
+assert.ok(!operations.includes('Resolved fixture'));
+assert.ok(operations.includes('data-action="finding-detail"'));
+assert.ok(operations.includes('Last activity'));
+assert.ok(operations.includes('Inspect results'));
+run(`state.tasks.push({...JSON.parse(JSON.stringify(state.tasks[0])),id:'other-operation',name:'Other operation',findings:[{id:'other-finding',host:'192.0.2.10',port:22,title:'Other operation finding',severity:'critical',status:'open'}]});taskFilter=state.tasks[0].id;`);
+assert.ok(!run('overviewView()').includes('Other operation finding'));
+assert.ok(run('topologyPanel(assets())').includes('2 open findings'));
+run('query="does-not-exist"');
+assert.ok(run('overviewView()').includes('No matching assets'));
+assert.ok(!run('priorityFindings()').includes('Critical priority fixture'));
+run('query=""');
+for(const [status,action] of [['running','task-pause'],['paused','task-resume'],['queued','task-detail'],['completed','task-detail'],['failed','task-detail']]){
+  sandbox.operationStatus=status;
+  assert.ok(run('nextScanAction({id:"fixture",status:operationStatus})').includes(`data-action="${action}"`));
+}
+assert.ok(run('taskTiming({status:"completed",created_at:1,finished_at:2})').includes('Finished'));
+assert.ok(run('taskTiming({status:"queued",created_at:1,scheduled_at:2})').includes('Scheduled'));
+// Analysis exports share the spreadsheet escaping contract and never export audit secrets.
+run('globalThis.analysisDownload=null;globalThis.analysisOriginalDownload=download;download=(filename,mime,text)=>{globalThis.analysisDownload={filename,mime,text};};state.tasks[0].findings[0].title="=HYPERLINK(unsafe)";state.tasks[0].assets[0].services[0].audit={matches:[{username:"DO_NOT_EXPORT_ACCOUNT"}]};exportAnalysis();download=analysisOriginalDownload;');
+assert.ok(sandbox.analysisDownload.text.includes("'=HYPERLINK(unsafe)"));
+assert.ok(!sandbox.analysisDownload.text.includes('DO_NOT_EXPORT_ACCOUNT'));
+run('state.tasks=[];taskFilter="all";query=""');
 const fixture=JSON.parse(fs.readFileSync(path.join(root,'examples/sample-tasks.json'),'utf8'));
 fixture.tasks[0].name='<img src=x onerror=alert(1)>';
 fixture.tasks[0].assets[0].notes='</textarea><script>alert(1)</script>';
 fixture.tasks[0].assets[0].tags='=HYPERLINK("bad")';
 sandbox.fixture=fixture;
 run('state.tasks=fixture.tasks;state.events=[{timestamp:1,message:"<script>bad</script>"}];');
-for(const view of ['iconCatalogView','overviewView','assetsView','findingsView','tasksView','networkView','webView','activityView']) {
+for(const view of ['operationsView','analysisView','iconCatalogView','overviewView','assetsView','findingsView','tasksView','networkView','webView','activityView']) {
   const html=run(`${view}()`);assert.ok(!html.includes('<img src=x'),view);assert.ok(!html.includes('<script>'),view);assert.ok(!html.includes('undefined'),view);checks++;
 }
 run('assetDetail(state.tasks[0].id,state.tasks[0].assets[0].host)');

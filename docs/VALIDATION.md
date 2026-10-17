@@ -1,5 +1,128 @@
 # Current validation record
 
+## Operations center expansion (2026-10-17)
+
+- Implemented all eight planned capabilities: recurring monitors/change alerts,
+  finding workflow, targeted verification, asset identity, explained work priority,
+  certificate inventory/expiry, encrypted recovery and opt-in event integration.
+  See [OPERATIONS.md](OPERATIONS.md) and [OPERATIONS-PLAN.md](OPERATIONS-PLAN.md).
+- Full isolated Rust suite: **214 passed, 0 failed, 1 ignored**. The ignored test is
+  the optional NVD mirror test requiring locally supplied official feed files. New coverage includes backward-compatible
+  persistence, transactional rejection, scope-aware changes, expiring decisions,
+  identity merge/split, priority factors, interrupted jobs, bounded retries,
+  signed/redacted webhook configuration, certificate thresholds/time conversion,
+  selected-rule evidence outcomes, encrypted PNG roundtrip, tampering, wrong
+  passphrases, preview guards, recovery checkpoints and interrupted-restore rollback.
+- The complete Operations browser flow passes against the real compiled stdio
+  API in an isolated synthetic workspace: monitor creation, rationale validation,
+  expiry/assignee, verification queue, profile merge/split, certificate inspection,
+  disabled webhook configuration, backup schedule configuration, encrypted
+  create/download/upload/preview/restore and disabled restored automatic actions.
+  All six tabs pass at 1440, 700 and 390 px, including Turkish/dark appearance.
+  Downloads use a temporary loopback fixture HTTP listener; no external webhook
+  delivery or target scan is started by this test.
+- Existing UI and analysis contracts pass (28 empty/populated views plus analysis
+  aggregation contracts). Existing browser QA also passes for collapsed navigation,
+  mobile focus/Escape, search, topology, finding/port inspection, scan form, CSV
+  export, themes, language and empty/error recovery. Eight installer tests pass.
+- An independent Python `cryptography` AESGCM implementation successfully decrypts
+  a fixture backup using independently derived PBKDF2-HMAC-SHA256 material and
+  verifies its authenticated header/snapshot. No extra runtime dependency was added.
+- Formatting, JavaScript syntax and diff whitespace checks pass. Clippy passes with
+  warnings denied. External ticket endpoints, real webhook deliveries and live
+  targeted Nuclei/CVE verification are not claimed as integration-tested; their
+  configuration remains opt-in. The normal server must stay running for schedules.
+
+## Installer update detection (2026-10-17)
+
+- Existing Cumo binaries are retained when the incremental build produces identical
+  bytes. Existing workspace directories keep their ownership and contents.
+- Nuclei engine and official template versions are checked independently. Current
+  components are retained; newer local versions are not downgraded. Engine archive
+  downloads and template updater execution are skipped when unnecessary.
+- Template updates start from the existing catalog in staging, preserve community
+  files and repository metadata, and retain the prior catalog on updater failure.
+  Legacy metadata migrates once using the updater-reported installed version.
+- `python3 tests/installer_update.py`: eight offline tests cover fresh/repeated setup,
+  independent engine/template updates, version migration, no downgrade, checksum
+  rejection, failed-template preservation, unmanaged-template protection and main
+  dry-run detection. `bash -n`, ShellCheck and installer dry-run also pass.
+- No privileged/system installation or live Nuclei update was performed for this change.
+
+## Collapsible navigation (2026-10-17)
+
+- The top-bar navigation button toggles a 72 px desktop icon rail and restores the
+  expanded menu. Browser-local preference survives navigation and reloads. Mobile
+  continues to use its independent drawer with focus containment and Escape.
+- Rail links retain accessible names, native title hints and active-page markers.
+  The toggle exposes its expanded state and EN/TR action label; content width and
+  toast alignment follow the rail width.
+- Existing UI/analysis contracts, JavaScript syntax, formatting and diff checks pass.
+  Browser checks cover pointer and keyboard toggles, accessible icon navigation,
+  reload persistence, restored layout and existing mobile/analysis flows.
+
+## Operations analysis module (2026-10-17)
+
+- Added Operations → Analysis using a dedicated embedded `analysis.js` asset;
+  existing navigation, review/port dialogs, scan controls and local security model
+  remain in use. No frontend dependency, external chart service or scan is added.
+- Four analysis views cover services/ports, a host-port matrix, priority targets,
+  CVE/KEV and evidence classes, review state, products/vendors/OS/technologies,
+  per-task observations and collection quality. Filters, CSV export, keyboard tabs,
+  paginated registers, mobile layouts and EN/TR light/dark appearance are included.
+- Aggregation tests cover newest endpoint records, repeated-scan deduplication,
+  latest triage, distinct Nuclei path/matcher IDs, responding-only UDP counts,
+  time/search/port/review/severity scope, immutable source data and legacy records.
+  UI tests cover escaped rendering and spreadsheet-safe exports without account data.
+- `node tests/analysis_contract.cjs`, `node tests/ui_contract.cjs` (26 empty/populated
+  views), JavaScript syntax checks, formatting and `cargo check --locked --offline`
+  pass. Chromium QA covers all four tabs, interactive filters, evidence/port dialogs,
+  CSV download, mobile tables and dark/Turkish appearance.
+- Additional read-only browser QA used both the running application's state and
+  the existing LAN workspace. All tabs passed at 1440 and 390 CSS pixels; endpoint
+  totals were independently checked and long finding registers paginated correctly.
+  The running state retained all 34 findings, including separate matches of the same
+  Nuclei template. The LAN data yielded 13 unique endpoints from 26 service records
+  across two scans. No target probes or credential attempts were performed.
+- Release build passed (`cargo build --release --locked --offline`). Binary inspection
+  verified that the compiled executable embeds the exact current HTML, app script,
+  analysis script and CSS. Screenshots use the synthetic sample, not private scan data.
+- Counting rules, units, limits and reproduction: [ANALYTICS.md](ANALYTICS.md).
+
+## Operations interface redesign (2026-10-16)
+
+- Reworked the embedded HTML/CSS/JavaScript interface around a dark pine
+  navigation, warm neutral content, a compact metrics strip and a real scan-record
+  map. Map connections represent task membership and observed services, not
+  physical links or inferred routes. Removed the arbitrary coverage ring.
+- The overview uses the selected task scope for metrics, host/service records,
+  severity-ordered open findings and recent tasks. Findings open existing evidence
+  dialogs; host and port actions retain the existing analysis workbench.
+- Task rows expose status, recorded creation/completion/schedule time and a labeled
+  next action. Narrow layouts stack task fields so actions stay beside their context.
+- Retained every navigation destination, scan control, EN/TR language choice,
+  light/dark/system appearance and local workspace behavior. The mobile drawer
+  hides closed links from keyboard focus, contains focus while open, supports
+  Escape/backdrop dismissal and restores focus to its trigger.
+- `node tests/ui_contract.cjs` passes, including new scope isolation, finding
+  priority, timestamp and next-action regressions, plus the existing escaping,
+  exports, settings, catalogs and 24 empty/populated view checks.
+- Chromium browser QA passes at 390, 700, 768, 1000, 1024 and 1440 CSS pixels.
+  Checks cover document overflow, mobile menu focus/Escape, Ctrl+K search,
+  map-to-port inspection, finding evidence, new-scan dialog, task view, dark theme,
+  Turkish, empty state and initial connection failure/recovery. Additional narrow
+  checks cover assets, findings, map, reports and settings.
+- `cargo build --release --locked --offline`, `cargo fmt --check`, JavaScript
+  syntax checks and `git diff --check` pass. The release binary embeds the updated UI.
+- Browser QA intercepts all HTTP requests and uses only the explicitly synthetic
+  sample fixture. It starts no scan and contacts no targets. The environment's
+  browser process restriction required running this check outside the command sandbox.
+- Reproduction: install/provide Playwright externally, then run
+  `CUMO_PLAYWRIGHT_MODULE=/absolute/path/to/playwright-core node tests/ui_browser.cjs`.
+  `CUMO_CHROMIUM` optionally selects the Chromium executable. Screenshots are written
+  to a fresh temporary directory reported by the test. No frontend dependency or
+  build system was added to the application.
+
 ## Live task logs and sidebar activity (2026-10-16)
 
 - Added direct Scan tasks live-log entry points, a separate monitor, incremental

@@ -5,6 +5,30 @@ ProjectDiscovery engine and uses its native YAML templates; these templates are
 not translated to Rust. The existing inventory, exposure and credential engines
 remain available independently.
 
+## Re-running the installer
+
+`./install.sh` detects the existing installation. Cumo is rebuilt incrementally and
+its installed executable is replaced only when the bytes differ. Existing workspace
+ownership and data are retained. Missing dependencies are still installed as needed.
+
+The Nuclei helper checks official engine and template release metadata separately.
+An installed, working static engine at the same or a newer version is not downloaded
+or replaced. A catalog with matching/newer recorded template version is left intact;
+only release metadata is fetched. No downgrade is performed.
+
+When templates need an update, the existing catalog is copied to isolated staging,
+updated with the official updater, and activated only after success. Community files
+and repository metadata are retained. A failed updater leaves the previous catalog
+available; engine archive checksum failures leave the installed executable untouched.
+
+Older catalogs without a recorded version undergo one staged update to obtain the
+actual installed version. The updater-reported version is stored as `template_version`
+in `.cumo-update.json`. Version discovery uses Nuclei's
+[official configuration schema](https://github.com/projectdiscovery/nuclei/blob/v3.11.1/pkg/catalog/config/nucleiconfig.go).
+
+Offline regression checks: `python3 tests/installer_update.py` (local release fixtures,
+no target traffic, downloads, sudo or system installation).
+
 ## Installation and paths
 
 Run `./install.sh` from the Cumo directory, then restart Cumo. The installer adds

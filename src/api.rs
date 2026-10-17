@@ -67,6 +67,12 @@ fn scans_are_stopped(db: &Store) -> Result<(), String> {
     if db.active_task.is_some()
         || db
             .workspace
+            .operations
+            .verifications
+            .iter()
+            .any(|v| ["queued", "running"].contains(&v.status.as_str()))
+        || db
+            .workspace
             .tasks
             .iter()
             .any(|task| ["queued", "running", "paused"].contains(&task.status.as_str()))
@@ -137,6 +143,9 @@ pub fn dispatch(
     body: &[u8],
 ) -> Result<Value, String> {
     let mut db = store.lock().map_err(|_| "Workspace lock failed")?;
+    if method == "GET" && path == "/api/operations" {
+        return Ok(crate::operations::snapshot(&db));
+    }
     if method == "GET" {
         if let Some(tail) = path.strip_prefix("/api/tasks/") {
             let (route, query) = tail.split_once('?').unwrap_or((tail, ""));
@@ -251,6 +260,7 @@ pub fn dispatch(
                     "version": db.workspace.version, "settings": db.workspace.settings,
                     "tasks": db.workspace.tasks, "events": db.workspace.events,
                     "custom_rules": db.workspace.custom_rules,
+                    "operations_status":{"alerts":db.workspace.operations.alerts.iter().filter(|a|!a.acknowledged).count(),"monitors":db.workspace.operations.monitors.iter().filter(|m|m.enabled).count()},
                     "nvd_imported_at": db.workspace.nvd_imported_at,
                     "kev_imported_at": db.workspace.kev_imported_at,
                 });
@@ -331,6 +341,35 @@ pub fn dispatch(
     }
     if method != "POST" {
         return Err("Method not allowed".into());
+    }
+    if let Some(action) = path.strip_prefix("/api/operations/") {
+        let value: Value = decode(body)?;
+        let pass = value["passphrase"].as_str().unwrap_or("");
+        return match action {
+            "backups/create" => crate::backup::create(&db, pass).map(|id| json!({"id":id})),
+            "backups/preview" => {
+                crate::backup::preview(&db, value["id"].as_str().ok_or("Missing backup id")?, pass)
+            }
+            "backups/restore" => {
+                if value["confirmation"] != "RESTORE" {
+                    return Err("Type RESTORE after reviewing the backup preview".into());
+                }
+                crate::backup::restore(
+                    &mut db,
+                    value["id"].as_str().ok_or("Missing backup id")?,
+                    pass,
+                    value["sha256"].as_str().ok_or("Preview the backup first")?,
+                )
+            }
+            "backups/upload" => {
+                let bytes = crate::digest::base64_decode(
+                    value["data"].as_str().ok_or("Missing encrypted backup")?,
+                )
+                .ok_or("Invalid backup encoding")?;
+                crate::backup::upload(&db, &bytes).map(|id| json!({"id":id}))
+            }
+            _ => db.change(|db| crate::operations::mutate(db, action, value)),
+        };
     }
     if path == "/api/integrations/fofa/search" {
         let request: crate::integrations::FofaRequest = decode(body)?;
@@ -545,6 +584,7 @@ pub fn dispatch(
                     evidence: finding.evidence.clone(),
                 });
             }
+            let reviewed=finding.clone();if let Some(case)=db.workspace.operations.cases.get_mut(&crate::operations::finding_key(&reviewed)){case.state=status.into();case.history.push(crate::operations::CaseEvent{timestamp:now(),action:"legacy_triage".into(),note:format!("Review state changed to {status} in the evidence dialog")});if case.history.len()>128{case.history.remove(0);}}
             db.event(format!("Finding triaged: {id} → {status}"));Ok(json!({"ok":true}))
         },
         "/api/import"=> {
@@ -620,7 +660,7 @@ pub fn dispatch(
                 crate::nuclei::validate_report(&task.nuclei_report)?;
                 task.nuclei=None;task.id=identifier();task.status="imported".into();task.error=None;task.audit.passwords.clear();
             }
-            let count=tasks.len();db.workspace.tasks.splice(0..0,tasks);db.event(format!("Imported {count} tasks; no scan started"));Ok(json!({"imported":count}))
+            let count=tasks.len();crate::operations::register_imports(&mut db.workspace,&tasks);db.workspace.tasks.splice(0..0,tasks);db.event(format!("Imported {count} tasks; no scan started"));Ok(json!({"imported":count}))
         },
         _=> {
             let parts:Vec<_>=path.split('/').collect();

@@ -17,6 +17,7 @@ pub struct Technology {
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Fingerprint {
+    pub certificate: Option<crate::tls::CertificateInfo>,
     pub mac_address: Option<String>,
     pub hardware_vendor: Option<String>,
     pub service_name: Option<String>,

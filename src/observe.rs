@@ -261,7 +261,7 @@ fn observe_banner(
     if implicit_tls {
         let secured = TlsStream::wrap_socket(stream, host, false, &[])
             .map_err(|error| format!("{error:?}"))?;
-        tls_details(&secured, result);
+        tls_details(&secured, result, host);
         return Ok(());
     }
     let _ = stream.set_read_timeout(Some(Duration::from_millis(500).min(remaining(deadline)?)));
@@ -352,7 +352,7 @@ fn observe_http(
     let mut plain = if scheme == "https" {
         let secured = TlsStream::wrap_socket(stream, host, false, &[])
             .map_err(|error| format!("{error:?}"))?;
-        tls_details(&secured, result);
+        tls_details(&secured, result, host);
         HttpIo::Tls(secured)
     } else {
         HttpIo::Tcp(stream)
@@ -636,12 +636,12 @@ fn observe_rdp(
     if raw[11] == 2 && matches!(value, 1 | 2 | 8) {
         let secured = TlsStream::wrap_socket(stream, host, false, &[])
             .map_err(|error| format!("{error:?}"))?;
-        tls_details(&secured, result);
+        tls_details(&secured, result, host);
     }
     Ok(())
 }
 
-fn tls_details(stream: &TlsStream, result: &mut Fingerprint) {
+fn tls_details(stream: &TlsStream, result: &mut Fingerprint, host: &str) {
     let (protocol, cipher) = stream.description();
     evidence(result, &format!("TLS protocol: {protocol}"));
     evidence(result, &format!("TLS cipher: {cipher}"));
@@ -651,12 +651,20 @@ fn tls_details(stream: &TlsStream, result: &mut Fingerprint) {
         Some(&protocol),
         "Negotiated encrypted connection; certificate verification disabled for inventory",
     );
-    if let Some(cert) = stream.peer_certificate() {
+    if let Some(cert) = stream.peer_certificate(host) {
         let hash = crate::digest::sha256(&cert.der);
         let hash = hash
             .iter()
             .map(|byte| format!("{byte:02x}"))
             .collect::<String>();
+        result.certificate = Some(crate::tls::CertificateInfo {
+            sha256: hash.clone(),
+            subject: cert.subject.clone(),
+            issuer: cert.issuer.clone(),
+            not_before: cert.not_before,
+            not_after: cert.not_after,
+            name_match: cert.name_match,
+        });
         evidence(result, &format!("TLS certificate SHA-256: {hash}"));
         if !cert.subject.is_empty() {
             evidence(

@@ -201,6 +201,19 @@ unsafe extern "C" {
     fn SSL_get1_peer_certificate(ssl: *const Ssl) -> *mut X509;
     fn i2d_X509(cert: *mut X509, out: *mut *mut u8) -> i32;
     fn X509_free(cert: *mut X509);
+    fn X509_get0_notBefore(cert: *const X509) -> *const ();
+    fn X509_get0_notAfter(cert: *const X509) -> *const ();
+    fn ASN1_TIME_set(value: *mut (), timestamp: i64) -> *mut ();
+    fn ASN1_TIME_free(value: *mut ());
+    fn ASN1_TIME_diff(days: *mut i32, seconds: *mut i32, from: *const (), to: *const ()) -> i32;
+    fn X509_check_host(
+        cert: *mut X509,
+        name: *const i8,
+        length: usize,
+        flags: u32,
+        peername: *mut *mut i8,
+    ) -> i32;
+    fn X509_check_ip_asc(cert: *mut X509, ip: *const i8, flags: u32) -> i32;
     fn X509_get_subject_name(cert: *const X509) -> *mut X509Name;
     fn X509_get_issuer_name(cert: *const X509) -> *mut X509Name;
     fn X509_NAME_oneline(name: *const X509Name, buf: *mut i8, size: i32) -> *mut i8;
@@ -223,7 +236,7 @@ impl TlsStream {
         (protocol, cipher)
     }
 
-    pub fn peer_certificate(&self) -> Option<PeerCertificate> {
+    pub fn peer_certificate(&self, host: &str) -> Option<PeerCertificate> {
         let cert = unsafe { SSL_get1_peer_certificate(self.ssl) };
         if cert.is_null() {
             return None;
@@ -241,16 +254,59 @@ impl TlsStream {
         };
         let subject = unsafe { name_oneline(X509_get_subject_name(cert)) };
         let issuer = unsafe { name_oneline(X509_get_issuer_name(cert)) };
+        let not_before = asn1_timestamp(unsafe { X509_get0_notBefore(cert) });
+        let not_after = asn1_timestamp(unsafe { X509_get0_notAfter(cert) });
+        let name_match = std::ffi::CString::new(host).ok().and_then(|name| {
+            let result = unsafe {
+                if host.parse::<std::net::IpAddr>().is_ok() {
+                    X509_check_ip_asc(cert, name.as_ptr(), 0)
+                } else {
+                    X509_check_host(cert, name.as_ptr(), host.len(), 0, std::ptr::null_mut())
+                }
+            };
+            if result < 0 { None } else { Some(result == 1) }
+        });
         unsafe { X509_free(cert) };
         Some(PeerCertificate {
             der,
             subject,
             issuer,
+            not_before,
+            not_after,
+            name_match,
         })
     }
 }
 
+#[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct CertificateInfo {
+    pub sha256: String,
+    pub subject: String,
+    pub issuer: String,
+    pub not_before: Option<i64>,
+    pub not_after: Option<i64>,
+    pub name_match: Option<bool>,
+}
+fn asn1_timestamp(value: *const ()) -> Option<i64> {
+    if value.is_null() {
+        return None;
+    }
+    unsafe {
+        let epoch = ASN1_TIME_set(std::ptr::null_mut(), 0);
+        if epoch.is_null() {
+            return None;
+        }
+        let (mut days, mut seconds) = (0, 0);
+        let valid = ASN1_TIME_diff(&mut days, &mut seconds, epoch, value);
+        ASN1_TIME_free(epoch);
+        (valid == 1).then_some(i64::from(days) * 86400 + i64::from(seconds))
+    }
+}
 pub struct PeerCertificate {
+    pub not_before: Option<i64>,
+    pub not_after: Option<i64>,
+    pub name_match: Option<bool>,
     pub der: Vec<u8>,
     pub subject: String,
     pub issuer: String,
@@ -484,4 +540,19 @@ fn prepend(mut stream: TcpStream, prefix: &[u8]) -> io::Result<i32> {
         let _ = io::copy(&mut socket_reader, &mut stream);
     });
     Ok(local.into_raw_fd())
+}
+
+#[cfg(test)]
+mod inventory_tests {
+    use super::*;
+    #[test]
+    fn asn1_validity_timestamps_preserve_epoch_and_pre_epoch_dates() {
+        assert_eq!(asn1_timestamp(std::ptr::null()), None);
+        for expected in [-86400, 0, 1_800_000_000, 4_102_444_800] {
+            let value = unsafe { ASN1_TIME_set(std::ptr::null_mut(), expected) };
+            assert!(!value.is_null());
+            assert_eq!(asn1_timestamp(value), Some(expected));
+            unsafe { ASN1_TIME_free(value) };
+        }
+    }
 }

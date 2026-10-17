@@ -3,6 +3,8 @@ mod advanced;
 mod api;
 mod auth;
 mod auth_attempt;
+mod backup;
+mod backup_crypto;
 mod builtin_rules;
 mod chromium;
 mod comparison;
@@ -14,6 +16,10 @@ mod integrations;
 mod model;
 mod nuclei;
 mod nvd_mirror;
+mod operations;
+#[cfg(test)]
+mod operations_tests;
+mod operations_worker;
 mod pcap_scan;
 mod poc;
 #[cfg(test)]
@@ -45,6 +51,8 @@ const MAX_BODY: usize = crate::vuln_intel::MAX_IMPORT_BYTES;
 const HTML: &str = include_str!("../ui/index.html");
 const CSS: &str = include_str!("../ui/style.css");
 const JS: &str = include_str!("../ui/app.js");
+const OPERATIONS_JS: &str = include_str!("../ui/operations.js");
+const ANALYSIS_JS: &str = include_str!("../ui/analysis.js");
 const ICON_CATALOG: &str = concat!(
     "const technologyIconCatalog=",
     include_str!("../ui/catalog/brands.json"),
@@ -195,6 +203,7 @@ fn run() -> Result<(), String> {
         eprintln!("Automatic NVD update: {error}");
     }
     scanner::start_scheduler(store.clone());
+    operations_worker::start(store.clone());
     println!(
         "Cumo is ready: http://{host}\nWorkspace: {}",
         directory.display()
@@ -327,12 +336,17 @@ fn serve(
     {
         return respond(stream, 400, "text/plain", b"Unsupported request framing");
     }
+    let body_limit = if path == "/api/operations/backups/upload" {
+        96 * 1024 * 1024
+    } else {
+        MAX_BODY
+    };
     let length = match field("content-length").unwrap_or("0").parse::<usize>() {
-        Ok(n) if n <= MAX_BODY => n,
+        Ok(n) if n <= body_limit => n,
         _ => {
             let message = format!(
                 "Invalid content length or body exceeds {} MiB",
-                MAX_BODY / (1024 * 1024)
+                body_limit / (1024 * 1024)
             );
             return respond(stream, 413, "text/plain", message.as_bytes());
         }
@@ -384,6 +398,18 @@ fn serve(
             Err(error) => respond(stream, 400, "text/plain; charset=utf-8", error.as_bytes()),
         };
     }
+    if method == "GET"
+        && let Some(id) = path.strip_prefix("/backups/")
+    {
+        let result = store
+            .lock()
+            .map_err(|_| "Workspace lock failed".to_string())
+            .and_then(|db| backup::download(&db, id));
+        return match result {
+            Ok(bytes) => respond_attachment(stream, "application/octet-stream", id, &bytes),
+            Err(error) => respond(stream, 400, "text/plain", error.as_bytes()),
+        };
+    }
     if path.starts_with("/api/") {
         let (status, value) = match api::dispatch(
             store,
@@ -420,6 +446,8 @@ fn serve(
         "/"=>respond(stream,200,"text/html; charset=utf-8",HTML.replace("__SESSION_TOKEN__",token).as_bytes()),
         "/license"=>respond(stream,200,"text/plain; charset=utf-8",include_bytes!("../LICENSE")),
         "/style.css"=>respond(stream,200,"text/css; charset=utf-8",CSS.as_bytes()),
+        "/operations.js"=>respond(stream,200,"text/javascript; charset=utf-8",OPERATIONS_JS.as_bytes()),
+        "/analysis.js"=>respond(stream,200,"text/javascript; charset=utf-8",ANALYSIS_JS.as_bytes()),
         "/app.js"=>respond(stream,200,"text/javascript; charset=utf-8",JS.as_bytes()),
         "/icon-catalog.js"=>respond(stream,200,"text/javascript; charset=utf-8",ICON_CATALOG.as_bytes()),
         "/technology-icons.js"=>respond(stream,200,"text/javascript; charset=utf-8",ICON_JS.as_bytes()),

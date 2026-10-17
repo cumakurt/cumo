@@ -996,3 +996,88 @@ pub fn status(config: &Config, runtime: &Runtime) -> Result<Value, String> {
 #[cfg(test)]
 #[path = "nuclei_tests.rs"]
 mod tests;
+
+/// One template on one recorded web endpoint. Distinct matcher IDs remain distinct.
+pub fn verify_finding(task: &Task, finding: &Finding) -> Result<(bool, String), String> {
+    let mut config = task
+        .nuclei
+        .clone()
+        .ok_or("The source task has no Nuclei configuration")?;
+    let template = finding
+        .rule_id
+        .strip_prefix("nuclei-")
+        .ok_or("Invalid Nuclei rule")?;
+    if template.is_empty()
+        || template.len() > 200
+        || !template
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+    {
+        return Err("Unsupported Nuclei template identifier".into());
+    }
+    config.headless = false;
+    config.fuzzing = false;
+    config.oast = false;
+    config.allow_unsigned = false;
+    config.rate_limit = config.rate_limit.min(10);
+    config.concurrency = 1;
+    let candidates = web_targets(task)
+        .into_iter()
+        .filter(|t| t.host == finding.host && t.port == finding.port)
+        .collect::<Vec<_>>();
+    let target = candidates
+        .iter()
+        .find(|t| {
+            finding.evidence.contains(&format!(
+                "observed endpoint: {}.",
+                t.url.split('?').next().unwrap_or(&t.url)
+            ))
+        })
+        .or_else(|| {
+            if candidates.len() == 1 {
+                candidates.first()
+            } else {
+                None
+            }
+        })
+        .ok_or("The exact original web endpoint is unavailable; verification is inconclusive")?
+        .clone();
+    let scratch = Scratch::new(&std::env::temp_dir())?;
+    let input = scratch.write("target.txt", target.url.as_bytes())?;
+    let mut command = base_command(&config, &scratch)?;
+    command
+        .args(scan_args(&config, &input))
+        .args(["-id", template]);
+    let mut observed = None;
+    let mut errors = 0u64;
+    let mut templates = 0u64;
+    run_process(
+        &mut command,
+        Duration::from_secs(90),
+        || Control::Run,
+        |stdout, line| {
+            if let Ok(value) = serde_json::from_str::<Value>(line) {
+                if value.get("template-id").is_some() {
+                    if let Some(found) = parse_finding(&value, std::slice::from_ref(&target))?
+                        && found.id == finding.id
+                    {
+                        observed = Some(found.evidence);
+                    }
+                } else if value.get("requests").is_some() {
+                    errors = number(&value["errors"]);
+                    templates = number(&value["templates"]);
+                }
+            } else if !stdout && (line.contains("[ERR]") || line.contains("[FTL]")) {
+                errors += 1;
+            }
+            Ok(())
+        },
+    )?;
+    if let Some(evidence) = observed {
+        Ok((true, evidence))
+    } else if errors > 0 || templates == 0 {
+        Err("Nuclei did not confirm complete, error-free execution of the selected template; result is inconclusive".into())
+    } else {
+        Ok((false,"The original matcher did not recur during the selected-template check. No automatic resolution was applied.".into()))
+    }
+}

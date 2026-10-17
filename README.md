@@ -27,7 +27,7 @@ cumo --open
 
 The installer detects `/etc/os-release`, architecture and missing build/browser components. It supports the APT, DNF/YUM, Pacman, Zypper and APK package-manager families and stops on errors instead of reporting a partial installation as success. Package availability depends on the distribution's configured repositories.
 
-It installs Rust if absent, builds with `cargo build --release --locked`, installs the compiled **binary** at `/usr/local/bin/cumo`, and creates the default workspace directory `/usr/local/cumo` owned by the installing user. Running the installer again replaces that binary in place and removes a previous Python runtime under the prefix `lib/cumo` directory. Workspace data under `/usr/local/cumo` is not deleted. Restart a running Cumo process to load the update. System packages and installation use sudo; the application runs as the regular user. FreeRDP is used for RDP authentication checks and the OpenSSH client is used for SSH checks. No original application executable or database is needed.
+It installs Rust if absent, builds with `cargo build --release --locked`, installs the compiled **binary** at `/usr/local/bin/cumo`, and creates the default workspace directory `/usr/local/cumo` owned by the installing user. Running the installer again updates that binary only when its contents change and removes a previous Python runtime under the prefix `lib/cumo` directory. Nuclei engine and official template versions are checked independently: current components are kept without downloading their archives again. Older template catalogs without version metadata undergo one staged update to record their version. Community templates and repository metadata are preserved. Workspace data under `/usr/local/cumo` is not deleted. Restart a running Cumo process to load the update. System packages and installation use sudo; the application runs as the regular user. FreeRDP is used for RDP authentication checks and the OpenSSH client is used for SSH checks. No original application executable or database is needed.
 
 During compilation, the installer displays an explicitly approximate, time-based percentage because Cargo does not provide a total build percentage. It reaches 100% only after Cargo succeeds; build errors remain visible.
 
@@ -56,6 +56,33 @@ cumo --help
 ```
 
 `--open` uses `xdg-open`. Use the printed `127.0.0.1` address; Host validation intentionally rejects alternate addresses. `CUMO_CHROMIUM` overrides the browser executable. Run Chromium as a normal user; screenshot capture retains Chromium's sandbox and reports startup errors explicitly.
+
+## Operations interface
+
+Use the navigation button in the top bar to collapse the desktop menu to an icon
+rail or expand it again. The choice is saved in this browser; mobile navigation
+continues to use the drawer.
+
+The overview connects real scan records to hosts, observed TCP services and
+severity-ordered findings. Select a scan to scope the overview; open a host, port
+or finding to inspect existing evidence. Map connectors show scan membership,
+not physical network links. Task rows keep status, recorded time and the next
+action together, including on narrow screens. English/Turkish and light/dark/system
+appearance remain available in Settings.
+
+The **Analysis** module in Operations provides scoped service/port charts,
+prioritized targets, a host × port matrix, product/technology/vendor/OS distributions,
+CVE and evidence-class analysis, collection quality and task history. Every endpoint
+and finding is accessible through paginated registers and CSV export. See
+[ANALYTICS.md](docs/ANALYTICS.md) for controls and historical counting semantics.
+
+**Operations center** adds recurring scan monitors and change alerts, a persistent
+finding work queue with expiring decisions and targeted verification, stable asset
+profiles, explained priorities, TLS certificate inventory, authenticated encrypted
+backup/restore and opt-in HTTPS event delivery for ticket automation. Configure
+schedules and subscriptions explicitly; defaults send nothing and start no recurring
+scans. See [Operations center](docs/OPERATIONS.md) for workflows, retention,
+verification limits and recovery behavior.
 
 ## Discovery and analysis workflow
 
@@ -157,6 +184,8 @@ cargo clippy --offline --bin cumo -- -D warnings
 cargo build --release --locked
 node --check ui/app.js
 node tests/ui_contract.cjs
+node tests/analysis_contract.cjs
+python3 tests/installer_update.py
 bash -n install.sh
 shellcheck install.sh
 ./install.sh --dry-run
