@@ -142,6 +142,27 @@ fn persist(
         db.workspace.operations.error = Some(error);
     }
 }
+
+fn persist_with_retry(
+    store: &SharedStore,
+    mut operation: impl FnMut(&mut crate::store::Store) -> Result<(), String>,
+) {
+    for attempt in 0..5 {
+        match store.lock() {
+            Ok(mut db) => {
+                persist(&mut db, |db| operation(db));
+                return;
+            }
+            Err(_) if attempt + 1 < 5 => {
+                thread::sleep(Duration::from_millis(50));
+            }
+            Err(_) => {
+                eprintln!("Operations state could not be saved: workspace lock failed");
+                return;
+            }
+        }
+    }
+}
 pub fn start(store: SharedStore) {
     thread::spawn(move || {
         let mut last_maintenance = 0;
@@ -154,6 +175,31 @@ pub fn start(store: SharedStore) {
             } else {
                 eprintln!("Operations worker stopped: workspace lock failed");
                 return;
+            }
+            // Single-threaded worker: any sending/running row still present at loop entry
+            // means a prior attempt failed to persist a terminal status.
+            if let Ok(mut db) = store.lock() {
+                let stuck = db
+                    .workspace
+                    .operations
+                    .deliveries
+                    .iter()
+                    .any(|d| d.status == "sending")
+                    || db
+                        .workspace
+                        .operations
+                        .verifications
+                        .iter()
+                        .any(|v| v.status == "running");
+                if stuck {
+                    let _ = db.change(|db| {
+                        reclaim_interrupted_ops(
+                            &mut db.workspace,
+                            "Interrupted before a durable result was saved; retrying if attempts remain",
+                        );
+                        Ok(())
+                    });
+                }
             }
             let time = now();
             if time.saturating_sub(last_maintenance) >= 15 {
@@ -240,63 +286,61 @@ pub fn start(store: SharedStore) {
             };
             if let Some(v) = verify {
                 let result = verification(&store, &v);
-                if let Ok(mut db) = store.lock() {
-                    persist(&mut db, |db| {
-                        if let Some(job) = db
-                            .workspace
-                            .operations
-                            .verifications
-                            .iter_mut()
-                            .find(|j| j.id == v.id)
-                        {
-                            job.finished_at = now();
-                            match result {
-                                Ok((matched, evidence)) => {
-                                    job.status =
-                                        if matched { "matched" } else { "not_matched" }.into();
-                                    job.current_evidence = evidence;
-                                    job.error = None;
-                                }
-                                Err(error) => {
-                                    job.status = "inconclusive".into();
-                                    job.error = Some(error);
-                                }
+                persist_with_retry(&store, |db| {
+                    if let Some(job) = db
+                        .workspace
+                        .operations
+                        .verifications
+                        .iter_mut()
+                        .find(|j| j.id == v.id)
+                    {
+                        job.finished_at = now();
+                        match &result {
+                            Ok((matched, evidence)) => {
+                                job.status =
+                                    if *matched { "matched" } else { "not_matched" }.into();
+                                job.current_evidence = evidence.clone();
+                                job.error = None;
                             }
-                            let status = job.status.clone();
-                            if let Some(case) = db.workspace.operations.cases.get_mut(&v.case_key) {
-                                case.history.push(CaseEvent{timestamp:now(),action:"verification".into(),note:format!("Verification {status}; review state was not automatically changed")});
-                                if case.history.len() > 128 {
-                                    case.history.remove(0);
-                                }
+                            Err(error) => {
+                                job.status = "inconclusive".into();
+                                job.error = Some(error.clone());
                             }
                         }
-                        if let Some(job) = db
-                            .workspace
-                            .operations
-                            .verifications
-                            .iter()
-                            .find(|j| j.id == v.id)
-                        {
-                            let status = job.status.clone();
-                            emit(
-                                &mut db.workspace,
-                                "verification_finished",
-                                if status == "inconclusive" {
-                                    "medium"
-                                } else {
-                                    "info"
-                                },
-                                format!(
-                                    "Targeted verification {status}; review state requires an explicit decision"
-                                ),
-                                &v.task_id,
-                                &v.host,
-                                v.id.clone(),
-                            );
+                        let status = job.status.clone();
+                        if let Some(case) = db.workspace.operations.cases.get_mut(&v.case_key) {
+                            case.history.push(CaseEvent{timestamp:now(),action:"verification".into(),note:format!("Verification {status}; review state was not automatically changed")});
+                            if case.history.len() > 128 {
+                                case.history.remove(0);
+                            }
                         }
-                        Ok(())
-                    });
-                }
+                    }
+                    if let Some(job) = db
+                        .workspace
+                        .operations
+                        .verifications
+                        .iter()
+                        .find(|j| j.id == v.id)
+                    {
+                        let status = job.status.clone();
+                        emit(
+                            &mut db.workspace,
+                            "verification_finished",
+                            if status == "inconclusive" {
+                                "medium"
+                            } else {
+                                "info"
+                            },
+                            format!(
+                                "Targeted verification {status}; review state requires an explicit decision"
+                            ),
+                            &v.task_id,
+                            &v.host,
+                            v.id.clone(),
+                        );
+                    }
+                    Ok(())
+                });
             }
             let delivery = if let Ok(mut db) = store.lock() {
                 let pair = db
@@ -349,20 +393,18 @@ pub fn start(store: SharedStore) {
             };
             if let Some((job, hook, event)) = delivery {
                 let result = deliver(&hook, &event);
-                if let Ok(mut db) = store.lock() {
-                    persist(&mut db, |db| {
-                        if let Some(d) = db
-                            .workspace
-                            .operations
-                            .deliveries
-                            .iter_mut()
-                            .find(|d| d.id == job.id)
-                        {
-                            finish_delivery(d, result, now());
-                        }
-                        Ok(())
-                    });
-                }
+                persist_with_retry(&store, |db| {
+                    if let Some(d) = db
+                        .workspace
+                        .operations
+                        .deliveries
+                        .iter_mut()
+                        .find(|d| d.id == job.id)
+                    {
+                        finish_delivery(d, result.clone(), now());
+                    }
+                    Ok(())
+                });
             }
             if let Ok(mut db) = store.lock() {
                 let policy = db.workspace.operations.backup.clone();
@@ -477,6 +519,30 @@ mod tests {
         assert_eq!(w.operations.alerts.len(), 2);
         assert_eq!(w.operations.alerts[0].severity, "high");
     }
+    #[test]
+    fn reclaim_interrupted_ops_clears_sending_and_running() {
+        let mut w = crate::model::Workspace::default();
+        w.operations.deliveries.push(Delivery {
+            id: "d1".into(),
+            status: "sending".into(),
+            attempts: 2,
+            ..Default::default()
+        });
+        w.operations.verifications.push(Verification {
+            id: "v1".into(),
+            status: "running".into(),
+            ..Default::default()
+        });
+        reclaim_interrupted_ops(&mut w, "test reclaim");
+        assert_eq!(w.operations.deliveries[0].status, "pending");
+        assert_eq!(
+            w.operations.deliveries[0].last_error.as_deref(),
+            Some("test reclaim")
+        );
+        assert_eq!(w.operations.verifications[0].status, "inconclusive");
+        assert!(w.operations.verifications[0].finished_at > 0);
+    }
+
     #[test]
     fn delivery_retries_are_bounded_and_success_is_explicit() {
         let mut d = Delivery {

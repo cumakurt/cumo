@@ -104,6 +104,18 @@ assert.ok(run('priorityDistribution()').includes('data-action="priority-filter"'
 assert.ok(!run('priorityDistribution()').includes('NaN'));
 assert.ok(run('assetsView()').includes('data-column-key="asset-register"'));
 assert.ok(run('findingsView()').includes('data-column-key="finding-register"'));
+assert.ok(run('findingsView()').includes('value="critical"'));
+assert.ok(run('findingsView()').includes('value="not_applicable"'));
+run("state.settings.language='tr';severityFilter='critical';statusFilter='open'");
+{
+  const trFindings=run('findingsView()');
+  assert.ok(trFindings.includes('value="critical"'));
+  assert.ok(trFindings.includes('>kritik<'));
+  assert.ok(trFindings.includes('value="open"'));
+}
+run("state.settings.language='en';severityFilter='all';statusFilter='all'");
+assert.ok(fs.readFileSync(path.join(root,'ui/operations.js'),'utf8').includes('refreshGeneration'));
+assert.ok(fs.readFileSync(path.join(root,'ui/assurance.js'),'utf8').includes('currentWorkspaceId'));
 assert.deepEqual(Array.from(run('columnPlan("asset-register",8).hidden')),[4,5,6]);
 assert.equal(run('taskPhaseRows({...state.tasks[0],status:"running",phase:"screenshots · 1/2"})[3].status'),'Running');
 assert.equal(run('taskPhaseRows({...state.tasks[0],status:"paused",phase:"nuclei"})[4].status'),'Paused');

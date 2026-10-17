@@ -13,7 +13,7 @@
     },
     "name": "FTP service exposed",
     "recommendation": "Prefer SFTP and review anonymous access separately.",
-    "severity": "low"
+    "severity": "info"
   },
   {
     "category": "Network exposure",
@@ -29,7 +29,7 @@
     },
     "name": "Telnet service exposed",
     "recommendation": "Replace Telnet with SSH and restrict management access.",
-    "severity": "medium"
+    "severity": "info"
   },
   {
     "category": "Network exposure",
@@ -45,7 +45,7 @@
     },
     "name": "Docker convention port exposed",
     "recommendation": "Verify authentication and restrict the Docker API to a trusted network.",
-    "severity": "medium"
+    "severity": "info"
   },
   {
     "category": "Network exposure",
@@ -77,7 +77,7 @@
     },
     "name": "Redis convention port exposed",
     "recommendation": "Verify authentication, bind addresses and network policy.",
-    "severity": "low"
+    "severity": "info"
   },
   {
     "category": "Network exposure",
@@ -173,7 +173,7 @@
     },
     "name": "MongoDB convention port exposed",
     "recommendation": "Verify authentication and restrict database network access.",
-    "severity": "low"
+    "severity": "info"
   },
   {
     "category": "Network exposure",
@@ -189,7 +189,7 @@
     },
     "name": "Elasticsearch convention port exposed",
     "recommendation": "Verify API authentication and restrict network access.",
-    "severity": "low"
+    "severity": "info"
   },
   {
     "category": "Network exposure",
@@ -205,7 +205,7 @@
     },
     "name": "Memcached convention port exposed",
     "recommendation": "Restrict cache network access and review supported authentication controls.",
-    "severity": "low"
+    "severity": "info"
   },
   {
     "category": "Network exposure",

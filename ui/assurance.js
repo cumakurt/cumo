@@ -1,16 +1,29 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 'use strict';
 let assuranceData=null,assuranceLoading=false,assuranceError='',assuranceLast=0,assuranceTab='policy',assuranceCoverage=null,assuranceCoverageQuery={task:'',host:'',port:'',protocol:'tcp',offset:0},assuranceCsvPreview=null,assuranceCsvView=null;
+let assurancePendingForce=false;
 async function refreshAssurance(force=false){
- if(assuranceLoading||(!force&&Date.now()-assuranceLast<5000))return;
- assuranceLoading=true;
+ if(assuranceLoading){if(force)assurancePendingForce=true;return;}
+ if(!force&&Date.now()-assuranceLast<5000)return;
+ const generation=typeof refreshGeneration==='number'?refreshGeneration:0;
+ const workspaceId=typeof currentWorkspaceId==='function'?currentWorkspaceId():'';
+ assuranceLoading=true;assurancePendingForce=false;
  try{
   const next=await api('/api/assurance',undefined,30000);
+  if(typeof refreshGeneration==='number'&&generation!==refreshGeneration)return;
+  if(workspaceId&&typeof currentWorkspaceId==='function'&&workspaceId!==currentWorkspaceId())return;
   const changed=JSON.stringify({...next,now:0})!==JSON.stringify({...assuranceData,now:0});
   const recovering=!!assuranceError;assuranceData=next;assuranceError='';assuranceLast=Date.now();
   if(page==='assurance'&&(force||changed||recovering))render();
- }catch(error){assuranceError=error.message;if(page==='assurance')render();}
- finally{assuranceLoading=false;}
+ }catch(error){
+  if(typeof refreshGeneration==='number'&&generation!==refreshGeneration)return;
+  if(workspaceId&&typeof currentWorkspaceId==='function'&&workspaceId!==currentWorkspaceId())return;
+  assuranceError=error.message;if(page==='assurance')render();
+ }
+ finally{
+  assuranceLoading=false;
+  if(assurancePendingForce)refreshAssurance(true);
+ }
 }
 const assurancePages={};
 function asRows(key,rows){const pages=Math.max(1,Math.ceil(rows.length/25));assurancePages[key]=Math.min(assurancePages[key]||0,pages-1);return {all:rows,visible:rows.slice(assurancePages[key]*25,(assurancePages[key]+1)*25),page:assurancePages[key],pages};}

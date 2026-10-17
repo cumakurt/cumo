@@ -707,11 +707,59 @@ fn split_http(bytes: &[u8]) -> Option<(u16, &[u8])> {
 }
 
 fn contains_bytes(haystack: &[u8], needle: &str) -> bool {
-    let needle = needle.as_bytes();
-    !needle.is_empty()
-        && haystack
-            .windows(needle.len())
-            .any(|window| window == needle)
+    let needle_bytes = needle.as_bytes();
+    if needle_bytes.is_empty() {
+        return false;
+    }
+    if haystack
+        .windows(needle_bytes.len())
+        .any(|window| window == needle_bytes)
+    {
+        return true;
+    }
+    // Tolerate JSON whitespace around ':' for compact markers like "status":"UP".
+    contains_json_kv_marker(haystack, needle)
+}
+
+fn contains_json_kv_marker(haystack: &[u8], needle: &str) -> bool {
+    let Some((key, value)) = needle.split_once(':') else {
+        return false;
+    };
+    if !(key.starts_with('"')
+        && key.ends_with('"')
+        && value.starts_with('"')
+        && value.ends_with('"'))
+    {
+        return false;
+    }
+    let key = key.as_bytes();
+    let value = value.as_bytes();
+    let mut index = 0;
+    while index + key.len() <= haystack.len() {
+        if &haystack[index..index + key.len()] != key {
+            index += 1;
+            continue;
+        }
+        let mut cursor = index + key.len();
+        while cursor < haystack.len() && haystack[cursor].is_ascii_whitespace() {
+            cursor += 1;
+        }
+        if cursor >= haystack.len() || haystack[cursor] != b':' {
+            index += 1;
+            continue;
+        }
+        cursor += 1;
+        while cursor < haystack.len() && haystack[cursor].is_ascii_whitespace() {
+            cursor += 1;
+        }
+        if cursor + value.len() <= haystack.len()
+            && &haystack[cursor..cursor + value.len()] == value
+        {
+            return true;
+        }
+        index += 1;
+    }
+    false
 }
 
 fn hex_prefix(body: &[u8]) -> String {
@@ -1246,6 +1294,29 @@ mod tests {
             assert!(hit.vulnerability_id.is_none());
         }
     }
+    #[test]
+    fn spring_actuator_health_tolerates_json_whitespace() {
+        let rule = crate::vulnerability::catalog()
+            .iter()
+            .find(|rule| rule.id == "exposure-spring-actuator-health")
+            .unwrap();
+        let crate::vulnerability::Matcher::HttpExposure { alternatives } = &rule.matcher else {
+            panic!("expected HTTP presence rule")
+        };
+        let pretty = br#"{
+  "status" : "UP",
+  "components" : {}
+}"#;
+        assert!(
+            alternatives
+                .iter()
+                .any(|check| observe_http_exposure(check, "https", 200, pretty).is_some())
+        );
+        assert!(alternatives.iter().all(|check| {
+            observe_http_exposure(check, "https", 200, br#"{"status":"UNKNOWN"}"#).is_none()
+        }));
+    }
+
     #[test]
     fn url_and_ipv6_web_scope_validation_is_exact() {
         let mut page = WebPage {

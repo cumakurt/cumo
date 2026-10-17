@@ -529,6 +529,27 @@ pub fn register_imports(w: &mut Workspace, tasks: &[Task]) {
             .insert(task.id.clone(), task_signature(task));
     }
 }
+/// Reset in-flight verification/delivery rows that never received a durable terminal status.
+pub fn reclaim_interrupted_ops(w: &mut Workspace, reason: &str) {
+    let time = now();
+    for v in &mut w.operations.verifications {
+        if v.status == "running" {
+            v.status = "inconclusive".into();
+            v.error = Some(reason.into());
+            if v.finished_at == 0 {
+                v.finished_at = time;
+            }
+        }
+    }
+    for d in &mut w.operations.deliveries {
+        if d.status == "sending" {
+            d.status = if d.attempts >= 5 { "failed" } else { "pending" }.into();
+            d.last_error = Some(reason.into());
+            d.next_attempt = time;
+        }
+    }
+}
+
 pub fn bootstrap(w: &mut Workspace) {
     let mut tasks = w.tasks.clone();
     tasks.sort_by_key(|t| t.finished_at.unwrap_or(t.created_at));
@@ -538,19 +559,10 @@ pub fn bootstrap(w: &mut Workspace) {
             .processed
             .insert(task.id.clone(), task_signature(&task));
     }
-    for v in &mut w.operations.verifications {
-        if v.status == "running" {
-            v.status = "inconclusive".into();
-            v.error = Some("Verification interrupted by restart".into());
-        }
-    }
-    for d in &mut w.operations.deliveries {
-        if d.status == "sending" {
-            d.status = if d.attempts >= 5 { "failed" } else { "pending" }.into();
-            d.last_error = Some("Delivery interrupted by restart; receiver may already have processed this event ID".into());
-            d.next_attempt = now();
-        }
-    }
+    reclaim_interrupted_ops(
+        w,
+        "Interrupted by restart; receiver may already have processed this event ID",
+    );
 }
 fn task_signature(t: &Task) -> String {
     format!(

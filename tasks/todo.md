@@ -319,3 +319,52 @@ Keep (runtime / regen): `resources/cumo-reference-rules.json`, `docs/reference/c
 - Nuclei severity floor / OAST / port-only severity demotion / CPE platform_unknown / Spring JSON whitespace
 - On-disk reference inventory historical 566; API overlay 571
 - Live LAN / FOFA / full NVD / labeled FP-FN rates: not measured
+
+# End-to-end audit fix round 4 (2026-10-17)
+
+- [x] P0/P1: append closed-port retirement + screenshot final merge
+- [x] P0/P1: workspace create catalog rollback; delete vs verification/delivery
+- [x] P0/P1: ops stuck `sending`/`running` reconcile
+- [x] P1: CPE platform_unknown; CVSS Primary; distro `.el[0-9]`; export proxy redact
+- [x] P1/P2: TR filter `value=`; ops/assurance workspace race; Spring whitespace; port-only → info
+- [x] Verify: fmt / clippy / cargo test / ui contracts + Review
+
+## Assumptions
+
+- Preserve loopback same-user GET model (no broad token gate)
+- JSON `/api/export` redacts proxy userinfo; encrypted backup remains the secret-preserving path
+- Port-only inventory rules demoted to `info` (still emitted); Nuclei severity floor / OAST pinning deferred
+- No labeled FP/FN rates claimed
+
+## Review
+
+### Verified fixes
+
+1. **Append closed-port retirement (P1)** — After TCP append rediscovery, services absent from the open set are pruned; `open`/`reviewed` findings on those ports become `resolved` with history (`accepted`/`not_applicable` kept). Test: `retire_closed_append_endpoints_resolves_stale_open_findings`.
+2. **Screenshot final merge (P1)** — Shared `merge_web_page_screenshots` used by `upsert_service` and the final analyze write. Test: `merge_web_page_screenshots_keeps_prior_capture`.
+3. **Workspace create rollback (P1)** — Failed `save_catalog` shuts down workers, removes store entry, deletes dir, pops catalog entry. Test: `create_rolls_back_when_catalog_save_fails`.
+4. **Workspace delete ops gate (P1)** — Delete blocked while verification `queued|running`, delivery `sending`, or Nuclei running. Test: `delete_rejects_active_verification_and_sending_delivery`.
+5. **Ops stuck reclaim (P1)** — `reclaim_interrupted_ops` shared with bootstrap; worker loop reclaims leftover `sending`/`running`; finish path retries lock. Test: `reclaim_interrupted_ops_clears_sending_and_running`.
+6. **CPE unknown `target_sw` (P1)** — Unknown platform no longer drops the CPE row (`platform: None`). Test: `parse_cpe_keeps_unknown_target_software`.
+7. **CVSS Primary (P1)** — Prefer `type == Primary` within each metric family. Test: `cvss_prefers_primary_metric`.
+8. **Distro `.el` (P2)** — Match `.el[0-9]` only (not `.else` / `.elastic`).
+9. **Export proxy redact (P1)** — `/api/export` redacts task `http_proxy` userinfo like `/api/state`.
+10. **TR findings filters (P1)** — Severity/status options use stable `value=` + translated labels; contract covers Turkish.
+11. **Ops/assurance workspace race (P1)** — Generation + workspace id gates; force-refresh queues when a load is in flight; switch clears loading latches.
+12. **Spring health whitespace (P2)** — JSON KV markers tolerate whitespace around `:`.
+13. **Port-only severity (P2)** — Pure port inventory rules are `info`; fixture JSON synced.
+
+### Validation
+
+- `cargo fmt --check`: pass
+- `cargo clippy --offline --bin cumo -- -D warnings`: pass
+- `cargo test --offline --bin cumo -- --test-threads=1`: **270 passed**, 1 ignored
+- `node --check` on touched UI modules; `node tests/ui_contract.cjs`; `node tests/analysis_contract.cjs`: pass
+
+### Open / deferred
+
+- Broad GET auth for `/api/state`, exports, screenshots, backups (loopback same-user)
+- Nuclei severity floor / OAST interactsh pinning
+- Proxy `***@` host-change save semantics
+- On-disk reference inventory historical 566; API overlay 571
+- Live LAN / FOFA / full NVD / labeled FP-FN rates: not measured

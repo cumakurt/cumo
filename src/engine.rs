@@ -215,7 +215,13 @@ impl Engine {
         };
         let dir = self.root.join("workspaces").join(&entry.slug);
         fs::create_dir_all(&dir).map_err(|e| format!("Create workspace directory: {e}"))?;
-        let store = open_workspace_store(&self.root, &entry, &self.nvd, &self.nuclei)?;
+        let store = match open_workspace_store(&self.root, &entry, &self.nvd, &self.nuclei) {
+            Ok(store) => store,
+            Err(error) => {
+                let _ = fs::remove_dir_all(&dir);
+                return Err(error);
+            }
+        };
         crate::scanner::start_scheduler(store.clone());
         crate::operations_worker::start(store.clone());
         {
@@ -226,7 +232,19 @@ impl Engine {
             stores.insert(entry.id.clone(), store);
         }
         catalog.entries.push(entry.clone());
-        save_catalog(&self.root, &catalog)?;
+        if let Err(error) = save_catalog(&self.root, &catalog) {
+            catalog.entries.pop();
+            {
+                if let Ok(mut stores) = self.stores.lock()
+                    && let Some(store) = stores.remove(&entry.id)
+                    && let Ok(db) = store.lock()
+                {
+                    db.request_shutdown();
+                }
+            }
+            let _ = fs::remove_dir_all(&dir);
+            return Err(error);
+        }
         Ok(json!({"id": entry.id, "name": entry.name, "slug": entry.slug}))
     }
 
@@ -266,6 +284,33 @@ impl Engine {
             let db = store.lock().map_err(|_| "Workspace lock failed")?;
             if db.has_active_scan() {
                 return Err("Stop or finish scans in this workspace before deleting it".into());
+            }
+            if db.nuclei.running() {
+                return Err(
+                    "Wait for Nuclei to finish in this workspace before deleting it".into(),
+                );
+            }
+            if db
+                .workspace
+                .operations
+                .verifications
+                .iter()
+                .any(|v| matches!(v.status.as_str(), "queued" | "running"))
+            {
+                return Err(
+                    "Wait for verification jobs to finish before deleting this workspace".into(),
+                );
+            }
+            if db
+                .workspace
+                .operations
+                .deliveries
+                .iter()
+                .any(|d| d.status == "sending")
+            {
+                return Err(
+                    "Wait for webhook deliveries to finish before deleting this workspace".into(),
+                );
             }
             // Ask scheduler/ops workers to exit before the directory is removed.
             db.request_shutdown();
@@ -431,6 +476,78 @@ mod tests {
                 .len(),
             2
         );
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn create_rolls_back_when_catalog_save_fails() {
+        let root = std::env::temp_dir().join(format!(
+            "cumo-engine-rollback-{}-{}",
+            std::process::id(),
+            now()
+        ));
+        let _ = fs::remove_dir_all(&root);
+        let engine = Engine::open(&root).unwrap();
+        let catalog = root.join("workspaces.json");
+        fs::remove_file(&catalog).unwrap();
+        // A directory at the catalog path makes atomic save fail.
+        fs::create_dir(&catalog).unwrap();
+        let before = engine.list().unwrap()["workspaces"]
+            .as_array()
+            .unwrap()
+            .len();
+        let error = engine.create("Orphan candidate").unwrap_err();
+        assert!(error.to_lowercase().contains("catalog") || error.contains("workspaces"));
+        assert_eq!(
+            engine.list().unwrap()["workspaces"]
+                .as_array()
+                .unwrap()
+                .len(),
+            before
+        );
+        assert!(!root.join("workspaces/orphan-candidate").exists());
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn delete_rejects_active_verification_and_sending_delivery() {
+        use crate::operations::{Delivery, Verification};
+        let root = std::env::temp_dir().join(format!(
+            "cumo-engine-delete-gate-{}-{}",
+            std::process::id(),
+            now()
+        ));
+        let _ = fs::remove_dir_all(&root);
+        let engine = Engine::open(&root).unwrap();
+        let created = engine.create("Ops busy").unwrap();
+        let id = created["id"].as_str().unwrap().to_owned();
+        {
+            let (_, store) = engine.resolve(Some(&id)).unwrap();
+            let mut db = store.lock().unwrap();
+            db.workspace.operations.verifications.push(Verification {
+                id: "v1".into(),
+                status: "running".into(),
+                ..Default::default()
+            });
+        }
+        assert!(engine.delete(&id).unwrap_err().contains("verification"));
+        {
+            let (_, store) = engine.resolve(Some(&id)).unwrap();
+            let mut db = store.lock().unwrap();
+            db.workspace.operations.verifications.clear();
+            db.workspace.operations.deliveries.push(Delivery {
+                id: "d1".into(),
+                status: "sending".into(),
+                ..Default::default()
+            });
+        }
+        assert!(engine.delete(&id).unwrap_err().contains("webhook"));
+        {
+            let (_, store) = engine.resolve(Some(&id)).unwrap();
+            let mut db = store.lock().unwrap();
+            db.workspace.operations.deliveries.clear();
+        }
+        engine.delete(&id).unwrap();
         let _ = fs::remove_dir_all(&root);
     }
 }

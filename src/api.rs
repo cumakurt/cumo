@@ -511,9 +511,25 @@ pub fn dispatch(
             "/api/dictionaries" => Ok(crate::auth::dictionary_catalog(
                 &db.workspace.dictionary_overrides,
             )),
-            "/api/export" => Ok(
-                json!({"version":1,"tasks":db.workspace.tasks,"custom_rules":db.workspace.custom_rules,"vulnerability_intel":db.workspace.vulnerability_intel,"kev_ids":db.workspace.kev_ids,"nvd_imported_at":db.workspace.nvd_imported_at,"kev_imported_at":db.workspace.kev_imported_at}),
-            ),
+            "/api/export" => {
+                // JSON export is operator-facing; redact proxy userinfo (encrypted backup keeps secrets).
+                let tasks = db
+                    .workspace
+                    .tasks
+                    .iter()
+                    .map(|task| {
+                        let mut value = serde_json::to_value(task).map_err(|e| e.to_string())?;
+                        if let Some(proxy) = value.get("http_proxy").and_then(|v| v.as_str()) {
+                            value["http_proxy"] =
+                                json!(crate::net_policy::redact_http_proxy(proxy));
+                        }
+                        Ok(value)
+                    })
+                    .collect::<Result<Vec<_>, String>>()?;
+                Ok(
+                    json!({"version":1,"tasks":tasks,"custom_rules":db.workspace.custom_rules,"vulnerability_intel":db.workspace.vulnerability_intel,"kev_ids":db.workspace.kev_ids,"nvd_imported_at":db.workspace.nvd_imported_at,"kev_imported_at":db.workspace.kev_imported_at}),
+                )
+            }
             _ => Err("Route not found".into()),
         };
     }
@@ -1977,6 +1993,23 @@ mod tests {
         );
         let export = dispatch(&store, "GET", "/api/export", b"").unwrap();
         assert!(!export.to_string().contains("workspace-only-secret"));
+        dispatch(
+            &store,
+            "POST",
+            "/api/tasks",
+            br#"{"name":"Proxy redact fixture","targets":"192.0.2.1","ports":"80"}"#,
+        )
+        .unwrap();
+        {
+            let mut db = store.lock().unwrap();
+            db.workspace.tasks[0].http_proxy = "http://user:super-secret@127.0.0.1:8080".into();
+        }
+        let export = dispatch(&store, "GET", "/api/export", b"").unwrap();
+        assert!(!export.to_string().contains("super-secret"));
+        assert_eq!(
+            export["tasks"][0]["http_proxy"],
+            "http://***@127.0.0.1:8080"
+        );
         dispatch(&store, "POST", "/api/dictionaries/ssh/reset", b"{}").unwrap();
         let document = dispatch(&store, "GET", "/api/dictionaries/ssh", b"").unwrap();
         assert_eq!(document["customized"], false);

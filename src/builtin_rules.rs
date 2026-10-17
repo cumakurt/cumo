@@ -8,7 +8,7 @@ pub fn build() -> Vec<ExposureRule> {
         ExposureRule {
             id: "exposure-ftp".into(),
             name: "FTP service exposed".into(),
-            severity: "low".into(),
+            severity: "info".into(),
             category: "Network exposure".into(),
             description: "The selected TCP port accepted a connection. A conventional port does not prove the named service or a vulnerability.".into(),
             recommendation: "Prefer SFTP and review anonymous access separately.".into(),
@@ -19,7 +19,7 @@ pub fn build() -> Vec<ExposureRule> {
         ExposureRule {
             id: "exposure-telnet".into(),
             name: "Telnet service exposed".into(),
-            severity: "medium".into(),
+            severity: "info".into(),
             category: "Network exposure".into(),
             description: "The selected TCP port accepted a connection. A conventional port does not prove the named service or a vulnerability.".into(),
             recommendation: "Replace Telnet with SSH and restrict management access.".into(),
@@ -30,7 +30,7 @@ pub fn build() -> Vec<ExposureRule> {
         ExposureRule {
             id: "exposure-docker".into(),
             name: "Docker convention port exposed".into(),
-            severity: "medium".into(),
+            severity: "info".into(),
             category: "Network exposure".into(),
             description: "The selected TCP port accepted a connection. A conventional port does not prove the named service or a vulnerability.".into(),
             recommendation: "Verify authentication and restrict the Docker API to a trusted network.".into(),
@@ -52,7 +52,7 @@ pub fn build() -> Vec<ExposureRule> {
         ExposureRule {
             id: "exposure-redis".into(),
             name: "Redis convention port exposed".into(),
-            severity: "low".into(),
+            severity: "info".into(),
             category: "Network exposure".into(),
             description: "The selected TCP port accepted a connection. A conventional port does not prove the named service or a vulnerability.".into(),
             recommendation: "Verify authentication, bind addresses and network policy.".into(),
@@ -118,7 +118,7 @@ pub fn build() -> Vec<ExposureRule> {
         ExposureRule {
             id: "exposure-mongodb".into(),
             name: "MongoDB convention port exposed".into(),
-            severity: "low".into(),
+            severity: "info".into(),
             category: "Network exposure".into(),
             description: "The selected TCP port accepted a connection. A conventional port does not prove the named service or a vulnerability.".into(),
             recommendation: "Verify authentication and restrict database network access.".into(),
@@ -129,7 +129,7 @@ pub fn build() -> Vec<ExposureRule> {
         ExposureRule {
             id: "exposure-elasticsearch".into(),
             name: "Elasticsearch convention port exposed".into(),
-            severity: "low".into(),
+            severity: "info".into(),
             category: "Network exposure".into(),
             description: "The selected TCP port accepted a connection. A conventional port does not prove the named service or a vulnerability.".into(),
             recommendation: "Verify API authentication and restrict network access.".into(),
@@ -140,7 +140,7 @@ pub fn build() -> Vec<ExposureRule> {
         ExposureRule {
             id: "exposure-memcached".into(),
             name: "Memcached convention port exposed".into(),
-            severity: "low".into(),
+            severity: "info".into(),
             category: "Network exposure".into(),
             description: "The selected TCP port accepted a connection. A conventional port does not prove the named service or a vulnerability.".into(),
             recommendation: "Restrict cache network access and review supported authentication controls.".into(),

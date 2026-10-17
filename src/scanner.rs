@@ -1037,7 +1037,9 @@ fn analyze_open(
                             if let Some(existing) =
                                 asset.services.iter_mut().find(|entry| entry.port == port)
                             {
+                                let prior_pages = existing.web_pages.clone();
                                 *existing = service;
+                                merge_web_page_screenshots(&mut existing.web_pages, &prior_pages);
                             } else {
                                 asset.services.push(service);
                             }
@@ -1093,17 +1095,7 @@ fn upsert_service(
             // Keep screenshots already written by a concurrent capture.
             let prior_pages = existing.web_pages.clone();
             *existing = service;
-            for page in &mut existing.web_pages {
-                if page.screenshot.is_none()
-                    && let Some(prior) = prior_pages.iter().find(|p| p.url == page.url)
-                {
-                    page.screenshot = prior.screenshot.clone();
-                    page.screenshot_error = prior.screenshot_error.clone();
-                    if page.title.is_empty() {
-                        page.title = prior.title.clone();
-                    }
-                }
-            }
+            merge_web_page_screenshots(&mut existing.web_pages, &prior_pages);
         } else {
             asset.services.push(service);
             asset.services.sort_by_key(|entry| entry.port);
@@ -1432,6 +1424,58 @@ fn discover_advanced(
     Ok(())
 }
 
+/// Preserve screenshot metadata already written by a concurrent capture path.
+fn merge_web_page_screenshots(pages: &mut [WebPage], prior: &[WebPage]) {
+    for page in pages {
+        if page.screenshot.is_none()
+            && let Some(prior_page) = prior.iter().find(|entry| entry.url == page.url)
+        {
+            page.screenshot = prior_page.screenshot.clone();
+            page.screenshot_error = prior_page.screenshot_error.clone();
+            if page.title.is_empty() {
+                page.title = prior_page.title.clone();
+            }
+        }
+    }
+}
+
+/// After append rediscovery, drop closed services and resolve stale open findings.
+fn retire_closed_append_endpoints(task: &mut Task, open: &[OpenPort], scanned_hosts: &[String]) {
+    use std::collections::HashSet;
+    let scanned: HashSet<&str> = scanned_hosts.iter().map(String::as_str).collect();
+    let open_keys: HashSet<(&str, u16)> = open
+        .iter()
+        .map(|endpoint| (endpoint.host.as_str(), endpoint.port))
+        .collect();
+    for asset in &mut task.assets {
+        if !scanned.contains(asset.host.as_str()) {
+            continue;
+        }
+        asset
+            .services
+            .retain(|service| open_keys.contains(&(asset.host.as_str(), service.port)));
+    }
+    let stamp = now();
+    for finding in &mut task.findings {
+        if !scanned.contains(finding.host.as_str()) {
+            continue;
+        }
+        if open_keys.contains(&(finding.host.as_str(), finding.port)) {
+            continue;
+        }
+        if !matches!(finding.status.as_str(), "open" | "reviewed") {
+            continue;
+        }
+        finding.status = "resolved".into();
+        finding.history.push(FindingEvent {
+            timestamp: stamp,
+            action: "resolved".into(),
+            status: "resolved".into(),
+            evidence: "Endpoint not observed open during append rediscovery".into(),
+        });
+    }
+}
+
 /// Replace regenerable findings for an endpoint while preserving triage and Nuclei hits.
 fn merge_append_findings(
     findings: &mut Vec<Finding>,
@@ -1667,6 +1711,16 @@ fn run_task(store: SharedStore, id: String, resolver: &Resolver) {
             &vulnerability_intel,
             &osv_cache,
         )?;
+        if task.append_mode && task.advanced.tcp {
+            let scanned: Vec<String> = scan_hosts.iter().map(|(host, _)| host.clone()).collect();
+            let mut db = lock_store(&store)?;
+            if let Some(active) = db.workspace.tasks.iter_mut().find(|entry| entry.id == id)
+                && active.status == "running"
+            {
+                retire_closed_append_endpoints(active, &open, &scanned);
+                db.save()?;
+            }
+        }
         let finding_count = lock_store(&store)?
             .workspace
             .tasks
@@ -1996,7 +2050,7 @@ mod tests {
         };
         let finding = assessment("192.0.2.1", &service).unwrap();
         assert!(finding.evidence.contains("not a confirmed vulnerability"));
-        assert_eq!(finding.severity, "medium");
+        assert_eq!(finding.severity, "info");
         assert!(
             assessment(
                 "host",
@@ -2179,6 +2233,171 @@ mod tests {
             .find(|finding| finding.finding_type == "nuclei_template_match")
             .unwrap();
         assert_eq!(nuclei.status, "accepted");
+    }
+
+    #[test]
+    fn retire_closed_append_endpoints_resolves_stale_open_findings() {
+        let fixture: serde_json::Value =
+            serde_json::from_str(include_str!("../examples/sample-tasks.json")).unwrap();
+        let mut task: Task = serde_json::from_value(fixture["tasks"][0].clone()).unwrap();
+        task.assets = vec![Asset {
+            host: "192.0.2.1".into(),
+            services: vec![
+                Service {
+                    port: 80,
+                    protocol: "tcp".into(),
+                    name: "http".into(),
+                    evidence: String::new(),
+                    basis: "fixture".into(),
+                    web_pages: Vec::new(),
+                    web_probe_error: None,
+                    fingerprint: Default::default(),
+                    audit: Default::default(),
+                    exposure_observations: Vec::new(),
+                },
+                Service {
+                    port: 443,
+                    protocol: "tcp".into(),
+                    name: "https".into(),
+                    evidence: String::new(),
+                    basis: "fixture".into(),
+                    web_pages: Vec::new(),
+                    web_probe_error: None,
+                    fingerprint: Default::default(),
+                    audit: Default::default(),
+                    exposure_observations: Vec::new(),
+                },
+            ],
+            notes: String::new(),
+            tags: String::new(),
+            discovery: Default::default(),
+        }];
+        task.findings = vec![
+            Finding {
+                id: "f-open".into(),
+                host: "192.0.2.1".into(),
+                port: 443,
+                title: "Closed later".into(),
+                severity: "info".into(),
+                evidence: "old".into(),
+                recommendation: "review".into(),
+                rule_id: "exposure-https".into(),
+                status: "open".into(),
+                history: vec![],
+                finding_type: "exposure_observation".into(),
+                confidence: "observed".into(),
+                vulnerability_id: None,
+                cvss_score: None,
+                known_exploited: false,
+                epss_score: None,
+                epss_percentile: None,
+                references: vec![],
+            },
+            Finding {
+                id: "f-accepted".into(),
+                host: "192.0.2.1".into(),
+                port: 443,
+                title: "Keep".into(),
+                severity: "info".into(),
+                evidence: "old".into(),
+                recommendation: "review".into(),
+                rule_id: "exposure-https-2".into(),
+                status: "accepted".into(),
+                history: vec![],
+                finding_type: "exposure_observation".into(),
+                confidence: "observed".into(),
+                vulnerability_id: None,
+                cvss_score: None,
+                known_exploited: false,
+                epss_score: None,
+                epss_percentile: None,
+                references: vec![],
+            },
+            Finding {
+                id: "f-alive".into(),
+                host: "192.0.2.1".into(),
+                port: 80,
+                title: "Still open".into(),
+                severity: "info".into(),
+                evidence: "ok".into(),
+                recommendation: "review".into(),
+                rule_id: "exposure-http".into(),
+                status: "open".into(),
+                history: vec![],
+                finding_type: "exposure_observation".into(),
+                confidence: "observed".into(),
+                vulnerability_id: None,
+                cvss_score: None,
+                known_exploited: false,
+                epss_score: None,
+                epss_percentile: None,
+                references: vec![],
+            },
+        ];
+        let open = vec![OpenPort {
+            host: "192.0.2.1".into(),
+            ip: IpAddr::V4(Ipv4Addr::new(192, 0, 2, 1)),
+            port: 80,
+        }];
+        retire_closed_append_endpoints(&mut task, &open, &["192.0.2.1".into()]);
+        assert_eq!(task.assets[0].services.len(), 1);
+        assert_eq!(task.assets[0].services[0].port, 80);
+        let closed = task
+            .findings
+            .iter()
+            .find(|finding| finding.id == "f-open")
+            .unwrap();
+        assert_eq!(closed.status, "resolved");
+        assert!(
+            closed
+                .history
+                .iter()
+                .any(|event| event.evidence.contains("append rediscovery"))
+        );
+        assert_eq!(
+            task.findings
+                .iter()
+                .find(|finding| finding.id == "f-accepted")
+                .unwrap()
+                .status,
+            "accepted"
+        );
+        assert_eq!(
+            task.findings
+                .iter()
+                .find(|finding| finding.id == "f-alive")
+                .unwrap()
+                .status,
+            "open"
+        );
+    }
+
+    #[test]
+    fn merge_web_page_screenshots_keeps_prior_capture() {
+        let prior = vec![WebPage {
+            url: "https://192.0.2.1/".into(),
+            scheme: "https".into(),
+            status_code: 200,
+            content_type: "text/html".into(),
+            title: "Captured".into(),
+            screenshot: Some("shot.webp".into()),
+            screenshot_error: None,
+            authenticated: false,
+        }];
+        let mut pages = vec![WebPage {
+            url: "https://192.0.2.1/".into(),
+            scheme: "https".into(),
+            status_code: 200,
+            content_type: "text/html".into(),
+            title: String::new(),
+            screenshot: None,
+            screenshot_error: Some("reload failed".into()),
+            authenticated: false,
+        }];
+        merge_web_page_screenshots(&mut pages, &prior);
+        assert_eq!(pages[0].screenshot.as_deref(), Some("shot.webp"));
+        assert_eq!(pages[0].title, "Captured");
+        assert!(pages[0].screenshot_error.is_none());
     }
 
     #[test]

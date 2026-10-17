@@ -1,9 +1,29 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 'use strict';
 let opsData=null,opsLoading=false,opsError='',opsLastLoad=0,opsTab='monitoring',opsCasePage=0,opsCaseState='active';
+let opsPendingForce=false;
 async function refreshOperations(force=false){
- if(opsLoading||(!force&&Date.now()-opsLastLoad<4000))return;
- opsLoading=true;try{const next=await api('/api/operations',undefined,30000);const changed=JSON.stringify(next)!==JSON.stringify(opsData);opsData=next;opsError='';opsLastLoad=Date.now();updateAssetIdentity();updateEvidenceTimeline();if(['operations','overview','assets','findings'].includes(page)&&(force||changed))render();}catch(error){opsError=error.message;updateAssetIdentity();updateEvidenceTimeline();if(['operations','overview','assets','findings'].includes(page))render();}finally{opsLoading=false;}
+ if(opsLoading){if(force)opsPendingForce=true;return;}
+ if(!force&&Date.now()-opsLastLoad<4000)return;
+ const generation=typeof refreshGeneration==='number'?refreshGeneration:0;
+ const workspaceId=typeof currentWorkspaceId==='function'?currentWorkspaceId():'';
+ opsLoading=true;opsPendingForce=false;
+ try{
+  const next=await api('/api/operations',undefined,30000);
+  if(typeof refreshGeneration==='number'&&generation!==refreshGeneration)return;
+  if(workspaceId&&typeof currentWorkspaceId==='function'&&workspaceId!==currentWorkspaceId())return;
+  const changed=JSON.stringify(next)!==JSON.stringify(opsData);opsData=next;opsError='';opsLastLoad=Date.now();
+  updateAssetIdentity();updateEvidenceTimeline();
+  if(['operations','overview','assets','findings'].includes(page)&&(force||changed))render();
+ }catch(error){
+  if(typeof refreshGeneration==='number'&&generation!==refreshGeneration)return;
+  if(workspaceId&&typeof currentWorkspaceId==='function'&&workspaceId!==currentWorkspaceId())return;
+  opsError=error.message;updateAssetIdentity();updateEvidenceTimeline();
+  if(['operations','overview','assets','findings'].includes(page))render();
+ }finally{
+  opsLoading=false;
+  if(opsPendingForce)refreshOperations(true);
+ }
 }
 const opsOperations=()=>opsData?.operations||{monitors:[],assets:[],alerts:[],webhooks:[],deliveries:[],verifications:[],backup:{}};
 function opsEmpty(title,message){return empty('layers',tr(title),tr(message));}

@@ -627,9 +627,12 @@ fn analyze_records<'a>(
 
 fn version_looks_distro_packaged(version: &str) -> bool {
     let lower = version.to_ascii_lowercase();
+    let el_release = lower.as_bytes().windows(4).any(|window| {
+        window[0] == b'.' && window[1] == b'e' && window[2] == b'l' && window[3].is_ascii_digit()
+    });
     lower.contains("+deb")
         || lower.contains("ubuntu")
-        || lower.contains(".el")
+        || el_release
         || lower.contains("rpm")
         || lower.contains("~dfsg")
         || lower.contains("+git")
@@ -958,10 +961,11 @@ fn parse_cpe(cpe: &str) -> Option<ParsedCpe> {
         // evidence that a generic banner cannot establish.
         return None;
     }
+    // Unknown target_sw must not drop the whole CPE row (false negatives).
     let platform = if matches!(p[10], "*" | "-") {
         None
     } else {
-        Some(TargetPlatform::from_cpe(p[10])?)
+        TargetPlatform::from_cpe(p[10])
     };
     let vendor = unescape_cpe(p[3])?;
     let product = unescape_cpe(p[4])?;
@@ -993,37 +997,44 @@ fn cvss(cve: &Value) -> (String, Option<f32>) {
         "cvssMetricV30",
         "cvssMetricV2",
     ] {
-        if let Some(metric) = cve
+        let Some(metrics) = cve
             .get("metrics")
             .and_then(|m| m.get(key))
             .and_then(Value::as_array)
-            .and_then(|a| a.first())
-            .and_then(|m| m.get("cvssData"))
-        {
-            let score = metric
-                .get("baseScore")
-                .and_then(Value::as_f64)
-                .map(|n| n as f32);
-            let severity = metric
-                .get("baseSeverity")
-                .and_then(Value::as_str)
-                .or_else(|| {
-                    score.map(|s| {
-                        if s >= 9.0 {
-                            "critical"
-                        } else if s >= 7.0 {
-                            "high"
-                        } else if s >= 4.0 {
-                            "medium"
-                        } else {
-                            "low"
-                        }
-                    })
+        else {
+            continue;
+        };
+        let metric = metrics
+            .iter()
+            .find(|m| m.get("type").and_then(Value::as_str) == Some("Primary"))
+            .or_else(|| metrics.first())
+            .and_then(|m| m.get("cvssData"));
+        let Some(metric) = metric else {
+            continue;
+        };
+        let score = metric
+            .get("baseScore")
+            .and_then(Value::as_f64)
+            .map(|n| n as f32);
+        let severity = metric
+            .get("baseSeverity")
+            .and_then(Value::as_str)
+            .or_else(|| {
+                score.map(|s| {
+                    if s >= 9.0 {
+                        "critical"
+                    } else if s >= 7.0 {
+                        "high"
+                    } else if s >= 4.0 {
+                        "medium"
+                    } else {
+                        "low"
+                    }
                 })
-                .unwrap_or("info")
-                .to_ascii_lowercase();
-            return (severity, score);
-        }
+            })
+            .unwrap_or("info")
+            .to_ascii_lowercase();
+        return (severity, score);
     }
     ("info".into(), None)
 }
@@ -1222,6 +1233,37 @@ mod tests {
         assert!(version_looks_distro_packaged("2.4.58+deb11u1"));
         assert!(version_looks_distro_packaged("1.2.3.el7"));
         assert!(!version_looks_distro_packaged("2.4.58"));
+        assert!(!version_looks_distro_packaged("1.2.3.else"));
+        assert!(!version_looks_distro_packaged("1.0.elastic"));
+    }
+
+    #[test]
+    fn parse_cpe_keeps_unknown_target_software() {
+        let parsed = parse_cpe("cpe:2.3:a:vendor:product:1.0:*:*:*:*:wordpress:*:*").unwrap();
+        assert_eq!(parsed.product, "product");
+        assert_eq!(parsed.version.as_deref(), Some("1.0"));
+        assert!(parsed.platform.is_none());
+    }
+
+    #[test]
+    fn cvss_prefers_primary_metric() {
+        let cve = serde_json::json!({
+            "metrics": {
+                "cvssMetricV31": [
+                    {
+                        "type": "Secondary",
+                        "cvssData": {"baseScore": 4.0, "baseSeverity": "MEDIUM"}
+                    },
+                    {
+                        "type": "Primary",
+                        "cvssData": {"baseScore": 9.8, "baseSeverity": "CRITICAL"}
+                    }
+                ]
+            }
+        });
+        let (severity, score) = cvss(&cve);
+        assert_eq!(severity, "critical");
+        assert_eq!(score, Some(9.8));
     }
     #[test]
     fn bounded_version_match_produces_candidate_not_confirmed_finding() {
