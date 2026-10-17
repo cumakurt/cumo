@@ -338,6 +338,8 @@ document.addEventListener('keydown',event=>{
     openCommandPalette();
     return;
   }
+  const typing=event.target?.closest?.('input,textarea,select,[contenteditable="true"]');
+  if(typing)return;
   if(page!=='findings'||dialog.open)return;
   const rows=[...document.querySelectorAll('tr[data-finding-index]')];
   if(!rows.length)return;

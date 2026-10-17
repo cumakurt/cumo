@@ -29,6 +29,71 @@ fn task_mut<'a>(db: &'a mut Store, id: &str) -> Result<&'a mut Task, String> {
         .ok_or_else(|| "Task not found".into())
 }
 
+fn live_poc_phase_status(
+    catalog_index: Option<u64>,
+    phase: crate::poc::Phase,
+) -> (String, Vec<String>) {
+    let Some(index) = catalog_index.map(|value| value as usize) else {
+        return (
+            "no_recovered_program".into(),
+            vec!["No recovered catalog index for this source record".into()],
+        );
+    };
+    let Some(rule) = crate::poc::catalog().get(index) else {
+        return (
+            "unsupported_with_reasons".into(),
+            vec!["Catalog index is outside the typed PoC catalog".into()],
+        );
+    };
+    let problems = crate::poc::preflight(rule, phase);
+    if problems.is_empty() {
+        ("portable_offline_fixtures_passed".into(), Vec::new())
+    } else {
+        ("unsupported_with_reasons".into(), problems)
+    }
+}
+
+fn overlay_reference_inventory(mut inventory: Value) -> Result<Value, String> {
+    let records = inventory
+        .get_mut("examples")
+        .and_then(|value| value.as_array_mut())
+        .ok_or("Reference inventory has no examples")?;
+    for record in records.iter_mut() {
+        let catalog_index = record.get("catalog_index").and_then(|value| value.as_u64());
+        if catalog_index.is_none() {
+            continue;
+        }
+        let (scan_status, scan_problems) =
+            live_poc_phase_status(catalog_index, crate::poc::Phase::Scan);
+        let (exploit_status, exploit_problems) =
+            live_poc_phase_status(catalog_index, crate::poc::Phase::Exploit);
+        record["rust_scan_status"] = json!(scan_status);
+        record["rust_exploit_status"] = json!(exploit_status);
+        record["rust_scan_problems"] = json!(scan_problems);
+        record["rust_exploit_problems"] = json!(exploit_problems);
+    }
+    // Unique catalog objects may appear in multiple inventory examples; count unique
+    // supported phases from the live typed catalog instead of per-example rows.
+    let mut unique_scan = 0usize;
+    let mut unique_exploit = 0usize;
+    for rule in crate::poc::catalog() {
+        if crate::poc::preflight(rule, crate::poc::Phase::Scan).is_empty() {
+            unique_scan += 1;
+        }
+        if crate::poc::preflight(rule, crate::poc::Phase::Exploit).is_empty() {
+            unique_exploit += 1;
+        }
+    }
+    if let Some(summary) = inventory.get_mut("summary")
+        && let Some(coverage) = summary.get_mut("typed_rust_phase_coverage")
+    {
+        coverage["portable_scan_phases"] = json!(unique_scan);
+        coverage["portable_exploit_phases"] = json!(unique_exploit);
+        coverage["live_preflight_overlay"] = json!(true);
+    }
+    Ok(inventory)
+}
+
 fn triage_finding(db: &mut Store, task_id: &str, id: &str, status: &str) -> Result<(), String> {
     if !["open", "reviewed", "accepted", "resolved", "not_applicable"].contains(&status) {
         return Err("Unsupported finding status".into());
@@ -378,10 +443,12 @@ pub fn dispatch(
                 Ok(value)
             }
             "/api/unified-rules" => {
-                let inventory: serde_json::Value = serde_json::from_str(include_str!(
-                    "../docs/reference/cumo-reference-inventory.json"
-                ))
-                .map_err(|e| format!("Invalid embedded inventory: {e}"))?;
+                let inventory = overlay_reference_inventory(
+                    serde_json::from_str(include_str!(
+                        "../docs/reference/cumo-reference-inventory.json"
+                    ))
+                    .map_err(|e| format!("Invalid embedded inventory: {e}"))?,
+                )?;
                 let records = inventory["examples"]
                     .as_array()
                     .ok_or("Reference inventory has no examples")?;
@@ -400,17 +467,19 @@ pub fn dispatch(
                     entries.push(json!({"id":record["id"],"name":record["name"],"kind":"recovered_reference","status":record["status"],"scan_status":record["rust_scan_status"],"exploit_status":record["rust_exploit_status"],"dependencies":record["dependencies"],"reason_codes":record["reason_codes"],"catalog_index":record["catalog_index"],"source":record["source"],"validation":record["validation"]}));
                 }
                 Ok(
-                    json!({"entries":entries,"mandatory_evidence_rules":crate::vulnerability::catalog().len(),"reference_source_records":records.len(),"common_entry_count":entries.len()}),
+                    json!({"entries":entries,"mandatory_evidence_rules":crate::vulnerability::catalog().len(),"reference_source_records":records.len(),"common_entry_count":entries.len(),"portable_scan_phases":inventory["summary"]["typed_rust_phase_coverage"]["portable_scan_phases"]}),
                 )
             }
             "/api/reference-rules" => {
                 serde_json::from_str(include_str!("../resources/cumo-reference-rules.json"))
                     .map_err(|e| format!("Invalid embedded reference catalog: {e}"))
             }
-            "/api/reference-inventory" => serde_json::from_str(include_str!(
-                "../docs/reference/cumo-reference-inventory.json"
-            ))
-            .map_err(|e| format!("Invalid embedded reference inventory: {e}")),
+            "/api/reference-inventory" => overlay_reference_inventory(
+                serde_json::from_str(include_str!(
+                    "../docs/reference/cumo-reference-inventory.json"
+                ))
+                .map_err(|e| format!("Invalid embedded reference inventory: {e}"))?,
+            ),
             "/api/rules" => Ok(json!(
                 crate::vulnerability::catalog()
                     .iter()
@@ -944,6 +1013,7 @@ mod tests {
         assert_eq!(catalog["mandatory_evidence_rules"], 62);
         assert_eq!(catalog["reference_source_records"], 1522);
         assert_eq!(catalog["common_entry_count"], 1584);
+        assert_eq!(catalog["portable_scan_phases"], 571);
         let entries = catalog["entries"].as_array().unwrap();
         assert_eq!(entries.len(), 1584);
         assert!(
@@ -957,6 +1027,21 @@ mod tests {
                 .iter()
                 .any(|entry| entry["kind"] == "recovered_reference"
                     && entry.get("dependencies").is_some())
+        );
+        // Live preflight overlay keeps unified catalog aligned with /api/poc-rules.
+        let unblocked = entries
+            .iter()
+            .find(|entry| entry["catalog_index"] == 231)
+            .expect("catalog index 231 inventory example");
+        assert_eq!(unblocked["scan_status"], "portable_offline_fixtures_passed");
+        let inventory = dispatch(&store, "GET", "/api/reference-inventory", b"").unwrap();
+        assert_eq!(
+            inventory["summary"]["typed_rust_phase_coverage"]["portable_scan_phases"],
+            571
+        );
+        assert_eq!(
+            inventory["summary"]["typed_rust_phase_coverage"]["live_preflight_overlay"],
+            true
         );
         drop(store);
         fs::remove_dir_all(directory).unwrap();

@@ -409,6 +409,20 @@ fn serve(
             b"JSON and a valid session token are required",
         );
     }
+    let path_for_auth = path.split_once('?').map(|(base, _)| base).unwrap_or(path);
+    // Dictionary documents include full credential rows; require the session token.
+    if method == "GET"
+        && path_for_auth.starts_with("/api/dictionaries/")
+        && path_for_auth != "/api/dictionaries/"
+        && field("x-cumo-token") != Some(token)
+    {
+        return respond(
+            stream,
+            403,
+            "text/plain",
+            b"A valid session token is required for dictionary contents",
+        );
+    }
     while request.len() < header_end + length {
         let n = stream.read(&mut buffer)?;
         if n == 0 {

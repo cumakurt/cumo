@@ -1,9 +1,9 @@
 {
-  "source_distribution": "cumo-linux-x64-2.9.32",
+  "source_distribution": "reference-distribution-2.9.32",
   "files": [
     {
       "file": "ftp_user_pass.dict",
-      "source": "cumo-linux-x64-2.9.32/golib/ftp_user_pass.dict",
+      "source": "reference-distribution-2.9.32/golib/ftp_user_pass.dict",
       "sha256": "22f0ece9d3509ba785e96ad3afb9018e9e5e02e9a5e79974faeeda530da35e05",
       "bytes": 52,
       "lines": 4,
@@ -14,7 +14,7 @@
     },
     {
       "file": "mqtt_user_pass.dict",
-      "source": "cumo-linux-x64-2.9.32/golib/mqtt_user_pass.dict",
+      "source": "reference-distribution-2.9.32/golib/mqtt_user_pass.dict",
       "sha256": "66da71b9deb98d132a9659fa85d34eb98749c304462f85399866676f6da9ddda",
       "bytes": 33,
       "lines": 3,
@@ -25,7 +25,7 @@
     },
     {
       "file": "mssql_user_pass.dict",
-      "source": "cumo-linux-x64-2.9.32/golib/mssql_user_pass.dict",
+      "source": "reference-distribution-2.9.32/golib/mssql_user_pass.dict",
       "sha256": "2b7de384608ccb1dcf13502c17d477c57f25a9f48e35708b5a27984e952b6ad5",
       "bytes": 13,
       "lines": 2,
@@ -36,7 +36,7 @@
     },
     {
       "file": "mysql_user_pass.dict",
-      "source": "cumo-linux-x64-2.9.32/golib/mysql_user_pass.dict",
+      "source": "reference-distribution-2.9.32/golib/mysql_user_pass.dict",
       "sha256": "218d46e361a5f98957a83877fa6754258e49fe435c1886b3589313ca58ef0664",
       "bytes": 42,
       "lines": 4,
@@ -47,7 +47,7 @@
     },
     {
       "file": "postgres_user_pass.dict",
-      "source": "cumo-linux-x64-2.9.32/golib/postgres_user_pass.dict",
+      "source": "reference-distribution-2.9.32/golib/postgres_user_pass.dict",
       "sha256": "19db114cfb38fc97237d90d2b8b094f23a44121b5f8ec46c07cf1277c3450a30",
       "bytes": 17,
       "lines": 1,
@@ -58,7 +58,7 @@
     },
     {
       "file": "rdp_user_pass.dict",
-      "source": "cumo-linux-x64-2.9.32/golib/rdp_user_pass.dict",
+      "source": "reference-distribution-2.9.32/golib/rdp_user_pass.dict",
       "sha256": "3b3b1fbc282b1420756f0a45b704b2886c3760f0b06ab83b274479e096268938",
       "bytes": 17946,
       "lines": 1180,
@@ -69,7 +69,7 @@
     },
     {
       "file": "smb_user_pass.dict",
-      "source": "cumo-linux-x64-2.9.32/golib/smb_user_pass.dict",
+      "source": "reference-distribution-2.9.32/golib/smb_user_pass.dict",
       "sha256": "6cbad3ca6968164ed5119923b50d48c75e5257439caa913290a44c5ee49ab6b8",
       "bytes": 390,
       "lines": 18,
@@ -80,7 +80,7 @@
     },
     {
       "file": "snmp_pass.dict",
-      "source": "cumo-linux-x64-2.9.32/golib/snmp_pass.dict",
+      "source": "reference-distribution-2.9.32/golib/snmp_pass.dict",
       "sha256": "745b4a3f23f73d85722a1163fb75ca4f06c033df8559eb49c5455f1cff764161",
       "bytes": 825,
       "lines": 118,
@@ -91,7 +91,7 @@
     },
     {
       "file": "ssh_user_pass.dict",
-      "source": "cumo-linux-x64-2.9.32/golib/ssh_user_pass.dict",
+      "source": "reference-distribution-2.9.32/golib/ssh_user_pass.dict",
       "sha256": "62950219d4a50191705e72a34d900285741fe624371a07d5269399ab38197c93",
       "bytes": 37,
       "lines": 3,
@@ -102,7 +102,7 @@
     },
     {
       "file": "tomcat_user_pass.dict",
-      "source": "cumo-linux-x64-2.9.32/golib/tomcat_user_pass.dict",
+      "source": "reference-distribution-2.9.32/golib/tomcat_user_pass.dict",
       "sha256": "b2606caf0391a7bb6cf35a5bc4e970efcce8e3ae24e4438a0a1b5b526fdf5202",
       "bytes": 169,
       "lines": 12,
@@ -113,7 +113,7 @@
     },
     {
       "file": "user_pass.dict",
-      "source": "cumo-linux-x64-2.9.32/golib/user_pass.dict",
+      "source": "reference-distribution-2.9.32/golib/user_pass.dict",
       "sha256": "4af1f964af87ed62f2b953e8b0269b2ad8dfbcba57b5eebddcb9e8f0cc4379da",
       "bytes": 12,
       "lines": 1,
@@ -124,7 +124,7 @@
     },
     {
       "file": "vnc_user_pass.dict",
-      "source": "cumo-linux-x64-2.9.32/golib/vnc_user_pass.dict",
+      "source": "reference-distribution-2.9.32/golib/vnc_user_pass.dict",
       "sha256": "6e813a7d103c28599442796aead5ebefa3b5e02c2967d50752a8eda0b4a9420e",
       "bytes": 15,
       "lines": 2,

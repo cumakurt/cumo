@@ -188,3 +188,39 @@ Keep (runtime / regen): `resources/cumo-reference-rules.json`, `docs/reference/c
 
 - No contiguous brand token remains in app sources/catalogs (false-positive base64 in `ui/catalog/brands.json` only)
 - `cargo test` 256 pass / 1 ignored; `generate_poc_rules.py --check` and `ui_contract` pass
+
+# End-to-end audit fix (2026-10-17)
+
+- [x] Lifecycle: stop/failed gates on analyze/capture; durable startup persist failure
+- [x] UI: findings hotkeys ignore inputs; safeHttpUrl; catalog counts 1584/62
+- [x] Inventory: live PoC status overlay on unified-rules; VALIDATION checks count
+- [x] Security: dictionary GET requires token; UI always sends token
+- [x] Verify: fmt / clippy / cargo test / ui contracts + Review
+
+## Review
+
+### Verified fixes
+
+1. **Stop/failed lifecycle (P0)** — `analyze_open` / host liveness / `upsert_service` / auth follow-up no longer mutate after non-`running`; capture gated with `wait_until_runnable`; `capture_aborted` treats `failed` like `stopped`. Tests: `wait_until_runnable_rejects_stopped_and_failed`, `capture_aborts_for_stopped_and_failed_tasks`.
+2. **Startup persist (P0)** — failed `running` persist now uses a second `db.change` to durable-fail; passwords cleared only when that save succeeds.
+3. **Findings hotkeys (P1)** — ignore when focus is `input/textarea/select/contenteditable` (`ui/ux.js`).
+4. **javascript: href (P1)** — `safeHttpUrl()` for web captures and factory docs; contract coverage.
+5. **Catalog drift (P1)** — `/api/unified-rules` + `/api/reference-inventory` overlay live PoC preflight (571 portable scans); UI Load **1,584** / fallback **62**.
+6. **Dictionary GET token (P1)** — HTTP requires `X-Cumo-Token` for `/api/dictionaries/{profile}`; UI `api()` always sends token.
+7. **Provenance hygiene (P2)** — cleared 79 rewritten fake `GifAddress` URLs; dictionary manifest uses `reference-distribution-2.9.32`; regenerated `SOURCE_SHA256` only.
+
+### Validation
+
+- `rustfmt` on touched Rust files; `cargo clippy --offline --bin cumo -- -D warnings`: pass
+- `cargo test --offline --bin cumo -- --test-threads=1`: **258 passed**, 1 ignored
+- `python3 tools/generate_poc_rules.py --check`: Verified
+- `node --check ui/app.js ui/ux.js`; `node tests/ui_contract.cjs`; `node tests/analysis_contract.cjs`: pass
+
+### Open / deferred
+
+- Broad GET auth for `/api/state`, exports, screenshots (loopback same-user model; only dictionaries tightened this round)
+- Embedded inventory JSON on disk still stores historical 566 until next offline regen; API overlay is source of truth at runtime
+- Author emails / schema keys rewritten during brand scrub remain neutralized (not restored)
+- Live FOFA, webhooks, FreeRDP/SSH lab, full NVD mirror sync: not re-run here
+- NVD candidate / port-only / auth-port heuristics: intentional candidate FP risk; no labeled FP/FN rates
+

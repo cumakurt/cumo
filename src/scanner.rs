@@ -85,7 +85,11 @@ fn probe(
             return Err(format!("Network access denied: {e}"));
         }
         Err(_) if interface.is_empty() => return Ok(None),
-        Err(e) if e.contains("timed out") || e.contains("failed") || e.contains("Network is unreachable") => {
+        Err(e)
+            if e.contains("timed out")
+                || e.contains("failed")
+                || e.contains("Network is unreachable") =>
+        {
             return Ok(None);
         }
         Err(e) => return Err(e),
@@ -190,12 +194,28 @@ pub fn start_scheduler(store: SharedStore) {
                         });
                         if let Err(error) = result {
                             eprintln!("Start scan: {error}");
-                            if let Some(task) = db.workspace.tasks.iter_mut().find(|t| &t.id == id)
-                            {
-                                task.status = "failed".into();
-                                task.audit.passwords.clear();
-                                task.error =
-                                    Some(format!("Could not persist task startup: {error}"));
+                            // Persist failure must be durable; do not leave memory-only
+                            // "failed" while disk still says queued, and do not clear
+                            // passwords unless the failed state is saved.
+                            let mark = db.change(|db| {
+                                if let Some(task) =
+                                    db.workspace.tasks.iter_mut().find(|t| &t.id == id)
+                                    && task.status == "queued"
+                                {
+                                    task.status = "failed".into();
+                                    task.audit.passwords.clear();
+                                    task.error =
+                                        Some(format!("Could not persist task startup: {error}"));
+                                    db.event(format!(
+                                        "Task {id}: could not persist startup · {error}"
+                                    ));
+                                }
+                                Ok(())
+                            });
+                            if let Err(persist_error) = mark {
+                                eprintln!(
+                                    "Could not persist failed startup for {id}: {persist_error}"
+                                );
                             }
                         }
                         if db
@@ -426,8 +446,8 @@ fn confirm_alive_hosts(
                             if let Some(task) =
                                 db.workspace.tasks.iter_mut().find(|task| task.id == id)
                             {
-                                // Only confirmed hosts become assets.
-                                if confirmed {
+                                // Only confirmed hosts become assets, and only while running.
+                                if confirmed && task.status == "running" {
                                     let discovery = crate::advanced::Report {
                                         address: Some(ip.to_string()),
                                         ping: report.icmp.clone(),
@@ -459,6 +479,7 @@ fn confirm_alive_hosts(
                             let finished = done.fetch_add(1, Ordering::Relaxed) + 1;
                             if let Some(task) =
                                 db.workspace.tasks.iter_mut().find(|task| task.id == id)
+                                && task.status == "running"
                             {
                                 task.phase = format!("host liveness · {finished}/{}", hosts.len());
                             }
@@ -474,7 +495,7 @@ fn confirm_alive_hosts(
                             return;
                         }
                     }
-                    if confirmed {
+                    if confirmed && wait_until_runnable(store, id) {
                         alive.lock().unwrap().push((host.clone(), *ip));
                     } else {
                         skipped.fetch_add(1, Ordering::Relaxed);
@@ -887,9 +908,7 @@ fn analyze_open(
 
                     let mut osv_findings = Vec::new();
                     let mut osv_error = None;
-                    if assessments
-                        && let Some(service) = service.as_ref()
-                    {
+                    if assessments && let Some(service) = service.as_ref() {
                         let printer_skip = task.advanced.exclude_printers
                             && (crate::net_policy::is_printer_port(service.port)
                                 || crate::net_policy::is_printer_device(
@@ -931,9 +950,11 @@ fn analyze_open(
                         return;
                     };
                     let finished = done.fetch_add(1, Ordering::Relaxed) + 1;
-                    if task.status == "running" {
-                        task.phase = format!("{phase_name} · {finished}/{}", open.len());
+                    // Stop/failed must not keep mutating assets or findings.
+                    if task.status != "running" {
+                        return;
                     }
+                    task.phase = format!("{phase_name} · {finished}/{}", open.len());
                     if let Some(service) = service {
                         let port = service.port;
                         let printer_skip = task.advanced.exclude_printers
@@ -1018,6 +1039,9 @@ fn upsert_service(
     let Some(task) = db.workspace.tasks.iter_mut().find(|task| task.id == id) else {
         return Ok(());
     };
+    if task.status != "running" {
+        return Ok(());
+    }
     let port = service.port;
     if let Some(asset) = task.assets.iter_mut().find(|asset| asset.host == host) {
         if let Some(existing) = asset.services.iter_mut().find(|entry| entry.port == port) {
@@ -1139,6 +1163,7 @@ fn audit_discovered_services(
                 }
                 let mut db = lock_store(store)?;
                 if let Some(task) = db.workspace.tasks.iter_mut().find(|t| t.id == id)
+                    && task.status == "running"
                     && let Some(saved) = task
                         .assets
                         .iter_mut()
@@ -1154,14 +1179,19 @@ fn audit_discovered_services(
                             saved.web_pages.push(page);
                         }
                     }
+                    db.event(format!(
+                        "Task {id}: authenticated web follow-up on port {} · cookie names recorded without values",
+                        service.port
+                    ));
+                    db.save()?;
                 }
-                db.event(format!(
-                    "Task {id}: authenticated web follow-up on port {} · cookie names recorded without values",
-                    service.port
-                ));
-                db.save()?;
             }
             let mut db = lock_store(store)?;
+            if let Some(task) = db.workspace.tasks.iter_mut().find(|t| t.id == id)
+                && task.status != "running"
+            {
+                continue;
+            }
             db.event(format!(
                 "Task {id}: credential audit on port {} · {} attempts · {} matches · {} errors",
                 service.port,
@@ -1521,20 +1551,23 @@ fn run_task(store: SharedStore, id: String, resolver: &Resolver) {
         lock_store(&store)?.event(format!(
             "Task {id}: evidence analysis recorded {finding_count} findings"
         ));
-        if settings.deep_analysis && !lock_store(&store)?.workspace.assurance.policy.enabled {
-            crate::web::capture_task(&store, &id)?;
-        } else if lock_store(&store)?.workspace.assurance.policy.enabled {
-            let mut db = lock_store(&store)?;
-            if let Some(t) = db.workspace.tasks.iter_mut().find(|t| t.id == id) {
-                for p in t
-                    .assets
-                    .iter_mut()
-                    .flat_map(|a| &mut a.services)
-                    .flat_map(|s| &mut s.web_pages)
-                {
-                    p.screenshot_error = Some(
-                        "Browser capture disabled by the enforced central network policy".into(),
-                    );
+        if wait_until_runnable(&store, &id) {
+            if settings.deep_analysis && !lock_store(&store)?.workspace.assurance.policy.enabled {
+                crate::web::capture_task(&store, &id)?;
+            } else if lock_store(&store)?.workspace.assurance.policy.enabled {
+                let mut db = lock_store(&store)?;
+                if let Some(t) = db.workspace.tasks.iter_mut().find(|t| t.id == id) {
+                    for p in t
+                        .assets
+                        .iter_mut()
+                        .flat_map(|a| &mut a.services)
+                        .flat_map(|s| &mut s.web_pages)
+                    {
+                        p.screenshot_error = Some(
+                            "Browser capture disabled by the enforced central network policy"
+                                .into(),
+                        );
+                    }
                 }
             }
         }
@@ -1883,6 +1916,30 @@ mod tests {
         assert_eq!(db.active_tasks.len(), MAX_ACTIVE_TASKS - 1);
         assert!(db.active_tasks.insert("task-overflow".into()));
         drop(db);
+        std::fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn wait_until_runnable_rejects_stopped_and_failed() {
+        let directory = std::env::temp_dir().join(format!(
+            "cumo-runnable-gate-{}-{}",
+            std::process::id(),
+            now()
+        ));
+        let mut db = Store::open(&directory).unwrap();
+        let fixture: serde_json::Value =
+            serde_json::from_str(include_str!("../examples/sample-tasks.json")).unwrap();
+        let mut task: Task = serde_json::from_value(fixture["tasks"][0].clone()).unwrap();
+        let id = task.id.clone();
+        task.status = "stopped".into();
+        db.workspace.tasks.push(task);
+        let store = Arc::new(Mutex::new(db));
+        assert!(!wait_until_runnable(&store, &id));
+        store.lock().unwrap().workspace.tasks[0].status = "failed".into();
+        assert!(!wait_until_runnable(&store, &id));
+        store.lock().unwrap().workspace.tasks[0].status = "running".into();
+        assert!(wait_until_runnable(&store, &id));
+        drop(store);
         std::fs::remove_dir_all(directory).unwrap();
     }
 

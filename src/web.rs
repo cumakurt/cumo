@@ -587,8 +587,7 @@ pub fn probe_exposures(
             continue;
         }
         for scheme in &schemes {
-            let Some((status, body)) =
-                http_get(host, address, scheme, &check.path, timeout, proxy)
+            let Some((status, body)) = http_get(host, address, scheme, &check.path, timeout, proxy)
             else {
                 continue;
             };
@@ -849,6 +848,10 @@ impl BrowserWorker {
     }
 }
 
+fn capture_aborted(status: &str) -> bool {
+    matches!(status, "stopped" | "failed")
+}
+
 fn stopped(store: &SharedStore, id: &str) -> bool {
     store
         .lock()
@@ -857,7 +860,7 @@ fn stopped(store: &SharedStore, id: &str) -> bool {
         .tasks
         .iter()
         .find(|t| t.id == id)
-        .is_none_or(|t| t.status == "stopped")
+        .is_none_or(|t| capture_aborted(&t.status))
 }
 
 fn wait_while_paused(store: &SharedStore, id: &str) -> bool {
@@ -965,7 +968,7 @@ pub fn capture_service_pages(
             .iter_mut()
             .find(|t| t.id == id)
             .ok_or("Task disappeared")?;
-        if task.status == "stopped" || !task.deep_analysis {
+        if capture_aborted(&task.status) || !task.deep_analysis {
             return Ok(());
         }
         let asset_index = task
@@ -1047,7 +1050,7 @@ pub fn capture_task(store: &SharedStore, id: &str) -> Result<(), String> {
         let Some(task) = db.workspace.tasks.iter_mut().find(|t| t.id == id) else {
             return Err("Task disappeared".into());
         };
-        if task.status == "stopped" {
+        if capture_aborted(&task.status) {
             return Ok(());
         }
         task.phase = "screenshots".into();
@@ -1384,5 +1387,67 @@ mod tests {
                 .any(|observation| observation.probe == "redis_info")
         );
         assert!(!format!("{redis:?}").contains("redis_version:0.0.0"));
+    }
+
+    #[test]
+    fn capture_aborts_for_stopped_and_failed_tasks() {
+        use std::sync::Arc;
+
+        assert!(capture_aborted("stopped"));
+        assert!(capture_aborted("failed"));
+        assert!(!capture_aborted("running"));
+        assert!(!capture_aborted("paused"));
+        assert!(!capture_aborted("queued"));
+
+        let directory =
+            std::env::temp_dir().join(format!("cumo-capture-abort-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&directory);
+        let mut db = crate::store::Store::open(&directory).unwrap();
+        let fixture: serde_json::Value =
+            serde_json::from_str(include_str!("../examples/sample-tasks.json")).unwrap();
+        let mut task: crate::model::Task =
+            serde_json::from_value(fixture["tasks"][0].clone()).unwrap();
+        task.status = "failed".into();
+        task.deep_analysis = true;
+        task.assets = vec![crate::model::Asset {
+            host: "192.0.2.1".into(),
+            services: vec![crate::model::Service {
+                port: 80,
+                protocol: "TCP".into(),
+                name: "HTTP".into(),
+                evidence: String::new(),
+                basis: "fixture".into(),
+                web_pages: vec![WebPage {
+                    url: "http://192.0.2.1/".into(),
+                    scheme: "http".into(),
+                    status_code: 200,
+                    content_type: "text/html".into(),
+                    title: String::new(),
+                    screenshot: None,
+                    screenshot_error: None,
+                    authenticated: false,
+                }],
+                web_probe_error: None,
+                fingerprint: Default::default(),
+                audit: Default::default(),
+                exposure_observations: Vec::new(),
+            }],
+            notes: String::new(),
+            tags: String::new(),
+            discovery: Default::default(),
+        }];
+        let id = task.id.clone();
+        db.workspace.tasks.push(task);
+        let store = Arc::new(Mutex::new(db));
+        assert!(stopped(&store, &id));
+        capture_task(&store, &id).unwrap();
+        {
+            let db = store.lock().unwrap();
+            let page = &db.workspace.tasks[0].assets[0].services[0].web_pages[0];
+            assert!(page.screenshot.is_none());
+            assert!(page.screenshot_error.is_none());
+        }
+        drop(store);
+        let _ = std::fs::remove_dir_all(directory);
     }
 }
