@@ -146,3 +146,15 @@ Finding status/evidence changes retain separate before/after columns. Categories
 paginate in groups of 25. Changing either selected source clears stale results.
 Scope/coverage mismatch warnings and the backend's omission of unsafe absence
 comparisons remain intact. No disappearance is labeled a confirmed closure.
+
+## Web capture gallery
+
+Web cards share image dimensions, host/port, saved/error/pending state and source
+scan time. A completed/imported observation without a file is not labeled pending.
+Capture history opens a viewport-sized viewer with fit/actual-pixel inspection,
+original-image access and two recorded observations side by side. History matches
+exact host, TCP port and URL across workspace tasks; the automatic baseline uses
+an older saved capture, not an inferred identity. Failed/missing images remain
+explicit. Independent capture timestamps are unavailable, so scan observation time
+is labeled accordingly. Returning from asset inspection preserves its unsaved
+drafts. The gallery never revisits the target URL or initiates a capture.
