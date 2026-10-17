@@ -280,7 +280,7 @@ sandbox.FormData=class {
   getAll(key){return this.has(key)?[this.values[key]]:[];}
 };
 sandbox.calls=[];
-const scanForm={id:'scan-form',values:{name:'IPv6 fixture',targets:'::1',ports:'80',advanced_udp:'on',advanced_icmp_ping:'on',advanced_mdns:'on',advanced_upnp:'on',advanced_udp_ports:'53,123'},querySelector(){return {disabled:false,isConnected:true};}};
+const scanForm={id:'scan-form',dataset:{},values:{name:'IPv6 fixture',targets:'::1',ports:'80',advanced_udp:'on',advanced_icmp_ping:'on',advanced_mdns:'on',advanced_upnp:'on',advanced_udp_ports:'53,123'},querySelector(){return {disabled:false,isConnected:true};}};
 await listeners.get('submit')({preventDefault(){},target:scanForm});
 assert.equal(sandbox.calls.length,1);
 assert.equal(sandbox.calls[0].url,'/api/tasks');
