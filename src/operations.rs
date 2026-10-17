@@ -257,8 +257,15 @@ pub fn validate(o: &Operations) -> Result<(), String> {
             || !bounded(&c.rationale, 4000)
             || !bounded(&c.ticket, 1000)
             || c.history.len() > 128
-            || !["open", "reviewed", "accepted", "resolved", "false_positive"]
-                .contains(&c.state.as_str())
+            || ![
+                "open",
+                "reviewed",
+                "accepted",
+                "resolved",
+                "false_positive",
+                "not_applicable",
+            ]
+            .contains(&c.state.as_str())
         {
             return Err("Invalid finding case".into());
         }
@@ -363,7 +370,7 @@ pub fn priority(o: &Operations, c: &Case) -> Value {
             c.evidence_class, c.confidence
         ));
     }
-    json!({"score":score,"factors":reasons,"operator_context":p,"meaning":"Transparent work ordering, not exploit probability","active":!["resolved","accepted","false_positive"].contains(&c.state.as_str())})
+    json!({"score":score,"factors":reasons,"operator_context":p,"meaning":"Transparent work ordering, not exploit probability","active":!["resolved","accepted","false_positive","not_applicable"].contains(&c.state.as_str())})
 }
 pub(crate) fn emit(
     w: &mut Workspace,
@@ -647,17 +654,21 @@ pub fn completed(w: &mut Workspace, task_id: &str) {
         }
         for f in &mut t.findings {
             if let Some(c) = w.operations.cases.get(&finding_key(f))
-                && ["accepted", "false_positive"].contains(&c.state.as_str())
+                && ["accepted", "false_positive", "not_applicable"].contains(&c.state.as_str())
                 && c.expires_at > now()
             {
-                f.status = "accepted".into();
+                f.status = if c.state == "not_applicable" {
+                    "not_applicable".into()
+                } else {
+                    "accepted".into()
+                };
             }
         }
     }
 }
 pub fn needs_maintenance(w: &Workspace, time: u64) -> bool {
     w.operations.cases.values().any(|c| {
-        ["accepted", "false_positive"].contains(&c.state.as_str())
+        ["accepted", "false_positive", "not_applicable"].contains(&c.state.as_str())
             && c.expires_at > 0
             && c.expires_at <= time
     }) || w.operations.monitors.iter().any(|m| {
@@ -693,7 +704,7 @@ pub fn maintenance(w: &mut Workspace, time: u64) -> bool {
         .cases
         .iter()
         .filter(|(_, c)| {
-            ["accepted", "false_positive"].contains(&c.state.as_str())
+            ["accepted", "false_positive", "not_applicable"].contains(&c.state.as_str())
                 && c.expires_at > 0
                 && c.expires_at <= time
         })
@@ -921,10 +932,10 @@ pub fn mutate(db: &mut Store, action: &str, value: Value) -> Result<Value, Strin
             let state = value["state"].as_str().unwrap_or(&c.state).to_owned();
             let rationale = value["rationale"].as_str().unwrap_or("");
             let expires = value["expires_at"].as_u64().unwrap_or(0);
-            if ["accepted", "false_positive"].contains(&state.as_str())
+            if ["accepted", "false_positive", "not_applicable"].contains(&state.as_str())
                 && (rationale.trim().is_empty() || expires <= now())
             {
-                return Err("Risk acceptance and false-positive decisions need a rationale and future expiry".into());
+                return Err("Risk acceptance, false-positive, and not-applicable decisions need a rationale and future expiry".into());
             }
             c.state = state;
             c.rationale = rationale.into();
@@ -944,12 +955,10 @@ pub fn mutate(db: &mut Store, action: &str, value: Value) -> Result<Value, Strin
                 }
                 event(&mut c.history, "note", note, now());
             }
-            let state = if c.state == "false_positive" {
-                "accepted"
-            } else {
-                &c.state
-            }
-            .to_owned();
+            let state = match c.state.as_str() {
+                "false_positive" => "accepted".to_owned(),
+                other => other.to_owned(),
+            };
             let host = c.host.clone();
             let task = c.task_id.clone();
             validate(&db.workspace.operations)?;

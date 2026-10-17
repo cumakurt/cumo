@@ -35,7 +35,7 @@ Additional API routes:
 
 ## Reference catalog
 
-The Rule Workbench **Load catalog** action loads one normalized searchable list containing 55 mandatory evidence checks, all 1,522 recovered source records, declared dependencies, and Rust phase support status. The source inventory includes duplicate records, opaque containers and unrecovered Go metadata. Unsupported and exploit phases are marked as unavailable for automatic scans.
+The Rule Workbench **Load catalog** action loads one normalized searchable list containing 62 mandatory evidence checks, all 1,522 recovered source records, declared dependencies, and Rust phase support status. The source inventory includes duplicate records, opaque containers and unrecovered Go metadata. Unsupported and exploit phases are marked as unavailable for automatic scans.
 
 The reference format is deliberately distinct from the custom-rule format. The reference viewer retains original requests/metadata as provenance. Supported compiled Rust phases are exposed separately in the runtime panel; unsupported expressions and callbacks remain unavailable. Seventeen source records map to limited independent Cumo probes; that does not establish original PoC parity. The per-example table and JSON include explicit reasons and dependencies for every record.
 

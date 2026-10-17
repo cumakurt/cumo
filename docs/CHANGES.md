@@ -22,7 +22,7 @@ Full original Goby parity has not been achieved. At the time of this port log, p
 
 ## Final Rust rule port
 
-The later user instruction expanded the port beyond an inert catalog and then limited it to suitable/permitted rules. At completion of that pass, **53** independent definitions lived in `src/builtin_rules.rs` (the tree now has **55**). `src/poc.rs`, `src/poc_rules.rs` and 35 generated chunks implement 1,096 typed constructors, with 566 supported scan phases and 56 supported exploit phases. Thirty-one real native scan callbacks were translated. Unsupported phases are blocked with exact reasons. Generated runtime rule files and serialized typed definitions contain no prohibited original brand expression.
+The later user instruction expanded the port beyond an inert catalog and then limited it to suitable/permitted rules. At completion of that pass, **53** independent definitions lived in `src/builtin_rules.rs` (the tree now has **62**). `src/poc.rs`, `src/poc_rules.rs` and 35 generated chunks implement 1,096 typed constructors, with 566 supported scan phases and 56 supported exploit phases. Thirty-one real native scan callbacks were translated. Unsupported phases are blocked with exact reasons. Generated runtime rule files and serialized typed definitions contain no prohibited original brand expression.
 
 `src/poc_transport.rs` provides bounded native TCP/OpenSSL HTTP(S) execution for explicitly selected loopback fixtures. `src/poc_callback_tests.rs` verifies each of the 31 callback ports against source-derived requests/predicates. The API and UI expose actual compiled capabilities, typed definitions, offline response evaluation and local fixture run results. Original PoCs do not run automatically during discovery. The original sandbox could not exercise live loopback sockets; a later host campaign recorded in [VALIDATION.md](VALIDATION.md) passed those fixtures. Full original Goby parity remains unachieved.
 
@@ -31,7 +31,7 @@ The later user instruction expanded the port beyond an inert catalog and then li
 ## Application files
 
 - `src/rules.rs` (new): bounded version-1 passive rule validation/import/export and combined ID selection.
-- `src/vulnerability.rs`: custom rules reuse the observation matcher; at port time all 53 bundled rules had positive/negative offline fixtures (now 55).
+- `src/vulnerability.rs`: custom rules reuse the observation matcher; at port time all 53 bundled rules had positive/negative offline fixtures (now 62).
 - `src/model.rs`: workspace custom library and immutable per-task custom definitions; backwards-compatible defaults.
 - `src/store.rs`: validate persisted libraries/task definitions before use.
 - `src/scanner.rs`: use task rule definitions and preserve normal discovery/analysis flow.

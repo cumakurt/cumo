@@ -64,19 +64,66 @@ function technologyLogo(key){
  const bright=record.hex && [0,2,4].reduce((sum,i)=>sum+parseInt(record.hex.slice(i,i+2),16),0)>660;
  return `<span class="technology-logo ${bright?'logo-on-dark':''}" data-brand="${attr(key)}" role="img" aria-label="${title}" title="${title}">${record.png?`<img src="data:image/png;base64,${record.png}" alt="" width="24" height="24" loading="lazy">`:`<svg viewBox="0 0 24 24" aria-hidden="true"><path fill="#${record.hex}" d="${attr(record.path)}"/></svg>`}</span>`;
 }
-function technologyIcon(value,{brand=true,category='unknown'}={}){
- const key=brand?technologyBrand(value):null;if(key)return technologyLogo(key);
- const protocol=protocolAliases.get(normalizeTechnology(value))||category;
- return `<span class="technology-logo protocol-logo" data-protocol="${attr(protocol)}" role="img" aria-label="${attr(value||tr('Unidentified service'))}" title="${attr(value||tr('Unidentified service'))}"><svg viewBox="0 0 24 24" aria-hidden="true">${protocolGlyphs[protocol]||protocolGlyphs.unknown}</svg></span>`;
+function protocolServiceKey(value){
+ const normalized=normalizeTechnology(value);
+ if(!normalized)return 'unknown';
+ const aliases=[...protocolAliases.keys()].sort((a,b)=>b.length-a.length);
+ for(const alias of aliases){
+  if(normalized===alias||normalized.startsWith(alias+' ')||normalized.endsWith(' '+alias)||normalized.includes(' '+alias+' ')){
+   const token=alias.split(' ')[0];
+   return token.replace(/[^a-z0-9]+/g,'')||protocolAliases.get(alias)||'unknown';
+  }
+ }
+ const family=protocolAliases.get(normalized);
+ return family||normalized.split(' ')[0]||'unknown';
 }
-function serviceIdentityIcon(service){
+function protocolFamilyKey(value,category='unknown'){
+ return protocolAliases.get(normalizeTechnology(value))||category||'unknown';
+}
+function technologyIcon(value,{brand=true,category='unknown',selectable=false}={}){
+ const key=brand?technologyBrand(value):null;if(key)return technologyLogo(key);
+ const protocol=protocolFamilyKey(value,category);
+ const service=protocolServiceKey(value);
+ const label=value||tr('Unidentified service');
+ const mark=`<span class="technology-logo protocol-logo" data-protocol="${attr(protocol)}" data-service="${attr(service)}" role="img" aria-label="${attr(label)}" title="${attr(label)}"><svg viewBox="0 0 24 24" aria-hidden="true">${protocolGlyphs[protocol]||protocolGlyphs.unknown}</svg></span>`;
+ if(!selectable)return mark;
+ const selected=typeof protocolFilter!=='undefined'&&protocolFilter===service;
+ return `<button type="button" class="protocol-chip ${selected?'selected':''}" data-action="protocol-filter" data-protocol="${attr(service)}" data-family="${attr(protocol)}" aria-pressed="${selected?'true':'false'}" title="${attr(tr('Filter by protocol')+': '+label)}">${mark}<span>${esc(label)}</span></button>`;
+}
+function serviceIdentityIcon(service,{selectable=false}={}){
  const f=service.fingerprint||{};
  for(const value of [f.product,f.vendor,...(f.technologies||[]).map(t=>t.name)]){const key=technologyBrand(value);if(key)return technologyLogo(key);}
- return technologyIcon(f.service_name||service.name,{brand:false});
+ return technologyIcon(f.service_name||service.name,{brand:false,selectable});
 }
 function deviceGlyph(kind,label){
  const title=label||kind;
- return `<span class="technology-logo protocol-logo device-logo" data-protocol="${attr(kind)}" data-device="${attr(kind)}" role="img" aria-label="${attr(title)}" title="${attr(title)}"><svg viewBox="0 0 24 24" aria-hidden="true">${protocolGlyphs[kind]||protocolGlyphs.unknown}</svg></span>`;
+ return `<span class="technology-logo protocol-logo device-logo" data-protocol="${attr(kind)}" data-service="${attr(kind)}" data-device="${attr(kind)}" role="img" aria-label="${attr(title)}" title="${attr(title)}"><svg viewBox="0 0 24 24" aria-hidden="true">${protocolGlyphs[kind]||protocolGlyphs.unknown}</svg></span>`;
+}
+function protocolFilterChipBar(){
+ const counts=new Map();
+ for(const asset of assets()){
+  for(const service of asset.services||[]){
+   const name=service.fingerprint?.service_name||service.name||'';
+   const key=protocolServiceKey(name);
+   if(!key||key==='unknown')continue;
+   counts.set(key,(counts.get(key)||0)+1);
+  }
+ }
+ if(!counts.size)return '';
+ const chips=[...counts.entries()].sort((a,b)=>b[1]-a[1]||a[0].localeCompare(b[0])).slice(0,16).map(([key,count])=>{
+  const selected=protocolFilter===key;
+  const family=protocolFamilyKey(key);
+  return `<button type="button" class="protocol-chip ${selected?'selected':''}" data-action="protocol-filter" data-protocol="${attr(key)}" data-family="${attr(family)}" aria-pressed="${selected?'true':'false'}">${technologyIcon(key,{brand:false})}<span>${esc(key)}</span><small class="mono">${count}</small></button>`;
+ }).join('');
+ const clear=protocolFilter?`<button type="button" class="button small" data-action="protocol-filter-clear">${tr('Clear protocol filter')}</button>`:'';
+ return `<div class="protocol-filter-bar" role="toolbar" aria-label="${attr(tr('Protocol filter'))}"><span class="muted">${tr('Protocols')}</span>${chips}${clear}</div>`;
+}
+function assetMatchesProtocol(asset){
+ if(!protocolFilter||protocolFilter==='all')return true;
+ return (asset.services||[]).some(service=>{
+  const name=service.fingerprint?.service_name||service.name||'';
+  return protocolServiceKey(name)===protocolFilter||protocolFamilyKey(name)===protocolFilter;
+ });
 }
 function matchDeviceClass(text){
  const normalized=normalizeTechnology(text);
@@ -139,5 +186,5 @@ function serviceTechnologyBadges(service){
 const iconCategoryLabels={security:'Security',network:'Networking',hardware:'Hardware',operating_system:'Operating systems',web:'Web platforms',runtime:'Languages & runtimes',database:'Databases',infrastructure:'Infrastructure',devops:'Development & delivery',monitoring:'Monitoring',cloud:'Cloud & edge',applications:'Applications'};
 function iconCatalogView(){
  const entries=Object.entries(technologyIconCatalog.icons).filter(([,r])=>matches(r.title,r.category,tr(iconCategoryLabels[r.category]),...r.aliases));
- return heading('Technology icon catalog','Local logos for identified vendors, products and technologies.')+`<div class="notice">${icon('info')}<span>Icons illustrate recorded identities. Port numbers never establish a brand. Unknown products use protocol symbols. Trademarks belong to their owners.</span></div><section class="panel">${toolbar('',`<span>${entries.length} / ${Object.keys(technologyIconCatalog.icons).length} <span>brand icons</span> · ${Object.keys(protocolGroups).length} <span>protocol families</span></span>`)}<div class="technology-catalog">${entries.slice(0,120).map(([key,r])=>`<article class="technology-catalog-item">${technologyLogo(key)}<div><strong>${esc(r.title)}</strong><small>${esc(tr(iconCategoryLabels[r.category]))}</small><details><summary>Aliases & attribution</summary><p>${r.aliases.map(esc).join(' · ')}</p><a href="${attr(r.source)}" target="_blank" rel="noopener noreferrer">${esc(r.png?'Dashboard Icons':'Simple Icons')} · ${esc(r.version)}</a></details></div></article>`).join('')}</div>${entries.length>120?'<p class="muted">Showing the first 120 matches. Use search to narrow the catalog.</p>':''}<p><a href="/icon-attribution" target="_blank" rel="noopener">Icon licenses & attribution</a></p><h3>Protocol symbols</h3><div class="service-technologies">${Object.entries(protocolGroups).map(([key,aliases])=>`<span class="technology-badge" title="${attr(aliases.join(', '))}">${technologyIcon(aliases[0],{brand:false})}${esc(aliases.join(' / '))}</span>`).join('')}</div></section>`;
+ return heading('Technology icon catalog','Local logos for identified vendors, products and technologies.')+`<div class="notice">${icon('info')}<span>Icons illustrate recorded identities. Port numbers never establish a brand. Unknown products use protocol symbols. Trademarks belong to their owners.</span></div><section class="panel">${toolbar('',`<span>${entries.length} / ${Object.keys(technologyIconCatalog.icons).length} <span>brand icons</span> · ${Object.keys(protocolGroups).length} <span>protocol families</span></span>`)}<div class="technology-catalog">${entries.slice(0,120).map(([key,r])=>`<article class="technology-catalog-item">${technologyLogo(key)}<div><strong>${esc(r.title)}</strong><small>${esc(tr(iconCategoryLabels[r.category]))}</small><details><summary>Aliases & attribution</summary><p>${r.aliases.map(esc).join(' · ')}</p><a href="${attr(r.source)}" target="_blank" rel="noopener noreferrer">${esc(r.png?'Dashboard Icons':'Simple Icons')} · ${esc(r.version)}</a></details></div></article>`).join('')}</div>${entries.length>120?'<p class="muted">Showing the first 120 matches. Use search to narrow the catalog.</p>':''}<p><a href="/icon-attribution" target="_blank" rel="noopener">Icon licenses & attribution</a></p><h3>Protocol symbols</h3><p class="muted">${tr('Select a protocol to filter assets and the network map. Click again to clear.')}</p><div class="service-technologies protocol-picker-row">${Object.entries(protocolGroups).map(([key,aliases])=>{const sample=aliases[0];const service=protocolServiceKey(sample);const selected=protocolFilter===service||protocolFilter===key;return `<button type="button" class="protocol-chip ${selected?'selected':''}" data-action="protocol-filter" data-protocol="${attr(service)}" data-family="${attr(key)}" aria-pressed="${selected?'true':'false'}" title="${attr(aliases.join(', '))}">${technologyIcon(sample,{brand:false})}<span>${esc(aliases.slice(0,4).join(' / '))}</span></button>`;}).join('')}</div></section>`;
 }

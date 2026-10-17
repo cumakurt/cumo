@@ -471,11 +471,14 @@ fn analyze_records<'a>(
         if seen_cves.contains(&record.cve_id) {
             continue;
         }
+        let os_conflicting = service.fingerprint.os_confidence == "conflicting";
         let platform_conflict = record
             .platform
-            .is_some_and(|required| observed_platform.is_some_and(|observed| observed != required));
+            .is_some_and(|required| observed_platform.is_some_and(|observed| observed != required))
+            || (record.platform.is_some() && os_conflicting);
         // Skip when a platform CPE is required but no OS family was observed at all.
-        if record.platform.is_some() && observed_platform.is_none() {
+        // Conflicting OS hints demote instead of dropping (including KEV candidates).
+        if record.platform.is_some() && observed_platform.is_none() && !os_conflicting {
             continue;
         }
         let Some(observation) = observations.iter().find(|observed| {
@@ -503,7 +506,12 @@ fn analyze_records<'a>(
         } else {
             "product_and_version_match"
         };
-        let platform_evidence = if platform_conflict {
+        let platform_evidence = if platform_conflict && os_conflicting {
+            format!(
+                " Required CPE platform {:?} cannot be affirmed because OS hints conflict (os_confidence=conflicting); confidence is demoted.",
+                record.platform
+            )
+        } else if platform_conflict {
             format!(
                 " Required CPE platform {:?} conflicts with observed OS-family hint {:?}; confidence is demoted.",
                 record.platform, observed_platform
@@ -623,6 +631,17 @@ fn product_keys(vendor: &str, product: &str) -> BTreeSet<String> {
         "wordpress" => &["wordpress"],
         "nginx" => &["nginx"],
         "postgresql" => &["postgresql", "postgres"],
+        "mysql"
+            if vendor.eq_ignore_ascii_case("oracle") || vendor.eq_ignore_ascii_case("mysql") =>
+        {
+            &["mysql", "mysql server", "oracle mysql"]
+        }
+        "mariadb" => &["mariadb", "maria db"],
+        "redis" => &["redis", "redis server"],
+        "openssl" => &["openssl"],
+        "php" => &["php"],
+        "jquery" => &["jquery"],
+        "node.js" | "nodejs" => &["node.js", "nodejs", "node"],
         _ => &[],
     };
     let mut keys = BTreeSet::from([norm(product), norm(&format!("{vendor} {product}"))]);
@@ -1041,11 +1060,21 @@ mod tests {
                 evidence: "conflicting offline fixture".into(),
                 confidence: "banner_hint_unverified".into(),
             });
+        // Multiple families without an explicit conflicting confidence still skip.
         assert!(
             indexed
                 .analyze("192.0.2.1", &service, &BTreeSet::new())
                 .is_empty()
         );
+        service.fingerprint.os_confidence = "conflicting".into();
+        service.fingerprint.operating_system = None;
+        let conflicted = indexed.analyze("192.0.2.1", &service, &BTreeSet::new());
+        assert_eq!(conflicted.len(), 1);
+        assert_eq!(
+            conflicted[0].confidence,
+            "product_version_platform_conflict"
+        );
+        assert!(conflicted[0].evidence.contains("os_confidence=conflicting"));
     }
     #[test]
     fn distro_packaged_versions_are_demoted() {
@@ -1107,6 +1136,11 @@ mod tests {
             "internet_information_services",
             "Microsoft-IIS"
         ));
+        assert!(product_matches("oracle", "mysql", "MySQL"));
+        assert!(product_matches("redis", "redis", "Redis"));
+        assert!(product_matches("php", "php", "PHP"));
+        assert!(product_matches("jquery", "jquery", "jQuery"));
+        assert!(product_matches("nodejs", "node.js", "Node.js"));
         assert!(!product_matches("apache", "http_server", "nginx"));
     }
     #[test]

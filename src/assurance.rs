@@ -104,7 +104,7 @@ fn text(value: &str, max: usize) -> bool {
     value.len() <= max && !value.chars().any(|c| c == '\0')
 }
 fn active(c: &operations::Case) -> bool {
-    !["accepted", "false_positive", "resolved"].contains(&c.state.as_str())
+    !["accepted", "false_positive", "not_applicable", "resolved"].contains(&c.state.as_str())
 }
 fn validate_sla(s: &Sla) -> Result<(), String> {
     if [

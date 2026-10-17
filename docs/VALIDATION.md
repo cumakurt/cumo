@@ -19,6 +19,7 @@ See `tasks/todo.md` for the per-step matrix.
 - Identity fusion: `os_confidence` + `device_class` on fingerprints; UI prefers device glyphs.
 - CVE confidence demotion on platform conflict / distro-ambiguous versions; Findings confidence filter.
 - Scan compare `meaningful_changes` including TLS cert fingerprint/expiry deltas; UI chips + toast.
+- Vulnerability analysis MVP strengthen: TLS cert expired/expiring/hostname-mismatch findings; NVD conflicting-OS demotion + CPE aliases; phpinfo/`.env`/`.git/HEAD`/actuator-health exposures; Findings related-CVE evidence and `not_applicable` triage; mandatory catalog 62 rules.
 - Opt-in directed NetBIOS/LLMNR UDP probes; silence stays unknown.
 - Post-audit same-origin authenticated crawl ≤8 with `WebPage.authenticated` badge.
 - Validation: `cargo fmt`, `cargo clippy --offline --bin cumo -- -D warnings`,

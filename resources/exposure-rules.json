@@ -310,6 +310,46 @@
     "severity": "medium"
   },
   {
+    "category": "Transport security",
+    "default_enabled": true,
+    "description": "The peer certificate notAfter timestamp is before the scan evaluation clock. Inventory does not validate CA trust.",
+    "evidence_basis": "Observed certificate validity timestamps from the inventory TLS handshake; not a confirmed CVE.",
+    "id": "tls-cert-expired",
+    "matcher": {
+      "kind": "tls_certificate_expired"
+    },
+    "name": "TLS certificate has expired",
+    "recommendation": "Replace the expired certificate and confirm clients trust the issuing chain.",
+    "severity": "high"
+  },
+  {
+    "category": "Transport security",
+    "default_enabled": true,
+    "description": "The peer certificate notAfter falls within the next 30 days and is not already expired.",
+    "evidence_basis": "Observed certificate validity timestamps from the inventory TLS handshake; not a confirmed CVE.",
+    "id": "tls-cert-expiring",
+    "matcher": {
+      "kind": "tls_certificate_expiring",
+      "within_days": 30
+    },
+    "name": "TLS certificate expires within 30 days",
+    "recommendation": "Plan certificate renewal before expiry; monitor shared certificates across hosts.",
+    "severity": "medium"
+  },
+  {
+    "category": "Transport security",
+    "default_enabled": true,
+    "description": "X509 host/IP name checks against the probed target returned a mismatch. CA trust is still not validated during inventory.",
+    "evidence_basis": "Observed certificate name_match from the inventory TLS handshake; not a confirmed CVE.",
+    "id": "tls-hostname-mismatch",
+    "matcher": {
+      "kind": "tls_hostname_mismatch"
+    },
+    "name": "TLS certificate name does not match the host",
+    "recommendation": "Issue a certificate whose subject or SAN matches the service hostname or address.",
+    "severity": "medium"
+  },
+  {
     "category": "Web hardening",
     "default_enabled": true,
     "description": "This observed HTML response does not contain the named header; application-wide coverage is unknown.",
@@ -954,5 +994,118 @@
     "name": "Spring environment metadata is readable without authentication",
     "recommendation": "Restrict the Actuator env endpoint to authenticated administrators and a trusted management network. Review endpoint exposure and value-sanitization configuration.",
     "severity": "medium"
+  },
+  {
+    "category": "Unauthenticated service",
+    "default_enabled": true,
+    "description": "An unauthenticated GET returned HTTP 200 with phpinfo markers. This establishes readable runtime configuration metadata, not remote code execution.",
+    "evidence_basis": "Unauthenticated response contained both phpinfo markers. Response bodies are not retained.",
+    "id": "exposure-phpinfo",
+    "matcher": {
+      "alternatives": [
+        {
+          "body_contains": [
+            "phpinfo()",
+            "PHP Version"
+          ],
+          "body_hex_prefix": "",
+          "path": "/phpinfo.php",
+          "statuses": [
+            200
+          ]
+        },
+        {
+          "body_contains": [
+            "phpinfo()",
+            "PHP Version"
+          ],
+          "body_hex_prefix": "",
+          "path": "/info.php",
+          "statuses": [
+            200
+          ]
+        }
+      ],
+      "kind": "http_exposure"
+    },
+    "name": "PHP phpinfo page is readable without authentication",
+    "recommendation": "Remove or restrict phpinfo endpoints in production and limit access to authorized operators.",
+    "severity": "medium"
+  },
+  {
+    "category": "Unauthenticated service",
+    "default_enabled": true,
+    "description": "An unauthenticated GET to /.env returned HTTP 200 with dotenv-style KEY=VALUE markers. Secret values are not retained by this check.",
+    "evidence_basis": "Unauthenticated dotenv response matched required markers. Property values are not retained.",
+    "id": "exposure-dotenv",
+    "matcher": {
+      "alternatives": [
+        {
+          "body_contains": [
+            "=",
+            "APP_"
+          ],
+          "body_hex_prefix": "",
+          "path": "/.env",
+          "statuses": [
+            200
+          ]
+        }
+      ],
+      "kind": "http_exposure"
+    },
+    "name": "Dotenv file is readable without authentication",
+    "recommendation": "Block public access to .env files and rotate any credentials that may have been exposed.",
+    "severity": "high"
+  },
+  {
+    "category": "Unauthenticated service",
+    "default_enabled": true,
+    "description": "An unauthenticated GET to /.git/HEAD returned HTTP 200 with a refs pointer. This complements repository config exposure checks.",
+    "evidence_basis": "Unauthenticated Git HEAD response contained the refs marker. Response bodies are not retained.",
+    "id": "exposure-git-head",
+    "matcher": {
+      "alternatives": [
+        {
+          "body_contains": [
+            "ref: refs/"
+          ],
+          "body_hex_prefix": "",
+          "path": "/.git/HEAD",
+          "statuses": [
+            200
+          ]
+        }
+      ],
+      "kind": "http_exposure"
+    },
+    "name": "Git HEAD metadata is readable without authentication",
+    "recommendation": "Deny public access to .git and related VCS metadata paths.",
+    "severity": "medium"
+  },
+  {
+    "category": "Unauthenticated service",
+    "default_enabled": true,
+    "description": "An unauthenticated GET to /actuator/health returned HTTP 200 with a JSON status marker. This does not establish credential disclosure.",
+    "evidence_basis": "Unauthenticated health response contained the status marker. Response bodies are not retained.",
+    "id": "exposure-spring-actuator-health",
+    "matcher": {
+      "alternatives": [
+        {
+          "body_contains": [
+            "\"status\""
+          ],
+          "body_hex_prefix": "",
+          "path": "/actuator/health",
+          "statuses": [
+            200
+          ]
+        }
+      ],
+      "kind": "http_exposure"
+    },
+    "name": "Spring Actuator health is readable without authentication",
+    "recommendation": "Restrict Actuator endpoints to authenticated administrators and a trusted management network.",
+    "severity": "low"
   }
 ]

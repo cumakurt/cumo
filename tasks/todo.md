@@ -57,3 +57,54 @@
 ### Host liveness lesson
 
 - Confirmed: unconfirmed addresses were logged and not inventoried; alive inventory stayed at 6 hosts on `/24`.
+
+# Vulnerability analysis strengthen (MVP)
+
+- [x] TLS certificate expired / expiring ≤30d / hostname-mismatch matchers + builtin rules + fixtures
+- [x] NVD `os_confidence=conflicting` demotion, CPE product aliases, UI demoted confidence bucket fix
+- [x] HttpExposure rules: phpinfo, `.env`, `.git/HEAD`, Spring actuator health
+- [x] Findings UI related evidence (same host/port/CVE) + `not_applicable` triage (API/import/ops/UI)
+- [x] Docs (FEATURES / VULNERABILITY-INTELLIGENCE / VALIDATION) + fmt/clippy/cargo test/ui_contract
+
+## Review
+
+- `cargo fmt`, `cargo clippy --offline --bin cumo -- -D warnings`: pass
+- `cargo test --offline --bin cumo -- --test-threads=1`: **247 passed**, 1 ignored
+- `node tests/ui_contract.cjs`: pass
+- Catalog fixture `resources/exposure-rules.json` regenerated to 62 mandatory rules
+- EPSS deferred; operator suppress uses first-class `not_applicable` finding/case status
+
+# Visual UX polish (operator triage)
+
+- [x] Finding type badges, confidence meter, TLS cert card
+- [x] Related evidence cluster in finding detail
+- [x] Asset / fingerprint OS confidence chips
+- [x] Topology severity heat, OS/UDP cues, capture thumbnails
+- [x] Web gallery risk overlays
+- [x] Subtle motion + empty-icon polish + TR strings
+- [x] ui_contract validation
+
+## Review
+
+- `node tests/ui_contract.cjs`: pass (includes finding-type, confidence-meter, evidence-cluster)
+- UI-only change; cargo suite not required
+
+# Visual UX round 2 (operator density)
+
+- [x] Live scan heartbeat (overview attention + tasks progress phase color)
+- [x] Findings age / SLA heat rails
+- [x] Compare before/after fingerprint mini rows
+- [x] Analysis host / timeline sparklines
+- [x] Dark-mode protocol color contrast
+- [x] Skeleton loading for ops / assurance / work queue
+- [x] Task console log tone borders
+- [x] Port sidebar protocol-colored selected state
+- [x] ui_contract + review
+
+## Review
+
+- `node --check` on touched UI modules: pass
+- `node tests/ui_contract.cjs`: pass (heartbeat, SLA heat, sparkline, skeleton, console tone, port-tint, diff-fingerprint)
+- `node tests/analysis_contract.cjs`: pass
+- UI-only change; cargo suite not required
+

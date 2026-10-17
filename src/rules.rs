@@ -148,7 +148,14 @@ pub fn validate_rule(rule: &ExposureRule) -> Result<(), String> {
         | Matcher::SshLegacy
         | Matcher::SmtpNoStarttls
         | Matcher::LegacyTls
+        | Matcher::TlsCertificateExpired
+        | Matcher::TlsHostnameMismatch
         | Matcher::RdpNonNla => {}
+        Matcher::TlsCertificateExpiring { within_days } => {
+            if !(1..=365).contains(within_days) {
+                return Err("TLS certificate expiring window must be 1–365 days".into());
+            }
+        }
     }
     Ok(())
 }

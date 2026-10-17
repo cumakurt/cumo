@@ -30,7 +30,7 @@ fn task_mut<'a>(db: &'a mut Store, id: &str) -> Result<&'a mut Task, String> {
 }
 
 fn triage_finding(db: &mut Store, task_id: &str, id: &str, status: &str) -> Result<(), String> {
-    if !["open", "reviewed", "accepted", "resolved"].contains(&status) {
+    if !["open", "reviewed", "accepted", "resolved", "not_applicable"].contains(&status) {
         return Err("Unsupported finding status".into());
     }
     let finding = task_mut(db, task_id)?
@@ -738,7 +738,7 @@ pub fn dispatch(
                     }
                     if parse_targets(&asset.host)?.len()!=1 || asset.services.len()>65535 || asset.notes.len()>8000 || asset.tags.len()>300 || asset.services.iter().any(|s|s.port==0 || s.evidence.len()>8192 || s.name.len()>120) {return Err("Invalid imported asset".into());}
                 }
-                if task.findings.iter().any(|f|! ["critical","high","medium","low","info"].contains(&f.severity.as_str()) || !["open","reviewed","accepted","resolved"].contains(&f.status.as_str()) || f.evidence.len()>16000 || f.title.len()>300 || f.references.len()>8 || f.references.iter().any(|url|url.len()>2048 || !(url.starts_with("https://")||url.starts_with("http://"))) || f.cvss_score.is_some_and(|score|!score.is_finite()||!(0.0..=10.0).contains(&score)) || f.history.len()>64 || f.history.iter().any(|event| !["observed","status_changed"].contains(&event.action.as_str()) || !["open","reviewed","accepted","resolved"].contains(&event.status.as_str()) || event.evidence.len()>16000)) {return Err("Invalid imported finding".into());}
+                if task.findings.iter().any(|f|! ["critical","high","medium","low","info"].contains(&f.severity.as_str()) || !["open","reviewed","accepted","resolved","not_applicable"].contains(&f.status.as_str()) || f.evidence.len()>16000 || f.title.len()>300 || f.references.len()>8 || f.references.iter().any(|url|url.len()>2048 || !(url.starts_with("https://")||url.starts_with("http://"))) || f.cvss_score.is_some_and(|score|!score.is_finite()||!(0.0..=10.0).contains(&score)) || f.history.len()>64 || f.history.iter().any(|event| !["observed","status_changed"].contains(&event.action.as_str()) || !["open","reviewed","accepted","resolved","not_applicable"].contains(&event.status.as_str()) || event.evidence.len()>16000)) {return Err("Invalid imported finding".into());}
                 crate::nuclei::validate_report(&task.nuclei_report)?;
                 task.nuclei=None;task.id=identifier();task.status="imported".into();task.error=None;task.audit.passwords.clear();
             }
@@ -893,11 +893,11 @@ mod tests {
     fn unified_catalog_has_one_common_shape_for_all_mandatory_and_recovered_records() {
         let (directory, store) = rule_test_store();
         let catalog = dispatch(&store, "GET", "/api/unified-rules", b"").unwrap();
-        assert_eq!(catalog["mandatory_evidence_rules"], 55);
+        assert_eq!(catalog["mandatory_evidence_rules"], 62);
         assert_eq!(catalog["reference_source_records"], 1522);
-        assert_eq!(catalog["common_entry_count"], 1577);
+        assert_eq!(catalog["common_entry_count"], 1584);
         let entries = catalog["entries"].as_array().unwrap();
-        assert_eq!(entries.len(), 1577);
+        assert_eq!(entries.len(), 1584);
         assert!(
             entries
                 .iter()

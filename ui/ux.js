@@ -22,6 +22,65 @@ function findingAgeDays(finding){
   return Math.max(0,Math.floor((Date.now()/1000-stamp)/86400));
 }
 
+function scanPhaseKey(task){return String(task?.phase||'idle').toLowerCase().replace(/[^a-z0-9]+/g,'-').replace(/^-|-$/g,'')||'idle';}
+function scanProgressPercent(task){const total=Number(task?.total)||0,checked=Number(task?.checked)||0;return total?Math.min(100,Math.floor(checked/total*100)):0;}
+function scanProgressBar(task,{compact=false}={}){
+  const pct=scanProgressPercent(task),live=['running','paused','queued'].includes(task?.status),phase=scanPhaseKey(task);
+  return `<div class="scan-progress ${live?'live':''} phase-${attr(phase)}"><div class="progress" role="progressbar" aria-valuenow="${Number(task?.checked)||0}" aria-valuemin="0" aria-valuemax="${Math.max(1,Number(task?.total)||0)}" aria-label="${attr(tr('Scan progress'))}"><i style="width:${pct}%"></i></div>${compact?'':`<span class="mono">${Number(task?.checked||0).toLocaleString()} / ${Number(task?.total||0).toLocaleString()}</span>`}</div>`;
+}
+function scanHeartbeatCard(task){
+  const phase=scanPhaseKey(task);
+  return `<button class="attention-item live phase-${attr(phase)}" data-action="task-detail" data-id="${attr(task.id)}">${badge(task.status)}<strong>${esc(task.name)}</strong><small class="mono">${esc(localizeText(task.phase||tr('Not recorded')))} · ${task.checked||0} / ${task.total||0} ${tr('probes')}</small>${scanProgressBar(task,{compact:true})}</button>`;
+}
+
+function findingSlaMeta(f){
+  const c=(opsData?.cases||[]).find(item=>item.task_id===f.taskId&&item.finding_id===f.id);
+  const deadline=Number(c?.sla?.deadline||c?.due_at||0);
+  const now=Date.now()/1000;
+  const age=findingAgeDays(f);
+  const closed=['resolved','accepted','false_positive','not_applicable'].includes(f.status);
+  let heat='fresh';
+  if(!closed&&deadline&&deadline<now)heat='overdue';
+  else if(!closed&&deadline&&deadline-now<=7*86400)heat='due-soon';
+  else if(!closed&&f.status==='open'&&age!=null&&age>=30)heat='aging';
+  else if(!closed&&f.status==='open'&&age!=null&&age>=7)heat='warming';
+  return {age,deadline:deadline||null,heat,case:c};
+}
+
+function sparkline(values,{width=72,height=18}={}){
+  const nums=(values||[]).map(Number).filter(n=>Number.isFinite(n));
+  if(nums.length<2)return '';
+  const max=Math.max(...nums),min=Math.min(...nums),span=Math.max(1,max-min),step=width/(nums.length-1);
+  const pts=nums.map((n,i)=>`${(i*step).toFixed(1)},${(height-1-((n-min)/span)*(height-2)).toFixed(1)}`).join(' ');
+  return `<svg class="sparkline" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}" aria-hidden="true"><polyline fill="none" stroke="currentColor" stroke-width="1.5" points="${pts}"/></svg>`;
+}
+function hostFindingSpark(host){
+  const series=(typeof selectedTasks==='function'?selectedTasks():state.tasks||[]).slice().sort((a,b)=>(a.finished_at||a.created_at||0)-(b.finished_at||b.created_at||0)).slice(-8)
+    .map(t=>(t.findings||[]).filter(f=>f.host===host&&f.status==='open').length);
+  return sparkline(series);
+}
+function taskFindingsSpark(tasks){
+  return sparkline((tasks||[]).map(t=>Number(t.findings?.length||t.finding_count||0)));
+}
+
+function taskLogTone(message){
+  const m=String(message||'').toLowerCase();
+  if(/\b(error|failed|failure|timeout|refused|denied|panic)\b/.test(m))return 'error';
+  if(/\bnuclei\b|\btemplate\b/.test(m))return 'nuclei';
+  if(/\b(phase|starting|finished|queued|paused|resumed|discovery|fingerprint|credential|web capture|assessment)\b/.test(m))return 'phase';
+  return 'info';
+}
+
+function skeletonBlock(rows=5){
+  return `<div class="skeleton-stack" role="status" aria-busy="true" aria-label="${attr(tr('Loading…'))}">${Array.from({length:rows},(_,i)=>`<div class="skeleton-line ${i%3===0?'short':i%3===1?'medium':''}"></div>`).join('')}</div>`;
+}
+
+function diffFingerprintRow(before,after){
+  const left=String(before||'').trim()||'—',right=String(after||'').trim()||'—';
+  if(left==='—'&&right==='—')return '';
+  return `<div class="diff-fingerprint"><span class="diff-before" title="${attr(left)}">${esc(left)}</span><span class="diff-arrow" aria-hidden="true">→</span><span class="diff-after" title="${attr(right)}">${esc(right)}</span></div>`;
+}
+
 function estimateScanRisk(form){
   const targets=(form.elements.namedItem('targets')?.value||'').split(/\r?\n/).map(s=>s.trim()).filter(Boolean);
   const ports=form.elements.namedItem('ports')?.value||'';
@@ -47,15 +106,15 @@ const _attentionPanel=typeof attentionPanel==='function'?attentionPanel:null;
 attentionPanel=function(){
   const live=selectedTasks().filter(t=>['running','paused','queued','failed'].includes(t.status)&&matches(t.name,t.targets)).slice(0,3);
   const waiting=selectedTasks().filter(t=>nvdScanWaiting(t)).slice(0,2);
-  const overdue=(opsData?.cases||[]).filter(c=>!['resolved','accepted','false_positive'].includes(c.state)&&(c.sla?.deadline||c.due_at)>0&&(c.sla?.deadline||c.due_at)<Date.now()/1000&&(taskFilter==='all'||c.task_id===taskFilter)&&matches(c.title,c.host)).slice().sort((a,b)=>(a.sla?.deadline||a.due_at)-(b.sla?.deadline||b.due_at));
+  const overdue=(opsData?.cases||[]).filter(c=>!['resolved','accepted','false_positive','not_applicable'].includes(c.state)&&(c.sla?.deadline||c.due_at)>0&&(c.sla?.deadline||c.due_at)<Date.now()/1000&&(taskFilter==='all'||c.task_id===taskFilter)&&matches(c.title,c.host)).slice().sort((a,b)=>(a.sla?.deadline||a.due_at)-(b.sla?.deadline||b.due_at));
   const priority=findings().filter(f=>f.status==='open'&&['critical','high'].includes(f.severity)&&matches(f.title,f.host,f.rule_id)).slice().sort((a,b)=>(['critical','high'].indexOf(a.severity)-['critical','high'].indexOf(b.severity))).slice(0,5);
   const items=[
-    ...live.map(t=>`<button class="attention-item" data-action="task-detail" data-id="${attr(t.id)}">${badge(t.status)}<strong>${esc(t.name)}</strong><small class="mono">${t.checked||0} / ${t.total||0} ${tr('probes')}</small></button>`),
+    ...live.map(t=>['running','paused','queued'].includes(t.status)?scanHeartbeatCard(t):`<button class="attention-item" data-action="task-detail" data-id="${attr(t.id)}">${badge(t.status)}<strong>${esc(t.name)}</strong><small class="mono">${t.checked||0} / ${t.total||0} ${tr('probes')}</small></button>`),
     ...waiting.map(t=>`<button class="attention-item" data-action="go-nvd"><span>${tr('Waiting for NVD')}</span><strong>${esc(t.name)}</strong><small>${tr('Vulnerability scan queued until catalog is ready')}</small></button>`),
     ...overdue.slice(0,2).map(c=>`<button class="attention-item overdue" data-action="overview-case" data-key="${attr(c.key)}"><span>${tr('Overdue')}</span><strong>${esc(c.title)}</strong><small class="mono">${esc(c.host)} · ${date(c.sla?.deadline||c.due_at)}</small></button>`),
-    ...priority.map(f=>`<button class="attention-item" data-action="finding-detail" data-task="${attr(f.taskId)}" data-id="${attr(f.id)}">${badge(f.severity)}<strong>${esc(f.title)}</strong><small class="mono">${esc(f.host)}:${f.port}</small></button>`)
+    ...priority.map(f=>`<button class="attention-item heat-${attr(findingSlaMeta(f).heat)}" data-action="finding-detail" data-task="${attr(f.taskId)}" data-id="${attr(f.id)}">${badge(f.severity)}<strong>${esc(f.title)}</strong><small class="mono">${esc(f.host)}:${f.port}</small></button>`)
   ];
-  const empty=!opsData?`<div class="attention-placeholder" role="status">${tr(opsError?'Work queue could not be loaded':'Loading work queue…')}${opsError?button('overview-work-refresh','Retry','refresh'):''}</div>`:!items.length?`<p class="attention-placeholder">${tr('No active scans, failed scans, overdue work or high-severity open findings in this scope.')} ${button('overview-queue','Review work queue','arrow')}</p>`:'';
+  const empty=!opsData?`<div class="attention-placeholder" role="status">${opsError?tr('Work queue could not be loaded'):skeletonBlock(3)}${opsError?button('overview-work-refresh','Retry','refresh'):''}</div>`:!items.length?`<p class="attention-placeholder">${tr('No active scans, failed scans, overdue work or high-severity open findings in this scope.')} ${button('overview-queue','Review work queue','arrow')}</p>`:'';
   return `<section class="attention-strip" aria-label="${attr(tr('Needs attention'))}"><div><span class="section-index">${tr('CURRENT WORK')}</span><h2>${tr('Needs attention')}</h2><p class="muted">${tr('What needs attention today')}</p></div><div class="attention-items">${items.join('')}${empty}${overdue.length>2?button('overview-queue','Review work queue','arrow'):''}</div></section>`;
 };
 
@@ -72,17 +131,17 @@ const _findingsView=findingsView;
 findingsView=function(){
   const filtered=findings().filter(f=>matches(f.title,f.host,f.taskName,f.rule_id)&&(severityFilter==='all'||f.severity===severityFilter)&&(statusFilter==='all'||f.status===statusFilter)&&(confidenceFilter==='all'||findingConfidenceBucket(f)===confidenceFilter));
   const groups=new Map();
-  for(const f of filtered){const key=f.rule_id||f.title;if(!groups.has(key))groups.set(key,[]);groups.get(key).push(f);}
+  for(const f of filtered){const key=f.vulnerability_id||f.rule_id||f.title;if(!groups.has(key))groups.set(key,[]);groups.get(key).push(f);}
   const views=savedViews().findings||{};
   const viewControls=`<div class="saved-views">${Object.keys(views).map(name=>`<button class="button small" data-action="saved-view-load" data-scope="findings" data-name="${attr(name)}">${esc(name)}</button>`).join('')}${button('saved-view-save','Save view','download',false,'data-scope="findings"')}${Object.keys(views).length?button('saved-view-delete','Delete view','trash',false,'data-scope="findings"'):''}</div>`;
-  const toolbarExtras=`<div class="bulk-triage" role="toolbar" aria-label="${attr(tr('Bulk triage'))}">${['open','reviewed','accepted','resolved'].map(s=>button('bulk-triage',s,'check',false,`data-status="${s}"`)).join('')}${button('findings-group-toggle',findingGroupByRule?'Show list':'Group by rule','layers')}</div>`;
+  const toolbarExtras=`<div class="bulk-triage" role="toolbar" aria-label="${attr(tr('Bulk triage'))}">${['open','reviewed','accepted','resolved','not_applicable'].map(s=>button('bulk-triage',s,'check',false,`data-status="${s}"`)).join('')}${button('findings-group-toggle',findingGroupByRule?'Show list':'Group by CVE / rule','layers')}</div>`;
   const rows=findingGroupByRule?[...groups.entries()].flatMap(([rule,items])=>[`<tr class="finding-group"><td colspan="9"><strong>${esc(rule)}</strong> · ${items.length} ${tr('hosts')}</td></tr>`,...items.map((f,i)=>findingRow(f,i))]):filtered.map((f,i)=>findingRow(f,i));
-  return heading('Findings & exposure','Review observations, inspect evidence, and track your decisions.',button('go-nvd','NVD catalog & updates','download',true)+button('go-rules','View detection rules','rules'))+`<div class="notice">${icon('info')}<span>Built-in rules flag exposed services. An open port does not establish exploitability, missing authentication, or a confirmed CVE. ${tr('Keyboard: j/k move, o/r/a set open/reviewed/accepted.')}</span></div>${priorityDistribution()}<section class="panel">${toolbar(`<select id="severity-filter" aria-label="Filter by severity"><option value="all">All severities</option>${['critical','high','medium','low','info'].map(s=>`<option ${s===severityFilter?'selected':''}>${s}</option>`).join('')}</select><select id="status-filter" aria-label="Filter by finding status"><option value="all">All statuses</option>${['open','reviewed','accepted','resolved'].map(s=>`<option ${s===statusFilter?'selected':''}>${s}</option>`).join('')}</select><select id="confidence-filter" aria-label="Filter by confidence"><option value="all" ${confidenceFilter==='all'?'selected':''}>All confidence</option><option value="high" ${confidenceFilter==='high'?'selected':''}>High confidence</option><option value="demoted" ${confidenceFilter==='demoted'?'selected':''}>Demoted candidates</option></select>${toolbarExtras}`,`<span class="muted">${filtered.length} findings</span>`)}${viewControls}${filtered.length?table(['','Finding','Severity','Age','Affected endpoint','Triage','Owner','Effective SLA deadline',''],rows,'finding-register'):empty('shield','No findings in this view','All supported exposure checks run automatically. Adjust your filters or inspect a completed task.')}</section>`;
+  return heading('Findings & exposure','Review observations, inspect evidence, and track your decisions.',button('go-nvd','NVD catalog & updates','download',true)+button('go-rules','View detection rules','rules'))+`<div class="notice">${icon('info')}<span>Built-in rules flag exposed services. An open port does not establish exploitability, missing authentication, or a confirmed CVE. ${tr('Keyboard: j/k move, o/r/a set open/reviewed/accepted.')}</span></div>${priorityDistribution()}<section class="panel">${toolbar(`<select id="severity-filter" aria-label="Filter by severity"><option value="all">All severities</option>${['critical','high','medium','low','info'].map(s=>`<option ${s===severityFilter?'selected':''}>${s}</option>`).join('')}</select><select id="status-filter" aria-label="Filter by finding status"><option value="all">All statuses</option>${['open','reviewed','accepted','resolved','not_applicable'].map(s=>`<option ${s===statusFilter?'selected':''}>${s}</option>`).join('')}</select><select id="confidence-filter" aria-label="Filter by confidence"><option value="all" ${confidenceFilter==='all'?'selected':''}>All confidence</option><option value="high" ${confidenceFilter==='high'?'selected':''}>High confidence</option><option value="demoted" ${confidenceFilter==='demoted'?'selected':''}>Demoted candidates</option></select>${toolbarExtras}`,`<span class="muted">${filtered.length} findings</span>`)}${viewControls}${filtered.length?table(['','Finding','Severity','Age','Affected endpoint','Triage','Owner','Effective SLA deadline',''],rows,'finding-register'):empty('shield','No findings in this view','All supported exposure checks run automatically. Adjust your filters or inspect a completed task.')}</section>`;
 };
 
 function findingRow(f,index){
-  const age=findingAgeDays(f);
-  return `<tr class="finding-row-select ${findingFocusIndex===index?'focused':''}" data-finding-index="${index}" data-task="${attr(f.taskId)}" data-id="${attr(f.id)}"><td><input type="checkbox" class="finding-select" data-task="${attr(f.taskId)}" data-id="${attr(f.id)}" aria-label="${attr(tr('Select finding'))}"></td><td><button class="text-link" data-action="finding-detail" data-task="${attr(f.taskId)}" data-id="${attr(f.id)}"><strong>${esc(f.title)}</strong></button><small>${esc(f.rule_id)}</small>${f.vulnerability_id?`<small>${esc(f.finding_type)} · CVSS ${esc(f.cvss_score??'n/a')}${f.known_exploited?' · CISA KEV':''}</small><span class="badge ${findingConfidenceBucket(f)==='demoted'?'outline muted-badge':'outline'}">${esc(tr('Confidence'))}: ${esc(f.confidence)}</span>`:''}</td><td><span class="severity-rail ${esc(f.severity)}"></span>${badge(f.severity)}</td><td class="mono">${age==null?'—':age+'d'}</td><td class="mono">${esc(f.host)}:${f.port}</td><td>${badge(f.status)}</td><td>${esc(currentOwner(f.host))}</td><td class="mono">${date((opsData?.cases||[]).find(c=>c.task_id===f.taskId&&c.finding_id===f.id)?.sla?.deadline||(opsData?.cases||[]).find(c=>c.task_id===f.taskId&&c.finding_id===f.id)?.due_at)}</td><td><button class="icon-button" data-action="finding-detail" data-task="${attr(f.taskId)}" data-id="${attr(f.id)}" aria-label="Inspect ${attr(f.title)}">${icon('arrow')}</button></td></tr>`;
+  const meta=findingSlaMeta(f),age=meta.age;
+  return `<tr class="finding-row-select heat-${attr(meta.heat)} ${findingFocusIndex===index?'focused':''}" data-finding-index="${index}" data-task="${attr(f.taskId)}" data-id="${attr(f.id)}"><td><input type="checkbox" class="finding-select" data-task="${attr(f.taskId)}" data-id="${attr(f.id)}" aria-label="${attr(tr('Select finding'))}"></td><td><button class="text-link" data-action="finding-detail" data-task="${attr(f.taskId)}" data-id="${attr(f.id)}"><strong>${esc(f.title)}</strong></button><div class="finding-row-meta">${findingTypeBadge(f)}${confidenceMeter(f)}</div><small>${esc(f.rule_id)}</small>${f.vulnerability_id?`<small>${esc(f.finding_type)} · CVSS ${esc(f.cvss_score??'n/a')}${f.known_exploited?' · CISA KEV':''}</small>`:''}</td><td><span class="severity-rail ${esc(f.severity)}"></span>${badge(f.severity)}</td><td class="mono age-cell heat-${attr(meta.heat)}">${age==null?'—':age+'d'}</td><td class="mono">${esc(f.host)}:${f.port}</td><td>${badge(f.status)}</td><td>${esc(currentOwner(f.host))}</td><td class="mono sla-cell heat-${attr(meta.heat)}">${date(meta.deadline)}${meta.heat==='overdue'?` <span class="sla-flag">${tr('Overdue')}</span>`:meta.heat==='due-soon'?` <span class="sla-flag soon">${tr('Due soon')}</span>`:''}</td><td><button class="icon-button" data-action="finding-detail" data-task="${attr(f.taskId)}" data-id="${attr(f.id)}" aria-label="Inspect ${attr(f.title)}">${icon('arrow')}</button></td></tr>`;
 }
 
 const _assetsView=assetsView;
@@ -332,6 +391,7 @@ if(originalApi){
 }
 
 Object.assign(trText,{
+  'Loading…':'Yükleniyor…','Due soon':'Yaklaşıyor','Scan progress':'Tarama ilerlemesi','Finding count trend':'Bulgu sayısı eğilimi','Reading persistent local operations records.':'Kalıcı yerel operasyon kayıtları okunuyor.',
   'Needs attention':'İlgi gerektirenler','What needs attention today':'Bugün ne yapılmalı','Waiting for NVD':'NVD bekleniyor','Vulnerability scan queued until catalog is ready':'Katalog hazır olana kadar zafiyet taraması kuyrukta','Get started with Cumo':'Cumo ile başlayın','Three local steps. Nothing leaves this device.':'Üç yerel adım. Hiçbir veri cihazdan çıkmaz.','Create a scan':'Tarama oluştur','Define targets and ports. Vulnerability scanning is on by default.':'Hedef ve portları tanımlayın. Zafiyet taraması varsayılan olarak açıktır.','Review findings':'Bulguları inceleyin','Triage exposure observations and keep decisions with the evidence.':'Maruziyet gözlemlerini inceleyin ve kararları kanıtla birlikte tutun.','Operate the workspace':'Çalışma alanını yönetin','Use Operations for monitors, cases and encrypted backups.':'İzleyiciler, işler ve şifreli yedekler için Operasyon merkezini kullanın.','Dismiss':'Kapat','Open findings':'Bulguları aç','Bulk triage':'Toplu inceleme','Group by rule':'Kurala göre grupla','Show list':'Listeyi göster','Select finding':'Bulguyu seç','hosts':'hedef','Save view':'Görünümü kaydet','Delete view':'Görünümü sil','Name this view':'Bu görünüme ad verin','View name':'Görünüm adı','Saved in this browser only.':'Yalnızca bu tarayıcıda saklanır.','e.g. Critical open findings':'ör. Kritik açık bulgular','Choose a saved view to remove.':'Silinecek kayıtlı görünümü seçin.','No saved views to delete':'Silinecek kayıtlı görünüm yok','Saved view deleted':'Kayıtlı görünüm silindi','Saved view':'Görünüm kaydedildi','Estimated workload':'Tahmini iş yükü','target lines':'hedef satırı','TCP ports':'TCP portları','Small scope':'Küçük kapsam','Medium scope':'Orta kapsam','Large scope':'Büyük kapsam','Vulnerability scan enabled':'Zafiyet taraması açık','Vulnerability scan disabled':'Zafiyet taraması kapalı','Nuclei web assessment enabled':'Nuclei web değerlendirmesi açık','Nuclei disabled for this task':'Bu görevde Nuclei kapalı','Credential auditing enabled · lockout risk':'Kimlik denetimi açık · kilitlenme riski','Credential auditing disabled':'Kimlik denetimi kapalı','Strict assurance policy is enabled. Prefer literal IP targets so external tools cannot escape the approved scope.':'Katı güvence politikası açık. Onaylı kapsam dışına çıkmamak için düz metin IP hedefleri kullanın.','Command palette':'Komut paleti','Jump to a page, action, asset, finding or task.':'Sayfa, işlem, varlık, bulgu veya göreve atlayın.','Type a command…':'Bir komut yazın…','No matching commands.':'Eşleşen komut yok.','Focus':'Odak','Focus on':'Odak açık','Toggle focus mode':'Odak modunu aç/kapat','All':'Tümü','Captured':'Yakalanan','Missing / error':'Eksik / hata','Auth challenges':'Kimlik doğrulama','Append scan':'Taramaya ekle','Append scan keeps previous assets and findings, then upserts the same host:port observations. Continue?':'Önceki varlıklar ve bulgular korunur; aynı host:port gözlemleri güncellenir. Devam edilsin mi?','Form username field':'Form kullanıcı adı alanı','Form password field':'Form parola alanı','HTTP form login posts to the protected path. CSRF tokens and multi-step SPA logins are not supported.':'HTTP form girişi korumalı yola POST eder. CSRF ve çok adımlı SPA girişleri desteklenmez.','Show supported phases only':'Yalnızca desteklenen fazları göster','Expires within 30 days':'30 gün içinde sona erenler','Show all certificates':'Tüm sertifikaları göster','Verify':'Doğrula','No finding case is linked to this certificate endpoint yet':'Bu sertifika uç noktasına bağlı bulgu işi yok','Executive HTML':'Yönetici HTML','Remediation HTML':'Düzeltme HTML','Cover and summary only for operator briefings.':'Operatör özeti için yalnızca kapak ve özet.','Finding-focused remediation table.':'Bulgu odaklı düzeltme tablosu.','Keyboard: j/k move, o/r/a set open/reviewed/accepted.':'Klavye: j/k gezinme, o/r/a open/reviewed/accepted.'
 });
 

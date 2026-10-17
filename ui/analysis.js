@@ -103,10 +103,10 @@ function analysisMetrics(data){
 }
 function analysisHostTable(data){
   if(!data.hosts.length)return empty('assets','No matching assets','Change the search or analysis filters.');
-  return table(['Host / address','Observed endpoints','Open findings','Critical / high','Last observed',''],data.hosts.slice(0,15).map(h=>{
+  return table(['Host / address','Observed endpoints','Open findings','Critical / high','Trend','Last observed',''],data.hosts.slice(0,15).map(h=>{
     const open=h.findings.filter(f=>f.status==='open'),urgent=open.filter(f=>['critical','high'].includes(f.severity));
     const action=h.hasAsset?'asset-detail':'finding-detail',attributes=h.hasAsset?dataAttrs(h.taskId,h.host):`data-task="${attr(h.referenceFinding?.taskId||h.taskId)}" data-id="${attr(h.referenceFinding?.id||'')}"`;
-    return `<tr><td><button class="text-link mono" data-action="${action}" ${attributes}>${esc(h.host)}</button><small>${h.tasks.size} ${tr('scan records')}</small></td><td class="mono">${h.endpoints.length}</td><td class="mono">${open.length}</td><td>${urgent.length?`<span class="badge ${urgent.some(f=>f.severity==='critical')?'critical':'high'}">${urgent.length}</span>`:'<span class="mono">0</span>'}</td><td class="mono">${date(h.last)}</td><td>${button(action,'Inspect','arrow',false,attributes)}</td></tr>`;
+    return `<tr><td><button class="text-link mono" data-action="${action}" ${attributes}>${esc(h.host)}</button><small>${h.tasks.size} ${tr('scan records')}</small></td><td class="mono">${h.endpoints.length}</td><td class="mono">${open.length}</td><td>${urgent.length?`<span class="badge ${urgent.some(f=>f.severity==='critical')?'critical':'high'}">${urgent.length}</span>`:'<span class="mono">0</span>'}</td><td class="spark-cell">${hostFindingSpark(h.host)||'<span class="muted">—</span>'}</td><td class="mono">${date(h.last)}</td><td>${button(action,'Inspect','arrow',false,attributes)}</td></tr>`;
   }),'analysis-record-table');
 }
 function analysisMatrix(data){
@@ -120,8 +120,10 @@ function analysisMatrix(data){
 }
 function analysisTimeline(data){
   const tasks=data.tasks.slice().sort((a,b)=>analysisTime(b)-analysisTime(a)).slice(0,12);
+  const chronological=tasks.slice().reverse();
   const max=Math.max(1,...tasks.map(t=>t.assets?.reduce((n,a)=>n+(a.services?.length||0),0)||0));
-  return `<div class="analysis-timeline">${tasks.map(t=>{
+  const spark=taskFindingsSpark(chronological);
+  return `${spark?`<div class="analysis-spark-legend" aria-hidden="true"><span>${tr('Finding count trend')}</span>${spark}</div>`:''}<div class="analysis-timeline">${tasks.map(t=>{
     const count=(t.assets||[]).reduce((n,a)=>n+(a.services?.length||0),0);
     return `<button class="analysis-scan-row" data-action="task-detail" data-id="${attr(t.id)}"><span><strong>${esc(t.name)}</strong><small class="mono">${date(analysisTime(t))}</small></span>${badge(t.status)}<span class="analysis-bar-track" aria-hidden="true"><i style="width:${count/max*100}%"></i></span><span class="mono">${count} TCP</span><span class="mono">${t.findings?.length||0} ${tr('findings')}</span></button>`;
   }).join('')}</div>`;
