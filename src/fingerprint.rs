@@ -27,6 +27,14 @@ pub struct PackageEvidence {
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Fingerprint {
+    pub service_detection: Option<crate::service_probe::Detection>,
+    pub safe_observation: Option<crate::safe_scan::Observation>,
+    pub resolved_address: Option<String>,
+    /// Exact operator-supplied CPE inventory, separate from network hints.
+    pub inventory_cpes: Vec<String>,
+    pub inventory_checks: Vec<crate::remote_inventory::Check>,
+    pub protocol_checks: Vec<crate::protocol_checks::ResultRow>,
+    pub detection_checks: Vec<crate::detection::ProbeOutcome>,
     pub certificate: Option<crate::tls::CertificateInfo>,
     pub mac_address: Option<String>,
     pub hardware_vendor: Option<String>,
@@ -42,6 +50,9 @@ pub struct Fingerprint {
     #[serde(default)]
     pub device_class: Option<String>,
     pub os_hints: Vec<crate::identification::OsHint>,
+    /// TCP/IP traits observed from the SYN-ACK during packet-capture discovery.
+    #[serde(default)]
+    pub tcp_stack: Option<crate::advanced::TcpStackObservation>,
     pub edge_services: Vec<crate::identification::EdgeSignal>,
     pub fid: Option<String>,
     pub web_fids: std::collections::BTreeMap<String, String>,
@@ -55,6 +66,14 @@ pub struct Fingerprint {
 }
 
 pub fn enrich(host: &str, address: SocketAddr, service: &crate::model::Service) -> Fingerprint {
+    enrich_on(host, address, service, "")
+}
+pub fn enrich_on(
+    host: &str,
+    address: SocketAddr,
+    service: &crate::model::Service,
+    interface: &str,
+) -> Fingerprint {
     let (sender, receiver) = mpsc::channel();
     let host = crate::targets::Target::parse(host)
         .map(|t| t.host)
@@ -64,8 +83,11 @@ pub fn enrich(host: &str, address: SocketAddr, service: &crate::model::Service) 
     let name = service.name.clone();
     let evidence = service.evidence.clone();
     let pages = service.web_pages.clone();
+    let interface = interface.to_owned();
     thread::spawn(move || {
-        let _ = sender.send(observe::run(&host, &ip, port, &name, &evidence, &pages));
+        let _ = sender.send(observe::run(
+            &host, &ip, port, &name, &evidence, &pages, &interface,
+        ));
     });
     receiver
         .recv_timeout(Duration::from_secs(12))

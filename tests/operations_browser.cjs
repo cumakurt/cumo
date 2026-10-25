@@ -41,10 +41,11 @@ try{
   if(fs.existsSync(file)&&fs.statSync(file).isFile())return route.fulfill({path:file});
   return route.fulfill({status:404,body:'Not found'});
  });
+ const catalog=await api('GET','/api/workspaces');const active=catalog.workspaces.find(w=>w.id===catalog.active_id);const activeDirectory=path.join(workspace,'workspaces',active.slug);
  downloadServer=require('node:http').createServer((request,response)=>{
   const name=decodeURIComponent(new URL(request.url,'http://localhost').pathname).replace('/backups/','');
   if(!/^backup-[a-zA-Z0-9._-]+$/.test(name)){response.writeHead(404);response.end();return;}
-  const file=path.join(workspace,'backups',name);
+  const file=path.join(activeDirectory,'backups',name);
   if(!fs.existsSync(file)){response.writeHead(404);response.end();return;}
   const bytes=fs.readFileSync(file);response.writeHead(200,{'Content-Type':'application/octet-stream','Content-Disposition':'attachment; filename="fixture.cumo.enc"','Content-Length':bytes.length});response.end(bytes);
  });

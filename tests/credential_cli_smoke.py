@@ -3,7 +3,7 @@
 from pathlib import Path
 import json,subprocess,tempfile,os
 root=Path(__file__).resolve().parents[1]
-binary=root/'target/release/cumo'
+binary=Path(os.environ.get('CUMO_TEST_BINARY',str(root/'target/release/cumo'))).resolve()
 assert root.joinpath('ui/app.js').read_bytes()in binary.read_bytes()
 with tempfile.TemporaryDirectory(prefix='cumo-credential-release-')as directory:
  value='synthetic-fixture-only\n';secret=Path(directory)/'askpass';secret.write_text(value);secret.chmod(0o600);expected="fixture@fixture.invalid's password: "

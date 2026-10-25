@@ -298,17 +298,18 @@ fn postgres_scram_requires_nonce_and_verified_server_final() {
 #[test]
 fn mssql_login_requires_complete_loginack_and_no_done_error() {
     let loginack = [0xad, 10, 0, 1, 0x74, 0, 0, 4, 0, 16, 0, 0, 0];
-    let (mut io, _) = peer(tds_packet(4, &loginack));
-    assert!(matches!(
-        mssql_login(&mut io, "fixture", "value", "fixture.invalid"),
-        Ok(true)
-    ));
-    let denied = [0xaa, 4, 0, 0x18, 0x48, 0, 0];
-    let (mut io, _) = peer(tds_packet(4, &denied));
-    assert!(matches!(
-        mssql_login(&mut io, "fixture", "value", "fixture.invalid"),
-        Err(AttemptError::Rejected)
-    ));
+    let completed = [
+        loginack.as_slice(),
+        &[0xfd, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+    ]
+    .concat();
+    assert_eq!(classify_mssql(&completed), "ok");
+    assert_eq!(classify_mssql(&loginack), "error");
+    let denied = [
+        0xaa, 14, 0, 0x18, 0x48, 0, 0, 1, 14, 0, 0, 0, 0, 0, 0, 0, 0, 0xfd, 2, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 0, 0,
+    ];
+    assert_eq!(classify_mssql(&denied), "denied");
     for payload in [
         vec![0xad, 0, 0],
         vec![0xad, 10, 0, 1],
@@ -685,7 +686,17 @@ fn mssql_negotiates_full_tls_and_rejects_invalid_prelogin_lengths() {
         assert!(mssql_require_tls(&input).is_err());
     }
     let (mut io, _) = peer(tds_packet(0x12, &[0; 8]));
-    assert!(read_tds(&mut io).is_err());
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let control = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+    let (_peer, _) = listener.accept().unwrap();
+    let mut active = || true;
+    let mut channel = crate::native_audit_io::Stream::new(
+        &mut io,
+        &control,
+        Instant::now() + Duration::from_secs(1),
+        &mut active,
+    );
+    assert!(crate::native_mssql_session::message(&mut channel, &mut 32768).is_err());
 }
 #[test]
 fn mysql_sequence_and_postgres_error_redaction_are_enforced() {
@@ -710,4 +721,32 @@ fn mysql_sequence_and_postgres_error_redaction_are_enforced() {
         postgres_login(&mut io, "fixture", "\u{00e9}", "nonce"),
         Err(AttemptError::Message(_))
     ));
+}
+
+#[test]
+fn mssql_preserves_unicode_identity_and_rejects_overlong_names_before_connecting() {
+    let username = "é".repeat(65);
+    let packet = mssql_login_packet(&username, "", "fixture.invalid");
+    let offset = u16::from_le_bytes([packet[40], packet[41]]) as usize;
+    let count = u16::from_le_bytes([packet[42], packet[43]]) as usize;
+    assert_eq!(count, 65);
+    let decoded = String::from_utf16(
+        &packet[offset..offset + count * 2]
+            .chunks_exact(2)
+            .map(|p| u16::from_le_bytes([p[0], p[1]]))
+            .collect::<Vec<_>>(),
+    )
+    .unwrap();
+    assert_eq!(decoded, username);
+    let request = serde_json::json!({"protocol":"mssql","host":"127.0.0.1","port":1,
+        "username":"a".repeat(129),"password":""});
+    assert!(perform(&request).unwrap_err().contains("LOGIN7 bound"));
+    for body in [
+        vec![1, 0, 0, 0, 1, 0xff, 1],                     // Table overlap.
+        vec![1, 0, 6, 0, 1, 0, 1],                        // No terminator.
+        vec![1, 0, 11, 0, 1, 1, 0, 12, 0, 1, 0xff, 1, 1], // Duplicate encryption.
+        vec![1, 0, 11, 0, 1, 0, 0, 11, 0, 1, 0xff, 1],    // Overlapping values.
+    ] {
+        assert!(mssql_require_tls(&body).is_err());
+    }
 }

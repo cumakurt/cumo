@@ -28,11 +28,43 @@ pub struct Options {
     #[serde(default)]
     pub llmnr: bool,
     pub os_fingerprinting: bool,
+    pub trace_route: bool,
+    #[serde(default = "default_trace_port")]
+    pub trace_port: u16,
+    #[serde(default = "default_trace_hops")]
+    pub trace_hops: u8,
+    pub local_neighbor: bool,
+    pub extended_checks: bool,
+    pub coap_resource: String,
+    /// Explicit domain for pinned selected-peer DNS diagnostics; empty disables them.
+    pub dns_zone: String,
+    /// Explicit single directory object for anonymous base-scope metadata.
+    pub ldap_search_base: String,
+    /// Explicit read-only HTTP paths; 401/403 HEAD may gate one GET comparison.
+    pub http_metadata_paths: Vec<String>,
+    /// Explicit DNS names for root response comparisons on the selected web peer.
+    pub http_virtual_hosts: Vec<String>,
+    /// Explicit operator-controlled TCP echo destination for opt-in SOCKS CONNECT.
+    pub socks_echo_target: String,
+    /// One explicit user for credential-free SSH method/unsigned-key checks.
+    pub ssh_userauth_username: String,
+    pub ssh_userauth_public_key: String,
+    pub ssh_userauth_hostkey: String,
+    /// Explicit read-only MMS association/Identify on otherwise unclassified TCP102.
+    pub mms_identify: bool,
+    /// Opt in to advertised No User Authent AFP guest volume-name metadata only.
+    pub afp_guest_inventory: bool,
     pub fid: bool,
     pub cdn_waf: bool,
     /// Skip common printer ports and deep assessment of printer-class devices.
     #[serde(default)]
     pub exclude_printers: bool,
+}
+fn default_trace_port() -> u16 {
+    33434
+}
+fn default_trace_hops() -> u8 {
+    16
 }
 fn default_host_liveness() -> bool {
     true
@@ -50,6 +82,22 @@ impl Default for Options {
             netbios: false,
             llmnr: false,
             os_fingerprinting: true,
+            trace_route: false,
+            trace_port: default_trace_port(),
+            trace_hops: default_trace_hops(),
+            local_neighbor: false,
+            extended_checks: false,
+            coap_resource: crate::native_coap::DEFAULT_RESOURCE.into(),
+            dns_zone: String::new(),
+            ldap_search_base: String::new(),
+            http_metadata_paths: Vec::new(),
+            http_virtual_hosts: Vec::new(),
+            socks_echo_target: String::new(),
+            ssh_userauth_username: String::new(),
+            ssh_userauth_public_key: String::new(),
+            ssh_userauth_hostkey: String::new(),
+            mms_identify: false,
+            afp_guest_inventory: false,
             fid: true,
             cdn_waf: true,
             exclude_printers: false,
@@ -74,9 +122,60 @@ pub fn ports(options: &Options) -> Result<Vec<u16>, String> {
     if ports.len() > 128 {
         return Err("Select at most 128 UDP ports including mDNS/UPnP".into());
     }
+    if options.exclude_printers {
+        ports.retain(|port| !crate::net_policy::is_printer_port(*port));
+    }
     Ok(ports.into_iter().collect())
 }
 pub fn validate(options: &Options) -> Result<(), String> {
+    crate::native_coap::validate_resource(&options.coap_resource)?;
+    if options.afp_guest_inventory && (!options.extended_checks || !options.tcp) {
+        return Err("AFP guest inventory requires extended checks and TCP discovery".into());
+    }
+    crate::native_dns_zone::validate_zone(&options.dns_zone)?;
+    crate::native_ldap_search::validate_base(&options.ldap_search_base)?;
+    crate::native_http_resources::validate_paths(&options.http_metadata_paths)?;
+    crate::native_http_vhosts::validate(&options.http_virtual_hosts)?;
+    crate::native_socks_echo::validate(&options.socks_echo_target)?;
+    crate::native_ssh_userauth::validate(
+        &options.ssh_userauth_username,
+        &options.ssh_userauth_public_key,
+        &options.ssh_userauth_hostkey,
+    )?;
+    if (!options.ssh_userauth_username.is_empty() || options.mms_identify)
+        && (!options.tcp || !options.extended_checks)
+    {
+        return Err(
+            "Explicit SSH user-method and MMS identity checks require TCP and extended checks"
+                .into(),
+        );
+    }
+    if !options.socks_echo_target.is_empty() && (!options.tcp || !options.extended_checks) {
+        return Err("Controlled SOCKS echo assessment requires TCP and extended checks".into());
+    }
+    if !options.http_virtual_hosts.is_empty() && (!options.tcp || !options.extended_checks) {
+        return Err(
+            "Explicit HTTP virtual-host comparisons require TCP and extended checks".into(),
+        );
+    }
+    if !options.http_metadata_paths.is_empty() && (!options.tcp || !options.extended_checks) {
+        return Err("Explicit HTTP resource metadata requires TCP and extended checks".into());
+    }
+    if !options.ldap_search_base.is_empty() && (!options.tcp || !options.extended_checks) {
+        return Err("Explicit LDAP object metadata requires TCP and extended checks".into());
+    }
+    if !options.tcp && !options.dns_zone.is_empty() {
+        return Err("Explicit DNS zone diagnostics require TCP discovery".into());
+    }
+    if !options.extended_checks && !options.dns_zone.is_empty() {
+        return Err("Explicit DNS zone diagnostics require extended native checks".into());
+    }
+    if !options.extended_checks && options.coap_resource != crate::native_coap::DEFAULT_RESOURCE {
+        return Err("Enable extended checks for a custom CoAP resource".into());
+    }
+    if options.trace_port == 0 || !(1..=32).contains(&options.trace_hops) {
+        return Err("Path probing requires a nonzero UDP port and 1–32 hops".into());
+    }
     if options.udp_ports.len() > 1024 {
         return Err("UDP port expression exceeds 1024 bytes".into());
     }
@@ -84,8 +183,13 @@ pub fn validate(options: &Options) -> Result<(), String> {
         && !options.icmp_ping
         && !options.netbios
         && !options.llmnr
+        && !options.trace_route
+        && !options.local_neighbor
         && ports(options)?.is_empty()
     {
+        if options.exclude_printers && options.udp {
+            return Err("All selected UDP ports were excluded by printer policy; select another port or discovery method".into());
+        }
         return Err("Enable TCP, UDP, ICMP, mDNS, UPnP, NetBIOS or LLMNR discovery".into());
     }
     ports(options)?;
@@ -96,6 +200,12 @@ pub fn probe_count(options: &Options) -> usize {
         + usize::from(options.icmp_ping)
         + usize::from(options.netbios)
         + usize::from(options.llmnr)
+        + if options.trace_route {
+            usize::from(options.trace_hops)
+        } else {
+            0
+        }
+        + usize::from(options.local_neighbor)
 }
 
 /// Maximum progress units reserved per host for the liveness gate.
@@ -159,6 +269,171 @@ pub struct Report {
     pub ping: Option<PingResult>,
     pub liveness: Option<LivenessReport>,
     pub udp: Vec<UdpObservation>,
+    /// Network-stack estimate derived from validated TCP replies; never an exact OS claim.
+    #[serde(default)]
+    pub os_fingerprint: Option<OsFingerprint>,
+    pub network_path: Option<crate::network_path::Report>,
+    pub neighbor: Option<crate::neighbor_discovery::Observation>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(default)]
+pub struct TcpStackObservation {
+    pub ttl: u8,
+    pub window_size: u16,
+    pub dont_fragment: bool,
+    pub tcp_options: Vec<String>,
+    pub mss: Option<u16>,
+    pub window_scale: Option<u8>,
+    pub sack_permitted: bool,
+    pub timestamp: bool,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct OsFingerprint {
+    pub family: String,
+    /// `low` or `moderate`; network-stack traits cannot prove the installed OS.
+    pub confidence: String,
+    pub observations: usize,
+    pub evidence: Vec<String>,
+    pub candidates: Vec<OsCandidate>,
+}
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct OsCandidate {
+    pub family: String,
+    pub score: u8,
+}
+
+pub fn infer_os(observations: &[TcpStackObservation]) -> Option<OsFingerprint> {
+    if observations.is_empty() {
+        return None;
+    }
+    // Independent feature categories carry weight; repeated replies never multiply certainty.
+    let signatures: BTreeSet<_> = observations
+        .iter()
+        .take(4096)
+        .map(|o| (o.ttl, o.window_size, o.window_scale, o.timestamp))
+        .collect();
+    let distinct_observations = signatures.len();
+    let mut scores = [0u8; 3];
+    let mut evidence = BTreeSet::new();
+    let mut categories = BTreeSet::new();
+    let mut ttl_families = BTreeSet::new();
+    for (ttl, window, scale, timestamp) in signatures {
+        if ttl > 0 && ttl <= 64 {
+            scores[0] = scores[0].max(2);
+            ttl_families.insert(0);
+            evidence.insert(format!(
+                "Observed TTL {ttl}; initial TTL 64 is a hypothesis shared by several OS families"
+            ));
+        } else if ttl <= 128 && ttl > 0 {
+            scores[1] = scores[1].max(2);
+            ttl_families.insert(1);
+            evidence.insert(format!(
+                "Observed TTL {ttl}; initial TTL 128 is a Windows-like stack hypothesis"
+            ));
+        } else if ttl > 128 {
+            scores[2] = scores[2].max(1);
+            ttl_families.insert(2);
+            evidence.insert(format!(
+                "Observed TTL {ttl}; initial TTL 255 is an appliance/other-stack hypothesis"
+            ));
+        }
+        if window == 64240 {
+            categories.insert((1, 1));
+            evidence.insert("Observed TCP window 64240".into());
+        }
+        if window == 5840 {
+            categories.insert((0, 1));
+            evidence.insert("Observed TCP window 5840".into());
+        }
+        if scale.is_some() && timestamp {
+            categories.insert((0, 2));
+            evidence.insert(
+                "Observed window scaling and timestamps; this behavior is not OS-exclusive".into(),
+            );
+        }
+    }
+    for (family, _) in &categories {
+        scores[*family] += 1;
+    }
+    let mut ranked: Vec<_> = [
+        (0, "Linux-like TCP/IP stack"),
+        (1, "Windows-like TCP/IP stack"),
+        (2, "Network-device-like TCP/IP stack"),
+    ]
+    .into_iter()
+    .map(|(index, family)| (scores[index], index, family))
+    .filter(|(score, _, _)| *score > 0)
+    .collect();
+    ranked.sort_by(|a, b| b.0.cmp(&a.0));
+    let (top, index, family) = *ranked.first()?;
+    let conflict = ttl_families.len() > 1 || ranked.get(1).is_some_and(|other| other.0 == top);
+    Some(OsFingerprint {
+        family: if conflict {
+            "Conflicting network-stack traits"
+        } else {
+            family
+        }
+        .into(),
+        confidence: if conflict {
+            "conflicting"
+        } else if distinct_observations >= 3
+            && categories
+                .iter()
+                .filter(|(candidate, _)| *candidate == index)
+                .count()
+                >= 2
+        {
+            "moderate"
+        } else {
+            "low"
+        }
+        .into(),
+        observations: observations.len().min(4096),
+        evidence: evidence.into_iter().take(8).collect(),
+        candidates: ranked
+            .into_iter()
+            .map(|(score, _, family)| OsCandidate {
+                family: family.into(),
+                score,
+            })
+            .collect(),
+    })
+}
+
+#[cfg(test)]
+mod os_fingerprint_tests {
+    use super::*;
+
+    #[test]
+    fn os_estimates_need_positive_stack_traits_and_remain_cautious() {
+        assert!(infer_os(&[]).is_none());
+        let linux = TcpStackObservation {
+            ttl: 61,
+            window_size: 5840,
+            window_scale: Some(7),
+            timestamp: true,
+            ..Default::default()
+        };
+        let estimate = infer_os(std::slice::from_ref(&linux)).unwrap();
+        assert_eq!(estimate.family, "Linux-like TCP/IP stack");
+        assert_eq!(estimate.confidence, "low");
+        assert_eq!(estimate.observations, 1);
+
+        let windows = TcpStackObservation {
+            ttl: 125,
+            window_size: 64240,
+            ..Default::default()
+        };
+        assert_eq!(
+            infer_os(&[windows]).unwrap().family,
+            "Windows-like TCP/IP stack"
+        );
+        assert!(infer_os(&[TcpStackObservation::default()]).is_none());
+    }
 }
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(default)]
@@ -211,6 +486,27 @@ pub fn validate_report(report: &Report) -> Result<(), String> {
                 || liveness.tcp.as_ref().is_some_and(|p| !validate_ping(p))
                 || liveness.arp.as_ref().is_some_and(|p| !validate_ping(p))
         })
+        || report
+            .neighbor
+            .as_ref()
+            .is_some_and(|neighbor| !crate::neighbor_discovery::valid(neighbor))
+        || report
+            .network_path
+            .as_ref()
+            .is_some_and(|path| !crate::network_path::valid(path))
+        || report.os_fingerprint.as_ref().is_some_and(|fingerprint| {
+            fingerprint.family.len() > 100
+                || fingerprint.candidates.len() > 3
+                || fingerprint
+                    .candidates
+                    .iter()
+                    .any(|candidate| candidate.family.len() > 100 || candidate.score > 10)
+                || !["low", "moderate", "conflicting"].contains(&fingerprint.confidence.as_str())
+                || fingerprint.observations == 0
+                || fingerprint.observations > 4096
+                || fingerprint.evidence.len() > 8
+                || fingerprint.evidence.iter().any(|item| item.len() > 160)
+        })
         || report.udp.iter().any(|p| {
             p.port == 0
                 || p.evidence.len() > 1024
@@ -234,16 +530,26 @@ fn method_alive(result: &PingResult) -> bool {
 /// Strict host liveness: ICMP first, then TCP open-connect only.
 /// Connection refused and ARP neighbor hints are recorded but never confirm alone.
 /// Returns `(report, probes_consumed)` for progress accounting.
+#[cfg(test)]
 pub fn check_host(
     ip: IpAddr,
     tcp_ports: &[u16],
     timeout: Duration,
     allow_icmp: bool,
 ) -> (LivenessReport, usize) {
+    check_host_on(ip, tcp_ports, timeout, allow_icmp, "")
+}
+pub fn check_host_on(
+    ip: IpAddr,
+    tcp_ports: &[u16],
+    timeout: Duration,
+    allow_icmp: bool,
+    interface: &str,
+) -> (LivenessReport, usize) {
     let mut checked = 0usize;
     let icmp = if allow_icmp {
         checked += 1;
-        let result = ping(ip, timeout);
+        let result = ping_on(ip, timeout, interface);
         if method_alive(&result) {
             return (
                 LivenessReport {
@@ -265,7 +571,7 @@ pub fn check_host(
     };
 
     let probes = liveness_tcp_ports(tcp_ports);
-    let (tcp, tcp_checked) = tcp_open_liveness(ip, &probes, timeout);
+    let (tcp, tcp_checked) = tcp_open_liveness_on(ip, &probes, timeout, interface);
     checked += tcp_checked;
     if method_alive(&tcp) {
         return (
@@ -293,7 +599,16 @@ pub fn check_host(
 }
 
 /// Only a completed TCP handshake confirms liveness. Refused/reset is inconclusive.
+#[cfg(test)]
 fn tcp_open_liveness(ip: IpAddr, ports: &[u16], timeout: Duration) -> (PingResult, usize) {
+    tcp_open_liveness_on(ip, ports, timeout, "")
+}
+fn tcp_open_liveness_on(
+    ip: IpAddr,
+    ports: &[u16],
+    timeout: Duration,
+    interface: &str,
+) -> (PingResult, usize) {
     if ports.is_empty() {
         return (
             PingResult {
@@ -311,7 +626,7 @@ fn tcp_open_liveness(ip: IpAddr, ports: &[u16], timeout: Duration) -> (PingResul
     for port in ports {
         checked += 1;
         let address = SocketAddr::new(ip, *port);
-        match std::net::TcpStream::connect_timeout(&address, timeout) {
+        match crate::net_policy::tcp_connect(address, timeout, interface) {
             Ok(_) => {
                 return (
                     PingResult {
@@ -324,7 +639,7 @@ fn tcp_open_liveness(ip: IpAddr, ports: &[u16], timeout: Duration) -> (PingResul
                     checked,
                 );
             }
-            Err(error) if error.kind() == std::io::ErrorKind::ConnectionRefused => {
+            Err(error) if error.to_ascii_lowercase().contains("connection refused") => {
                 refused.push(*port);
             }
             Err(error) => {
@@ -436,6 +751,27 @@ fn dns_query(id: u16, mdns: bool) -> Vec<u8> {
 }
 pub fn query(port: u16) -> Vec<u8> {
     let nonce = nonce();
+    if let Some(packet) = crate::native_murmur::query(port, nonce) {
+        return packet;
+    }
+    if let Some(packet) = crate::native_natpmp::query(port) {
+        return packet;
+    }
+    if let Some(packet) = crate::native_bacnet::query(port, nonce) {
+        return packet;
+    }
+    if let Some(packet) = crate::native_coap::query(port, nonce) {
+        return packet;
+    }
+    if let Some(packet) = crate::native_enip::query(port, nonce) {
+        return packet;
+    }
+    if let Some(packet) = crate::native_datagrams::query(port, nonce) {
+        return packet;
+    }
+    if let Some(packet) = crate::datagram_discovery::query(port, nonce) {
+        return packet;
+    }
     match port {
         53 | 5353 => dns_query(u16::from_be_bytes([nonce[6], nonce[7]]), port == 5353),
         123 => {
@@ -453,33 +789,6 @@ fn ssdp_query(address: SocketAddr) -> Vec<u8> {
     )
     .into_bytes()
 }
-/// Encode a NetBIOS name (15 chars + suffix) into the 32-byte first-level encoding.
-fn netbios_encode(name: &str, suffix: u8) -> [u8; 34] {
-    let mut padded = [b' '; 16];
-    let bytes = name.as_bytes();
-    let copy = bytes.len().min(15);
-    padded[..copy].copy_from_slice(&bytes[..copy]);
-    padded[15] = suffix;
-    let mut out = [0u8; 34];
-    out[0] = 32;
-    for (index, byte) in padded.iter().enumerate() {
-        out[1 + index * 2] = b'A' + (byte >> 4);
-        out[2 + index * 2] = b'A' + (byte & 0x0f);
-    }
-    out[33] = 0;
-    out
-}
-
-fn netbios_nbstat_query(transaction_id: u16) -> Vec<u8> {
-    let mut packet = Vec::with_capacity(50);
-    packet.extend(transaction_id.to_be_bytes());
-    packet.extend([0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00]);
-    packet.extend(netbios_encode("*", 0x00));
-    packet.extend(0x0021u16.to_be_bytes()); // NBSTAT
-    packet.extend(0x0001u16.to_be_bytes());
-    packet
-}
-
 fn llmnr_a_query(transaction_id: u16, label: &str) -> Vec<u8> {
     let mut packet = Vec::with_capacity(64);
     packet.extend(transaction_id.to_be_bytes());
@@ -499,12 +808,18 @@ fn udp_exchange(
     packet: &[u8],
     timeout: Duration,
 ) -> Result<Vec<u8>, std::io::Error> {
-    let bind = if address.is_ipv4() {
-        "0.0.0.0:0"
-    } else {
-        "[::]:0"
-    };
-    let socket = UdpSocket::bind(bind)?;
+    udp_exchange_on(address, packet, timeout, "")
+}
+fn udp_exchange_on(
+    address: SocketAddr,
+    packet: &[u8],
+    timeout: Duration,
+    interface: &str,
+) -> Result<Vec<u8>, std::io::Error> {
+    let socket =
+        crate::net_policy::udp_bind(interface, address.is_ipv6()).map_err(std::io::Error::other)?;
+    let address = crate::net_policy::scoped_address(address.ip(), address.port(), interface)
+        .map_err(std::io::Error::other)?;
     socket.set_read_timeout(Some(timeout))?;
     socket.set_write_timeout(Some(timeout))?;
     socket.connect(address)?;
@@ -540,37 +855,19 @@ fn udp_error_observation(port: u16, protocol: &str, error: std::io::Error) -> Ud
 
 /// Directed IPv4 NetBIOS node-status query. Does not invent TCP services or hosts.
 pub fn netbios_probe(ip: IpAddr, timeout: Duration) -> Option<UdpObservation> {
-    let IpAddr::V4(v4) = ip else {
+    if !ip.is_ipv4() {
         return None;
-    };
-    let address = SocketAddr::new(IpAddr::V4(v4), 137);
-    let id = u16::from_be_bytes([nonce()[6], nonce()[7]]);
-    let packet = netbios_nbstat_query(id);
-    Some(match udp_exchange(address, &packet, timeout) {
-        Ok(reply) if reply.len() >= 12 && reply[..2] == packet[..2] && reply[2] & 0x80 != 0 => {
-            UdpObservation {
-                port: 137,
-                status: "responded".into(),
-                protocol: "netbios".into(),
-                evidence: format!(
-                    "Correlated NetBIOS node-status reply · {} bytes · directed unicast only",
-                    reply.len()
-                ),
-                records: vec![],
-            }
-        }
-        Ok(reply) => UdpObservation {
-            port: 137,
-            status: "responded".into(),
-            protocol: "netbios".into(),
-            evidence: format!(
-                "UDP reply on 137 without correlated NBSTAT header · {} bytes",
-                reply.len()
-            ),
-            records: vec![],
+    }
+    Some(crate::native_netbios::node_probe(
+        crate::native_wire::Endpoint {
+            address: SocketAddr::new(ip, 137),
+            host: "",
+            interface: "",
+            tls: false,
         },
-        Err(error) => udp_error_observation(137, "netbios", error),
-    })
+        timeout,
+        &mut || true,
+    ))
 }
 
 /// Directed IPv4 LLMNR A query. Silence remains unknown; never creates assets alone.
@@ -608,7 +905,11 @@ pub fn llmnr_probe(ip: IpAddr, timeout: Duration) -> Option<UdpObservation> {
     })
 }
 
+#[cfg(test)]
 pub fn udp_probe(address: SocketAddr, timeout: Duration) -> UdpObservation {
+    udp_probe_on(address, timeout, "")
+}
+pub fn udp_probe_on(address: SocketAddr, timeout: Duration, interface: &str) -> UdpObservation {
     let port = address.port();
     let packet = if port == 1900 {
         ssdp_query(address)
@@ -620,12 +921,33 @@ pub fn udp_probe(address: SocketAddr, timeout: Duration) -> UdpObservation {
     } else {
         timeout
     };
-    match udp_exchange(address, &packet, timeout) {
+    match udp_exchange_on(address, &packet, timeout, interface) {
         Ok(reply) => classify(port, &packet, &reply),
         Err(error) => udp_error_observation(port, "UDP", error),
     }
 }
 fn classify(port: u16, query: &[u8], reply: &[u8]) -> UdpObservation {
+    if let Some(observation) = crate::native_murmur::classify(port, query, reply) {
+        return observation;
+    }
+    if let Some(observation) = crate::native_natpmp::classify(port, query, reply) {
+        return observation;
+    }
+    if let Some(observation) = crate::native_bacnet::classify(port, query, reply) {
+        return observation;
+    }
+    if let Some(observation) = crate::native_coap::classify(port, query, reply) {
+        return observation;
+    }
+    if let Some(observation) = crate::native_enip::classify(port, query, reply) {
+        return observation;
+    }
+    if let Some(observation) = crate::native_datagrams::classify(port, query, reply) {
+        return observation;
+    }
+    if let Some(observation) = crate::datagram_discovery::classify(port, query, reply) {
+        return observation;
+    }
     let mut observation = UdpObservation {
         port,
         status: "responded".into(),
@@ -659,17 +981,12 @@ fn classify(port: u16, query: &[u8], reply: &[u8]) -> UdpObservation {
                 }
             }
         }
-        123 if reply.len() >= 48
-            && query.len() >= 48
-            && reply[0] & 7 == 4
-            && reply[24..32] == query[40..48] =>
-        {
-            observation.protocol = "NTP".into();
-            observation.records.push(Record {
-                kind: "NTP".into(),
-                name: "stratum".into(),
-                value: reply[1].to_string(),
-            });
+        123 => {
+            if let Some(records) = crate::native_ntp::time_records(query, reply) {
+                observation.protocol = "NTP".into();
+                observation.records = records;
+                observation.evidence = "Correlated NTP server response with bounded typed clock metadata; timestamps retain era ambiguity and do not verify clock accuracy or synchronization".into();
+            }
         }
         1900 => {
             if let Ok(records) = ssdp_records(reply) {
@@ -687,7 +1004,7 @@ fn u16_at(packet: &[u8], at: usize) -> Result<u16, String> {
     let bytes = packet.get(at..at + 2).ok_or("Truncated DNS field")?;
     Ok(u16::from_be_bytes([bytes[0], bytes[1]]))
 }
-fn name(packet: &[u8], offset: &mut usize) -> Result<String, String> {
+pub(crate) fn name(packet: &[u8], offset: &mut usize) -> Result<String, String> {
     let mut pos = *offset;
     let mut jumped = false;
     let mut labels = vec![];
@@ -886,6 +1203,9 @@ fn checksum(packet: &[u8]) -> u16 {
     !((sum & 0xffff) + (sum >> 16)) as u16
 }
 pub fn ping(ip: IpAddr, timeout: Duration) -> PingResult {
+    ping_on(ip, timeout, "")
+}
+pub fn ping_on(ip: IpAddr, timeout: Duration, interface: &str) -> PingResult {
     let started = Instant::now();
     let result = (|| -> Result<(), std::io::Error> {
         let fd = unsafe {
@@ -899,9 +1219,13 @@ pub fn ping(ip: IpAddr, timeout: Duration) -> PingResult {
             return Err(std::io::Error::last_os_error());
         }
         let socket = unsafe { UdpSocket::from_raw_fd(fd) };
+        let socket = crate::net_policy::bind_existing_datagram(socket, interface)
+            .map_err(std::io::Error::other)?;
         socket.set_read_timeout(Some(timeout))?;
         socket.set_write_timeout(Some(timeout))?;
-        socket.connect(SocketAddr::new(ip, 0))?;
+        socket.connect(
+            crate::net_policy::scoped_address(ip, 0, interface).map_err(std::io::Error::other)?,
+        )?;
         let nonce = nonce();
         let mut packet = vec![if ip.is_ipv4() { 8 } else { 128 }, 0, 0, 0, 0, 0, 0, 1];
         packet.extend(nonce);
@@ -1037,6 +1361,35 @@ mod tests {
         );
     }
     #[test]
+    fn printer_exclusion_filters_udp_work_and_progress_before_scheduling() {
+        let options = Options {
+            udp: true,
+            udp_ports: "53,177,631,8611,8612,9100".into(),
+            exclude_printers: true,
+            ..Options::default()
+        };
+        assert_eq!(ports(&options).unwrap(), vec![53, 177]);
+        assert_eq!(probe_count(&options), 2);
+        let excluded = Options {
+            tcp: false,
+            udp_ports: "8611,8612".into(),
+            ..options.clone()
+        };
+        assert!(
+            validate(&excluded)
+                .unwrap_err()
+                .contains("excluded by printer policy")
+        );
+        assert_eq!(
+            ports(&Options {
+                exclude_printers: false,
+                ..options
+            })
+            .unwrap(),
+            vec![53, 177, 631, 8611, 8612, 9100]
+        );
+    }
+    #[test]
     fn dns_compression_and_txt_redaction_handle_untrusted_packets() {
         let mut packet = dns_query(42, false);
         packet[2] = 0x80;
@@ -1083,13 +1436,14 @@ mod tests {
     }
     #[test]
     fn netbios_nbstat_query_fixture_bytes_are_well_formed() {
-        let packet = netbios_nbstat_query(0x1234);
+        let packet = crate::native_netbios::status_query(0x1234);
         assert_eq!(&packet[..2], &[0x12, 0x34]);
         assert_eq!(packet[12], 32);
         assert_eq!(&packet[46..48], &0x0021u16.to_be_bytes());
-        let encoded = netbios_encode("*", 0x00);
+        let encoded = &packet[12..46];
         assert_eq!(encoded[0], 32);
-        assert_eq!(encoded[1], b'A' + (b'*' >> 4));
+        assert_eq!(&encoded[1..3], b"CK");
+        assert_eq!(&encoded[3..33], &[b'A'; 30]);
     }
 
     #[test]
@@ -1114,5 +1468,32 @@ mod tests {
         handle.join().unwrap();
         assert_eq!(result.status, "responded");
         assert!(result.evidence.contains("7 bytes"));
+    }
+    #[test]
+    fn native_stun_query_and_classifier_use_the_actual_udp_transaction() {
+        let server = UdpSocket::bind("127.0.0.1:0").unwrap();
+        let address = server.local_addr().unwrap();
+        let thread = std::thread::spawn(move || {
+            let mut request = [0; 64];
+            let (length, peer) = server.recv_from(&mut request).unwrap();
+            assert_eq!(length, 20);
+            assert_eq!(&request[..4], &[0, 1, 0, 0]);
+            let mut response = vec![1, 1, 0, 12];
+            response.extend(&request[4..20]);
+            response.extend([0, 1, 0, 8, 0, 1, 0x0d, 0x96, 192, 0, 2, 44]);
+            server.send_to(&response, peer).unwrap();
+        });
+        let request = query(3478);
+        let response = udp_exchange_on(address, &request, Duration::from_secs(1), "").unwrap();
+        thread.join().unwrap();
+        let result = classify(3478, &request, &response);
+        assert_eq!(result.protocol, "STUN");
+        assert_eq!(result.records[0].value, "192.0.2.44:3478");
+        let mut unrelated = response;
+        unrelated[19] ^= 1;
+        assert_eq!(
+            classify(3478, &request, &unrelated).protocol,
+            "UDP (unverified)"
+        );
     }
 }

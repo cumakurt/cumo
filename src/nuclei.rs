@@ -12,6 +12,7 @@ use std::os::unix::{
     fs::{OpenOptionsExt, PermissionsExt},
     process::CommandExt,
 };
+static TEMPLATE_USE: std::sync::RwLock<()> = std::sync::RwLock::new(());
 use std::{
     collections::BTreeSet,
     fs,
@@ -538,6 +539,9 @@ fn base_command(config: &Config, scratch: &Scratch) -> Result<Command, String> {
     Ok(cmd)
 }
 fn update_templates(config: &Config, runtime: &Runtime) -> Result<(), String> {
+    let _exclusive = TEMPLATE_USE
+        .write()
+        .map_err(|_| "Nuclei template-use lock failed")?;
     let destination = Path::new(&config.templates_path);
     let parent = destination
         .parent()
@@ -942,6 +946,9 @@ fn parse_finding(
     }))
 }
 pub fn scan_task(store: &SharedStore, id: &str) -> Result<(), String> {
+    let _templates = TEMPLATE_USE
+        .read()
+        .map_err(|_| "Nuclei template-use lock failed")?;
     let (config, targets, proxy) = {
         let db = store.lock().map_err(|_| "Workspace lock failed")?;
         let task = db
@@ -1221,6 +1228,9 @@ mod tests;
 
 /// One template on one recorded web endpoint. Distinct matcher IDs remain distinct.
 pub fn verify_finding(task: &Task, finding: &Finding) -> Result<(bool, String), String> {
+    let _templates = TEMPLATE_USE
+        .read()
+        .map_err(|_| "Nuclei template-use lock failed")?;
     let mut config = task
         .nuclei
         .clone()

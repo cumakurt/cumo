@@ -51,6 +51,8 @@ pub struct AuditConfig {
     pub passwords: Vec<String>,
     pub domain: String,
     pub http_path: String,
+    /// Additional public CA roots scoped to SQL Server audit TLS verification.
+    pub mssql_ca_certificates: String,
     #[serde(default = "default_form_username_field")]
     pub form_username_field: String,
     #[serde(default = "default_form_password_field")]
@@ -95,6 +97,7 @@ impl Default for AuditConfig {
             passwords: vec![],
             domain: String::new(),
             http_path: "/".into(),
+            mssql_ca_certificates: String::new(),
             form_username_field: default_form_username_field(),
             form_password_field: default_form_password_field(),
             max_attempts: 3,
@@ -244,6 +247,12 @@ pub fn matched_password(
 }
 
 pub fn validate(config: &AuditConfig) -> Result<(), String> {
+    if config.mssql_ca_certificates.len() > 65536
+        || (!config.mssql_ca_certificates.is_empty()
+            && crate::tls::validate_ca_certificates(&config.mssql_ca_certificates).is_err())
+    {
+        return Err("SQL Server trust roots must contain at most eight public PEM CA certificates within 64 KiB".into());
+    }
     if !config.enabled {
         return Ok(());
     }
@@ -406,10 +415,42 @@ fn detected_protocols(service: &Service) -> Vec<&'static str> {
     protocols
 }
 
+pub(crate) fn without_snmp(config: &AuditConfig) -> AuditConfig {
+    let mut selected = config.clone();
+    selected.protocols = if config.protocols.is_empty() {
+        PROTOCOLS
+            .iter()
+            .filter(|protocol| **protocol != "snmp")
+            .map(|protocol| (*protocol).to_owned())
+            .collect()
+    } else {
+        config
+            .protocols
+            .iter()
+            .filter(|protocol| protocol.as_str() != "snmp")
+            .cloned()
+            .collect()
+    };
+    if selected.protocols.is_empty() {
+        selected.enabled = false;
+    }
+    selected
+}
+
+pub(crate) fn snmp_udp_service(probe: &crate::advanced::UdpObservation) -> Option<Service> {
+    if probe.status != "responded"
+        || (probe.port != 161 && !probe.protocol.to_ascii_uppercase().starts_with("SNMP"))
+    {
+        return None;
+    }
+    serde_json::from_value(serde_json::json!({"port":probe.port,"protocol":"UDP","name":"SNMP","evidence":"Selected responding UDP probe; SNMP credential acceptance and metadata require fresh validation","basis":"Explicit credential audit scope"})).ok()
+}
+
 pub fn supports_service(service: &Service) -> bool {
     !detected_protocols(service).is_empty()
 }
 
+#[cfg(test)]
 fn worker(request: &serde_json::Value, should_continue: &dyn Fn() -> bool) -> Result<bool, String> {
     let (sender, receiver) = mpsc::channel();
     let request = request.clone();
@@ -444,6 +485,7 @@ fn delay(ms: u64, should_continue: &dyn Fn() -> bool) -> bool {
     should_continue()
 }
 
+#[cfg(test)]
 pub fn audit_service(
     host: &str,
     service: &Service,
@@ -461,6 +503,94 @@ pub fn audit_service(
         on_progress,
         &worker,
     )
+}
+pub fn audit_service_with_evidence(
+    host: &str,
+    service: &Service,
+    config: &AuditConfig,
+    overrides: &BTreeMap<String, String>,
+    should_continue: &dyn Fn() -> bool,
+    on_progress: &dyn Fn(usize, &str),
+) -> (AuditReport, Vec<crate::protocol_checks::ResultRow>) {
+    let evidence = std::cell::RefCell::new(Vec::new());
+    let runner = |request: &serde_json::Value, control: &dyn Fn() -> bool| {
+        let (sender, receiver) = mpsc::channel();
+        let request = request.clone();
+        let cancelled = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let worker_cancelled = cancelled.clone();
+        struct Cancel(std::sync::Arc<std::sync::atomic::AtomicBool>);
+        impl Drop for Cancel {
+            fn drop(&mut self) {
+                self.0.store(true, std::sync::atomic::Ordering::Relaxed);
+            }
+        }
+        let _cancel = Cancel(cancelled);
+        thread::spawn(move || {
+            let _ = sender.send(crate::auth_attempt::perform_with_evidence(
+                &request,
+                &mut || !worker_cancelled.load(std::sync::atomic::Ordering::Relaxed),
+            ));
+        });
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            if !control() || Instant::now() >= deadline {
+                return Err("Credential audit attempt stopped or timed out.".into());
+            }
+            match receiver.try_recv() {
+                Ok(Ok((accepted, rows))) => {
+                    evidence.borrow_mut().extend(rows);
+                    return Ok(accepted);
+                }
+                Ok(Err(error)) => return Err(error),
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    return Err("Credential audit worker failed.".into());
+                }
+                Err(mpsc::TryRecvError::Empty) => thread::sleep(Duration::from_millis(50)),
+            }
+        }
+    };
+    let report = audit_service_with(
+        host,
+        service,
+        config,
+        overrides,
+        should_continue,
+        on_progress,
+        &runner,
+    );
+    let mut evidence = evidence.into_inner();
+    if let Some(row) = http_factory_finding(&report) {
+        evidence.push(row);
+    }
+    (report, evidence)
+}
+// This projection is called only with the report produced by the live runner;
+// imported/saved credential matches are never reinterpreted as fresh evidence.
+fn http_factory_finding(report: &AuditReport) -> Option<crate::protocol_checks::ResultRow> {
+    if validate_report(report).is_err() {
+        return None;
+    }
+    let mut profiles = std::collections::BTreeSet::new();
+    for matched in &report.matches {
+        if !matches!(matched.protocol.as_str(), "http-basic" | "https-basic") {
+            continue;
+        }
+        let Some(profile) = matched
+            .factory_profile
+            .as_deref()
+            .and_then(crate::factory_credentials::profile)
+        else {
+            continue;
+        };
+        profiles.insert(format!(
+            "{}; profile {}; {}",
+            profile.product, profile.id, matched.protocol
+        ));
+    }
+    if profiles.is_empty() {
+        return None;
+    }
+    Some(crate::protocol_checks::ResultRow{id:"native-http-default-account".into(),title:"HTTP accepted documented factory-account profile".into(),status:"risk_indicator".into(),severity:"medium".into(),details:BTreeMap::from([("Fresh accepted documented profiles".into(),profiles.into_iter().collect())]),evidence:"A fresh explicitly enabled credential audit accepted a documented factory-account pair for a matching identified product and selected HTTP Basic endpoint. The existing per-task protocol, candidate, attempt and delay limits apply. Profile names and protocol only are retained here; no username, secret, password index, cookie value or saved-credential replay is added. No extra attempt is made by this analysis projection. Accepted credentials do not prove factory configuration, effective authorization, privilege, complete account coverage or a vulnerability. Only the product-specific factory profiles actually supported by the live audit are assessed".into(),recommendation:"Review the accepted documented default account and restrict or replace unintended default access through the product's normal administration process.".into()})
 }
 type AttemptRunner<'a> = dyn Fn(&serde_json::Value, &dyn Fn() -> bool) -> Result<bool, String> + 'a;
 fn audit_service_with(
@@ -593,6 +723,7 @@ fn audit_service_with(
                 "password":password,
                 "path":path,
                 "domain":config.domain,
+                "mssql_ca_certificates":config.mssql_ca_certificates,
                 "form_username_field":config.form_username_field,
                 "form_password_field":config.form_password_field
             });
@@ -1013,5 +1144,72 @@ mod tests {
             ..Default::default()
         };
         assert!(validate(&config).is_ok());
+    }
+}
+
+#[cfg(test)]
+mod mssql_trust_tests {
+    use super::*;
+    #[test]
+    fn optional_sql_trust_configuration_is_backward_compatible_and_rejects_invalid_input_when_disabled()
+     {
+        let old: AuditConfig =
+            serde_json::from_value(serde_json::json!({"enabled":false})).unwrap();
+        assert!(old.mssql_ca_certificates.is_empty());
+        for value in [
+            "-----BEGIN PRIVATE KEY-----".into(),
+            "x".repeat(65537),
+            "-----BEGIN CERTIFICATE-----\nbad\n-----END CERTIFICATE-----".into(),
+        ] {
+            let config = AuditConfig {
+                mssql_ca_certificates: value,
+                ..Default::default()
+            };
+            assert!(validate(&config).unwrap_err().contains("public PEM CA"));
+        }
+        let config = AuditConfig {
+            mssql_ca_certificates: String::new(),
+            ..Default::default()
+        };
+        assert!(validate(&config).is_ok());
+        assert!(!format!("{config:?}").contains("mssql_ca_certificates"));
+        let saved = serde_json::to_value(&config).unwrap();
+        assert_eq!(saved["mssql_ca_certificates"], "");
+    }
+}
+
+#[cfg(test)]
+mod http_factory_analysis_tests {
+    use super::*;
+    #[test]
+    fn fresh_factory_provenance_has_a_separate_redacted_analysis_without_extra_attempts() {
+        let report = AuditReport {
+            attempts: 1,
+            matches: vec![CredentialMatch {
+                protocol: "https-basic".into(),
+                username: "guest".into(),
+                password_index: 0,
+                dictionary_profile: None,
+                factory_profile: Some("rabbitmq-factory-guest".into()),
+                cookie_names: vec![],
+            }],
+            errors: vec![],
+        };
+        let row = http_factory_finding(&report).unwrap();
+        assert_eq!(row.status, "risk_indicator");
+        assert_eq!(row.severity, "medium");
+        let encoded = serde_json::to_string(&row).unwrap();
+        assert!(!encoded.contains("\"username\""));
+        assert!(!encoded.contains("password_index"));
+        assert!(!encoded.contains("cookie_names"));
+        assert_eq!(report.attempts, 1);
+        assert!(crate::protocol_checks::validate(&[row]));
+        let mut generic = report.clone();
+        generic.matches[0].factory_profile = None;
+        assert!(http_factory_finding(&generic).is_none());
+        let mut forged = report;
+        forged.matches[0].factory_profile = Some("unknown-profile".into());
+        assert!(http_factory_finding(&forged).is_none());
+        assert!(http_factory_finding(&AuditReport::default()).is_none());
     }
 }

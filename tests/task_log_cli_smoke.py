@@ -1,11 +1,12 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 """Exercise the compiled task-log API through stdio without starting scan workers."""
 import json
+import os
 from pathlib import Path
 import subprocess
 import tempfile
 
-binary = Path(__file__).resolve().parents[1] / 'target/release/cumo'
+binary = Path(os.environ.get('CUMO_TEST_BINARY', str(Path(__file__).resolve().parents[1] / 'target/release/cumo'))).resolve()
 with tempfile.TemporaryDirectory(prefix='cumo-task-log-cli-') as directory:
     process = subprocess.Popen([str(binary), '--data-dir', directory, '--stdio'],
                                stdin=subprocess.PIPE, stdout=subprocess.PIPE,

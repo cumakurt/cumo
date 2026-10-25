@@ -211,3 +211,26 @@ zero API mutations and zero requests to external origins. Its scan-comparison
 response is a synthetic rendering fixture; the comparison calculation remains the
 existing backend implementation, covered by Rust tests. Source profile ambiguity
 and disabled TCP/UDP states remain explicit in optional columns and scan review.
+
+## TCP port profiles and optional AD follow-up
+
+The normal New scan wizard retains All, Minimal, Web, Database and Enterprise. It adds Active Directory, Windows Infrastructure, Remote Management, Storage and RPC, Virtualization, Containers and APIs, Mail and DNS, Data and Queues, Observability, and Extended Web. Each preset has a localized purpose description and a pressed state for assistive technology. Presets fill the editable TCP list; UDP options remain separate, and a familiar port is never service identity evidence.
+
+Checks includes optional Active Directory assessment. Its port additions and liveness change remain visible in the form/review; the backend enforces the 4096-IP scope cap. Read-only follow-up and reports are described in [ACTIVE-DIRECTORY.md](ACTIVE-DIRECTORY.md).
+
+Workspace changes invalidate AD/detection/preview caches and late responses by generation. Certificate inventory keeps both Inspect and explicitly requested certificate-finding verification. Tablet headers wrap within the content width; evidence and image viewers retain their dedicated full-viewport layouts.
+
+AD discovery and explicit assessment forms live under **Scan tasks → Active Directory scan**. The navigation has no separate AD assessment entry. The **Analysis → Active Directory** tab provides report/history, domain/DC, control, status, severity and time filters, evidence/remediation details, collection coverage and filtered CSV/JSON exports. It works independently of network scan task filters and with AD-only workspaces.
+
+
+## Workspace readability and refresh behavior
+
+Panels, controls, keyboard outlines, evidence cards and remediation blocks share consistent spacing and surface treatments. AD findings have separate context, evidence, impact and remediation sections; their expanded state survives same-page updates. Light/dark and mobile layouts preserve readable wrapping. Reduced-motion preferences disable nonessential transitions and animations.
+
+Scan task history has a status filter and 50-row pagination. The selected status remains visible even when the last task in that status changes state; the resulting empty view explains the active filter. Displayed dates include the year and reuse locale formatters rather than constructing one for each row.
+
+Only the newest concurrent workspace-state request may replace the view. Automatic polling skips an outstanding refresh. AD and safe-scan form drafts survive a rerender of the same page/workspace, including open form sections. They are transient DOM/process state, never browser storage, and are cleared on navigation; credentials are still cleared on assessment submission. Filter focus is restored after rendering. Analysis reuses the already computed port inventory, and the AD tab does not compute the unrelated network model.
+
+### TCP stack fingerprinting
+
+Linux packet-capture scans retain bounded metadata from validated SYN-ACK responses: observed TTL, IPv4 fragmentation flags, TCP window size, and supported TCP options. When enabled, CUMO combines these traits into a cautious OS-family estimate and preserves the supporting evidence. The estimate is labeled low confidence unless multiple replies agree; it describes a network stack and does not claim an exact OS version. Socket-mode scans do not collect raw packet traits and continue to rely on service evidence.

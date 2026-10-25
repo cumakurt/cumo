@@ -8,6 +8,8 @@ let analysisReview='all';
 let analysisSeverity='all';
 let analysisPage=0;
 let analysisEndpointPage=0;
+let analysisSavedCache={key:'',report:null,loading:false,error:''};
+let analysisSavedTicket=0;
 const analysisSeverities=['critical','high','medium','low','info'];
 const analysisSeverityRank=value=>{const rank=analysisSeverities.indexOf(value);return rank<0?5:rank;};
 const analysisKey=(...parts)=>JSON.stringify(parts);
@@ -21,14 +23,14 @@ const analysisCount=values=>{
 // A missing record in a later scan never implies removal or remediation.
 function buildAnalysis(tasks,{days='all',port='all',review='all',severity='all',search='',now=Date.now()/1000}={}){
   const scoped=tasks.filter(task=>days==='all'||(analysisTime(task)>=now-Number(days)*86400&&analysisTime(task)<=now));
-  const hosts=new Map(),endpoints=new Map(),observations=new Map();
+  const hosts=new Map(),endpoints=new Map(),observations=new Map(),udpStates=new Map();
   let udpUnanswered=0,icmpResponses=0;
   for(const task of scoped.slice().sort((a,b)=>analysisTime(a)-analysisTime(b))){
     const timestamp=analysisTime(task);
     for(const asset of task.assets||[]){
       let host=hosts.get(asset.host);
       if(!host){host={hasAsset:true,host:asset.host,taskId:task.id,taskName:task.name,first:timestamp,last:timestamp,responded:false,tasks:new Set(),search:[],endpoints:[],findings:[]};hosts.set(asset.host,host);}
-      host.hasAsset=true;host.first=Math.min(host.first,timestamp);host.last=timestamp;host.taskId=task.id;host.taskName=task.name;host.tasks.add(task.id);
+      host.hasAsset=true;host.first=Math.min(host.first,timestamp);host.last=timestamp;host.taskId=task.id;host.taskName=task.name;host.tasks.add(task.id);host.osFingerprint=asset.discovery?.os_fingerprint||null;
       host.responded ||= Boolean(asset.services?.length||asset.discovery?.ping?.status==='responded'||asset.discovery?.udp?.some(p=>p.status==='responded'));
       host.search.push(task.name,asset.tags,asset.notes);
       if(asset.discovery?.ping?.status==='responded')icmpResponses++;
@@ -39,7 +41,11 @@ function buildAnalysis(tasks,{days='all',port='all',review='all',severity='all',
         host.search.push(service.port,service.name,f.vendor,f.product,f.version,f.operating_system,...(f.technologies||[]).map(t=>t.name));
       };
       for(const service of asset.services||[])record(service,'TCP');
-      for(const probe of asset.discovery?.udp||[]){if(probe.status==='responded')record({...probe,name:probe.protocol},'UDP');else udpUnanswered++;}
+      for(const probe of asset.discovery?.udp||[]){
+        host.search.push(probe.port,probe.protocol,probe.status);
+        udpStates.set(analysisKey(asset.host,'UDP',probe.port),{...probe,host:asset.host,port:Number(probe.port),transport:'UDP',taskId:task.id,last:timestamp});
+        if(probe.status==='responded')record({...probe,name:probe.protocol},'UDP');else udpUnanswered++;
+      }
     }
     for(const finding of task.findings||[]){
       const key=analysisKey(finding.host,finding.port,finding.id||finding.rule_id,finding.finding_type||'exposure_observation',finding.vulnerability_id||'');
@@ -54,7 +60,7 @@ function buildAnalysis(tasks,{days='all',port='all',review='all',severity='all',
   const included=new Set(Array.from(hosts.values()).filter(h=>!needle||[h.host,...h.search].join(' ').toLowerCase().includes(needle)).map(h=>h.host));
   const visibleEndpoints=Array.from(endpoints.values()).filter(e=>included.has(e.host)&&(port==='all'||String(e.port)===String(port)));
   const visibleFindings=Array.from(observations.values()).filter(f=>included.has(f.host)&&(port==='all'||String(f.port)===String(port))&&(review==='all'||f.status===review)&&(severity==='all'||f.severity===severity));
-  const activeHosts=port==='all'?included:new Set([...visibleEndpoints,...visibleFindings].map(r=>r.host));
+  const activeHosts=port==='all'?included:new Set([...visibleEndpoints,...visibleFindings,...[...udpStates.values()].filter(record=>included.has(record.host)&&String(record.port)===String(port))].map(r=>r.host));
   const visibleHosts=Array.from(hosts.values()).filter(h=>activeHosts.has(h.host));
   for(const e of visibleEndpoints)hosts.get(e.host).endpoints.push(e);
   for(const f of visibleFindings)hosts.get(f.host).findings.push(f);
@@ -65,6 +71,9 @@ function buildAnalysis(tasks,{days='all',port='all',review='all',severity='all',
   };
   visibleHosts.sort(priority);visibleFindings.sort((a,b)=>analysisSeverityRank(a.severity)-analysisSeverityRank(b.severity)||b.last-a.last||a.host.localeCompare(b.host));
   const tcp=visibleEndpoints.filter(e=>e.transport==='TCP');
+  const operatingSystemsByHost=new Map();
+  for(const host of visibleHosts)if(host.osFingerprint)operatingSystemsByHost.set(host.host,`${host.osFingerprint.family} (${host.osFingerprint.confidence} network-stack estimate)`);
+  for(const endpoint of tcp)if(!operatingSystemsByHost.has(endpoint.host)&&endpoint.fingerprint?.operating_system)operatingSystemsByHost.set(endpoint.host,endpoint.fingerprint.operating_system);
   const products=analysisCount(tcp.map(e=>e.fingerprint?.product).filter(Boolean));
   const technologies=analysisCount(tcp.flatMap(e=>Array.from(new Set((e.fingerprint?.technologies||[]).map(t=>t.name)))));
   const openBySeverity=Object.fromEntries(analysisSeverities.map(label=>[label,open.filter(f=>f.severity===label).length]));
@@ -72,10 +81,12 @@ function buildAnalysis(tasks,{days='all',port='all',review='all',severity='all',
   const highCvss=visibleFindings.filter(f=>Number.isFinite(f.cvss_score)&&f.cvss_score>=7).length;
   const demoted=visibleFindings.filter(f=>['product_version_platform_conflict','version_match_distro_ambiguous'].includes(f.confidence)).length;
   const triageBacklog=visibleFindings.filter(f=>f.status==='open'||f.status==='reviewed').length;
-  return {tasks:scoped,hosts:visibleHosts,endpoints:visibleEndpoints,findings:visibleFindings,open,tcp,products,technologies,udpUnanswered,icmpResponses,
-    ports:Array.from(new Set([...endpoints.values(),...observations.values()].map(e=>e.port))).sort((a,b)=>a-b),
+  const visibleStateHosts=new Set(visibleHosts.map(host=>host.host));
+  const savedStateSources=[...udpStates.values()].filter(record=>record.status!=='responded'&&visibleStateHosts.has(record.host)&&(port==='all'||Number(port)===record.port));
+  return {tasks:scoped,hosts:visibleHosts,endpoints:visibleEndpoints,savedStateSources,findings:visibleFindings,open,tcp,products,technologies,udpUnanswered,icmpResponses,
+    ports:Array.from(new Set([...endpoints.values(),...observations.values(),...udpStates.values()].map(e=>e.port))).sort((a,b)=>a-b),
     vendors:analysisCount(tcp.map(e=>e.fingerprint?.vendor||e.fingerprint?.hardware_vendor).filter(Boolean)),
-    operatingSystems:analysisCount(tcp.map(e=>e.fingerprint?.operating_system).filter(Boolean)),
+    operatingSystems:analysisCount(Array.from(operatingSystemsByHost.values())),
     services:analysisCount(visibleEndpoints.map(e=>`${e.name||'Unknown'} / ${e.transport}`)),
     portCounts:analysisCount(visibleEndpoints.map(e=>`${e.port} / ${e.transport}`)),
     types:analysisCount(visibleFindings.map(f=>f.finding_type||'exposure_observation')),
@@ -186,7 +197,7 @@ function analysisSummary(data){
     analysisPanel('07 / '+tr('HISTORY'),'Scan observation history','Up to 12 latest tasks: TCP and finding counts per scan. Different scopes are not a growth trend.',analysisTimeline(data));
 }
 function analysisSurface(data){
-  return `<div class="analysis-grid">${analysisPanel('01 / TCP + UDP','Observed ports','Unique responding endpoints per transport and port. Select a bar to filter.',analysisBars(data.portCounts.map(row=>({...row,value:row.label.split(' / ')[0]})),{action:'analysis-port'}))}${analysisPanel('02 / '+tr('IDENTITY'),'Recorded products','Product identities from structured fingerprints; unknown identities are excluded.',analysisBars(data.products))}</div>`+
+  return (typeof surfacePanel==='function'?surfacePanel(data):'')+`<div class="analysis-grid">${analysisPanel('01 / TCP + UDP','Observed ports','Unique responding endpoints per transport and port. Select a bar to filter.',analysisBars(data.portCounts.map(row=>({...row,value:row.label.split(' / ')[0]})),{action:'analysis-port'}))}${analysisPanel('02 / '+tr('IDENTITY'),'Recorded products','Product identities from structured fingerprints; unknown identities are excluded.',analysisBars(data.products))}</div>`+
     analysisPanel('03 / '+tr('MATRIX'),'Host × port matrix','Inspect an observed TCP cell to open its port evidence. UDP cells open the asset.',analysisMatrix(data))+
     analysisPanel('04 / '+tr('TECHNOLOGY'),'Recorded technologies','Each technology counts once per latest TCP endpoint; technologies can overlap.',analysisBars(data.technologies,{limit:12}))+`<div class="analysis-grid">${analysisPanel('05 / '+tr('VENDOR'),'Recorded vendors','Structured software vendor, falling back to hardware vendor; one identity per endpoint.',analysisBars(data.vendors))}${analysisPanel('06 / OS','Operating system records','Recorded operating system hints per endpoint; hints are not verified host identities.',analysisBars(data.operatingSystems))}</div>`+analysisPanel('07 / '+tr('ENDPOINTS'),'Endpoint register','All observed endpoints in the current scope. TCP records open port evidence; UDP records open asset details.',analysisEndpointTable(data));
 }
@@ -211,20 +222,80 @@ function analysisRatio(label,count,total){
   const percent=total?Math.round(count/total*100):0;
   return `<div class="analysis-ratio"><span>${tr(label)}</span><strong class="mono">${count} / ${total}</strong><div class="analysis-bar-track"><i style="width:${percent}%"></i></div><small>${total?`${percent}%` :tr('No eligible records')}</small></div>`;
 }
+function analysisSavedScope(data){
+  const endpoints=[],state_endpoints=[],sources=[];let bytes=40;
+  const known=data.endpoints||[],unknown=data.savedStateSources||[];
+  for(const [records,destination] of [[known,endpoints],[unknown,state_endpoints]])for(const source of records){
+    if(sources.length===10000)break;
+    const selected={task_id:source.taskId,host:source.host,port:Number(source.port),transport:source.transport},json=JSON.stringify(selected);
+    let length=1;for(const character of json){const point=character.codePointAt(0);length+=point<128?1:point<2048?2:point<65536?3:4;}
+    if(bytes+length>1900000)break;bytes+=length;destination.push(selected);sources.push(source);
+  }
+  const workspace=typeof currentWorkspaceId==='function'?currentWorkspaceId():'';
+  const body=state_endpoints.length?{endpoints,state_endpoints}:{endpoints};
+  return {body,sources,omitted:known.length+unknown.length-sources.length,key:JSON.stringify([workspace,body,sources.map(e=>e.last),known.length,unknown.length])};
+}
+
+async function calculateSavedAnalysis(){
+  const scope=analysisSavedScope(analysisModel()),ticket=++analysisSavedTicket;
+  analysisSavedCache={key:scope.key,report:null,loading:true,error:''};render();
+  try{
+    const report=await api('/api/native/saved-analysis',scope.body,30000);
+    if(ticket!==analysisSavedTicket)return;
+    if(analysisSavedScope(analysisModel()).key!==scope.key){analysisSavedCache={key:'',report:null,loading:false,error:''};render();return;}
+    if(report?.schema!=='cumo-saved-analysis-v1')throw new Error('Unsupported saved-analysis response');
+    analysisSavedCache={key:scope.key,report,loading:false,error:''};
+  }catch(error){
+    if(ticket!==analysisSavedTicket)return;
+    analysisSavedCache={key:scope.key,report:null,loading:false,error:error.message||'Saved analysis failed'};
+  }
+  render();
+}
+function analysisSavedPanel(data){
+  const scope=analysisSavedScope(data),cache=analysisSavedCache.key===scope.key?analysisSavedCache:null,report=cache?.report;
+  const action=`<button id="analysis-saved-run" class="button small" data-action="analysis-saved-run" ${cache?.loading||!scope.sources.length?'disabled':''}>${tr(cache?.loading?'Calculating saved results…':report?'Refresh saved analysis':'Calculate from saved results')}</button>`;
+  const refs=entries=>(Array.isArray(entries)?entries:[]).slice(0,8).map(entry=>{
+    const source=Number.isInteger(entry.selection)&&entry.selection>=0?scope.sources[entry.selection]:null;
+    const label=`${entry.host} · ${entry.transport}/${entry.port}`;
+    return source&&Number(source.port)===entry.port&&source.transport===entry.transport?`<button class="text-link mono" data-action="asset-detail" ${dataAttrs(source.taskId,source.host)}>${esc(label)}</button>`:`<span class="mono">${esc(label)}</span>`;
+  }).join('');
+  const section=(title,count,headers,rows)=>`<details class="analysis-correlation-section"><summary><span>${esc(tr(title))}</span><span class="badge">${Number(count)||0}</span></summary>${rows.length?table(headers.map(label=>esc(tr(label))),rows,'saved-correlation-table'):`<p class="muted">${tr('No supported recorded correlations in this scope.')}</p>`}</details>`;
+  let body=`<div class="analysis-saved-actions">${action}${report?`<button class="button small" data-action="analysis-saved-export">${tr('Export saved analysis')}</button>`:''}<span class="muted" role="status">${cache?.loading?tr('Calculating saved results…'):report?`${tr('Snapshot calculated')} ${date(report.calculated_at)}`:tr('Uses the current target, task, date and port scope. No target requests.')}</span></div>`;
+  if(scope.omitted)body+=`<p class="analysis-saved-note">${scope.omitted} ${tr('visible endpoints exceed the calculation scope limit; narrow filters for full coverage.')}</p>`;
+  if(cache?.error)body+=`<p class="error-inline analysis-saved-note" role="alert">${esc(tr(cache.error))}</p>`;
+  if(report){
+    const ports=Array.isArray(report.reverse_index?.groups)?report.reverse_index.groups:[],duplicates=Array.isArray(report.duplicates?.groups)?report.duplicates.groups:[],unusual=Array.isArray(report.nondefault_ports?.records)?report.nondefault_ports.records:[],credentials=Array.isArray(report.credential_summary?.protocols)?report.credential_summary.protocols:[];
+    body+=`<p class="analysis-saved-note">${Number(report.scope?.selected_latest)||0} ${tr('selected saved endpoints')} · ${Number(report.scope?.unmatched)||0} ${tr('unmatched selectors')} · ${Number(report.scope?.historical_records_omitted)||0} ${tr('duplicate historical records omitted')} · ${Number(report.scope?.ambiguous_timestamp_endpoints)||0} ${tr('same-time source choices')}. ${tr('First 20 groups and 8 source links per row; JSON export retains the bounded report.')}</p>`;
+    body+=section('Port-to-target index',report.reverse_index?.total_groups,['Port / transport','Recorded target labels','Source records'],ports.slice(0,20).map(group=>`<tr><td class="mono">${Number(group.port)} / ${esc(group.transport)}</td><td>${Number(group.host_count)||0}</td><td><div class="analysis-source-links">${refs(group.endpoints)}</div></td></tr>`));
+    body+=section('Repeated public fingerprints',report.duplicates?.total_groups,['Recorded fingerprint','Endpoint / target counts','Source records'],duplicates.slice(0,20).map(group=>`<tr><td>${esc(group.kind)}<code class="analysis-correlation-hash">${esc(group.fingerprint)}</code></td><td>${Number(group.endpoint_count)||0} / ${Number(group.host_count)||0}</td><td><div class="analysis-source-links">${refs(group.endpoints)}</div></td></tr>`));
+    body+=section('Protocols on nondefault ports',report.nondefault_ports?.total_records,['Recorded profile','Profile ports','Source record'],unusual.slice(0,20).map(record=>`<tr><td>${esc(record.profile)}</td><td class="mono">${(Array.isArray(record.profile_ports)?record.profile_ports:[]).map(Number).join(', ')}</td><td><div class="analysis-source-links">${refs([record.endpoint])}</div></td></tr>`));
+    body+=section('Accepted access records',report.credential_summary?.accepted_records,['Recorded audit protocol','Accepted attempt records','Source records'],credentials.slice(0,20).map(record=>`<tr><td>${esc(record.protocol)}</td><td>${Number(record.accepted_records)||0}</td><td><div class="analysis-source-links">${refs(record.endpoints)}</div></td></tr>`));
+    const recordedStates=Array.isArray(report.recorded_states?.groups)?report.recorded_states.groups:[],clockOffsets=Array.isArray(report.clock_offsets?.records)?report.clock_offsets.records:[];
+    body+=section('Recorded port states',report.recorded_states?.selected_latest,['Transport / records','Recorded state','Source records'],recordedStates.slice(0,20).map(group=>`<tr><td class="mono">${esc(group.transport)} · ${Number(group.record_count)||0}</td><td>${esc(tr(group.recorded_state))}</td><td><div class="analysis-source-links">${refs(group.endpoints)}</div></td></tr>`));
+    body+=`<p class="analysis-saved-note">${tr('Recorded states are historical observations; unknown and errors do not establish closed or open ports.')} ${Number(report.recorded_states?.unmatched)||0} ${tr('unmatched state selectors')}.</p>`;
+    body+=section('Recorded clock-offset advertisements',report.clock_offsets?.total_records,['Advertised offset seconds','Source record'],clockOffsets.slice(0,20).map(record=>`<tr><td class="mono">${esc(record.reported_offset_seconds)}</td><td><div class="analysis-source-links">${refs([record.endpoint])}</div></td></tr>`));
+    if(report.clock_offsets?.total_records)body+=`<p class="analysis-saved-note">${tr('Median advertised offset seconds')}: ${esc(report.clock_offsets.median_advertised_seconds??'—')}. ${tr('Offsets include request timing and caching; they do not prove trusted clock drift or synchronization.')}</p>`;
+    body+=`<p class="analysis-saved-note">${tr('Equal fingerprints do not prove device identity or cloning. Nondefault ports are inventory hints. Access counts do not reveal passwords or prove current access.')} ${Number(report.credential_summary?.attempt_records)||0} ${tr('recorded attempts')} · ${Number(report.credential_summary?.error_records)||0} ${tr('recorded audit errors')}.</p>`;
+  }
+  return analysisPanel('01 / '+tr('CORRELATION'),'Saved observation correlations','Offline analysis of saved records; no probes, credential replay or workspace changes.',body);
+}
 function analysisEvidence(data){
   const stats=[['Recorded web pages',data.web.reduce((n,e)=>n+e.web_pages.length,0)],['Saved screenshots',data.captures],['Screenshot errors',data.captureErrors],['Web probe errors',data.tcp.filter(e=>e.web_probe_error).length],['Identification errors',data.tcp.reduce((n,e)=>n+(e.fingerprint?.errors?.length||0),0)],['Credential check errors',data.tcp.reduce((n,e)=>n+(e.audit?.errors?.length||0),0)],['Accepted credential observations',data.accepted],['Unanswered / error UDP probes',data.udpUnanswered],['ICMP response records',data.icmpResponses],['Nuclei engine errors',data.tasks.reduce((n,t)=>n+(t.nuclei_report?.errors||0),0)],['Tasks with errors',data.tasks.filter(t=>t.error||t.status==='failed'||t.nuclei_report?.error||t.nuclei_report?.errors>0).length],['Assessment-disabled tasks',data.tasks.filter(t=>t.assessments===false).length]];
-  return `<div class="analysis-grid">${analysisPanel('01 / '+tr('IDENTIFICATION'),'Identification completeness','Latest TCP endpoints only. A recorded identity or version is not a verified vulnerability.',`<div class="analysis-ratios">${analysisRatio('Identified service / product',data.identified,data.tcp.length)}${analysisRatio('Recorded product version',data.versioned,data.tcp.length)}${analysisRatio('Web endpoints',data.web.length,data.tcp.length)}</div>`)}${analysisPanel('02 / '+tr('QUALITY'),'Collection signals','Page, screenshot and credential counts use latest endpoints. UDP/ICMP and task signals use the selected task window.',`<dl class="analysis-signals">${stats.map(([label,count])=>`<div><dt>${tr(label)}</dt><dd class="mono">${count}</dd></div>`).join('')}</dl>`)}</div>`+
-    analysisPanel('03 / '+tr('METHOD'),'How to read this analysis','Analysis never sends probes or starts scans.',`<div class="analysis-method"><p>${tr('Targets are keyed by recorded host text. DNS names and IP addresses are not assumed equivalent.')}</p><p>${tr('Endpoint totals use a historical union, keeping the newest record per host, transport and port. Missing observations do not imply removal.')}</p><p>${tr('Findings use the newest record per host, port, stable finding ID, evidence class and CVE. Distinct Nuclei paths and matchers remain separate. Latest review decisions replace older observations; prior tasks remain available in history.')}</p><p>${tr('Search selects target context using recorded names, ports, products, tags and finding titles. Date filters use task completion time, falling back to creation time.')}</p><p>${tr('CVE and KEV references identify relevant intelligence, not proof of exploitation. No composite risk score or inferred topology is generated.')}</p></div>`);
+  return analysisSavedPanel(data)+`<div class="analysis-grid">${analysisPanel('02 / '+tr('IDENTIFICATION'),'Identification completeness','Latest TCP endpoints only. A recorded identity or version is not a verified vulnerability.',`<div class="analysis-ratios">${analysisRatio('Identified service / product',data.identified,data.tcp.length)}${analysisRatio('Recorded product version',data.versioned,data.tcp.length)}${analysisRatio('Web endpoints',data.web.length,data.tcp.length)}</div>`)}${analysisPanel('03 / '+tr('QUALITY'),'Collection signals','Page, screenshot and credential counts use latest endpoints. UDP/ICMP and task signals use the selected task window.',`<dl class="analysis-signals">${stats.map(([label,count])=>`<div><dt>${tr(label)}</dt><dd class="mono">${count}</dd></div>`).join('')}</dl>`)}</div>`+
+    analysisPanel('04 / '+tr('METHOD'),'How to read this analysis','Analysis never sends probes or starts scans.',`<div class="analysis-method"><p>${tr('Targets are keyed by recorded host text. DNS names and IP addresses are not assumed equivalent.')}</p><p>${tr('Endpoint totals use a historical union, keeping the newest record per host, transport and port. Missing observations do not imply removal.')}</p><p>${tr('Findings use the newest record per host, port, stable finding ID, evidence class and CVE. Distinct Nuclei paths and matchers remain separate. Latest review decisions replace older observations; prior tasks remain available in history.')}</p><p>${tr('Search selects target context using recorded names, ports, products, tags and finding titles. Date filters use task completion time, falling back to creation time.')}</p><p>${tr('CVE and KEV references identify relevant intelligence, not proof of exploitation. No composite risk score or inferred topology is generated.')}</p></div>`);
 }
 function analysisView(){
-  const data=analysisModel(),lastObserved=data.tasks.reduce((latest,task)=>Math.max(latest,analysisTime(task)),0),tabs=[['summary','General analysis'],['surface','Attack surface'],['exposure','Findings analysis'],['evidence','Evidence quality']];
-  const allPorts=Array.from(new Set([...buildAnalysis(selectedTasks(),{days:analysisDays}).ports,...(analysisPort==='all'?[]:[Number(analysisPort)])])).sort((a,b)=>a-b);
+  const tabs=[['summary','General analysis'],['surface','Attack surface'],['exposure','Findings analysis'],['evidence','Evidence quality'],['ad','Active Directory']];
+  const tabsHtml=`<div class="analysis-tabs" role="tablist" aria-label="${attr(tr('Analysis views'))}">${tabs.map(([id,label])=>`<button id="analysis-tab-${id}" role="tab" aria-controls="analysis-results" aria-selected="${analysisTab===id}" tabindex="${analysisTab===id?'0':'-1'}" data-action="analysis-tab" data-tab="${id}">${tr(label)}</button>`).join('')}</div>`;
+  if(analysisTab==='ad')return heading('Analysis','Explore recorded attack surface, prioritize observations and inspect the evidence.')+tabsHtml+`<div id="analysis-results" role="tabpanel" aria-labelledby="analysis-tab-ad" tabindex="0">${adAnalysisView()}</div>`;
+  const data=analysisModel(),lastObserved=data.tasks.reduce((latest,task)=>Math.max(latest,analysisTime(task)),0);
+  const allPorts=Array.from(new Set([...data.ports,...(analysisPort==='all'?[]:[Number(analysisPort)])])).sort((a,b)=>a-b);
   const select=(id,label,values,current)=>`<label class="analysis-filter"><span>${tr(label)}</span><select id="${id}" aria-label="${attr(tr(label))}">${values.map(([value,text])=>`<option value="${attr(value)}" ${String(value)===String(current)?'selected':''}>${esc(tr(text))}</option>`).join('')}</select></label>`;
   const filterChips=[['task',taskFilter,taskFilter==='all'?'':state.tasks.find(t=>t.id===taskFilter)?.name],['days',analysisDays,analysisDays==='all'?'':tr('Observation window')+': '+analysisDays+' '+tr('days')],['port',analysisPort,analysisPort==='all'?'':'TCP / UDP :'+analysisPort],['review',analysisReview,analysisReview==='all'?'':tr('Review scope')+': '+tr(analysisReview)],['severity',analysisSeverity,analysisSeverity==='all'?'':tr('Severity scope')+': '+tr(analysisSeverity)],['search',query,query?tr('Search')+': '+query:'']].filter(([,value,label])=>label&&value!=='all');
   return heading('Analysis','Explore recorded attack surface, prioritize observations and inspect the evidence.',button('analysis-export','Export analysis CSV','download')+button('new-scan','New scan','plus',true))+
     `<section class="analysis-controls"><label class="analysis-filter"><span>${tr('Scan scope')}</span>${taskSelect()}</label>${select('analysis-days','Observation window',[['all','All recorded time'],['7','Last 7 days'],['30','Last 30 days'],['90','Last 90 days']],analysisDays)}<details class="analysis-extra-filters" ${analysisFiltersOpen?'open':''}><summary>${icon('search')}${tr('More filters')}${[analysisPort,analysisReview,analysisSeverity].filter(v=>v!=='all').length?` · ${[analysisPort,analysisReview,analysisSeverity].filter(v=>v!=='all').length}`:''}</summary><div>${select('analysis-port','Port scope',[['all','All ports'],...allPorts.map(p=>[p,String(p)])],analysisPort)}${select('analysis-review','Review scope',[['all','All review states'],['open','Open'],['reviewed','Reviewed'],['accepted','Accepted'],['resolved','Resolved']],analysisReview)}${select('analysis-severity','Severity scope',[['all','All severities'],...analysisSeverities.map(s=>[s,s.charAt(0).toUpperCase()+s.slice(1)])],analysisSeverity)}</div></details>${button('analysis-reset','Reset filters','refresh')}</section><div class="filter-chips" aria-label="${attr(tr('Active filters'))}">${filterChips.map(([key,,label])=>`<button data-action="analysis-clear" data-key="${key}" aria-label="${attr(tr('Remove filter')+': '+label)}">${esc(label)}${icon('close')}</button>`).join('')}</div>`+
     analysisMetrics(data)+`<details class="analysis-method-note"><summary>${data.tasks.length} ${tr('scan records')} · ${tr('Historical observations, not live availability.')} ${lastObserved?` · ${tr('Last observed')}: <time class="mono">${date(lastObserved)}</time>`:''}</summary><p>${tr('Search narrows target context.')} ${tr('Port filters apply to endpoints and findings; review and severity filters affect findings only. History uses selected tasks.')}</p></details>`+
-    `<div class="analysis-tabs" role="tablist" aria-label="${attr(tr('Analysis views'))}">${tabs.map(([id,label])=>`<button id="analysis-tab-${id}" role="tab" aria-controls="analysis-results" aria-selected="${analysisTab===id}" tabindex="${analysisTab===id?'0':'-1'}" data-action="analysis-tab" data-tab="${id}">${tr(label)}</button>`).join('')}</div><div id="analysis-results" role="tabpanel" aria-labelledby="analysis-tab-${attr(analysisTab)}" tabindex="0">${!data.tasks.length?empty('tasks','No scans in this window','Choose a wider time window or create a scan.',button('new-scan','New scan','plus',true)):!data.hosts.length&&analysisTab!=='evidence'?empty('assets','No matching assets','Change the search or analysis filters.'):(analysisTab==='surface'?analysisSurface:analysisTab==='exposure'?analysisExposure:analysisTab==='evidence'?analysisEvidence:analysisSummary)(data)}</div>`;
+    `${tabsHtml}<div id="analysis-results" role="tabpanel" aria-labelledby="analysis-tab-${attr(analysisTab)}" tabindex="0">${!data.tasks.length?empty('tasks','No scans in this window','Choose a wider time window or create a scan.',button('new-scan','New scan','plus',true)):!data.hosts.length&&analysisTab!=='evidence'?empty('assets','No matching assets','Change the search or analysis filters.'):(analysisTab==='surface'?analysisSurface:analysisTab==='exposure'?analysisExposure:analysisTab==='evidence'?analysisEvidence:analysisSummary)(data)}</div>`;
 }
 function exportAnalysis(){
   const data=analysisModel();
@@ -237,6 +308,8 @@ function handleAnalysisAction(element){
   const action=element.dataset.action;if(!action.startsWith('analysis-'))return false;
   if(action==='analysis-clear'){const key=element.dataset.key;if(key==='task')taskFilter='all';if(key==='days')analysisDays='all';if(key==='port')analysisPort='all';if(key==='review')analysisReview='all';if(key==='severity')analysisSeverity='all';if(key==='search'){query='';document.getElementById('global-search').value='';}analysisPage=0;analysisEndpointPage=0;}
   if(action==='analysis-export'){exportAnalysis();return true;}
+  if(action==='analysis-saved-run'){void calculateSavedAnalysis();return true;}
+  if(action==='analysis-saved-export'){const scope=analysisSavedScope(analysisModel());if(analysisSavedCache.key===scope.key&&analysisSavedCache.report)download('cumo-saved-analysis.json','application/json',JSON.stringify(analysisSavedCache.report,null,2));return true;}
   if(action==='analysis-tab'){analysisTab=element.dataset.tab;analysisPage=0;}
   if(action==='analysis-port'){analysisPort=element.dataset.value;analysisTab='surface';analysisPage=0;}
   if(action==='analysis-review'){analysisReview=element.dataset.value;analysisTab='exposure';analysisPage=0;}
@@ -267,6 +340,18 @@ document.addEventListener('keydown',event=>{
 });
 
 const analysisText={
+  'Transport / records':'Taşıma / kayıt','Recorded port states':'Kayıtlı port durumları','Recorded state':'Kayıtlı durum','Recorded clock-offset advertisements':'Kayıtlı saat farkı ilanları','Advertised offset seconds':'İlan edilen fark (saniye)','Median advertised offset seconds':'Ortanca ilan edilen fark (saniye)','unmatched state selectors':'eşleşmeyen durum seçicisi','observed_service':'gözlemlenen servis','responded':'yanıt verdi','unknown':'bilinmiyor','closed':'kayıtlı kapalı yanıtı','error':'hata','unsupported_recorded_state':'desteklenmeyen kayıtlı durum','Recorded states are historical observations; unknown and errors do not establish closed or open ports.':'Durumlar geçmiş gözlemlerdir; bilinmeyen durum ve hatalar portun açık ya da kapalı olduğunu kanıtlamaz.','Offsets include request timing and caching; they do not prove trusted clock drift or synchronization.':'Farklar istek zamanlamasını ve önbellek etkisini içerir; güvenilir saat sapmasını veya eşitlemeyi kanıtlamaz.',
+  'CORRELATION':'İLİŞKİLER','Saved observation correlations':'Kayıtlı gözlem ilişkileri',
+  'Offline analysis of saved records; no probes, credential replay or workspace changes.':'Kayıtlı verilerin çevrimdışı analizi; tarama, kimlik bilgisi tekrarı veya çalışma alanı değişikliği yapılmaz.',
+  'Calculate from saved results':'Kayıtlı sonuçları analiz et','Calculating saved results…':'Kayıtlı sonuçlar analiz ediliyor…','Refresh saved analysis':'Kayıtlı analizi yenile','Export saved analysis':'Kayıtlı analizi dışa aktar','Snapshot calculated':'Anlık görüntü hesaplandı',
+  'Uses the current target, task, date and port scope. No target requests.':'Geçerli hedef, görev, tarih ve port kapsamını kullanır. Hedeflere istek gönderilmez.',
+  'visible endpoints exceed the calculation scope limit; narrow filters for full coverage.':'görünür uç nokta hesaplama kapsamı sınırını aşıyor; tümünü kapsamak için filtreleri daraltın.',
+  'selected saved endpoints':'seçili kayıtlı uç nokta','unmatched selectors':'eşleşmeyen seçim','duplicate historical records omitted':'dışarıda bırakılan tekrarlı geçmiş kayıt','same-time source choices':'eşit zamanlı kaynak seçimi',
+  'First 20 groups and 8 source links per row; JSON export retains the bounded report.':'İlk 20 grup ve satır başına 8 kaynak bağlantısı gösterilir; JSON dışa aktarımı sınırlı raporu korur.',
+  'Port-to-target index':'Porttan hedeflere indeks','Recorded target labels':'Kayıtlı hedef etiketleri','Source records':'Kaynak kayıtları','Repeated public fingerprints':'Tekrarlanan açık parmak izleri','Recorded fingerprint':'Kayıtlı parmak izi','Endpoint / target counts':'Uç nokta / hedef sayısı','Protocols on nondefault ports':'Varsayılan dışı portlardaki protokoller','Recorded profile':'Kayıtlı profil','Profile ports':'Profil portları','Source record':'Kaynak kaydı','Accepted access records':'Kabul edilen erişim kayıtları','Recorded audit protocol':'Kayıtlı denetim protokolü','Accepted attempt records':'Kabul edilen deneme kayıtları',
+  'No supported recorded correlations in this scope.':'Bu kapsamda desteklenen kayıtlı ilişki yok.',
+  'Equal fingerprints do not prove device identity or cloning. Nondefault ports are inventory hints. Access counts do not reveal passwords or prove current access.':'Aynı parmak izleri cihaz kimliğini veya klonlamayı kanıtlamaz. Varsayılan dışı portlar envanter ipuçlarıdır. Erişim sayıları parola göstermez veya güncel erişimi kanıtlamaz.',
+  'recorded attempts':'kayıtlı deneme','recorded audit errors':'kayıtlı denetim hatası','Unsupported saved-analysis response':'Desteklenmeyen kayıtlı analiz yanıtı','Saved analysis failed':'Kayıtlı analiz başarısız oldu',
   'VENDOR':'ÜRETİCİ','Recorded vendors':'Kayıtlı üreticiler','Structured software vendor, falling back to hardware vendor; one identity per endpoint.':'Yapılandırılmış yazılım üreticisi, yoksa donanım üreticisi; uç nokta başına bir kimlik.',
   'Operating system records':'İşletim sistemi kayıtları','Recorded operating system hints per endpoint; hints are not verified host identities.':'Uç nokta başına kayıtlı işletim sistemi ipuçları; doğrulanmış sunucu kimliği değildir.','Nuclei engine errors':'Nuclei motor hataları',
   'Severity scope':'Önem düzeyi',

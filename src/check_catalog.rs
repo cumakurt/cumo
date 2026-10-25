@@ -1,0 +1,62 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+//! Inert migration coverage, explicitly separate from executable native checks.
+use serde_json::{Value, json};
+use std::sync::OnceLock;
+fn inventory() -> &'static Value {
+    static CATALOG: OnceLock<Value> = OnceLock::new();
+    CATALOG.get_or_init(|| {
+        serde_json::from_str(include_str!("../resources/native-behavior-inventory.json"))
+            .expect("validated embedded behavior inventory")
+    })
+}
+pub fn snapshot() -> Value {
+    let entries = inventory()["behaviors"]
+        .as_array()
+        .expect("validated inventory array");
+    let partial = entries
+        .iter()
+        .filter(|row| row["coverage"] == "partial")
+        .count();
+    let complete = entries
+        .iter()
+        .filter(|row| row["coverage"] == "implemented")
+        .count();
+    json!({"execution":"metadata-only","total":entries.len(),"full_parity":0,"native_complete":complete,"partial":partial,"pending":entries.len()-partial-complete,"behaviors":entries,"note":"This inventory cannot be executed. Native complete means a tested bounded CUMO workflow, not reference CLI compatibility; full_parity is not asserted. Partial/pending entries are never clean scan results."})
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn inventory_is_complete_unique_and_never_claims_placeholder_execution() {
+        let snapshot = snapshot();
+        let rows = snapshot["behaviors"].as_array().unwrap();
+        assert_eq!(rows.len(), 619);
+        let mut ids = std::collections::BTreeSet::new();
+        for row in rows {
+            assert!(ids.insert(row["id"].as_str().unwrap()));
+            assert!(
+                ["implemented", "partial", "pending"].contains(&row["coverage"].as_str().unwrap())
+            );
+            assert_eq!(row["reference_digest"].as_str().unwrap().len(), 64);
+            assert!(!row["limits"].as_str().unwrap().is_empty());
+            if row["coverage"] != "pending" {
+                assert!(!row["adapter"].as_str().unwrap().is_empty());
+            }
+            if row["coverage"] == "implemented" {
+                assert!(
+                    row["native_check_id"]
+                        .as_str()
+                        .unwrap()
+                        .starts_with("native-")
+                );
+            }
+        }
+        assert_eq!(snapshot["full_parity"], 0);
+        assert_eq!(
+            snapshot["native_complete"].as_u64().unwrap()
+                + snapshot["partial"].as_u64().unwrap()
+                + snapshot["pending"].as_u64().unwrap(),
+            619
+        );
+    }
+}

@@ -588,16 +588,23 @@ pub fn probe_exposures(
             schemes.push(page.scheme.clone());
         }
     }
+    service.fingerprint.detection_checks.clear();
     for check in http_checks {
         if !crate::vulnerability::safe_exposure_path(&check.path) {
             continue;
         }
+        if schemes.is_empty() {
+            record_probe(service, format!("HTTP {}", check.path), "not_applicable");
+        }
         for scheme in &schemes {
             let Some((status, body)) = http_get(host, address, scheme, &check.path, timeout, proxy)
             else {
+                record_probe(service, format!("{scheme} {}", check.path), "error");
                 continue;
             };
+            record_probe(service, format!("{scheme} {}", check.path), "checked");
             if let Some(observation) = observe_http_exposure(&check, scheme, status, &body) {
+                record_probe(service, format!("{scheme} {}", check.path), "matched");
                 service.exposure_observations.push(observation);
                 break;
             }
@@ -605,12 +612,23 @@ pub fn probe_exposures(
     }
     for probe in tcp_probes {
         if !tcp_probe_relevant(service, &probe) {
+            record_probe(service, format!("TCP {probe}"), "not_applicable");
             continue;
         }
         let Some((payload, marker)) = tcp_probe_bytes(&probe) else {
             continue;
         };
-        if tcp_contains(address, payload, marker, timeout) {
+        let result = tcp_contains(address, payload, marker, timeout);
+        record_probe(
+            service,
+            format!("TCP {probe}"),
+            match result {
+                Some(true) => "matched",
+                Some(false) => "checked",
+                None => "error",
+            },
+        );
+        if result == Some(true) {
             service
                 .exposure_observations
                 .push(crate::model::ExposureObservation {
@@ -620,6 +638,21 @@ pub fn probe_exposures(
                     ..Default::default()
                 });
         }
+    }
+}
+
+fn record_probe(service: &mut Service, detector: String, outcome: &str) {
+    let values = &mut service.fingerprint.detection_checks;
+    if let Some(previous) = values.iter_mut().find(|v| v.detector == detector) {
+        previous.outcome = outcome.into();
+        return;
+    }
+    if values.len() < 128 {
+        values.push(crate::detection::ProbeOutcome {
+            detector,
+            outcome: outcome.into(),
+            observed_at: crate::store::now(),
+        });
     }
 }
 
@@ -829,19 +862,24 @@ fn tcp_probe_bytes(probe: &str) -> Option<(&'static [u8], &'static str)> {
     }
 }
 
-fn tcp_contains(address: SocketAddr, payload: &[u8], marker: &str, timeout: Duration) -> bool {
-    let mut stream = match std::net::TcpStream::connect_timeout(&address, timeout) {
-        Ok(stream) => stream,
-        Err(_) => return false,
-    };
-    let _ = stream.set_read_timeout(Some(Duration::from_millis(800)));
-    let _ = stream.set_write_timeout(Some(timeout));
-    if stream.write_all(payload).is_err() {
-        return false;
-    }
+fn tcp_contains(
+    address: SocketAddr,
+    payload: &[u8],
+    marker: &str,
+    timeout: Duration,
+) -> Option<bool> {
+    let mut stream = std::net::TcpStream::connect_timeout(&address, timeout).ok()?;
+    stream
+        .set_read_timeout(Some(Duration::from_millis(800)))
+        .ok()?;
+    stream.set_write_timeout(Some(timeout)).ok()?;
+    stream.write_all(payload).ok()?;
     let mut buffer = [0u8; 2048];
-    let read_bytes = stream.read(&mut buffer).unwrap_or(0);
-    contains_bytes(&buffer[..read_bytes], marker)
+    let count = stream.read(&mut buffer).ok()?;
+    if count == 0 {
+        return None;
+    }
+    Some(contains_bytes(&buffer[..count], marker))
 }
 
 #[derive(Serialize)]

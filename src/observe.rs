@@ -14,6 +14,7 @@ pub fn run(
     name: &str,
     prior_evidence: &str,
     pages: &[WebPage],
+    interface: &str,
 ) -> Fingerprint {
     let mut result = Fingerprint::default();
     let deadline = Instant::now() + Duration::from_millis(9500);
@@ -31,7 +32,7 @@ pub fn run(
             schemes
         });
     if schemes.is_empty()
-        && let Err(error) = observe_banner(host, ip, port, name, deadline, &mut result)
+        && let Err(error) = observe_banner(host, ip, port, name, deadline, &mut result, interface)
     {
         result.errors.push(format!("Banner observation: {error}"));
     }
@@ -42,7 +43,15 @@ pub fn run(
             .and_then(|p| crate::targets::Target::parse(&p.url).ok())
             .map(|t| t.path)
             .unwrap_or_else(|| "/".into());
-        if let Err(error) = observe_http(host, ip, port, (&scheme, &path), deadline, &mut result) {
+        if let Err(error) = observe_http(
+            host,
+            ip,
+            port,
+            (&scheme, &path),
+            deadline,
+            &mut result,
+            interface,
+        ) {
             result.errors.push(format!(
                 "{} fingerprint: {error}",
                 scheme.to_ascii_uppercase()
@@ -50,9 +59,10 @@ pub fn run(
         }
     }
     if name.to_ascii_lowercase().contains("rdp") || port == 3389 {
-        match observe_rdp(host, ip, port, deadline, &mut result) {
-            Ok(()) => result.errors.push(
-                "RDP OS/vendor/NTLM target information not collected; authentication is not attempted by fingerprinting".into(),
+        match observe_rdp(host, ip, port, deadline, &mut result, interface) {
+            Ok(()) => evidence(
+                &mut result,
+                "Fingerprinting stops after RDP security negotiation; extended protocol checks report any separate pre-authentication metadata assessment",
             ),
             Err(error) => result.errors.push(format!("RDP negotiation: {error}")),
         }
@@ -74,13 +84,12 @@ fn remaining(deadline: Instant) -> Result<Duration, String> {
     Ok(left.min(Duration::from_millis(1200)))
 }
 
-fn connect(ip: &str, port: u16, deadline: Instant) -> Result<TcpStream, String> {
+fn connect(ip: &str, port: u16, deadline: Instant, interface: &str) -> Result<TcpStream, String> {
     let timeout = remaining(deadline)?;
     let address = (ip, port)
         .to_socket_addrs_first()
         .ok_or_else(|| "no address".to_owned())?;
-    let stream =
-        TcpStream::connect_timeout(&address, timeout).map_err(|error| error.to_string())?;
+    let stream = crate::net_policy::tcp_connect(address, timeout, interface)?;
     let _ = stream.set_read_timeout(Some(timeout));
     let _ = stream.set_write_timeout(Some(timeout));
     Ok(stream)
@@ -264,8 +273,9 @@ fn observe_banner(
     name: &str,
     deadline: Instant,
     result: &mut Fingerprint,
+    interface: &str,
 ) -> Result<(), String> {
-    let mut stream = connect(ip, port, deadline)?;
+    let mut stream = connect(ip, port, deadline, interface)?;
     let lower = name.to_ascii_lowercase();
     let implicit_tls = lower == "smtps" || lower == "ftps" || port == 465 || port == 990;
     if implicit_tls {
@@ -277,6 +287,20 @@ fn observe_banner(
     let _ = stream.set_read_timeout(Some(Duration::from_millis(500).min(remaining(deadline)?)));
     let mut raw = [0u8; 4096];
     let size = stream.read(&mut raw).unwrap_or(0);
+    for row in crate::native_banner::assess(&raw[..size]) {
+        if !result
+            .protocol_checks
+            .iter()
+            .any(|previous| previous.id == row.id)
+        {
+            result.protocol_checks.push(row);
+        }
+    }
+    let detected = crate::service_detect::greeting(&raw[..size]);
+    if detected.service_name.as_deref() == Some("MySQL") {
+        crate::service_detect::merge(result, detected);
+        return Ok(());
+    }
     let banner = String::from_utf8_lossy(&raw[..size]).trim().to_owned();
     if !banner.is_empty() {
         evidence(result, &format!("TCP greeting: {banner}"));
@@ -356,9 +380,10 @@ fn observe_http(
     endpoint: (&str, &str),
     deadline: Instant,
     result: &mut Fingerprint,
+    interface: &str,
 ) -> Result<(), String> {
     let (scheme, path) = endpoint;
-    let stream = connect(ip, port, deadline)?;
+    let stream = connect(ip, port, deadline, interface)?;
     let mut plain = if scheme == "https" {
         let secured = TlsStream::wrap_socket(stream, host, false, &[])
             .map_err(|error| format!("{error:?}"))?;
@@ -378,11 +403,30 @@ fn observe_http(
     plain
         .write_all(request.as_bytes())
         .map_err(|error| error.to_string())?;
-    let data = read_http(&mut plain, deadline);
+    let (data, eof) = read_http(&mut plain, deadline);
     let text = String::from_utf8_lossy(&data);
     let (header, body) = text.split_once("\r\n\r\n").unwrap_or((text.as_ref(), ""));
     if !header.starts_with("HTTP/") {
         return Err("No HTTP status line".into());
+    }
+    if let Some(row) = crate::native_http_metadata::errors(path, &data)
+        && !result
+            .protocol_checks
+            .iter()
+            .any(|existing| existing.id == row.id)
+    {
+        result.protocol_checks.push(row);
+    }
+    for row in crate::native_http::context_checks(&data) {
+        if !result.protocol_checks.iter().any(|old| old.id == row.id) {
+            result.protocol_checks.push(row);
+        }
+    }
+    if path.contains('?')
+        && let Some(row) = crate::native_http::jsonp_check(path, &data, eof)
+        && !result.protocol_checks.iter().any(|old| old.id == row.id)
+    {
+        result.protocol_checks.push(row);
     }
     crate::factory_credentials::observe_http(header, body, result);
     result.service_name = Some(scheme.to_ascii_uppercase());
@@ -504,8 +548,79 @@ fn observe_http(
             );
         }
     }
-    if let Some(generator) = meta_generator(body) {
+    if let Some(xml) = crate::native_http::feed_body(&data, eof)
+        && let Some(row) = crate::native_feed::assess(&xml)
+        && !result
+            .protocol_checks
+            .iter()
+            .any(|existing| existing.id == row.id)
+    {
+        result.protocol_checks.push(row);
+    }
+    let complete_html = crate::native_http::html_body(&data, eof);
+    if let Some(html) = complete_html.as_ref()
+        && let Some(row) = crate::native_directory::assess(path, html)
+        && !result
+            .protocol_checks
+            .iter()
+            .any(|existing| existing.id == row.id)
+    {
+        result.protocol_checks.push(row);
+    }
+    if let Some(html) = complete_html.as_deref()
+        && let Some(row) = crate::native_forms::assess(html)
+        && !result
+            .protocol_checks
+            .iter()
+            .any(|existing| existing.id == row.id)
+    {
+        result.protocol_checks.push(row);
+    }
+    if let Some(html) = complete_html.as_deref()
+        && let Some(row) = crate::native_comments::assess(html)
+        && !result
+            .protocol_checks
+            .iter()
+            .any(|existing| existing.id == row.id)
+    {
+        result.protocol_checks.push(row);
+    }
+    if let Some(html) = complete_html.as_deref() {
+        if let Some(row) = crate::native_output_context::assess(path, html)
+            && !result.protocol_checks.iter().any(|old| old.id == row.id)
+        {
+            result.protocol_checks.push(row);
+        }
+        if let Some(row) = crate::native_agent_document::assess(path, html)
+            && !result.protocol_checks.iter().any(|old| old.id == row.id)
+        {
+            result.protocol_checks.push(row);
+        }
+        for row in crate::native_web_inventory::html(host, port, scheme, html) {
+            if !result.protocol_checks.iter().any(|old| old.id == row.id) {
+                result.protocol_checks.push(row);
+            }
+        }
+        for row in crate::native_http_context::html(path, host, port, scheme, html) {
+            if !result.protocol_checks.iter().any(|old| old.id == row.id) {
+                result.protocol_checks.push(row);
+            }
+        }
+    }
+    if let Some(generator) = complete_html.as_deref().and_then(meta_generator) {
         evidence(result, &format!("HTML meta generator: {generator}"));
+        if !result
+            .protocol_checks
+            .iter()
+            .any(|row| row.id == "native-http-generator")
+        {
+            result.protocol_checks.push(crate::protocol_checks::ResultRow {
+                id:"native-http-generator".into(),title:"HTML generator advertisement".into(),status:"observed".into(),severity:"info".into(),
+                evidence:"An exact generator meta tag was parsed from a complete bounded HTTP 200 HTML response on the selected endpoint/path. Comments, raw-text content and ambiguous/truncated tags were excluded. This advertisement does not verify installed software, version applicability or a vulnerability; no script or returned link was executed".into(),
+                recommendation:"Independently verify advertised software and applicable security updates".into(),
+                details:std::collections::BTreeMap::from([("Generator advertisement".into(),vec![generator.clone()])]),
+            });
+        }
         for marker in [
             "WordPress",
             "Drupal",
@@ -622,16 +737,18 @@ impl Write for HttpIo {
     }
 }
 
-fn read_http(stream: &mut HttpIo, deadline: Instant) -> Vec<u8> {
+fn read_http(stream: &mut HttpIo, deadline: Instant) -> (Vec<u8>, bool) {
     let mut data = Vec::new();
     while data.len() < 65536 && Instant::now() < deadline {
         let mut chunk = [0u8; 4096];
-        match stream.read(&mut chunk) {
-            Ok(0) | Err(_) => break,
+        let capacity = (65536 - data.len()).min(chunk.len());
+        match stream.read(&mut chunk[..capacity]) {
+            Ok(0) => return (data, true),
+            Err(_) => break,
             Ok(size) => data.extend_from_slice(&chunk[..size]),
         }
     }
-    data
+    (data, false)
 }
 
 fn between_ignore_case<'a>(text: &'a str, start: &str, end: &str) -> Option<&'a str> {
@@ -642,26 +759,7 @@ fn between_ignore_case<'a>(text: &'a str, start: &str, end: &str) -> Option<&'a 
 }
 
 fn meta_generator(body: &str) -> Option<String> {
-    let lower = body.to_ascii_lowercase();
-    let mut offset = 0;
-    while let Some(found) = lower[offset..].find("<meta") {
-        let start = offset + found;
-        let end = lower[start..]
-            .find('>')
-            .map(|index| start + index)
-            .unwrap_or(lower.len());
-        let tag = &body[start..end];
-        if tag.to_ascii_lowercase().contains("generator")
-            && let Some(content) = attribute(tag, "content")
-        {
-            return Some(content.chars().take(200).collect());
-        }
-        offset = end + 1;
-        if offset >= lower.len() {
-            break;
-        }
-    }
-    None
+    crate::native_html::generator(body)
 }
 
 fn attribute(tag: &str, name: &str) -> Option<String> {
@@ -703,34 +801,27 @@ fn observe_rdp(
     port: u16,
     deadline: Instant,
     result: &mut Fingerprint,
+    interface: &str,
 ) -> Result<(), String> {
-    let mut stream = connect(ip, port, deadline)?;
+    let mut stream = connect(ip, port, deadline, interface)?;
     stream
-        .write_all(&hex_bytes("0300001310e000000000000100080003000000"))
+        .write_all(&crate::native_rdp::negotiation_request(3))
         .map_err(|error| error.to_string())?;
     let raw = receive(&mut stream, 8192, deadline);
-    if raw.len() < 19
-        || raw[0] != 0x03
-        || raw[1] != 0x00
-        || u16::from_be_bytes([raw[2], raw[3]]) as usize != raw.len()
-        || raw[5] != 0xd0
-        || !matches!(raw[11], 2 | 3)
-        || raw[13] != 0x08
-        || raw[14] != 0x00
-    {
-        return Err("No valid RDP X.224 negotiation response observed".into());
-    }
+    let negotiation = crate::native_rdp::negotiation(&raw, 3)
+        .map_err(|_| "No valid RDP X.224 negotiation response observed".to_string())?;
     result.service_name = Some("RDP".into());
-    let value = u32::from_le_bytes(raw[15..19].try_into().unwrap());
-    let label = if raw[11] == 2 {
-        "selected security protocol"
-    } else {
-        "negotiation failure code"
+    let (value, label, selected) = match negotiation {
+        crate::native_rdp::Negotiation::Selected { protocol, .. } => {
+            (protocol, "selected security protocol", true)
+        }
+        crate::native_rdp::Negotiation::Legacy => (0, "selected security protocol", true),
+        crate::native_rdp::Negotiation::Rejected(code) => (code, "negotiation failure code", false),
     };
     let proof = format!("RDP X.224 {label}: {value}; response: {}", hex_encode(&raw));
     evidence(result, &proof);
     technology(result, "RDP", None, &proof);
-    if raw[11] == 2 && matches!(value, 1 | 2 | 8) {
+    if selected && matches!(value, 1 | 2 | 8) {
         let secured = TlsStream::wrap_socket(stream, host, false, &[])
             .map_err(|error| format!("{error:?}"))?;
         tls_details(&secured, result, host);
@@ -748,20 +839,44 @@ fn tls_details(stream: &TlsStream, result: &mut Fingerprint, host: &str) {
         Some(&protocol),
         "Negotiated encrypted connection; certificate verification disabled for inventory",
     );
+    let clock = stream.random_time_check();
+    if let Some(previous) = result
+        .protocol_checks
+        .iter_mut()
+        .find(|row| row.id == clock.id)
+    {
+        *previous = clock;
+    } else {
+        result.protocol_checks.push(clock);
+    }
+    let exchange = stream.key_exchange_check();
+    if let Some(previous) = result
+        .protocol_checks
+        .iter_mut()
+        .find(|row| row.id == exchange.id)
+    {
+        *previous = exchange;
+    } else {
+        result.protocol_checks.push(exchange);
+    }
     if let Some(cert) = stream.peer_certificate(host) {
-        let hash = crate::digest::sha256(&cert.der);
-        let hash = hash
-            .iter()
-            .map(|byte| format!("{byte:02x}"))
-            .collect::<String>();
-        result.certificate = Some(crate::tls::CertificateInfo {
-            sha256: hash.clone(),
-            subject: cert.subject.clone(),
-            issuer: cert.issuer.clone(),
-            not_before: cert.not_before,
-            not_after: cert.not_after,
-            name_match: cert.name_match,
-        });
+        for certificate_check in [
+            crate::native_certificate::inventory(&cert.der),
+            crate::native_roca::certificate(&cert.der),
+        ] {
+            if let Some(previous) = result
+                .protocol_checks
+                .iter_mut()
+                .find(|row| row.id == certificate_check.id)
+            {
+                *previous = certificate_check;
+            } else {
+                result.protocol_checks.push(certificate_check);
+            }
+        }
+        let info = cert.inventory();
+        let hash = info.sha256.clone();
+        result.certificate = Some(info);
         evidence(result, &format!("TLS certificate SHA-256: {hash}"));
         if !cert.subject.is_empty() {
             evidence(
@@ -775,6 +890,7 @@ fn tls_details(stream: &TlsStream, result: &mut Fingerprint, host: &str) {
     }
 }
 
+#[cfg(test)]
 fn hex_bytes(text: &str) -> Vec<u8> {
     (0..text.len())
         .step_by(2)
@@ -897,7 +1013,7 @@ fn neighbor_details(ip: &str, result: &mut Fingerprint) {
         ),
     );
     let paths = [
-        "/usr/share/nmap/nmap-mac-prefixes",
+        "/usr/share/hwdata/oui.txt",
         "/usr/share/ieee-data/oui.txt",
         "/var/lib/ieee-data/oui.txt",
     ];
@@ -925,7 +1041,224 @@ fn is_mac(mac: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn selected_feed_http_inventory_rejects_incomplete_wrong_mime_and_denied_xml() {
+        let xml = "<rss version='2.0'><channel><title>Public</title><link>https://outside.invalid/?private=discarded</link><description>Discarded</description><item/></channel></rss>";
+        for (status, mime, extra, expected) in [
+            (200, "application/rss+xml", 0, true),
+            (200, "application/xml", 0, true),
+            (200, "text/xml", 0, true),
+            (200, "text/html", 0, false),
+            (200, "application/rss+xml", 10, false),
+            (403, "application/rss+xml", 0, false),
+        ] {
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let port = listener.local_addr().unwrap().port();
+            let server = thread::spawn(move || {
+                let (mut socket, _) = listener.accept().unwrap();
+                socket
+                    .set_read_timeout(Some(Duration::from_secs(2)))
+                    .unwrap();
+                let mut input = Vec::new();
+                while !input.ends_with(b"\r\n\r\n") {
+                    let mut byte = [0];
+                    assert_eq!(socket.read(&mut byte).unwrap(), 1);
+                    input.push(byte[0]);
+                    assert!(input.len() < 4096);
+                }
+                assert!(input.starts_with(b"GET /chosen.xml?private=redacted HTTP/1.1\r\n"));
+                socket.write_all(format!("HTTP/1.1 {status} Fixture\r\nContent-Type: {mime}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{xml}",xml.len()+extra).as_bytes()).unwrap();
+                socket.shutdown(std::net::Shutdown::Write).unwrap();
+                let mut trailing = Vec::new();
+                match socket.read_to_end(&mut trailing) {
+                    Ok(_) => (),
+                    Err(error) if error.kind() == std::io::ErrorKind::ConnectionReset => (),
+                    Err(error) => panic!("unexpected socket error: {error}"),
+                }
+                assert!(trailing.is_empty());
+                listener.set_nonblocking(true).unwrap();
+                assert!(
+                    matches!(listener.accept(), Err(error) if error.kind() == std::io::ErrorKind::WouldBlock)
+                );
+            });
+            let mut result = Fingerprint::default();
+            observe_http(
+                "fixture.invalid",
+                "127.0.0.1",
+                port,
+                ("http", "/chosen.xml?private=redacted"),
+                Instant::now() + Duration::from_secs(2),
+                &mut result,
+                "",
+            )
+            .unwrap();
+            server.join().unwrap();
+            let row = result
+                .protocol_checks
+                .iter()
+                .find(|row| row.id == "native-http-feed");
+            assert_eq!(row.is_some(), expected);
+            assert_eq!(
+                result
+                    .protocol_checks
+                    .iter()
+                    .any(|r| r.id == "native-http-errors"),
+                status >= 400
+            );
+            if let Some(row) = row {
+                assert!(crate::protocol_checks::validate(std::slice::from_ref(row)));
+            }
+        }
+    }
+    #[test]
+    fn directory_index_uses_only_complete_selected_html_get_without_following_entries() {
+        let body = "<html><head><title>Index of /scope/</title></head><body><h1>Index of /scope/</h1><pre><a href='../'>Parent</a><a href='report.txt'>Report</a></pre><form method='POST'><input type='hidden' name='csrf_token' value='PRIVATE_TOKEN'></form></body></html>";
+        for (status, mime, extra, expected) in [
+            (200, "text/html", 0, true),
+            (200, "text/html", 20, false),
+            (403, "text/html", 0, false),
+            (200, "text/plain", 0, false),
+        ] {
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            listener.set_nonblocking(false).unwrap();
+            let port = listener.local_addr().unwrap().port();
+            let server = thread::spawn(move || {
+                let (mut socket, _) = listener.accept().unwrap();
+                socket
+                    .set_read_timeout(Some(Duration::from_secs(2)))
+                    .unwrap();
+                let mut input = Vec::new();
+                while !input.ends_with(b"\r\n\r\n") {
+                    let mut byte = [0];
+                    assert_eq!(socket.read(&mut byte).unwrap(), 1);
+                    input.push(byte[0]);
+                    assert!(input.len() < 4096);
+                }
+                assert!(input.starts_with(b"GET /scope/?private=redacted HTTP/1.1\r\n"));
+                socket.write_all(format!("HTTP/1.1 {status} Fixture\r\nContent-Type: {mime}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()+extra).as_bytes()).unwrap();
+                socket.shutdown(std::net::Shutdown::Write).unwrap();
+                let mut trailing = Vec::new();
+                match socket.read_to_end(&mut trailing) {
+                    Ok(_) => (),
+                    Err(error) if error.kind() == std::io::ErrorKind::ConnectionReset => (),
+                    Err(error) => panic!("unexpected socket error: {error}"),
+                }
+                assert!(trailing.is_empty());
+                listener.set_nonblocking(true).unwrap();
+                assert!(
+                    matches!(listener.accept(), Err(error) if error.kind() == std::io::ErrorKind::WouldBlock)
+                );
+            });
+            let mut result = Fingerprint::default();
+            observe_http(
+                "fixture.invalid",
+                "127.0.0.1",
+                port,
+                ("http", "/scope/?private=redacted"),
+                Instant::now() + Duration::from_secs(2),
+                &mut result,
+                "",
+            )
+            .unwrap();
+            server.join().unwrap();
+            let row = result
+                .protocol_checks
+                .iter()
+                .find(|row| row.id == "native-http-directory-listing");
+            assert_eq!(row.is_some(), expected);
+            let forms = result
+                .protocol_checks
+                .iter()
+                .find(|row| row.id == "native-http-form-token-metadata");
+            assert_eq!(forms.is_some(), expected);
+            if let Some(forms) = forms {
+                assert!(
+                    !serde_json::to_string(forms)
+                        .unwrap()
+                        .contains("PRIVATE_TOKEN")
+                );
+                assert!(crate::protocol_checks::validate(std::slice::from_ref(
+                    forms
+                )));
+            }
+            if let Some(row) = row {
+                assert_eq!(row.details["Advertised file segments"], ["report.txt"]);
+            }
+        }
+    }
+    #[test]
+    fn scoped_http_generator_inventory_excludes_inert_and_incomplete_metadata() {
+        for (body, extra_length, expected) in [
+            ("<meta content='Cumo &amp; test' name = generator>", 0, true),
+            (
+                "<!-- <meta name=generator content='WordPress 6.8'> -->",
+                0,
+                false,
+            ),
+            (
+                "<meta name=not-generator content='WordPress 6.8'>",
+                0,
+                false,
+            ),
+            ("<meta name=generator content='WordPress 6.8'>", 10, false),
+        ] {
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let port = listener.local_addr().unwrap().port();
+            let server = thread::spawn(move || {
+                let (mut socket, _) = listener.accept().unwrap();
+                socket
+                    .set_read_timeout(Some(Duration::from_secs(2)))
+                    .unwrap();
+                let mut input = Vec::new();
+                let mut block = [0; 1024];
+                while !input.windows(4).any(|part| part == b"\r\n\r\n") {
+                    let size = socket.read(&mut block).unwrap();
+                    assert!(size > 0 && input.len() < 4096);
+                    input.extend(&block[..size]);
+                }
+                assert!(input.starts_with(b"GET /scoped?fixture=1 HTTP/1.1\r\n"));
+                socket.write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",body.len()+extra_length).as_bytes()).unwrap();
+            });
+            let mut fingerprint = Fingerprint::default();
+            observe_http(
+                "fixture.invalid",
+                "127.0.0.1",
+                port,
+                ("http", "/scoped?fixture=1"),
+                Instant::now() + Duration::from_secs(2),
+                &mut fingerprint,
+                "",
+            )
+            .unwrap();
+            server.join().unwrap();
+            let row = fingerprint
+                .protocol_checks
+                .iter()
+                .find(|row| row.id == "native-http-generator");
+            assert_eq!(row.is_some(), expected);
+            if let Some(row) = row {
+                assert_eq!(row.details["Generator advertisement"], ["Cumo & test"]);
+            }
+            assert!(
+                !fingerprint
+                    .technologies
+                    .iter()
+                    .any(|technology| technology.name == "WordPress")
+            );
+        }
+    }
     use std::{io::Read, net::TcpListener, thread};
+    #[test]
+    fn enrichment_does_not_ignore_an_invalid_selected_interface() {
+        let error = connect(
+            "127.0.0.1",
+            1,
+            Instant::now() + Duration::from_millis(10),
+            "bad/interface",
+        )
+        .unwrap_err();
+        assert!(error.contains("interface"), "{error}");
+    }
 
     fn serve(handler: fn(&mut TcpStream)) -> u16 {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -980,9 +1313,20 @@ mod tests {
             "HTTP",
             "",
             &[page],
+            "",
         );
         assert_eq!(http.service_name.as_deref(), Some("HTTP"));
         assert_eq!(http.product.as_deref(), Some("nginx"));
+        let generator = http
+            .protocol_checks
+            .iter()
+            .find(|row| row.id == "native-http-generator")
+            .unwrap();
+        assert_eq!(
+            generator.details["Generator advertisement"],
+            ["WordPress 6.8"]
+        );
+        assert!(crate::protocol_checks::validate(&http.protocol_checks));
         let names: Vec<&str> = http
             .technologies
             .iter()
@@ -1001,13 +1345,21 @@ mod tests {
         let ssh_port = serve(|stream| {
             let _ = stream.write_all(b"SSH-2.0-OpenSSH_9.6p1 Ubuntu-3\r\n");
         });
-        let ssh = run("fixture.invalid", "127.0.0.1", ssh_port, "unknown", "", &[]);
+        let ssh = run(
+            "fixture.invalid",
+            "127.0.0.1",
+            ssh_port,
+            "unknown",
+            "",
+            &[],
+            "",
+        );
         assert_eq!(ssh.service_name.as_deref(), Some("SSH"));
         assert_eq!(ssh.product.as_deref(), Some("OpenSSH"));
         assert_eq!(ssh.version.as_deref(), Some("9.6p1"));
         assert!(ssh.operating_system.is_none());
 
-        let labeled = run("fixture.invalid", "127.0.0.1", ssh_port, "RDP", "", &[]);
+        let labeled = run("fixture.invalid", "127.0.0.1", ssh_port, "RDP", "", &[], "");
         assert_eq!(labeled.service_name.as_deref(), Some("SSH"));
 
         let smtp_port = serve(|stream| {
@@ -1017,7 +1369,15 @@ mod tests {
                 let _ = stream.write_all(b"250-mail.fixture.invalid\r\n250 SIZE 1234\r\n");
             }
         });
-        let smtp = run("fixture.invalid", "127.0.0.1", smtp_port, "SMTP", "", &[]);
+        let smtp = run(
+            "fixture.invalid",
+            "127.0.0.1",
+            smtp_port,
+            "SMTP",
+            "",
+            &[],
+            "",
+        );
         assert_eq!(smtp.service_name.as_deref(), Some("SMTP"));
         assert_eq!(smtp.hostname.as_deref(), Some("mail.fixture.invalid"));
         assert_eq!(smtp.product.as_deref(), Some("Postfix"));
@@ -1032,7 +1392,7 @@ mod tests {
             let mut request = [0u8; 64];
             let _ = stream.read(&mut request);
         });
-        let ftp = run("fixture.invalid", "127.0.0.1", ftp_port, "FTP", "", &[]);
+        let ftp = run("fixture.invalid", "127.0.0.1", ftp_port, "FTP", "", &[], "");
         assert_eq!(ftp.service_name.as_deref(), Some("FTP"));
         assert_eq!(ftp.version.as_deref(), Some("1.3.8"));
         assert!(ftp.operating_system.is_none());
@@ -1040,11 +1400,11 @@ mod tests {
         let rdp_port = serve(|stream| {
             let mut request = [0u8; 64];
             let size = stream.read(&mut request).unwrap_or(0);
-            if &request[..size] == hex_bytes("0300001310e000000000000100080003000000").as_slice() {
-                let _ = stream.write_all(&hex_bytes("0300001310d000000000000200080000000000"));
+            if &request[..size] == hex_bytes("030000130ee000000000000100080003000000").as_slice() {
+                let _ = stream.write_all(&hex_bytes("030000130ed000000000000200080000000000"));
             }
         });
-        let rdp = run("fixture.invalid", "127.0.0.1", rdp_port, "RDP", "", &[]);
+        let rdp = run("fixture.invalid", "127.0.0.1", rdp_port, "RDP", "", &[], "");
         assert_eq!(rdp.service_name.as_deref(), Some("RDP"));
         assert!(
             rdp.evidence
@@ -1052,5 +1412,60 @@ mod tests {
                 .any(|item| item.contains("RDP X.224 selected security protocol: 0"))
         );
         assert!(rdp.vendor.is_none());
+    }
+}
+
+#[cfg(all(test, unix))]
+#[path = "native_directory_real_tests.rs"]
+mod directory_real_tests;
+
+#[cfg(test)]
+mod banner_inventory_tests {
+    use super::*;
+    use std::io::{Read, Write};
+    #[test]
+    fn existing_banner_observation_adds_redacted_rows_without_an_extra_connection_or_write() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            let (mut socket, _) = listener.accept().unwrap();
+            socket
+                .set_read_timeout(Some(Duration::from_secs(2)))
+                .unwrap();
+            socket
+                .write_all(b"200 fixture greeting PRIVATE_DATA\r\n")
+                .unwrap();
+            assert_eq!(socket.read(&mut [0; 1]).unwrap(), 0);
+        });
+        let mut result = Fingerprint::default();
+        observe_banner(
+            "localhost",
+            "127.0.0.1",
+            address.port(),
+            "unverified",
+            Instant::now() + Duration::from_secs(2),
+            &mut result,
+            "",
+        )
+        .unwrap();
+        server.join().unwrap();
+        assert!(
+            result
+                .protocol_checks
+                .iter()
+                .any(|r| r.id == "native-banner")
+        );
+        assert!(
+            result
+                .protocol_checks
+                .iter()
+                .any(|r| r.id == "native-fingerprint-strings")
+        );
+        assert!(crate::protocol_checks::validate(&result.protocol_checks));
+        assert!(
+            !serde_json::to_string(&result.protocol_checks)
+                .unwrap()
+                .contains("PRIVATE_DATA")
+        );
     }
 }

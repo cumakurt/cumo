@@ -162,12 +162,72 @@ PRETTY_NAME=Linux
 # shellcheck source=/dev/null
 if [[ -r /etc/os-release ]]; then . /etc/os-release; fi
 
-printf '\n%sCumo%s installer  %s%s%s\n\n' "$C_BOLD" "$C_RESET" "$C_DIM" "${PRETTY_NAME:-$ID} · $(uname -m)" "$C_RESET"
+# Normalize ID_LIKE: combine with ID so matching works even when ID_LIKE is empty.
+DISTRO_FAMILY=" ${ID:-unknown} ${ID_LIKE:-} "
+
+detect_distro_family() {
+  case "$DISTRO_FAMILY" in
+    *debian*|*ubuntu*|*linuxmint*|*pop*|*elementary*|*raspbian*|*kali*|*neon*|*zorin*)
+      printf 'debian' ;;
+    *fedora*|*rhel*|*centos*|*rocky*|*almalinux*|*ol*|*scientific*)
+      printf 'fedora' ;;
+    *arch*|*manjaro*|*endeavouros*|*artix*|*garuda*)
+      printf 'arch' ;;
+    *suse*)
+      printf 'suse' ;;
+    *alpine*)
+      printf 'alpine' ;;
+    *void*)
+      printf 'void' ;;
+    *gentoo*)
+      printf 'gentoo' ;;
+    *nixos*)
+      printf 'nixos' ;;
+    *)
+      # Last-resort: check for package manager binaries
+      if command -v apt-get >/dev/null 2>&1; then printf 'debian'
+      elif command -v dnf    >/dev/null 2>&1; then printf 'fedora'
+      elif command -v yum    >/dev/null 2>&1; then printf 'fedora'
+      elif command -v pacman >/dev/null 2>&1; then printf 'arch'
+      elif command -v zypper >/dev/null 2>&1; then printf 'suse'
+      elif command -v apk    >/dev/null 2>&1; then printf 'alpine'
+      elif command -v xbps-install >/dev/null 2>&1; then printf 'void'
+      else printf 'unknown'; fi
+      ;;
+  esac
+}
+
+DISTRO="$(detect_distro_family)"
+
+printf '\n%sCumo%s installer  %s%s · %s%s\n\n' \
+  "$C_BOLD" "$C_RESET" "$C_DIM" "${PRETTY_NAME:-$ID}" "$(uname -m)" "$C_RESET"
 
 missing=()
 for dependency in cc make curl openssl gzip ip xdg-open jq unzip file sha256sum git; do
   if ! command -v "$dependency" >/dev/null 2>&1; then missing+=("$dependency"); fi
 done
+
+# Check for OpenSSL development headers and shared-library symlinks.
+# build.rs emits cargo:rustc-link-lib=ssl and cargo:rustc-link-lib=crypto,
+# so the linker needs libssl.so / libcrypto.so (not just the openssl binary).
+# We look for the header file that is only present in the -dev/-devel package.
+openssl_dev_found=false
+for ssl_header in \
+    /usr/include/openssl/ssl.h \
+    /usr/local/include/openssl/ssl.h \
+    /usr/include/x86_64-linux-gnu/openssl/opensslconf.h; do
+  if [[ -r "$ssl_header" ]]; then openssl_dev_found=true; break; fi
+done
+# Also accept if the shared-library symlink is resolvable via the linker.
+if ! $openssl_dev_found && \
+   { ldconfig -p 2>/dev/null | grep -q 'libssl\.so[^.]' || \
+     find /usr/lib /usr/local/lib /usr/lib/x86_64-linux-gnu \
+          /usr/lib/aarch64-linux-gnu /usr/lib64 \
+          -maxdepth 2 -name 'libssl.so' 2>/dev/null | grep -q .; }; then
+  openssl_dev_found=true
+fi
+if ! $openssl_dev_found; then missing+=(openssl-dev); fi
+
 browser_found=false
 for browser in chromium chromium-browser google-chrome google-chrome-stable; do
   if command -v "$browser" >/dev/null 2>&1; then browser_found=true; break; fi
@@ -177,57 +237,195 @@ rdp_found=false
 if command -v xfreerdp3 >/dev/null 2>&1 || command -v xfreerdp >/dev/null 2>&1; then rdp_found=true; fi
 if ! $rdp_found; then missing+=(freerdp); fi
 oui_found=false
-for database in /usr/share/nmap/nmap-mac-prefixes /usr/share/ieee-data/oui.txt /var/lib/ieee-data/oui.txt; do
+for database in /usr/share/hwdata/oui.txt /usr/share/ieee-data/oui.txt /var/lib/ieee-data/oui.txt; do
   if [[ -r "$database" ]]; then oui_found=true; break; fi
 done
-if ! $oui_found; then missing+=(oui-data); fi
+if ! $oui_found; then note "Optional IEEE OUI registry absent; interface registrants may remain unknown"; fi
+
+# ---------------------------------------------------------------------------
+# pkg_installed <pkg>  →  0 if the package is already installed, 1 otherwise.
+# Checks at the package-manager level so that manually compiled binaries that
+# happen to satisfy a command-v check are not confused with a missing package.
+# Falls back to the command-v heuristic when the package manager query fails.
+# ---------------------------------------------------------------------------
+pkg_installed() {
+  local pkg="$1"
+  case "$DISTRO" in
+    debian)
+      dpkg-query -W -f='${Status}' "$pkg" 2>/dev/null | grep -q '^install ok installed'
+      ;;
+    fedora)
+      if command -v rpm >/dev/null 2>&1; then
+        rpm -q "$pkg" >/dev/null 2>&1
+      else
+        return 1
+      fi
+      ;;
+    arch)
+      pacman -Qi "$pkg" >/dev/null 2>&1
+      ;;
+    suse)
+      rpm -q "$pkg" >/dev/null 2>&1
+      ;;
+    alpine)
+      apk info -e "$pkg" >/dev/null 2>&1
+      ;;
+    void)
+      xbps-query "$pkg" >/dev/null 2>&1
+      ;;
+    *)
+      return 1
+      ;;
+  esac
+}
+
+# Filter a package list to only those not yet installed.
+# Usage:  filter_missing pkg1 pkg2 ...  →  prints space-separated missing ones
+filter_missing() {
+  local result=()
+  local pkg
+  for pkg in "$@"; do
+    if ! pkg_installed "$pkg"; then
+      result+=("$pkg")
+    fi
+  done
+  printf '%s\n' "${result[@]}"
+}
 
 if ((${#missing[@]})); then
-  step "Installing missing packages (${missing[*]})"
+  step "Installing missing packages (${missing[*]}) on ${PRETTY_NAME:-$ID}"
   if $SYSTEM_PACKAGES; then
-    case " $ID $ID_LIKE " in
-      *debian*|*ubuntu*|*linuxmint*)
-        as_root env DEBIAN_FRONTEND=noninteractive apt-get -qq update
-        packages=(build-essential curl ca-certificates openssl gzip jq unzip file coreutils git iproute2 xdg-utils)
+    case "$DISTRO" in
+      debian)
+        # Build the full desired package list first, then filter to missing ones.
+        #
+        # libssl-dev   — build-time: rustc-link-lib=ssl + rustc-link-lib=crypto in build.rs
+        #                src/tls.rs and src/backup_crypto.rs call OpenSSL FFI directly.
+        #                Without libssl-dev the linker cannot find -lssl / -lcrypto.
+        # pkg-config   — build-time: helps Cargo locate native libraries; absent on many
+        #                minimal Kali installs.
+        # openssh-client — runtime: auth_attempt.rs spawns ssh(1) for SSH credential tests.
+        wanted=(
+          build-essential
+          libssl-dev
+          pkg-config
+          curl
+          ca-certificates
+          openssl
+          gzip
+          jq
+          unzip
+          file
+          coreutils
+          git
+          iproute2
+          xdg-utils
+          openssh-client
+        )
         if ! $browser_found; then
-          if command -v apt-cache >/dev/null && apt-cache show chromium >/dev/null 2>&1; then packages+=(chromium);
-          else packages+=(chromium-browser); fi
+          # Kali ships 'chromium' in its own repository; Debian/Ubuntu may use
+          # 'chromium-browser' as the package name on older releases.
+          if command -v apt-cache >/dev/null 2>&1 && apt-cache show chromium >/dev/null 2>&1; then
+            wanted+=(chromium)
+          else
+            wanted+=(chromium-browser)
+          fi
         fi
         if ! $rdp_found; then
-          if apt-cache show freerdp3-x11 >/dev/null 2>&1; then packages+=(freerdp3-x11); else packages+=(freerdp2-x11); fi
+          # Prefer the newer FreeRDP 3 package when available (Kali 2024+, Debian 13+).
+          if command -v apt-cache >/dev/null 2>&1 && apt-cache show freerdp3-x11 >/dev/null 2>&1; then
+            wanted+=(freerdp3-x11)
+          else
+            wanted+=(freerdp2-x11)
+          fi
         fi
-        if ! $oui_found; then packages+=(ieee-data); fi
-        as_root env DEBIAN_FRONTEND=noninteractive apt-get -qq install -y "${packages[@]}"
+        if ! $oui_found; then wanted+=(ieee-data); fi
+        # Only install what is actually missing to avoid redundant apt-get runs.
+        mapfile -t packages < <(filter_missing "${wanted[@]}")
+        if ((${#packages[@]})); then
+          note "Packages to install: ${packages[*]}"
+          as_root env DEBIAN_FRONTEND=noninteractive apt-get -qq update
+          as_root env DEBIAN_FRONTEND=noninteractive apt-get -qq install -y --no-install-recommends "${packages[@]}"
+        else
+          note "All Debian/Ubuntu/Kali packages already installed; skipping apt-get"
+        fi
         ;;
-      *fedora*|*rhel*|*centos*|*rocky*|*almalinux*)
-        packages=(gcc gcc-c++ make curl ca-certificates openssl gzip jq unzip file coreutils git iproute xdg-utils)
-        if ! $browser_found; then packages+=(chromium); fi
-        manager=dnf; command -v dnf >/dev/null || manager=yum
-        if ! $rdp_found; then packages+=(freerdp); fi
-        if ! $oui_found; then packages+=(nmap); fi
-        as_root "$manager" -q install -y "${packages[@]}"
+      fedora)
+        manager=dnf; command -v dnf >/dev/null 2>&1 || manager=yum
+        # openssl-devel — build-time: -lssl -lcrypto (equivalent of Debian's libssl-dev)
+        # openssh-clients — runtime: ssh(1) for SSH credential tests
+        wanted=(gcc gcc-c++ make curl ca-certificates openssl-devel gzip jq unzip file coreutils git iproute xdg-utils openssh-clients)
+        if ! $browser_found; then wanted+=(chromium); fi
+        if ! $rdp_found;    then wanted+=(freerdp);   fi
+        mapfile -t packages < <(filter_missing "${wanted[@]}")
+        if ((${#packages[@]})); then
+          note "Packages to install: ${packages[*]}"
+          as_root "$manager" -q install -y "${packages[@]}"
+        else
+          note "All RPM packages already installed; skipping $manager"
+        fi
         ;;
-      *arch*|*manjaro*)
-        packages=(base-devel curl ca-certificates openssl gzip jq unzip file coreutils git iproute2 xdg-utils)
-        if ! $browser_found; then packages+=(chromium); fi
-        if ! $rdp_found; then packages+=(freerdp); fi
-        if ! $oui_found; then packages+=(nmap); fi
-        as_root pacman -S --needed --noconfirm --quiet "${packages[@]}"
+      arch)
+        # openssl — provides both the binary and dev headers on Arch
+        # openssh — runtime: ssh(1) for SSH credential tests
+        wanted=(base-devel openssl curl ca-certificates gzip jq unzip file coreutils git iproute2 xdg-utils openssh)
+        if ! $browser_found; then wanted+=(chromium); fi
+        if ! $rdp_found;    then wanted+=(freerdp);   fi
+        # pacman --needed already skips installed packages; pass the full list.
+        note "Packages requested: ${wanted[*]}"
+        as_root pacman -S --needed --noconfirm --quiet "${wanted[@]}"
         ;;
-      *suse*)
-        packages=(gcc gcc-c++ make curl ca-certificates openssl gzip jq unzip file coreutils git iproute2 xdg-utils)
-        if ! $browser_found; then packages+=(chromium); fi
-        if ! $rdp_found; then packages+=(freerdp); fi
-        if ! $oui_found; then packages+=(nmap); fi
-        as_root zypper --non-interactive --quiet install "${packages[@]}"
+      suse)
+        # libopenssl-devel — build-time: -lssl -lcrypto
+        # openssh-clients  — runtime: ssh(1) for SSH credential tests
+        wanted=(gcc gcc-c++ make curl ca-certificates libopenssl-devel gzip jq unzip file coreutils git iproute2 xdg-utils openssh-clients)
+        if ! $browser_found; then wanted+=(chromium); fi
+        if ! $rdp_found;    then wanted+=(freerdp);   fi
+        mapfile -t packages < <(filter_missing "${wanted[@]}")
+        if ((${#packages[@]})); then
+          note "Packages to install: ${packages[*]}"
+          as_root zypper --non-interactive --quiet install --no-recommends "${packages[@]}"
+        else
+          note "All zypper packages already installed; skipping zypper"
+        fi
         ;;
-      *alpine*)
-        packages=(build-base curl ca-certificates openssl gzip jq unzip file coreutils git)
-        if ! $browser_found; then packages+=(chromium); fi
-        if ! $rdp_found; then packages+=(freerdp); fi
-        as_root apk add --quiet "${packages[@]}"
+      alpine)
+        # openssl-dev — build-time: -lssl -lcrypto (header + .so symlink)
+        # openssh-client — runtime: ssh(1) for SSH credential tests
+        wanted=(build-base openssl-dev curl ca-certificates openssl gzip jq unzip file coreutils git openssh-client)
+        if ! $browser_found; then wanted+=(chromium); fi
+        if ! $rdp_found;    then wanted+=(freerdp);   fi
+        mapfile -t packages < <(filter_missing "${wanted[@]}")
+        if ((${#packages[@]})); then
+          note "Packages to install: ${packages[*]}"
+          as_root apk add --quiet "${packages[@]}"
+        else
+          note "All Alpine packages already installed; skipping apk"
+        fi
         ;;
-      *) fail "Unsupported package manager for $ID. Install ${missing[*]}, then rerun with --no-system-packages." ;;
+      void)
+        # libressl-devel or openssl-devel — build-time: -lssl -lcrypto
+        # openssh — runtime: ssh(1) for SSH credential tests
+        wanted=(base-devel openssl-devel curl ca-certificates openssl gzip jq unzip file coreutils git iproute2 xdg-user-dirs openssh)
+        if ! $browser_found; then wanted+=(chromium); fi
+        if ! $rdp_found;    then wanted+=(freerdp);   fi
+        mapfile -t packages < <(filter_missing "${wanted[@]}")
+        if ((${#packages[@]})); then
+          note "Packages to install: ${packages[*]}"
+          as_root xbps-install -Sy "${packages[@]}"
+        else
+          note "All XBPS packages already installed; skipping xbps-install"
+        fi
+        ;;
+      gentoo)
+        fail "Gentoo detected. Please emerge the required packages manually, then rerun with --no-system-packages. Missing: ${missing[*]}"
+        ;;
+      nixos)
+        fail "NixOS detected. Please add the required packages to your configuration, then rerun with --no-system-packages. Missing: ${missing[*]}"
+        ;;
+      *)
+        fail "Unsupported distribution '${ID:-unknown}'. Install ${missing[*]}, then rerun with --no-system-packages."
+        ;;
     esac
     ok "Packages ready"
   elif ! $DRY_RUN; then
@@ -236,7 +434,7 @@ if ((${#missing[@]})); then
     note "would install: ${missing[*]}"
   fi
 else
-  ok "Dependencies present"
+  ok "Dependencies present — nothing to install"
 fi
 
 export PATH="${CARGO_HOME:-$HOME/.cargo}/bin:$PATH"

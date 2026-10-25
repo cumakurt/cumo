@@ -11,7 +11,7 @@
 //! continues in socket mode. A full buffer does not fail the task.
 
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet},
     net::Ipv4Addr,
     sync::{
         Mutex,
@@ -21,6 +21,15 @@ use std::{
     time::{Duration, Instant},
 };
 
+pub type PortOutcomes = BTreeMap<(Ipv4Addr, u16), crate::scan_runtime::Probe>;
+pub type TcpStackFingerprints = BTreeMap<(Ipv4Addr, u16), crate::advanced::TcpStackObservation>;
+
+pub struct SynDiscovery {
+    pub open: Vec<(Ipv4Addr, u16)>,
+    pub fingerprints: TcpStackFingerprints,
+    pub outcomes: PortOutcomes,
+}
+
 #[derive(Debug)]
 pub enum SynScanError {
     /// Raw TCP sockets are unavailable. Callers should continue in socket mode.
@@ -28,16 +37,16 @@ pub enum SynScanError {
     Failed(String),
 }
 
-pub fn syn_scan(
+pub fn syn_scan_with_fingerprints(
     targets: &[(Ipv4Addr, &[u16])],
     packets_per_second: u32,
     response_timeout: Duration,
     active: impl FnMut() -> bool,
     progress: impl FnMut(usize) -> Result<(), String>,
-) -> Result<Vec<(Ipv4Addr, u16)>, SynScanError> {
+) -> Result<SynDiscovery, SynScanError> {
     #[cfg(target_os = "linux")]
     {
-        linux::syn_scan(
+        linux::syn_scan_with_fingerprints(
             targets,
             packets_per_second,
             response_timeout,
@@ -57,6 +66,18 @@ pub fn syn_scan(
         Err(SynScanError::Unavailable(
             "Pcap mode requires a Linux raw TCP socket".into(),
         ))
+    }
+}
+
+/// Open/close only; this capability check never transmits a packet.
+pub fn capability() -> Result<(), String> {
+    #[cfg(target_os = "linux")]
+    {
+        linux::capability()
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        Err("Raw TCP discovery is available on Linux only".into())
     }
 }
 
@@ -151,8 +172,35 @@ fn build_ipv4_tcp(
     packet
 }
 
+fn build_syn_probe(
+    source: Ipv4Addr,
+    target: Ipv4Addr,
+    source_port: u16,
+    dest_port: u16,
+    sequence: u32,
+) -> Vec<u8> {
+    let mut packet =
+        build_ipv4_tcp(source, target, source_port, dest_port, sequence, 0, 0x02).to_vec();
+    packet.resize(60, 0);
+    packet[2..4].copy_from_slice(&60u16.to_be_bytes());
+    packet[32] = 10 << 4;
+    packet[40..60].copy_from_slice(&[
+        2, 4, 0x05, 0xb4, // MSS 1460
+        4, 2, // SACK permitted
+        8, 10, 0, 0, 0, 0, 0, 0, 0, 0, // timestamps
+        1, 3, 3, 7, // NOP and window scale 7
+    ]);
+    packet[10..12].fill(0);
+    let ip_sum = internet_checksum(&packet[..20]);
+    packet[10..12].copy_from_slice(&ip_sum.to_be_bytes());
+    packet[36..38].fill(0);
+    let tcp_sum = tcp_checksum(source, target, &packet[20..]);
+    packet[36..38].copy_from_slice(&tcp_sum.to_be_bytes());
+    packet
+}
+
 fn tcp_checksum(source: Ipv4Addr, target: Ipv4Addr, tcp: &[u8]) -> u16 {
-    let mut pseudo = [0u8; 32];
+    let mut pseudo = [0u8; 72];
     pseudo[..4].copy_from_slice(&source.octets());
     pseudo[4..8].copy_from_slice(&target.octets());
     pseudo[9] = 6;
@@ -161,7 +209,7 @@ fn tcp_checksum(source: Ipv4Addr, target: Ipv4Addr, tcp: &[u8]) -> u16 {
     internet_checksum(&pseudo[..12 + tcp.len()])
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 struct TcpView {
     source: Ipv4Addr,
     dest: Ipv4Addr,
@@ -170,17 +218,91 @@ struct TcpView {
     sequence: u32,
     acknowledgment: u32,
     flags: u8,
+    ttl: u8,
+    window_size: u16,
+    dont_fragment: bool,
+    tcp_options: Vec<String>,
+    mss: Option<u16>,
+    window_scale: Option<u8>,
+    sack_permitted: bool,
+    timestamp: bool,
 }
 
 fn parse_tcp(packet: &[u8]) -> Option<TcpView> {
     if packet.len() < 40 || packet[0] >> 4 != 4 {
         return None;
     }
+    if u16::from_be_bytes([packet[6], packet[7]]) & 0x3fff != 0 {
+        return None;
+    }
     let header_len = (packet[0] & 0x0f) as usize * 4;
     if header_len < 20 || packet.len() < header_len + 20 || packet[9] != 6 {
         return None;
     }
-    let tcp = &packet[header_len..header_len + 20];
+    let tcp = &packet[header_len..];
+    let tcp_header_len = (tcp[12] >> 4) as usize * 4;
+    if tcp_header_len < 20 || tcp_header_len > tcp.len() {
+        return None;
+    }
+    let mut tcp_options = Vec::new();
+    let mut mss = None;
+    let mut window_scale = None;
+    let mut sack_permitted = false;
+    let mut timestamp = false;
+    let mut offset = 20;
+    let mut valid_options = true;
+    let mut record_option = |option: String| {
+        if tcp_options.len() < 16 {
+            tcp_options.push(option);
+        }
+    };
+    while offset < tcp_header_len {
+        let kind = tcp[offset];
+        if kind == 0 {
+            break;
+        }
+        if kind == 1 {
+            record_option("NOP".into());
+            offset += 1;
+            continue;
+        }
+        if offset + 2 > tcp_header_len {
+            valid_options = false;
+            break;
+        }
+        let length = tcp[offset + 1] as usize;
+        if length < 2 || offset + length > tcp_header_len {
+            valid_options = false;
+            break;
+        }
+        match (kind, length) {
+            (2, 4) => {
+                mss = Some(u16::from_be_bytes([tcp[offset + 2], tcp[offset + 3]]));
+                record_option("MSS".into());
+            }
+            (3, 3) => {
+                window_scale = Some(tcp[offset + 2].min(14));
+                record_option("WS".into());
+            }
+            (4, 2) => {
+                sack_permitted = true;
+                record_option("SACK_PERMITTED".into());
+            }
+            (8, 10) => {
+                timestamp = true;
+                record_option("TIMESTAMP".into());
+            }
+            _ => record_option(format!("OPT_{kind}")),
+        }
+        offset += length;
+    }
+    if !valid_options {
+        tcp_options.clear();
+        mss = None;
+        window_scale = None;
+        sack_permitted = false;
+        timestamp = false;
+    }
     Some(TcpView {
         source: Ipv4Addr::new(packet[12], packet[13], packet[14], packet[15]),
         dest: Ipv4Addr::new(packet[16], packet[17], packet[18], packet[19]),
@@ -189,6 +311,14 @@ fn parse_tcp(packet: &[u8]) -> Option<TcpView> {
         sequence: u32::from_be_bytes([tcp[4], tcp[5], tcp[6], tcp[7]]),
         acknowledgment: u32::from_be_bytes([tcp[8], tcp[9], tcp[10], tcp[11]]),
         flags: tcp[13],
+        ttl: packet[8],
+        window_size: u16::from_be_bytes([tcp[14], tcp[15]]),
+        dont_fragment: u16::from_be_bytes([packet[6], packet[7]]) & 0x4000 != 0,
+        tcp_options,
+        mss,
+        window_scale,
+        sack_permitted,
+        timestamp,
     })
 }
 
@@ -207,7 +337,49 @@ fn probe_response(packet: &[u8], local_port: u16) -> Option<Hit> {
         port: view.source_port,
         peer_seq: view.sequence,
         source: view.dest,
+        stack: crate::advanced::TcpStackObservation {
+            ttl: view.ttl,
+            window_size: view.window_size,
+            dont_fragment: view.dont_fragment,
+            tcp_options: view.tcp_options,
+            mss: view.mss,
+            window_scale: view.window_scale,
+            sack_permitted: view.sack_permitted,
+            timestamp: view.timestamp,
+        },
     })
+}
+
+fn icmp_rejection(packet: &[u8], local_port: u16) -> Option<(Ipv4Addr, u16, Ipv4Addr, u8)> {
+    if packet.len() < 56 || packet[0] >> 4 != 4 || packet[9] != 1 {
+        return None;
+    }
+    let outer = usize::from(packet[0] & 15) * 4;
+    let icmp = packet.get(outer..)?;
+    if icmp.len() < 36 || icmp[0] != 3 {
+        return None;
+    }
+    let quoted = &icmp[8..];
+    if packet[16..20] != quoted[12..16] {
+        return None;
+    }
+    if quoted[0] >> 4 != 4 || quoted[9] != 6 {
+        return None;
+    }
+    let header = usize::from(quoted[0] & 15) * 4;
+    if header < 20 {
+        return None;
+    }
+    let tcp = quoted.get(header..header + 8)?;
+    let source = Ipv4Addr::from(<[u8; 4]>::try_from(&quoted[12..16]).ok()?);
+    let target = Ipv4Addr::from(<[u8; 4]>::try_from(&quoted[16..20]).ok()?);
+    let port = u16::from_be_bytes([tcp[2], tcp[3]]);
+    if u16::from_be_bytes([tcp[0], tcp[1]]) != local_port
+        || u32::from_be_bytes(tcp[4..8].try_into().ok()?) != syn_cookie(source, target, port)
+    {
+        return None;
+    }
+    Some((target, port, source, icmp[1]))
 }
 
 const EAGAIN: i32 = 11;
@@ -249,12 +421,13 @@ fn rebase_schedule(spacing: Duration, sent: usize) -> Instant {
         .unwrap_or_else(Instant::now)
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
 struct Hit {
     target: Ipv4Addr,
     port: u16,
     peer_seq: u32,
     source: Ipv4Addr,
+    stack: crate::advanced::TcpStackObservation,
 }
 
 #[cfg(target_os = "linux")]
@@ -274,7 +447,6 @@ mod linux {
     const F_SETFL: i32 = 4;
     const O_NONBLOCK: i32 = 0o4000;
     const POLLIN: i16 = 1;
-    const LOCAL_PORT: u16 = 44321;
     const SOL_SOCKET: i32 = 1;
     const SO_SNDBUF: i32 = 7;
 
@@ -286,7 +458,7 @@ mod linux {
             buf: *const u8,
             len: usize,
             flags: i32,
-            addr: *const SockAddrIn,
+            addr: *const std::ffi::c_void,
             addrlen: u32,
         ) -> isize;
         fn recv(sock: i32, buf: *mut u8, len: usize, flags: i32) -> isize;
@@ -326,17 +498,28 @@ mod linux {
         err == 1 || err == 13
     }
 
-    pub(super) fn syn_scan(
+    pub(super) fn syn_scan_with_fingerprints(
         targets: &[(Ipv4Addr, &[u16])],
         packets_per_second: u32,
         response_timeout: Duration,
         mut active: impl FnMut() -> bool,
         mut progress: impl FnMut(usize) -> Result<(), String>,
-    ) -> Result<Vec<(Ipv4Addr, u16)>, SynScanError> {
+    ) -> Result<SynDiscovery, SynScanError> {
         if targets.iter().all(|(_, ports)| ports.is_empty()) {
-            return Ok(Vec::new());
+            return Ok(SynDiscovery {
+                open: vec![],
+                fingerprints: TcpStackFingerprints::new(),
+                outcomes: PortOutcomes::new(),
+            });
         }
         let socket = RawFd(open_raw()?);
+        let icmp = RawFd(open_icmp()?);
+        let reservation = std::net::UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0))
+            .map_err(|error| SynScanError::Failed(format!("Reserve probe identifier: {error}")))?;
+        let local_port = reservation
+            .local_addr()
+            .map_err(|error| SynScanError::Failed(error.to_string()))?
+            .port();
         let mut plans = Vec::with_capacity(targets.len());
         for (target, ports) in targets {
             if ports.is_empty() {
@@ -352,11 +535,25 @@ mod linux {
         }
         let stop = AtomicBool::new(false);
         let found = Mutex::new(BTreeSet::<Hit>::new());
+        let outcomes = Mutex::new(PortOutcomes::new());
+        let allowed: BTreeMap<_, _> = plans
+            .iter()
+            .map(|(source, target, ports, _)| {
+                (
+                    *target,
+                    (*source, ports.iter().copied().collect::<BTreeSet<_>>()),
+                )
+            })
+            .collect();
         thread::scope(|scope| {
             let fd = socket.0;
             let stop_flag = &stop;
             let hits = &found;
-            scope.spawn(move || receive(fd, stop_flag, hits));
+            let reasons = &outcomes;
+            let allowed = &allowed;
+            scope.spawn(move || receive(fd, stop_flag, hits, reasons, allowed, local_port));
+            let icmp_fd = icmp.0;
+            scope.spawn(move || receive_icmp(icmp_fd, stop_flag, reasons, allowed, local_port));
             let result = transmit(
                 fd,
                 &plans,
@@ -364,20 +561,53 @@ mod linux {
                 response_timeout,
                 &mut active,
                 &mut progress,
+                (&outcomes, local_port),
             );
-            let _ = reset_open(fd, &found);
+            let _ = reset_open(fd, &found, local_port);
             stop.store(true, Ordering::Relaxed);
             result
         })?;
-        let mut open: Vec<(Ipv4Addr, u16)> = found
-            .into_inner()
-            .unwrap_or_default()
-            .into_iter()
-            .map(|hit| (hit.target, hit.port))
-            .collect();
+        let hits: Vec<Hit> = found.into_inner().unwrap_or_default().into_iter().collect();
+        let mut open: Vec<(Ipv4Addr, u16)> =
+            hits.iter().map(|hit| (hit.target, hit.port)).collect();
         open.sort();
         open.dedup();
-        Ok(open)
+        let mut fingerprints = TcpStackFingerprints::new();
+        for hit in hits {
+            fingerprints
+                .entry((hit.target, hit.port))
+                .or_insert(hit.stack);
+        }
+        Ok(SynDiscovery {
+            open,
+            fingerprints,
+            outcomes: outcomes.into_inner().unwrap_or_default(),
+        })
+    }
+
+    pub(super) fn capability() -> Result<(), String> {
+        let map = |error| match error {
+            SynScanError::Unavailable(message) | SynScanError::Failed(message) => message,
+        };
+        let tcp = RawFd(open_raw().map_err(map)?);
+        let icmp = RawFd(open_icmp().map_err(map)?);
+        drop((tcp, icmp));
+        Ok(())
+    }
+
+    fn open_icmp() -> Result<i32, SynScanError> {
+        let fd = unsafe { socket(AF_INET, SOCK_RAW, 1) };
+        if fd < 0 {
+            return Err(SynScanError::Unavailable(
+                "Raw ICMP capture is unavailable; socket discovery will be used".into(),
+            ));
+        }
+        let flags = unsafe { fcntl(fd, F_GETFL, 0) };
+        if flags < 0 || unsafe { fcntl(fd, F_SETFL, flags | O_NONBLOCK) } < 0 {
+            unsafe { close(fd) };
+            return Err(SynScanError::Failed("Configure ICMP capture".into()));
+        }
+        Ok(fd)
     }
 
     fn open_raw() -> Result<i32, SynScanError> {
@@ -434,7 +664,35 @@ mod linux {
         }
     }
 
-    fn receive(fd: i32, stop: &AtomicBool, found: &Mutex<BTreeSet<Hit>>) {
+    type Allowed = BTreeMap<Ipv4Addr, (Ipv4Addr, BTreeSet<u16>)>;
+    fn remember(outcomes: &Mutex<PortOutcomes>, key: (Ipv4Addr, u16), state: &str, reason: &str) {
+        let mut outcomes = outcomes.lock().unwrap();
+        if outcomes.get(&key).is_some_and(|prior| {
+            prior.state == "open" || (prior.state == "closed" && state == "filtered")
+        }) {
+            return;
+        }
+        if outcomes.len() < crate::coverage::MAX_RECORDS || outcomes.contains_key(&key) {
+            let attempts = outcomes.get(&key).map_or(1, |prior| prior.attempts);
+            outcomes.insert(
+                key,
+                crate::scan_runtime::Probe {
+                    state: state.into(),
+                    reason: reason.into(),
+                    attempts,
+                    rtt_ms: None,
+                },
+            );
+        }
+    }
+    fn receive(
+        fd: i32,
+        stop: &AtomicBool,
+        found: &Mutex<BTreeSet<Hit>>,
+        outcomes: &Mutex<PortOutcomes>,
+        allowed: &Allowed,
+        local_port: u16,
+    ) {
         let mut buffer = [0u8; 128];
         while !stop.load(Ordering::Relaxed) {
             let mut poll_fd = PollFd {
@@ -458,9 +716,73 @@ mod linux {
                 if size == 0 {
                     break;
                 }
-                if let Some(hit) = probe_response(&buffer[..size as usize], LOCAL_PORT) {
-                    found.lock().unwrap().insert(hit);
+                let packet = &buffer[..size as usize];
+                let Some(view) = parse_tcp(packet) else {
+                    continue;
+                };
+                if view.dest_port != local_port
+                    || !allowed.get(&view.source).is_some_and(|(source, ports)| {
+                        *source == view.dest && ports.contains(&view.source_port)
+                    })
+                {
+                    continue;
                 }
+                if let Some(hit) = probe_response(packet, local_port) {
+                    remember(
+                        outcomes,
+                        (hit.target, hit.port),
+                        "open",
+                        "correlated_syn_ack",
+                    );
+                    found.lock().unwrap().insert(hit);
+                } else if view.flags & 0x16 == 0x14
+                    && view.acknowledgment
+                        == syn_cookie(view.dest, view.source, view.source_port).wrapping_add(1)
+                {
+                    remember(
+                        outcomes,
+                        (view.source, view.source_port),
+                        "closed",
+                        "correlated_tcp_reset",
+                    );
+                }
+            }
+        }
+    }
+
+    fn receive_icmp(
+        fd: i32,
+        stop: &AtomicBool,
+        outcomes: &Mutex<PortOutcomes>,
+        allowed: &Allowed,
+        local_port: u16,
+    ) {
+        let mut buffer = [0u8; 2048];
+        while !stop.load(Ordering::Relaxed) {
+            let mut poll_fd = PollFd {
+                fd,
+                events: POLLIN,
+                revents: 0,
+            };
+            if unsafe { poll(&mut poll_fd, 1, 50) } <= 0 {
+                continue;
+            }
+            let size = unsafe { recv(fd, buffer.as_mut_ptr(), buffer.len(), 0) };
+            if size <= 0 {
+                continue;
+            }
+            if let Some((target, port, source, code)) =
+                icmp_rejection(&buffer[..size as usize], local_port)
+                && allowed
+                    .get(&target)
+                    .is_some_and(|(local, ports)| *local == source && ports.contains(&port))
+            {
+                remember(
+                    outcomes,
+                    (target, port),
+                    "filtered",
+                    &format!("icmp_destination_unreachable_code_{code}"),
+                );
             }
         }
     }
@@ -472,7 +794,9 @@ mod linux {
         response_timeout: Duration,
         active: &mut impl FnMut() -> bool,
         progress: &mut impl FnMut(usize) -> Result<(), String>,
+        capture: (&Mutex<PortOutcomes>, u16),
     ) -> Result<(), SynScanError> {
+        let (outcomes, local_port) = capture;
         let longest = plans
             .iter()
             .map(|(_, _, ports, _)| ports.len())
@@ -493,14 +817,13 @@ mod linux {
                     continue;
                 };
                 let cookie = syn_cookie(*source, *target, port);
-                let mut packet =
-                    build_ipv4_tcp(*source, *target, LOCAL_PORT, port, cookie, 0, 0x02);
+                let mut packet = build_syn_probe(*source, *target, local_port, port, cookie);
                 packet[4..6].copy_from_slice(&ip_id.to_be_bytes());
                 packet[10..12].copy_from_slice(&0u16.to_be_bytes());
                 let ip_sum = internet_checksum(&packet[..20]);
                 packet[10..12].copy_from_slice(&ip_sum.to_be_bytes());
                 loop {
-                    if sent.is_multiple_of(64) && !active() {
+                    if !active() {
                         progress(sent).map_err(SynScanError::Failed)?;
                         return Ok(());
                     }
@@ -547,6 +870,55 @@ mod linux {
             }
             thread::sleep(Duration::from_millis(20));
         }
+        if active() {
+            let spacing = spacing_for((rate / 2).max(1));
+            let retry_started = Instant::now();
+            let mut retried = 0;
+            let mut retry_keys = BTreeSet::new();
+            for (source, target, ports, _) in plans {
+                for port in *ports {
+                    if !active() {
+                        return Ok(());
+                    }
+                    if outcomes.lock().unwrap().contains_key(&(*target, *port)) {
+                        continue;
+                    }
+                    pace(retry_started, spacing, retried);
+                    let packet = build_syn_probe(
+                        *source,
+                        *target,
+                        local_port,
+                        *port,
+                        syn_cookie(*source, *target, *port),
+                    );
+                    if matches!(
+                        send_packet(fd, &packet, *target, *port)?,
+                        PacketSend::StillFull
+                    ) {
+                        remember(
+                            outcomes,
+                            (*target, *port),
+                            "error",
+                            "send_queue_exhausted_on_retry",
+                        );
+                    }
+                    if retry_keys.len() < crate::coverage::MAX_RECORDS {
+                        retry_keys.insert((*target, *port));
+                    }
+                    retried += 1;
+                }
+            }
+            let deadline = Instant::now() + response_timeout;
+            while retried > 0 && Instant::now() < deadline && active() {
+                thread::sleep(Duration::from_millis(20));
+            }
+            let mut outcomes = outcomes.lock().unwrap();
+            for key in retry_keys {
+                if let Some(outcome) = outcomes.get_mut(&key) {
+                    outcome.attempts = 2;
+                }
+            }
+        }
         Ok(())
     }
 
@@ -563,14 +935,18 @@ mod linux {
         while Instant::now() < due {}
     }
 
-    fn reset_open(fd: i32, found: &Mutex<BTreeSet<Hit>>) -> Result<(), SynScanError> {
-        let hits: Vec<Hit> = found.lock().unwrap().iter().copied().collect();
+    fn reset_open(
+        fd: i32,
+        found: &Mutex<BTreeSet<Hit>>,
+        local_port: u16,
+    ) -> Result<(), SynScanError> {
+        let hits: Vec<Hit> = found.lock().unwrap().iter().cloned().collect();
         for hit in hits {
             let sequence = syn_cookie(hit.source, hit.target, hit.port).wrapping_add(1);
             let packet = build_ipv4_tcp(
                 hit.source,
                 hit.target,
-                LOCAL_PORT,
+                local_port,
                 hit.port,
                 sequence,
                 hit.peer_seq.wrapping_add(1),
@@ -609,7 +985,7 @@ mod linux {
                     packet.as_ptr(),
                     packet.len(),
                     0,
-                    &address,
+                    (&address as *const SockAddrIn).cast(),
                     std::mem::size_of::<SockAddrIn>() as u32,
                 )
             };
@@ -659,6 +1035,16 @@ mod tests {
         let cookie = syn_cookie(source, target, 80);
         let packet = build_ipv4_tcp(source, target, 44321, 80, cookie, 0, 0x02);
         assert_eq!(packet[33], 0x02);
+        let probe = build_syn_probe(source, target, 44321, 80, cookie);
+        assert_eq!(probe.len(), 60);
+        assert_eq!(probe[2..4], 60u16.to_be_bytes());
+        assert_eq!(probe[32] >> 4, 10);
+        assert!(probe.windows(4).any(|option| option == [2, 4, 5, 180]));
+        let mut probe_tcp = probe[20..].to_vec();
+        let stored_probe_tcp = u16::from_be_bytes([probe_tcp[16], probe_tcp[17]]);
+        probe_tcp[16] = 0;
+        probe_tcp[17] = 0;
+        assert_eq!(tcp_checksum(source, target, &probe_tcp), stored_probe_tcp);
         let mut ip_header = packet[..20].to_vec();
         let stored_ip = u16::from_be_bytes([ip_header[10], ip_header[11]]);
         ip_header[10] = 0;
@@ -689,6 +1075,70 @@ mod tests {
         assert!(probe_response(&reply, 44321).is_none());
         let wrong = build_ipv4_tcp(target, source, 80, 44321, 1, cookie, 0x12);
         assert!(probe_response(&wrong, 44321).is_none());
+    }
+
+    #[test]
+    fn syn_ack_stack_traits_are_parsed_with_strict_option_bounds() {
+        let source = Ipv4Addr::new(192, 0, 2, 10);
+        let target = Ipv4Addr::new(192, 0, 2, 20);
+        let cookie = syn_cookie(source, target, 443);
+        let mut reply = build_ipv4_tcp(target, source, 443, 44321, 9, cookie + 1, 0x12).to_vec();
+        reply[8] = 61;
+        reply[6..8].copy_from_slice(&0x4000u16.to_be_bytes());
+        reply[32] = 11 << 4;
+        reply[34..36].copy_from_slice(&64240u16.to_be_bytes());
+        reply.extend_from_slice(&[
+            2, 4, 0x05, 0xb4, // MSS 1460
+            3, 3, 7, // window scale
+            4, 2, // SACK permitted
+            1, 1, 8, 10, 0, 0, 0, 1, 0, 0, 0, 2, 1, 1, 1, // timestamps and padding
+        ]);
+        let hit = probe_response(&reply, 44321).unwrap();
+        assert_eq!(hit.stack.ttl, 61);
+        assert_eq!(hit.stack.window_size, 64240);
+        assert!(hit.stack.dont_fragment);
+        assert_eq!(hit.stack.mss, Some(1460));
+        assert_eq!(hit.stack.window_scale, Some(7));
+        assert!(hit.stack.sack_permitted && hit.stack.timestamp);
+
+        reply[41] = 1;
+        let valid_port_hit_without_bad_options = probe_response(&reply, 44321).unwrap();
+        assert!(
+            valid_port_hit_without_bad_options
+                .stack
+                .tcp_options
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn icmp_quotes_require_current_tcp_source_port_and_cookie() {
+        let source = Ipv4Addr::new(192, 0, 2, 1);
+        let target = Ipv4Addr::new(192, 0, 2, 2);
+        let port = 44321;
+        let quoted = build_ipv4_tcp(
+            source,
+            target,
+            port,
+            445,
+            syn_cookie(source, target, 445),
+            0,
+            2,
+        );
+        let mut packet = vec![0u8; 28];
+        packet[0] = 0x45;
+        packet[9] = 1;
+        packet[20] = 3;
+        packet[21] = 13;
+        packet[16..20].copy_from_slice(&source.octets());
+        packet.extend(&quoted[..28]);
+        assert_eq!(
+            icmp_rejection(&packet, port),
+            Some((target, 445, source, 13))
+        );
+        assert!(icmp_rejection(&packet, port + 1).is_none());
+        packet[55] ^= 1;
+        assert!(icmp_rejection(&packet, port).is_none());
     }
 
     #[test]
@@ -738,7 +1188,7 @@ mod tests {
 
     #[test]
     fn missing_raw_socket_permission_is_unavailable() {
-        match syn_scan(
+        match syn_scan_with_fingerprints(
             &[(Ipv4Addr::LOCALHOST, &[9])],
             1000,
             Duration::from_millis(50),

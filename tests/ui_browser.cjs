@@ -51,7 +51,7 @@ await page.getByRole('heading',{name:'Operation overview',exact:true}).waitFor()
 for(const width of [1440,1024,1000,768,700,390]){
  await page.setViewportSize({width,height:1050});
  await page.screenshot({path:screenshot(`overview-${width}.png`),fullPage:true});
- assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),`Overflow at ${width}`);
+ assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),`Overflow at ${width}: ${JSON.stringify(await page.evaluate(()=>Array.from(document.querySelectorAll('body *')).filter(e=>e.getBoundingClientRect().right>innerWidth+1&&e.getBoundingClientRect().width>0).slice(0,12).map(e=>({tag:e.tagName,class:e.className,right:e.getBoundingClientRect().right}))))}`);
 }
 await page.getByRole('button',{name:'Toggle navigation'}).click();
 assert.equal(await page.getByRole('button',{name:'Toggle navigation'}).getAttribute('aria-expanded'),'true');
@@ -60,7 +60,8 @@ assert(await page.locator('.brand').evaluate(el=>el===document.activeElement));
 await page.keyboard.press('Escape');
 assert.equal(await page.getByRole('button',{name:'Toggle navigation'}).getAttribute('aria-expanded'),'false');
 await page.keyboard.press('Control+k');
-assert(await page.locator('#global-search').evaluate(el=>el===document.activeElement));
+assert(await page.locator('#command-palette-input').evaluate(el=>el===document.activeElement));
+await page.keyboard.press('Escape');
 await page.locator('#global-search').fill('missing-host-fixture');
 await page.getByRole('heading',{name:'No matching assets',exact:true}).waitFor();
 await page.locator('#global-search').fill('');

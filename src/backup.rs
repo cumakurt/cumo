@@ -218,6 +218,10 @@ fn decode(db: &Store, id: &str, pass: &str) -> Result<(Snapshot, Vec<u8>), Strin
     crate::vuln_intel::validate_kev_ids(&snapshot.workspace.kev_ids)?;
     crate::operations::validate(&snapshot.workspace.operations)?;
     crate::assurance::validate(&snapshot.workspace.assurance)?;
+    crate::detection::validate(&snapshot.workspace.detection)?;
+    crate::ad::validate_reports(&snapshot.workspace.ad_reports)?;
+    crate::ad_discovery::validate_jobs(&snapshot.workspace)?;
+    crate::surface_api::validate_workspace(&snapshot.workspace)?;
     for (name, text) in &snapshot.screenshots {
         if !crate::web::safe_filename(name) {
             return Err("Invalid backup screenshot filename".into());
@@ -228,6 +232,7 @@ fn decode(db: &Store, id: &str, pass: &str) -> Result<(Snapshot, Vec<u8>), Strin
         }
     }
     for t in &snapshot.workspace.tasks {
+        crate::surface_api::validate_task(t)?;
         crate::advanced::validate(&t.advanced)?;
         crate::auth::validate(&t.audit)?;
         crate::rules::validate(&t.custom_rule_snapshot)?;
@@ -236,8 +241,11 @@ fn decode(db: &Store, id: &str, pass: &str) -> Result<(Snapshot, Vec<u8>), Strin
             crate::nuclei::validate(c)?;
         }
         for a in &t.assets {
+            crate::advanced::validate_report(&a.discovery)?;
             crate::targets::Target::parse(&a.host)?;
             for s in &a.services {
+                crate::identification::validate_fingerprint(&s.fingerprint)?;
+                crate::auth::validate_report(&s.audit)?;
                 if s.port == 0 {
                     return Err("Invalid backup service port".into());
                 }
@@ -365,6 +373,29 @@ pub fn restore(db: &mut Store, id: &str, pass: &str, expected: &str) -> Result<V
         }
         t.audit.passwords.clear();
     }
+    for feed in crate::detection::FEEDS {
+        snapshot
+            .workspace
+            .detection
+            .schedules
+            .entry(feed.into())
+            .or_default()
+            .interval_hours = 0;
+    }
+    // A restored completed source task must not silently resume network follow-ups.
+    for job in snapshot.workspace.ad_discoveries.values_mut() {
+        if job.status != "completed" {
+            job.status = "failed".into();
+            job.error =
+                Some("AD follow-up cancelled by restore; explicitly create a new discovery".into());
+        }
+        job.source_finished_at = snapshot
+            .workspace
+            .tasks
+            .iter()
+            .find(|t| t.id == job.task_id)
+            .and_then(|t| t.finished_at);
+    }
     for v in &mut snapshot.workspace.operations.verifications {
         if ["queued", "running"].contains(&v.status.as_str()) {
             v.status = "inconclusive".into();
@@ -399,7 +430,8 @@ pub fn restore(db: &mut Store, id: &str, pass: &str, expected: &str) -> Result<V
     for task in &mut original.tasks {
         task.audit.passwords.clear();
     }
-    original.dictionary_overrides.clear();
+    // Custom dictionaries already belong to the owner-only persisted workspace. They
+    // must survive rollback; transient task password lists above remain excluded.
     let journal = RestoreJournal {
         stage: stage.file_name().unwrap().to_string_lossy().into_owned(),
         previous: previous.file_name().unwrap().to_string_lossy().into_owned(),

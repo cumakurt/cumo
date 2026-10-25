@@ -1,0 +1,1427 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+//! Scoped, read-only Active Directory assessment independent of the interface.
+use serde::{Deserialize, Serialize};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    net::IpAddr,
+    time::{Duration, Instant},
+};
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Request {
+    pub authorized: bool,
+    #[serde(default)]
+    pub domains: Vec<String>,
+    #[serde(default)]
+    pub controllers: Vec<Controller>,
+    /// Literal resolver IP, explicitly authorized for DNS queries only.
+    #[serde(default)]
+    pub dns_server: Option<IpAddr>,
+    pub allowed_networks: String,
+    #[serde(default)]
+    pub username: String,
+    #[serde(default)]
+    pub password: String,
+    #[serde(default)]
+    pub ca_certificate: String,
+}
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Controller {
+    pub address: IpAddr,
+    #[serde(default)]
+    pub hostname: String,
+}
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Report {
+    pub id: String,
+    pub created_at: u64,
+    pub domains: Vec<String>,
+    pub scope: String,
+    pub controllers: Vec<DcReport>,
+    pub findings: Vec<Finding>,
+    pub truncated: bool,
+    pub omitted_findings: usize,
+}
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct DcReport {
+    pub address: String,
+    pub hostname: String,
+    pub domain: String,
+    pub forest: String,
+    pub directory_type: String,
+    pub root_dse: BTreeMap<String, Vec<String>>,
+    pub services: BTreeMap<String, String>,
+    pub checks: BTreeMap<String, String>,
+    pub coverage: BTreeMap<String, Coverage>,
+}
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Finding {
+    pub check_id: String,
+    pub title: String,
+    pub description: String,
+    pub severity: String,
+    pub severity_reason: String,
+    pub domain: String,
+    pub controller: String,
+    pub affected_object: String,
+    pub evidence: String,
+    pub readonly_check: String,
+    pub impact: String,
+    pub remediation: String,
+    pub status: String,
+}
+#[derive(Clone, Debug, Default)]
+pub struct Entry {
+    pub dn: String,
+    pub attrs: BTreeMap<String, Vec<Vec<u8>>>,
+}
+impl Entry {
+    pub fn text(&self, key: &str) -> Option<&str> {
+        self.attrs
+            .get(&key.to_ascii_lowercase())?
+            .first()
+            .and_then(|b| std::str::from_utf8(b).ok())
+    }
+    pub fn number(&self, key: &str) -> Option<i64> {
+        self.text(key)?.parse::<i64>().ok().filter(|v| *v >= 0)
+    }
+}
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Coverage {
+    pub entries: usize,
+    pub pages: usize,
+    pub response_bytes: usize,
+    pub range_requests: usize,
+    pub complete: bool,
+    pub limit_reason: String,
+}
+#[derive(Clone, Debug, Default)]
+pub struct Search {
+    pub entries: Vec<Entry>,
+    pub code: u16,
+    pub complete: bool,
+    pub coverage: Coverage,
+}
+#[derive(Clone, Debug)]
+pub struct Srv {
+    pub target: String,
+    pub port: u16,
+}
+#[derive(Clone, Copy, Debug)]
+pub enum Query {
+    RootDse,
+    Policy,
+    NoPreauth,
+    Delegation,
+    Spn,
+    Encryption,
+    PrivilegedGroups,
+    FineGrainedPolicy,
+}
+pub const QUERIES: [Query; 7] = [
+    Query::Policy,
+    Query::NoPreauth,
+    Query::Delegation,
+    Query::Spn,
+    Query::Encryption,
+    Query::PrivilegedGroups,
+    Query::FineGrainedPolicy,
+];
+pub trait Transport {
+    fn configure_ca(&mut self, pem: &str) -> Result<(), String> {
+        if pem.is_empty() {
+            Ok(())
+        } else {
+            Err("Custom CA is unsupported by this transport".into())
+        }
+    }
+    fn start_tls_root(&mut self, _: &Controller) -> Result<Search, String> {
+        Err("StartTLS is unavailable".into())
+    }
+    fn secure_ldap(
+        &mut self,
+        dc: &Controller,
+        query: Query,
+        base: &str,
+        username: &str,
+        password: &str,
+    ) -> Result<Search, String> {
+        self.ldap(dc, true, query, base, username, password)
+    }
+
+    fn srv(&mut self, resolver: IpAddr, name: &str) -> Result<Vec<Srv>, String>;
+    fn addresses(&mut self, resolver: IpAddr, name: &str) -> Result<Vec<IpAddr>, String>;
+    fn tcp(&mut self, dc: &Controller, port: u16) -> Result<(), String>;
+    fn ldap(
+        &mut self,
+        dc: &Controller,
+        secure: bool,
+        query: Query,
+        base: &str,
+        username: &str,
+        password: &str,
+    ) -> Result<Search, String>;
+    fn smb_signing(&mut self, dc: &Controller) -> Result<bool, String>;
+    fn root_dse_at(&mut self, dc: &Controller, port: u16) -> Result<Search, String> {
+        match port {
+            389 | 636 => self.ldap(dc, port == 636, Query::RootDse, "", "", ""),
+            _ => Err("Global Catalog transport is unavailable".into()),
+        }
+    }
+}
+struct Scope {
+    domains: Vec<String>,
+    networks: crate::targets::NetworkScope,
+}
+fn domain(value: &str) -> Result<String, String> {
+    let host = crate::targets::valid_host(value.trim_end_matches('.'))?;
+    if host.parse::<IpAddr>().is_ok() || !host.contains('.') {
+        return Err("AD domains must be explicit DNS domain names".into());
+    }
+    Ok(host)
+}
+fn in_domain(name: &str, domains: &[String]) -> bool {
+    domains
+        .iter()
+        .any(|d| name == d || name.ends_with(&format!(".{d}")))
+}
+fn validate(r: &Request) -> Result<Scope, String> {
+    if !r.authorized {
+        return Err("Explicit authorization is required for read-only AD assessment".into());
+    }
+    if r.domains.len() > 8
+        || r.controllers.len() > 8
+        || (r.domains.is_empty() && r.controllers.is_empty())
+        || r.allowed_networks.trim().is_empty()
+        || r.allowed_networks.len() > 4096
+    {
+        return Err("Use 1–8 domains/controllers and an explicit DC IP/network allowlist".into());
+    }
+    let domains = r
+        .domains
+        .iter()
+        .map(|d| domain(d))
+        .collect::<Result<Vec<_>, _>>()?;
+    if !domains.is_empty() && r.dns_server.is_none() {
+        return Err("Domain discovery requires an explicitly authorized DNS resolver IP".into());
+    }
+    if r.ca_certificate.len() > 65536 {
+        return Err("CA certificate bundle exceeds 64 KiB".into());
+    }
+    if r.username.len() > 512
+        || r.password.len() > 1024
+        || r.username
+            .chars()
+            .chain(r.password.chars())
+            .any(char::is_control)
+        || r.username.is_empty() != r.password.is_empty()
+    {
+        return Err("Supply both LDAP username and password, or leave both empty".into());
+    }
+    let networks = crate::targets::NetworkScope::new(&r.allowed_networks)?;
+    for dc in &r.controllers {
+        if !networks.contains(&dc.address.to_string()) {
+            return Err("A DC address is outside the explicit allowlist".into());
+        }
+        if !dc.hostname.is_empty() {
+            let host = crate::targets::valid_host(dc.hostname.trim_end_matches('.'))?;
+            if host.parse::<IpAddr>().is_ok()
+                || (!domains.is_empty() && !in_domain(&host, &domains))
+            {
+                return Err("DC certificate hostname is outside the authorized domains".into());
+            }
+        }
+    }
+    Ok(Scope { domains, networks })
+}
+fn masked(id: &str, dn: &str) -> String {
+    format!(
+        "object-{}",
+        &crate::operations::hash(format!("{id}:{dn}").as_bytes())[..12]
+    )
+}
+fn finding(
+    report: &mut Report,
+    dc: &DcReport,
+    id: &str,
+    title: &str,
+    classification: (&str, &str),
+    evidence: String,
+    object: String,
+) {
+    let (status, severity) = classification;
+    let (description, impact, remediation) = match id {
+        "no_preauth" => (
+            "An enabled user account explicitly does not require Kerberos pre-authentication.",
+            "The account lacks a standard Kerberos protection; password strength affects the practical risk.",
+            "Require Kerberos pre-authentication, investigate compatibility requirements and use a strong managed service identity.",
+        ),
+        "delegation" => (
+            "A non-DC object has unconstrained delegation enabled.",
+            "Compromise of the service can expose delegated authentication context.",
+            "Remove unconstrained delegation and use narrowly scoped constrained delegation where required.",
+        ),
+        "constrained_delegation" => (
+            "An explicit delegation target or resource-based delegation descriptor was observed.",
+            "Overbroad delegation may cross privilege boundaries; the attribute alone does not establish abuse.",
+            "Review approved delegation relationships and restrict targets and principals to the necessary services.",
+        ),
+        "spn" => (
+            "A service identity has an old password timestamp or privileged-account indicator.",
+            "Long-lived or privileged service identities can increase the impact of credential compromise.",
+            "Review the service owner and privileges; prefer gMSA and rotate credentials without disrupting service.",
+        ),
+        "encryption" => (
+            "An account explicitly advertises legacy Kerberos encryption flags.",
+            "Legacy cryptography can weaken authentication; configured flags do not prove negotiated encryption.",
+            "Validate application compatibility, enable AES, rotate the service password as required and phase out DES/RC4.",
+        ),
+        "group" => (
+            "Direct members were observed in a privileged administrative group.",
+            "Membership grants sensitive administration rights and requires ownership review.",
+            "Review every privileged membership, remove unnecessary access and separate administrative identities.",
+        ),
+        "password_policy" => (
+            "The domain password policy contains weak or disabled baseline settings.",
+            "Weak passwords or missing lockout controls can increase account compromise risk.",
+            "Review domain and fine-grained policies; set organization-approved length, history and lockout controls.",
+        ),
+        "machine_quota" => (
+            "The domain permits nonzero default machine-account creation quota.",
+            "Default users may create computer accounts unless additional access controls prevent it.",
+            "Review machine-account provisioning and set ms-DS-MachineAccountQuota to zero when compatible with operations.",
+        ),
+        "smb_signing" => (
+            "SMB2 negotiation does not require signing.",
+            "Clients may establish unsigned sessions; effective protection depends on client policy and other controls.",
+            "Require SMB signing on domain controllers after compatibility testing.",
+        ),
+        "ldaps" => (
+            "A verified LDAPS connection could not be established.",
+            "Secure directory access was not established; reachability alone does not identify a certificate defect.",
+            "Check LDAPS availability, certificate expiry, chain trust, certificate name and network policy.",
+        ),
+        _ => (
+            "The requested read-only control could not be completely evaluated.",
+            "No vulnerability conclusion is possible from missing evidence.",
+            "Review the control with an authorized directory administrator and provide the minimum necessary read access.",
+        ),
+    };
+    report.findings.push(Finding{check_id:id.into(),title:title.into(),description:description.into(),severity:severity.into(),severity_reason:if status=="not_assessed"{"Missing or incomplete evidence; no weakness is asserted".into()}else if status=="confirmed_misconfiguration"{"The relevant configuration bit or protocol requirement was directly observed".into()}else{"Observed configuration needs environment-specific applicability review".into()},domain:dc.domain.clone(),controller:dc.address.clone(),affected_object:object,evidence,readonly_check:format!("Read-only AD control: {id}; fixed bounded queries, no changes or authentication attacks"),impact:impact.into(),remediation:remediation.into(),status:status.into()});
+}
+fn incomplete(report: &mut Report, dc: &DcReport, id: &str, reason: &str) {
+    finding(
+        report,
+        dc,
+        id,
+        "Control not assessed",
+        ("not_assessed", "info"),
+        reason.into(),
+        "directory".into(),
+    );
+}
+pub(crate) fn safe_root(search: &Search) -> BTreeMap<String, Vec<String>> {
+    let mut out = BTreeMap::new();
+    let Some(entry) = search.entries.first() else {
+        return out;
+    };
+    for key in [
+        "defaultnamingcontext",
+        "rootdomainnamingcontext",
+        "configurationnamingcontext",
+        "schemanamingcontext",
+        "namingcontexts",
+        "dnshostname",
+        "supportedcapabilities",
+        "supportedsaslmechanisms",
+        "supportedldapversion",
+        "domainfunctionality",
+        "forestfunctionality",
+        "domaincontrollerfunctionality",
+        "isglobalcatalogready",
+        "issynchronized",
+    ] {
+        if let Some(values) = entry.attrs.get(key) {
+            let clean = values
+                .iter()
+                .filter_map(|v| std::str::from_utf8(v).ok())
+                .filter(|s| s.len() <= 512 && !s.chars().any(char::is_control))
+                .take(16)
+                .map(str::to_owned)
+                .collect::<Vec<_>>();
+            if !clean.is_empty() {
+                out.insert(key.into(), clean);
+            }
+        }
+    }
+    out
+}
+fn apply_root(dc: &mut DcReport, root: &Search, source: &str) {
+    dc.root_dse = safe_root(root);
+    dc.domain = dc
+        .root_dse
+        .get("defaultnamingcontext")
+        .and_then(|v| v.first())
+        .map(|s| dn_domain(s))
+        .unwrap_or_default();
+    dc.forest = dc
+        .root_dse
+        .get("rootdomainnamingcontext")
+        .and_then(|v| v.first())
+        .map(|s| dn_domain(s))
+        .unwrap_or_default();
+    dc.services.insert("root_dse_source".into(), source.into());
+    for (attribute, service) in [
+        ("issynchronized", "directory_synchronized"),
+        ("isglobalcatalogready", "global_catalog_ready"),
+    ] {
+        if let Some(value) = dc.root_dse.get(attribute).and_then(|v| v.first()) {
+            let value = value.to_ascii_lowercase();
+            if ["true", "false"].contains(&value.as_str()) {
+                dc.services.insert(service.into(), value);
+            }
+        }
+    }
+}
+fn dn_domain(dn: &str) -> String {
+    let parts = dn
+        .split(',')
+        .map(|s| s.trim())
+        .map(|s| {
+            s.split_once('=')
+                .filter(|(key, _)| key.eq_ignore_ascii_case("dc"))
+                .map(|(_, value)| value)
+        })
+        .collect::<Option<Vec<_>>>();
+    parts
+        .map(|p| p.join("."))
+        .and_then(|s| domain(&s).ok())
+        .unwrap_or_default()
+}
+fn evaluate(report: &mut Report, dc: &DcReport, q: Query, s: &Search) {
+    let check = format!("{q:?}");
+    if s.code != 0 || !s.complete {
+        incomplete(
+            report,
+            dc,
+            &check,
+            if s.code == 50 {
+                "LDAP read access was denied"
+            } else {
+                "LDAP search failed or exceeded a limit; results are incomplete"
+            },
+        );
+        report.truncated |= !s.complete;
+    }
+    if s.entries.is_empty() {
+        if s.code == 0 && s.complete {
+            incomplete(
+                report,
+                dc,
+                &check,
+                "No readable matching objects; absence may reflect directory visibility restrictions",
+            );
+        }
+        return;
+    }
+    for e in &s.entries {
+        let object = masked(&report.id, &e.dn);
+        match q {
+            Query::Policy => {
+                let length = e.number("minPwdLength");
+                let history = e.number("pwdHistoryLength");
+                let lockout = e.number("lockoutThreshold");
+                if length.is_none() || history.is_none() || lockout.is_none() {
+                    incomplete(
+                        report,
+                        dc,
+                        "password_policy",
+                        "Required password policy attributes were not readable",
+                    );
+                }
+                if length.is_some_and(|v| v < 14) || history == Some(0) || lockout == Some(0) {
+                    finding(
+                        report,
+                        dc,
+                        "password_policy",
+                        "Domain password policy needs review",
+                        ("risk_indicator", "medium"),
+                        format!(
+                            "minPwdLength={length:?}; pwdHistoryLength={history:?}; lockoutThreshold={lockout:?}. Baseline: length >=14, history and lockout enabled. Fine-grained policies may override this domain baseline."
+                        ),
+                        object.clone(),
+                    );
+                }
+                if let Some(quota) = e.number("ms-DS-MachineAccountQuota") {
+                    if quota > 0 {
+                        finding(
+                            report,
+                            dc,
+                            "machine_quota",
+                            "Default machine-account creation quota",
+                            ("risk_indicator", "medium"),
+                            format!(
+                                "ms-DS-MachineAccountQuota={quota}; effective ACLs were not evaluated"
+                            ),
+                            object,
+                        );
+                    }
+                } else {
+                    incomplete(
+                        report,
+                        dc,
+                        "machine_quota",
+                        "Machine-account quota attribute was not readable",
+                    );
+                }
+            }
+            Query::NoPreauth => match e.number("userAccountControl") {
+                Some(uac) if uac & 0x400000 != 0 && uac & 2 == 0 => finding(
+                    report,
+                    dc,
+                    "no_preauth",
+                    "Kerberos pre-authentication disabled",
+                    ("confirmed_misconfiguration", "high"),
+                    format!(
+                        "userAccountControl DONT_REQ_PREAUTH set; account enabled; {}",
+                        object
+                    ),
+                    object,
+                ),
+                None => incomplete(
+                    report,
+                    dc,
+                    "no_preauth",
+                    "Account control flags were not readable",
+                ),
+                _ => {}
+            },
+            Query::Delegation => {
+                if let Some(uac) = e.number("userAccountControl") {
+                    if uac & 0x80000 != 0 && uac & 0x2000 == 0 && uac & 2 == 0 {
+                        finding(report,dc,"delegation","Unconstrained delegation on a non-DC object",("confirmed_misconfiguration","high"),"TRUSTED_FOR_DELEGATION set; SERVER_TRUST_ACCOUNT and ACCOUNTDISABLE not set".into(),object.clone());
+                    }
+                } else {
+                    incomplete(
+                        report,
+                        dc,
+                        "delegation",
+                        "Account control flags were not readable",
+                    );
+                }
+                if e.attrs.contains_key("msds-allowedtodelegateto")
+                    || e.attrs
+                        .contains_key("msds-allowedtoactonbehalfofotheridentity")
+                {
+                    finding(report,dc,"constrained_delegation","Delegation relationship needs review",("risk_indicator","medium"),"Delegation attribute present; targets/security descriptors are not retained; effective permissions were not evaluated".into(),object);
+                }
+            }
+            Query::Spn => {
+                let stamp = e.number("pwdLastSet");
+                let stale = stamp.is_some_and(|v| {
+                    v > 0
+                        && report
+                            .created_at
+                            .saturating_sub((v / 10_000_000).saturating_sub(11_644_473_600) as u64)
+                            > 180 * 86400
+                });
+                if stale || e.number("adminCount") == Some(1) {
+                    finding(
+                        report,
+                        dc,
+                        "spn",
+                        "Service identity age or privilege indicator",
+                        ("risk_indicator", "medium"),
+                        format!(
+                            "SPN attribute observed; password age over 180 days={stale}; adminCount=1={}. SPN values are not retained; adminCount can be stale.",
+                            e.number("adminCount") == Some(1)
+                        ),
+                        object,
+                    );
+                }
+                if stamp.is_none() {
+                    incomplete(
+                        report,
+                        dc,
+                        "spn",
+                        "Password timestamp was not readable; SPN age could not be assessed",
+                    );
+                }
+            }
+            Query::Encryption => match e.number("msDS-SupportedEncryptionTypes") {
+                Some(flags) if flags & 7 != 0 => finding(
+                    report,
+                    dc,
+                    "encryption",
+                    "Legacy Kerberos encryption configuration",
+                    (
+                        "risk_indicator",
+                        if flags & 3 != 0 { "high" } else { "medium" },
+                    ),
+                    format!(
+                        "msDS-SupportedEncryptionTypes=0x{flags:x}; DES flags={} RC4 flag={}; effective KDC policy and negotiated types were not measured",
+                        flags & 3 != 0,
+                        flags & 4 != 0
+                    ),
+                    object,
+                ),
+                None => incomplete(
+                    report,
+                    dc,
+                    "encryption",
+                    "Encryption flags absent; KDC default encryption policy is unknown",
+                ),
+                _ => {}
+            },
+            Query::PrivilegedGroups => {
+                let sid = e.attrs.get("objectsid").and_then(|v| v.first());
+                let privileged = sid
+                    .and_then(|sid| {
+                        let count = *sid.get(1)? as usize;
+                        if count == 0 || sid.len() != 8 + count * 4 {
+                            return None;
+                        }
+                        Some(u32::from_le_bytes(sid[sid.len() - 4..].try_into().ok()?))
+                    })
+                    .is_some_and(|rid| [512, 518, 519, 544, 548, 549, 550, 551].contains(&rid));
+                if privileged {
+                    if let Some(members) = e.attrs.get("member") {
+                        finding(
+                            report,
+                            dc,
+                            "group",
+                            "Privileged group membership requires review",
+                            ("risk_indicator", "medium"),
+                            format!(
+                                "Privileged group SID RID observed; {} direct member value(s) returned. Nested membership and effective access were not evaluated; names and DNs are masked.",
+                                members.len()
+                            ),
+                            object,
+                        );
+                    } else {
+                        incomplete(
+                            report,
+                            dc,
+                            "group",
+                            "Group membership values were absent or not readable",
+                        );
+                    }
+                }
+                if e.attrs.keys().any(|k| k.starts_with("member;range=")) {
+                    incomplete(
+                        report,
+                        dc,
+                        "group",
+                        "Group membership is range-limited; full membership was not evaluated",
+                    );
+                }
+            }
+            Query::FineGrainedPolicy => incomplete(
+                report,
+                dc,
+                "fine_grained_policy",
+                "Fine-grained password policy objects are present; resultant per-user policy requires additional administrator review",
+            ),
+            Query::RootDse => {}
+        }
+    }
+}
+pub fn assess(r: Request, t: &mut impl Transport) -> Result<Report, String> {
+    assess_with_budget(r, t, Duration::from_secs(90))
+}
+fn assess_with_budget(
+    r: Request,
+    t: &mut impl Transport,
+    deadline: Duration,
+) -> Result<Report, String> {
+    let scope = validate(&r)?;
+    t.configure_ca(&r.ca_certificate)?;
+    let started = Instant::now();
+    let mut report = Report {
+        id: crate::operations::id("ad"),
+        created_at: crate::store::now(),
+        domains: scope.domains.clone(),
+        scope: r.allowed_networks.clone(),
+        ..Default::default()
+    };
+    let mut addresses = BTreeSet::new();
+    let mut controllers = Vec::new();
+    for dc in &r.controllers {
+        if addresses.insert(dc.address) {
+            let mut dc = dc.clone();
+            dc.hostname = dc.hostname.trim_end_matches('.').to_ascii_lowercase();
+            controllers.push(dc);
+        }
+    }
+    for d in &scope.domains {
+        if started.elapsed() >= deadline {
+            report.truncated = true;
+            break;
+        }
+        let placeholder = DcReport {
+            domain: d.clone(),
+            ..Default::default()
+        };
+        for service in [
+            format!("_ldap._tcp.dc._msdcs.{d}"),
+            format!("_kerberos._tcp.{d}"),
+        ] {
+            let records = match t.srv(r.dns_server.unwrap(), &service) {
+                Ok(v) => v,
+                Err(_) => {
+                    incomplete(
+                        &mut report,
+                        &placeholder,
+                        "dns_srv",
+                        "DNS SRV response unavailable or invalid",
+                    );
+                    continue;
+                }
+            };
+            for srv in records.into_iter().take(16) {
+                let name = srv.target.trim_end_matches('.').to_ascii_lowercase();
+                if !in_domain(&name, &scope.domains)
+                    || crate::targets::valid_host(&name).is_err()
+                    || ![389, 88].contains(&srv.port)
+                {
+                    incomplete(
+                        &mut report,
+                        &placeholder,
+                        "dns_scope",
+                        "Out-of-scope SRV target was rejected before resolution",
+                    );
+                    continue;
+                }
+                if controllers.len() >= 8 {
+                    report.truncated = true;
+                    break;
+                }
+                match t.addresses(r.dns_server.unwrap(), &name) {
+                    Ok(ips) => {
+                        for ip in ips.into_iter().take(8) {
+                            if scope.networks.contains(&ip.to_string()) {
+                                if addresses.insert(ip) {
+                                    controllers.push(Controller {
+                                        address: ip,
+                                        hostname: name.clone(),
+                                    });
+                                }
+                            } else {
+                                incomplete(
+                                    &mut report,
+                                    &placeholder,
+                                    "dns_scope",
+                                    "Resolved address was rejected by the DC IP allowlist",
+                                );
+                            }
+                            if controllers.len() >= 8 {
+                                report.truncated = true;
+                                break;
+                            }
+                        }
+                    }
+                    Err(_) => incomplete(
+                        &mut report,
+                        &placeholder,
+                        "dns_resolution",
+                        "DC A/AAAA resolution failed",
+                    ),
+                }
+            }
+        }
+    }
+    for mut dc in controllers.into_iter().take(8) {
+        if started.elapsed() >= deadline {
+            report.truncated = true;
+            let missed = DcReport {
+                address: dc.address.to_string(),
+                hostname: dc.hostname.clone(),
+                directory_type: "not_assessed".into(),
+                ..Default::default()
+            };
+            incomplete(
+                &mut report,
+                &missed,
+                "controller_checks",
+                "Overall time budget exhausted before this controller could be assessed",
+            );
+            report.controllers.push(missed);
+            continue;
+        }
+        if !scope.networks.contains(&dc.address.to_string()) {
+            return Err("DC scope changed before connection".into());
+        }
+        let mut result = DcReport {
+            address: dc.address.to_string(),
+            hostname: dc.hostname.clone(),
+            ..Default::default()
+        };
+        for (name, port) in [
+            ("ldap", 389),
+            ("ldaps", 636),
+            ("kerberos_tcp", 88),
+            ("global_catalog", 3268),
+            ("global_catalog_tls", 3269),
+        ] {
+            if started.elapsed() >= deadline {
+                report.truncated = true;
+                break;
+            }
+            let status = if t.tcp(&dc, port).is_ok() {
+                "reachable"
+            } else {
+                "not_assessed"
+            };
+            result.services.insert(name.into(), status.into());
+        }
+        for (service, port) in [("ldap", 389), ("global_catalog", 3268)] {
+            if result
+                .services
+                .get(service)
+                .is_some_and(|s| s == "reachable")
+                && let Ok(root) = t.root_dse_at(&dc, port)
+                && root.code == 0
+                && root.complete
+                && root.entries.len() == 1
+            {
+                apply_root(&mut result, &root, &format!("TCP/{port}"));
+                break;
+            }
+        }
+        if dc.hostname.is_empty()
+            && let Some(name) = result
+                .root_dse
+                .get("dnshostname")
+                .and_then(|v| v.first())
+                .and_then(|name| crate::targets::valid_host(name.trim_end_matches('.')).ok())
+                .filter(|name| {
+                    name.parse::<IpAddr>().is_err()
+                        && (scope.domains.is_empty() || in_domain(name, &scope.domains))
+                })
+        {
+            dc.hostname = name.clone();
+            result.hostname = name.clone();
+            result.services.insert(
+                "tls_name_source".into(),
+                "RootDSE hint; connection stays pinned to approved IP".into(),
+            );
+        }
+        let verified = if started.elapsed() < deadline {
+            t.ldap(&dc, true, Query::RootDse, "", "", "").and_then(|s| {
+                if s.code == 0 && s.complete && s.entries.len() == 1 {
+                    Ok(s)
+                } else {
+                    Err("LDAPS RootDSE search was denied or incomplete".into())
+                }
+            })
+        } else {
+            Err("AD assessment time budget exhausted".into())
+        };
+        result.services.insert(
+            "ldaps_verified".into(),
+            if verified.is_ok() {
+                "verified_tls"
+            } else {
+                "not_assessed"
+            }
+            .into(),
+        );
+        let mut secure_ready = verified.is_ok();
+        if let Ok(root) = &verified {
+            apply_root(&mut result, root, "verified TLS TCP/636");
+            result
+                .services
+                .insert("authentication_transport".into(), "ldaps".into());
+        } else {
+            result
+                .services
+                .insert("ldaps_error".into(), verified.as_ref().unwrap_err().clone());
+            finding(
+                &mut report,
+                &result,
+                "ldaps",
+                "Verified LDAPS was not established",
+                ("not_assessed", "info"),
+                format!(
+                    "{}. Check service availability and the configured CA trust; no credentials were sent on this failed connection.",
+                    verified.as_ref().unwrap_err()
+                ),
+                "controller".into(),
+            );
+        }
+        if !secure_ready && started.elapsed() < deadline {
+            match t.start_tls_root(&dc) {
+                Ok(root) if root.code == 0 && root.complete && root.entries.len() == 1 => {
+                    apply_root(&mut result, &root, "verified StartTLS TCP/389");
+                    result
+                        .services
+                        .insert("starttls_verified".into(), "verified_tls".into());
+                    result
+                        .services
+                        .insert("authentication_transport".into(), "starttls".into());
+                    secure_ready = true;
+                }
+                response => {
+                    let reason = response
+                        .err()
+                        .unwrap_or_else(|| "StartTLS RootDSE was denied or incomplete".into());
+                    result
+                        .services
+                        .insert("starttls_verified".into(), "not_assessed".into());
+                    result.services.insert("starttls_error".into(), reason);
+                }
+            }
+        }
+        if result.root_dse.is_empty()
+            && result
+                .services
+                .get("global_catalog_tls")
+                .is_some_and(|s| s == "reachable")
+        {
+            if let Ok(root) = t.root_dse_at(&dc, 3269)
+                && root.code == 0
+                && root.complete
+                && root.entries.len() == 1
+            {
+                apply_root(&mut result, &root, "verified TLS TCP/3269");
+                result
+                    .services
+                    .insert("gc_ldaps_verified".into(), "verified_tls".into());
+            } else {
+                result
+                    .services
+                    .insert("gc_ldaps_verified".into(), "not_assessed".into());
+            }
+        }
+        if result.root_dse.is_empty() {
+            incomplete(
+                &mut report,
+                &result,
+                "root_dse",
+                "RootDSE was not readable on LDAP, verified LDAPS or Global Catalog endpoints",
+            );
+        }
+        if result.hostname.is_empty()
+            && let Some(name) = result
+                .root_dse
+                .get("dnshostname")
+                .and_then(|values| values.first())
+                .and_then(|name| crate::targets::valid_host(name.trim_end_matches('.')).ok())
+                .filter(|name| {
+                    name.parse::<IpAddr>().is_err()
+                        && (scope.domains.is_empty() || in_domain(name, &scope.domains))
+                })
+        {
+            result.hostname = name;
+        }
+        incomplete(
+            &mut report,
+            &result,
+            "ldap_signing",
+            "RootDSE/port reachability does not prove LDAP signing enforcement. Effective DC policy or authorized server audit evidence is required; unsigned credential binds were not attempted.",
+        );
+        incomplete(
+            &mut report,
+            &result,
+            "ldap_channel_binding",
+            "Channel binding enforcement requires effective DC policy or authorized server audit evidence; a successful TLS handshake is insufficient.",
+        );
+        if started.elapsed() < deadline {
+            match t.smb_signing(&dc) {
+                Ok(true) => {
+                    result
+                        .services
+                        .insert("smb_signing".into(), "required".into());
+                }
+                Ok(false) => {
+                    result
+                        .services
+                        .insert("smb_signing".into(), "not_required".into());
+                    finding(&mut report, &result, "smb_signing", "SMB signing is not required",
+                        ("confirmed_misconfiguration", "medium"),
+                        "SMB2 NEGOTIATE securityMode signing-required bit is unset; no SMB login was sent".into(), "controller".into());
+                }
+                Err(_) => {
+                    result
+                        .services
+                        .insert("smb_signing".into(), "not_assessed".into());
+                    incomplete(
+                        &mut report,
+                        &result,
+                        "smb_signing",
+                        "SMB2 negotiation was not available or was invalid",
+                    );
+                }
+            }
+        }
+        let capabilities = result.root_dse.get("supportedcapabilities");
+        result.directory_type = if capabilities
+            .is_some_and(|v| v.iter().any(|c| c == "1.2.840.113556.1.4.800"))
+        {
+            "active_directory"
+        } else if capabilities.is_some_and(|v| v.iter().any(|c| c == "1.2.840.113556.1.4.1851")) {
+            "active_directory_lds"
+        } else {
+            "ldap_unconfirmed"
+        }
+        .into();
+        if result.directory_type == "active_directory"
+            && !result.domain.is_empty()
+            && !report.domains.contains(&result.domain)
+        {
+            report.domains.push(result.domain.clone());
+        }
+        let base = result
+            .root_dse
+            .get("defaultnamingcontext")
+            .and_then(|v| v.first())
+            .cloned();
+        for query in QUERIES {
+            let check = format!("{query:?}");
+            result.checks.insert(check.clone(), "not_assessed".into());
+            if started.elapsed() >= deadline {
+                report.truncated = true;
+                incomplete(
+                    &mut report,
+                    &result,
+                    &format!("{query:?}"),
+                    "Overall assessment time budget exhausted",
+                );
+                continue;
+            }
+            if result.directory_type != "active_directory"
+                || r.username.is_empty()
+                || !secure_ready
+                || base.is_none()
+            {
+                let reason = if result.directory_type != "active_directory" {
+                    "AD DS capability was not confirmed by RootDSE"
+                } else if r.username.is_empty() {
+                    "Discovery completed without credentials; supply an authorized directory read account for this control"
+                } else if !secure_ready {
+                    "Verified LDAPS and StartTLS are unavailable; resolve TLS/service prerequisites before credentialed assessment"
+                } else {
+                    "The default directory naming context was not readable"
+                };
+                incomplete(&mut report, &result, &format!("{query:?}"), reason);
+                continue;
+            }
+            if !scope.domains.is_empty() && !in_domain(&result.domain, &scope.domains) {
+                incomplete(
+                    &mut report,
+                    &result,
+                    &format!("{query:?}"),
+                    "RootDSE naming context is outside authorized domains",
+                );
+                continue;
+            }
+            match t.secure_ldap(
+                &dc,
+                query,
+                base.as_deref().unwrap(),
+                &r.username,
+                &r.password,
+            ) {
+                Ok(search) => {
+                    result
+                        .coverage
+                        .insert(check.clone(), search.coverage.clone());
+                    result.checks.insert(
+                        check,
+                        if search.complete && search.code == 0 {
+                            "search_completed"
+                        } else {
+                            "search_incomplete"
+                        }
+                        .into(),
+                    );
+                    evaluate(&mut report, &result, query, &search);
+                }
+                Err(_) => incomplete(
+                    &mut report,
+                    &result,
+                    &format!("{query:?}"),
+                    "Read-only LDAP query failed or access was denied; no object values are retained",
+                ),
+            }
+        }
+        if result
+            .services
+            .get("kerberos_tcp")
+            .is_none_or(|v| v != "reachable")
+        {
+            incomplete(
+                &mut report,
+                &result,
+                "kerberos",
+                "TCP port 88 was not reachable; UDP/KDC functionality was not tested",
+            );
+        }
+        report.controllers.push(result);
+    }
+    if report.controllers.is_empty() {
+        let placeholder = DcReport::default();
+        incomplete(
+            &mut report,
+            &placeholder,
+            "controllers",
+            "No authorized DC was discovered or the time budget was exhausted",
+        );
+    }
+    Ok(report)
+}
+
+pub const MAX_FINDINGS: usize = 65536;
+pub fn validate_reports(reports: &[Report]) -> Result<(), String> {
+    if reports.len() > 10
+        || reports.iter().any(|r| {
+            r.controllers.len() > 4096
+                || r.findings.len() > MAX_FINDINGS
+                || r.findings.iter().any(|f| {
+                    ![
+                        "not_assessed",
+                        "risk_indicator",
+                        "confirmed_misconfiguration",
+                    ]
+                    .contains(&f.status.as_str())
+                        || !["info", "low", "medium", "high", "critical"]
+                            .contains(&f.severity.as_str())
+                })
+        })
+    {
+        return Err("Invalid AD report bounds or classification".into());
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[derive(Default)]
+    struct Mock {
+        outside: bool,
+        denied: bool,
+        gc_port: Option<u16>,
+        starttls: bool,
+        calls: Vec<String>,
+    }
+    fn entry(dn: &str, attrs: &[(&str, &str)]) -> Entry {
+        Entry {
+            dn: dn.into(),
+            attrs: attrs
+                .iter()
+                .map(|(k, v)| (k.to_ascii_lowercase(), vec![v.as_bytes().to_vec()]))
+                .collect(),
+        }
+    }
+    impl Transport for Mock {
+        fn srv(&mut self, _: IpAddr, name: &str) -> Result<Vec<Srv>, String> {
+            self.calls.push(format!("srv:{name}"));
+            Ok(vec![Srv {
+                target: if self.outside {
+                    "dc.other.test"
+                } else {
+                    "dc.example.test"
+                }
+                .into(),
+                port: 389,
+            }])
+        }
+        fn addresses(&mut self, _: IpAddr, name: &str) -> Result<Vec<IpAddr>, String> {
+            self.calls.push(format!("resolve:{name}"));
+            Ok(vec![
+                "192.0.2.10".parse().unwrap(),
+                "203.0.113.1".parse().unwrap(),
+            ])
+        }
+        fn tcp(&mut self, dc: &Controller, port: u16) -> Result<(), String> {
+            self.calls.push(format!("tcp:{}:{port}", dc.address));
+            Ok(())
+        }
+        fn ldap(
+            &mut self,
+            dc: &Controller,
+            secure: bool,
+            q: Query,
+            _: &str,
+            _: &str,
+            _: &str,
+        ) -> Result<Search, String> {
+            self.calls
+                .push(format!("ldap:{}:{secure}:{q:?}", dc.address));
+            if self.gc_port.is_some() || (self.starttls && secure && matches!(q, Query::RootDse)) {
+                return Err("Standard LDAP/LDAPS unavailable in fixture".into());
+            }
+            let entries = match q {
+                Query::RootDse => vec![entry(
+                    "",
+                    &[
+                        ("defaultNamingContext", "DC=example,DC=test"),
+                        ("rootDomainNamingContext", "DC=example,DC=test"),
+                        ("supportedCapabilities", "1.2.840.113556.1.4.800"),
+                    ],
+                )],
+                Query::NoPreauth => vec![entry(
+                    "CN=secret-name,DC=example,DC=test",
+                    &[("userAccountControl", "4194304")],
+                )],
+                Query::Policy => vec![entry(
+                    "DC=example,DC=test",
+                    &[
+                        ("minPwdLength", "7"),
+                        ("pwdHistoryLength", "0"),
+                        ("lockoutThreshold", "0"),
+                    ],
+                )],
+                _ => vec![],
+            };
+            Ok(Search {
+                coverage: Coverage::default(),
+                entries: if self.denied && !matches!(q, Query::RootDse) {
+                    vec![]
+                } else {
+                    entries
+                },
+                code: if self.denied && !matches!(q, Query::RootDse) {
+                    50
+                } else {
+                    0
+                },
+                complete: !self.denied || matches!(q, Query::RootDse),
+            })
+        }
+        fn start_tls_root(&mut self, dc: &Controller) -> Result<Search, String> {
+            if !self.starttls {
+                return Err("StartTLS unavailable".into());
+            }
+            self.calls.push("starttls:verified".into());
+            self.ldap(dc, false, Query::RootDse, "", "", "")
+        }
+        fn smb_signing(&mut self, _: &Controller) -> Result<bool, String> {
+            Ok(false)
+        }
+        fn root_dse_at(&mut self, dc: &Controller, port: u16) -> Result<Search, String> {
+            self.calls.push(format!("root:{port}"));
+            if self.gc_port == Some(port) {
+                return Ok(Search {
+                    coverage: Coverage::default(),
+                    code: 0,
+                    complete: true,
+                    entries: vec![entry(
+                        "",
+                        &[
+                            ("defaultNamingContext", "DC=EXAMPLE,DC=TEST"),
+                            ("rootDomainNamingContext", "DC=EXAMPLE,DC=TEST"),
+                            ("supportedCapabilities", "1.2.840.113556.1.4.800"),
+                            ("isGlobalCatalogReady", "TRUE"),
+                            ("isSynchronized", "FALSE"),
+                        ],
+                    )],
+                });
+            }
+            match port {
+                389 | 636 => self.ldap(dc, port == 636, Query::RootDse, "", "", ""),
+                _ => Err("GC unavailable in fixture".into()),
+            }
+        }
+    }
+    fn request() -> Request {
+        Request {
+            authorized: true,
+            domains: vec!["example.test".into()],
+            controllers: vec![],
+            dns_server: Some("192.0.2.53".parse().unwrap()),
+            allowed_networks: "192.0.2.0/24".into(),
+            username: "audit@example.test".into(),
+            password: "ephemeral-test-value".into(),
+            ca_certificate: String::new(),
+        }
+    }
+    #[test]
+    fn scope_blocks_names_before_resolution_and_addresses_before_connection() {
+        let mut mock = Mock {
+            outside: true,
+            ..Default::default()
+        };
+        let report = assess(request(), &mut mock).unwrap();
+        assert!(report.controllers.is_empty());
+        assert!(
+            !mock
+                .calls
+                .iter()
+                .any(|c| c.starts_with("resolve:") || c.starts_with("tcp:"))
+        );
+        let mut mock = Mock::default();
+        let report = assess(request(), &mut mock).unwrap();
+        assert_eq!(report.controllers.len(), 1);
+        assert!(!mock.calls.iter().any(|c| c.contains("203.0.113.1")));
+    }
+    #[test]
+    fn malformed_or_unauthorized_scope_never_calls_transport() {
+        for mode in 0..3 {
+            let mut r = request();
+            match mode {
+                0 => r.authorized = false,
+                1 => r.allowed_networks.clear(),
+                _ => r.controllers.push(Controller {
+                    address: "203.0.113.1".parse().unwrap(),
+                    hostname: "dc.example.test".into(),
+                }),
+            }
+            let mut m = Mock::default();
+            assert!(assess(r, &mut m).is_err());
+            assert!(m.calls.is_empty());
+        }
+    }
+    #[test]
+    fn reports_redact_directory_objects_and_never_persist_credentials() {
+        let report = assess(request(), &mut Mock::default()).unwrap();
+        let text = serde_json::to_string(&report).unwrap();
+        assert!(!text.contains("secret-name"));
+        assert!(!text.contains("ephemeral-test-value"));
+        assert!(!text.contains("audit@example.test"));
+        assert!(
+            report
+                .findings
+                .iter()
+                .any(|f| f.check_id == "no_preauth" && f.status == "confirmed_misconfiguration")
+        );
+        assert!(
+            report
+                .findings
+                .iter()
+                .filter(|f| f.check_id == "ldap_signing" || f.check_id == "ldap_channel_binding")
+                .all(|f| f.status == "not_assessed")
+        );
+    }
+    #[test]
+    fn denied_and_missing_attributes_do_not_create_account_findings() {
+        let report = assess(
+            request(),
+            &mut Mock {
+                denied: true,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert!(!report.findings.iter().any(|f| f.check_id == "no_preauth"));
+        let dc = DcReport::default();
+        let mut report = Report::default();
+        evaluate(
+            &mut report,
+            &dc,
+            Query::NoPreauth,
+            &Search {
+                coverage: Coverage::default(),
+                entries: vec![Entry::default()],
+                code: 0,
+                complete: true,
+            },
+        );
+        assert!(report.findings.iter().all(|f| f.status == "not_assessed"));
+    }
+    #[test]
+    fn verified_starttls_enables_directory_checks_after_ldaps_failure() {
+        let mut m = Mock {
+            starttls: true,
+            ..Default::default()
+        };
+        let report = assess(request(), &mut m).unwrap();
+        assert_eq!(
+            report.controllers[0].services["authentication_transport"],
+            "starttls"
+        );
+        assert_eq!(report.controllers[0].checks["Policy"], "search_completed");
+        assert!(m.calls.iter().any(|c| c == "starttls:verified"));
+    }
+    #[test]
+    fn exhausted_budget_never_calls_transport() {
+        let mut m = Mock::default();
+        let report = assess_with_budget(request(), &mut m, Duration::ZERO).unwrap();
+        assert!(m.calls.is_empty());
+        assert!(report.truncated);
+        assert!(report.findings.iter().all(|f| f.status == "not_assessed"));
+    }
+    #[test]
+    fn no_credentials_sends_only_rootdse_queries() {
+        let mut r = request();
+        r.username.clear();
+        r.password.clear();
+        let mut m = Mock::default();
+        assess(r, &mut m).unwrap();
+        assert!(
+            m.calls
+                .iter()
+                .filter(|c| c.starts_with("ldap:"))
+                .all(|c| c.ends_with("RootDse"))
+        );
+    }
+    #[test]
+    fn discovered_mixed_case_names_can_be_reused_and_duplicate_ips_are_assessed_once() {
+        let mut r = request();
+        r.domains = vec!["EXAMPLE.TEST.".into()];
+        r.controllers = vec![
+            Controller {
+                address: "192.0.2.10".parse().unwrap(),
+                hostname: "WIN-DC.Example.Test.".into(),
+            };
+            2
+        ];
+        let report = assess(r, &mut Mock::default()).unwrap();
+        assert_eq!(report.controllers.len(), 1);
+        assert_eq!(report.controllers[0].hostname, "win-dc.example.test");
+        assert_eq!(dn_domain("Dc=EXAMPLE,dC=TEST"), "example.test");
+        assert_eq!(report.domains, vec!["example.test"]);
+        assert_eq!(report.controllers[0].checks["Policy"], "search_completed");
+    }
+    #[test]
+    fn ip_discovery_records_domain_and_explicit_credential_coverage() {
+        let mut r = request();
+        r.domains.clear();
+        r.controllers.push(Controller {
+            address: "192.0.2.10".parse().unwrap(),
+            hostname: String::new(),
+        });
+        r.username.clear();
+        r.password.clear();
+        let report = assess(r, &mut Mock::default()).unwrap();
+        assert_eq!(report.domains, vec!["example.test"]);
+        assert_eq!(report.controllers[0].checks["Policy"], "not_assessed");
+        assert!(
+            report
+                .findings
+                .iter()
+                .any(|f| f.check_id == "Policy" && f.evidence.contains("without credentials"))
+        );
+    }
+    #[test]
+    fn global_catalog_confirms_identity_without_enabling_credential_queries() {
+        for port in [3268, 3269] {
+            let mut mock = Mock {
+                gc_port: Some(port),
+                ..Default::default()
+            };
+            let report = assess(request(), &mut mock).unwrap();
+            let dc = &report.controllers[0];
+            assert_eq!(dc.directory_type, "active_directory");
+            assert_eq!(dc.domain, "example.test");
+            assert_eq!(dc.services["global_catalog_ready"], "true");
+            assert_eq!(dc.services["directory_synchronized"], "false");
+            assert!(dc.services["root_dse_source"].contains(&port.to_string()));
+            assert_eq!(dc.services["ldaps_verified"], "not_assessed");
+            assert_eq!(dc.services["smb_signing"], "not_required");
+            assert!(dc.checks.values().all(|s| s == "not_assessed"));
+            assert!(!report.findings.iter().any(|f| f.check_id == "root_dse"));
+            assert!(
+                mock.calls
+                    .iter()
+                    .filter(|c| c.starts_with("ldap:"))
+                    .all(|c| c.ends_with("RootDse"))
+            );
+        }
+    }
+}

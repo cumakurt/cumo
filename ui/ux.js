@@ -267,9 +267,11 @@ if(_opsCertificates){
     if(certExpiringOnly)rows=rows.filter(r=>typeof r.days_remaining==='number'&&r.days_remaining<=30);
     return `<div class="notice">${icon('info')}<span>${tr('Certificates are recorded during normal service identification. Expiry and name matching are separate from CA trust; inventory handshakes do not verify trust.')}</span></div>
       <div class="actions">${button('cert-filter-expiring',certExpiringOnly?'Show all certificates':'Expires within 30 days','clock')}</div>
-      ${opsPanel('Certificate inventory',rows.length?table(['Endpoint','Subject / issuer','Validity / days left','Name match',''],rows.map(r=>`<tr><td class="mono">${esc(r.host)}:${r.port}<small>${opsDate(r.observed_at)}</small></td><td><strong>${esc(r.certificate.subject)}</strong><small>${esc(r.certificate.issuer)}</small><small class="mono">${esc(r.certificate.sha256)}</small></td><td>${typeof r.days_remaining==='number'?badge(r.certificate.not_after<(opsData.now||Date.now()/1000)?'expired':r.days_remaining<=30?'expiring':'recorded'):'—'}<small class="mono">${r.days_remaining??'—'} ${tr('days')} · ${opsDate(r.certificate.not_after)}</small></td><td>${tr(r.certificate.name_match===true?'Matches':r.certificate.name_match===false?'Mismatch':'Not recorded')}</td><td>${button('ops-cert-verify','Verify','refresh',false,`data-host="${attr(r.host)}" data-port="${r.port}" data-task="${attr(r.task_id||'')}"`)}</td></tr>`),'analysis-record-table'):opsEmpty('No certificates','Run a scan that negotiates TLS to populate this inventory.'))}`;
+      ${opsPanel('Certificate inventory',rows.length?table(['Endpoint','Subject / issuer','Validity / days left','Name match',''],rows.map(r=>`<tr><td class="mono">${esc(r.host)}:${r.port}<small>${opsDate(r.observed_at)}</small></td><td><strong>${esc(r.certificate.subject)}</strong><small>${esc(r.certificate.issuer)}</small><small class="mono">${esc(r.certificate.sha256)}</small></td><td>${typeof r.days_remaining==='number'?badge(r.certificate.not_after<(opsData.now||Date.now()/1000)?'expired':r.days_remaining<=30?'expiring':'recorded'):'—'}<small class="mono">${r.days_remaining??'—'} ${tr('days')} · ${opsDate(r.certificate.not_after)}</small></td><td>${tr(r.certificate.name_match===true?'Matches':r.certificate.name_match===false?'Mismatch':'Not recorded')}</td><td><div class="actions">${button('port-detail','Inspect','arrow',false,`${dataAttrs(r.task_id,r.host)} data-port="${r.port}"`)}${button('ops-cert-verify','Verify','refresh',false,`data-host="${attr(r.host)}" data-port="${r.port}" data-task="${attr(r.task_id||'')}"`)}</div></td></tr>`),'analysis-record-table'):opsEmpty('No certificates','Run a scan that negotiates TLS to populate this inventory.'))}`;
   };
 }
+
+function certificateFindingCase(host,port){return (opsData?.cases||[]).find(c=>c.host===host&&Number(c.port)===Number(port)&&state.tasks.some(t=>t.id===c.task_id&&t.findings.some(f=>f.id===c.finding_id&&String(f.rule_id||'').startsWith('tls-cert-'))));}
 
 async function bulkTriage(status){
   const items=[...document.querySelectorAll('.finding-select:checked')].map(el=>({task_id:el.dataset.task,id:el.dataset.id}));
@@ -338,8 +340,8 @@ document.addEventListener('click',async event=>{
     const item=items[Number(el.dataset.index)];dialog.close();item?.run();return;
   }
   if(action==='ops-cert-verify'){
-    const cases=(opsData?.cases||[]).filter(c=>c.host===el.dataset.host&&Number(c.port)===Number(el.dataset.port));
-    if(cases[0]){await opsMutation('verify',{key:cases[0].key});toast(tr('Targeted verification queued'));}
+    const certificateCase=certificateFindingCase(el.dataset.host,el.dataset.port);
+    if(certificateCase){await opsMutation('verify',{key:certificateCase.key});toast(tr('Targeted verification queued'));}
     else toast(tr('No finding case is linked to this certificate endpoint yet'));
     return;
   }

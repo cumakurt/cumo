@@ -93,6 +93,7 @@ fn fetch_json(url: &str, query: &[&str]) -> Result<Vec<u8>, String> {
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct VulnerabilityRecord {
+    pub applicability: Option<Value>,
     pub cve_id: String,
     pub vendor: String,
     pub product: String,
@@ -122,7 +123,7 @@ pub enum TargetPlatform {
 }
 
 impl TargetPlatform {
-    fn from_cpe(value: &str) -> Option<Self> {
+    pub(crate) fn from_cpe(value: &str) -> Option<Self> {
         match value {
             "windows" => Some(Self::Windows),
             "linux" => Some(Self::Linux),
@@ -135,7 +136,7 @@ impl TargetPlatform {
         }
     }
 
-    fn observed(fp: &Fingerprint) -> Option<Self> {
+    pub(crate) fn observed(fp: &Fingerprint) -> Option<Self> {
         fn family(name: &str) -> Option<TargetPlatform> {
             match name.to_ascii_lowercase().as_str() {
                 "windows" => Some(TargetPlatform::Windows),
@@ -249,53 +250,75 @@ pub(crate) fn records_for_cve(cve: &Value, kev_ids: &BTreeSet<String>) -> Vec<Vu
     };
     let mut matches = Vec::new();
     for configuration in configs {
-        if configuration
-            .get("operator")
-            .is_some_and(|operator| operator.as_str() != Some("OR"))
-            || configuration.get("negate").and_then(Value::as_bool) == Some(true)
-        {
-            continue;
-        }
-        if let Some(nodes) = configuration.get("nodes").and_then(Value::as_array) {
-            if nodes.len() > 1
-                && configuration.get("operator").and_then(Value::as_str) != Some("OR")
-            {
-                continue;
-            }
-            for node in nodes {
-                collect_unambiguous(node, &metadata, &mut matches);
-            }
+        if crate::applicability::validate(configuration).is_ok() {
+            collect_compound(configuration, configuration, false, &metadata, &mut matches);
         }
     }
     matches.retain(|record| validate_with_limit(std::slice::from_ref(record), 1).is_ok());
     matches
 }
 
-fn collect_unambiguous(
+fn collect_compound(
     node: &Value,
+    root: &Value,
+    negated: bool,
     metadata: &NvdMetadata<'_>,
     out: &mut Vec<VulnerabilityRecord>,
 ) {
-    // NVD AND nodes can require an OS, hardware, or companion product. A lone
-    // service fingerprint cannot prove that full configuration, so skip them.
-    if node.get("operator").and_then(Value::as_str) != Some("OR")
-        || node.get("negate").and_then(Value::as_bool) == Some(true)
-        || node
-            .get("children")
-            .and_then(Value::as_array)
-            .is_some_and(|c| !c.is_empty())
-    {
-        return;
+    let negated = negated ^ (node.get("negate").and_then(Value::as_bool) == Some(true));
+    if !negated && let Some(rows) = node.get("cpeMatch").and_then(Value::as_array) {
+        for row in rows
+            .iter()
+            .filter(|r| r.get("vulnerable").and_then(Value::as_bool) == Some(true))
+        {
+            let Some(criteria) = row.get("criteria").and_then(Value::as_str) else {
+                continue;
+            };
+            let mut parts: Vec<_> = criteria.split(':').collect();
+            if parts.len() != 13 || parts[2] != "a" {
+                continue;
+            }
+            let constrained = [6, 7, 8, 9, 11, 12].iter().any(|i| parts[*i] != "*")
+                || (!matches!(parts[10], "*" | "-")
+                    && TargetPlatform::from_cpe(parts[10]).is_none());
+            for i in [6, 7, 8, 9, 10, 11, 12] {
+                parts[i] = "*";
+            }
+            let mut normalized = row.clone();
+            normalized["criteria"] = Value::String(parts.join(":"));
+            let before = out.len();
+            collect_cpe(&normalized, metadata, out);
+            if let Some(record) = out.get_mut(before) {
+                // Ordinary simple OR records retain existing platform confidence behavior.
+                if constrained || contains_compound(root) {
+                    record.applicability = Some(
+                        serde_json::json!({"operator":"AND","nodes":[root,{"operator":"OR","cpeMatch":[row]}]}),
+                    );
+                } else {
+                    record.platform = criteria
+                        .split(':')
+                        .nth(10)
+                        .and_then(TargetPlatform::from_cpe);
+                }
+            }
+        }
     }
-    let Some(matches) = node.get("cpeMatch").and_then(Value::as_array) else {
-        return;
-    };
-    for m in matches
-        .iter()
-        .filter(|m| m.get("vulnerable").and_then(Value::as_bool) == Some(true))
-    {
-        collect_cpe(m, metadata, out);
+    for key in ["nodes", "children"] {
+        if let Some(children) = node.get(key).and_then(Value::as_array) {
+            for child in children {
+                collect_compound(child, root, negated, metadata, out);
+            }
+        }
     }
+}
+fn contains_compound(root: &Value) -> bool {
+    root.get("operator").and_then(Value::as_str) == Some("AND")
+        || root.get("negate").and_then(Value::as_bool) == Some(true)
+        || ["nodes", "children"].iter().any(|k| {
+            root.get(*k)
+                .and_then(Value::as_array)
+                .is_some_and(|nodes| nodes.iter().any(contains_compound))
+        })
 }
 
 fn collect_cpe(m: &Value, metadata: &NvdMetadata<'_>, out: &mut Vec<VulnerabilityRecord>) {
@@ -328,6 +351,7 @@ fn collect_cpe(m: &Value, metadata: &NvdMetadata<'_>, out: &mut Vec<Vulnerabilit
         return;
     }
     out.push(VulnerabilityRecord {
+        applicability: None,
         cve_id: metadata.id.into(),
         vendor: cpe.vendor,
         product: cpe.product,
@@ -397,6 +421,9 @@ pub(crate) fn validate_with_limit(
         ));
     }
     for r in records {
+        if let Some(condition) = &r.applicability {
+            crate::applicability::validate(condition)?;
+        }
         if !valid_cve(&r.cve_id)
             || r.vendor.trim().is_empty()
             || r.vendor.len() > 100
@@ -512,6 +539,11 @@ fn analyze_records<'a>(
     let observations = observed_products(&service.fingerprint);
     let observed_platform = TargetPlatform::observed(&service.fingerprint);
     for record in records {
+        if record.applicability.as_ref().is_some_and(|condition| {
+            crate::applicability::evaluate(condition, &service.fingerprint) != Some(true)
+        }) {
+            continue;
+        }
         let os_conflicting = service.fingerprint.os_confidence == "conflicting";
         let platform_conflict = record
             .platform
@@ -645,6 +677,18 @@ struct ObservedProduct {
 }
 fn observed_products(fp: &Fingerprint) -> Vec<ObservedProduct> {
     let mut out = Vec::new();
+    for cpe in &fp.inventory_cpes {
+        if crate::inventory::valid_cpe(cpe) {
+            let p: Vec<_> = cpe.split(':').collect();
+            if p[2] == "a" && !matches!(p[5], "*" | "-") {
+                out.push(ObservedProduct {
+                    name: p[4].into(),
+                    version: p[5].into(),
+                    vendor: Some(p[3].into()),
+                });
+            }
+        }
+    }
     if let (Some(product), Some(version)) = (fp.product.as_deref(), fp.version.as_deref()) {
         for name in [
             format!("{} {product}", fp.vendor.as_deref().unwrap_or(""))
@@ -695,7 +739,7 @@ fn vendor_matches(expected: &str, observed: &str) -> bool {
     canonical(expected) == canonical(observed)
 }
 
-fn product_matches(vendor: &str, product: &str, observed: &str) -> bool {
+pub(crate) fn product_matches(vendor: &str, product: &str, observed: &str) -> bool {
     product_keys(vendor, product).contains(&norm(observed))
 }
 
@@ -776,6 +820,22 @@ impl IndexedCatalog {
             cves,
         }
     }
+    pub fn applicability_gaps(&self, service: &crate::model::Service) -> usize {
+        let mut indices = BTreeSet::new();
+        for observed in observed_products(&service.fingerprint) {
+            if let Some(matched) = self.products.get(&norm(&observed.name)) {
+                indices.extend(matched.iter().copied());
+            }
+        }
+        indices
+            .into_iter()
+            .filter(|i| {
+                self.records[*i].applicability.as_ref().is_some_and(|c| {
+                    crate::applicability::evaluate(c, &service.fingerprint).is_none()
+                })
+            })
+            .count()
+    }
     pub fn len(&self) -> usize {
         self.records.len()
     }
@@ -809,7 +869,7 @@ fn norm(s: &str) -> String {
         .collect()
 }
 
-fn version_matches(version: &str, r: &VulnerabilityRecord) -> bool {
+pub(crate) fn version_matches(version: &str, r: &VulnerabilityRecord) -> bool {
     if let Some(bound) = &r.version_start_including
         && compare_versions(version, bound).is_none_or(|c| c.is_lt())
     {
@@ -1074,11 +1134,9 @@ mod tests {
         let mut d: Value = serde_json::from_slice(&nvd()).unwrap();
         d["vulnerabilities"][0]["cve"]["configurations"][0]["nodes"][0]["operator"] =
             Value::String("AND".into());
-        assert!(
-            import_nvd(&serde_json::to_vec(&d).unwrap(), &BTreeSet::new())
-                .unwrap()
-                .is_empty()
-        );
+        let records = import_nvd(&serde_json::to_vec(&d).unwrap(), &BTreeSet::new()).unwrap();
+        assert_eq!(records.len(), 1);
+        assert!(records[0].applicability.is_some());
         d["vulnerabilities"][0]["cve"]["configurations"][0]["nodes"][0]["operator"] = Value::Null;
         assert!(
             import_nvd(&serde_json::to_vec(&d).unwrap(), &BTreeSet::new())
@@ -1105,11 +1163,9 @@ mod tests {
         );
         root["vulnerabilities"][0]["cve"]["configurations"][0]["operator"] =
             serde_json::json!("AND");
-        assert!(
-            import_nvd(&serde_json::to_vec(&root).unwrap(), &BTreeSet::new())
-                .unwrap()
-                .is_empty()
-        );
+        let records = import_nvd(&serde_json::to_vec(&root).unwrap(), &BTreeSet::new()).unwrap();
+        assert_eq!(records.len(), 2);
+        assert!(records.iter().all(|r| r.applicability.is_some()));
         root["vulnerabilities"][0]["cve"]["configurations"][0]
             .as_object_mut()
             .unwrap()
@@ -1120,11 +1176,9 @@ mod tests {
         {
             m["criteria"] = serde_json::json!("cpe:2.3:a:apache:http_server:*:*:*:*:*:*:x86_64:*");
         }
-        assert!(
-            import_nvd(&serde_json::to_vec(&root).unwrap(), &BTreeSet::new())
-                .unwrap()
-                .is_empty()
-        );
+        let records = import_nvd(&serde_json::to_vec(&root).unwrap(), &BTreeSet::new()).unwrap();
+        assert_eq!(records.len(), 2);
+        assert!(records.iter().all(|r| r.applicability.is_some()));
     }
     #[test]
     fn exact_version_and_bounds_must_both_hold() {

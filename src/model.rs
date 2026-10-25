@@ -127,6 +127,8 @@ impl Default for FindingEvent {
 
 #[derive(Clone, Serialize, Deserialize, Debug)]
 pub struct Task {
+    #[serde(default)]
+    pub safe_discovery: Option<crate::safe_scan::Config>,
     /// Local configuration snapshot; absent on historical/imported tasks.
     #[serde(default)]
     pub nuclei: Option<crate::nuclei::Config>,
@@ -373,6 +375,10 @@ pub struct Event {
 #[derive(Clone, Default, Serialize, Deserialize, Debug)]
 #[serde(default)]
 pub struct Workspace {
+    pub detection: crate::detection::Detection,
+    pub ad_reports: Vec<crate::ad::Report>,
+    pub ad_discoveries: BTreeMap<String, crate::ad_discovery::Job>,
+    pub safe_scans: BTreeMap<String, crate::safe_scan::Config>,
     pub assurance: crate::assurance::Assurance,
     pub operations: crate::operations::Operations,
     pub version: u32,
@@ -405,6 +411,10 @@ pub struct Workspace {
 
 #[derive(Deserialize)]
 pub struct NewTask {
+    #[serde(default)]
+    pub safe_discovery: Option<crate::safe_scan::Config>,
+    #[serde(default)]
+    pub ad_discovery: bool,
     #[serde(default)]
     pub nuclei: Option<bool>,
     pub name: String,
@@ -472,6 +482,12 @@ pub fn total_endpoints(request: &NewTask, hosts: &[String], ports: &[u16]) -> us
 pub fn task_endpoints(request: &NewTask) -> Result<(Vec<String>, Vec<u16>), String> {
     crate::advanced::validate(&request.advanced)?;
     let hosts = crate::targets::expand_with_exclusions(&request.targets, &request.exclusions)?;
+    if request.advanced.trace_route && hosts.len() > 256 {
+        return Err("Path probing is limited to 256 explicit targets per task".into());
+    }
+    if request.advanced.local_neighbor && hosts.len() > 4096 {
+        return Err("Local neighbor discovery is limited to 4096 targets per task".into());
+    }
     let ports = if request.advanced.tcp {
         crate::net_policy::filter_tcp_ports(
             parse_ports(&request.ports)?,
@@ -585,6 +601,8 @@ mod tests {
     #[test]
     fn exclusions_and_attempt_limits() {
         let request = NewTask {
+            ad_discovery: false,
+            safe_discovery: None,
             nuclei: Some(false),
             name: "Test".into(),
             targets: "192.0.2.1-3".into(),
@@ -613,8 +631,10 @@ mod tests {
         assert!(settings.random_scan_ip);
         assert!(settings.deep_analysis);
         validate_settings(&settings).unwrap();
-        let mut high = Settings::default();
-        high.scan_rate_preset = "high".into();
+        let mut high = Settings {
+            scan_rate_preset: "high".into(),
+            ..Default::default()
+        };
         apply_scan_rate_preset(&mut high).unwrap();
         assert_eq!(high.scan_rate, 5000);
         validate_settings(&high).unwrap();

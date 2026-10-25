@@ -161,3 +161,11 @@ The browser test uses synthetic scan/certificate fixtures and starts no scans or
 external deliveries. Downloads use a temporary local fixture HTTP listener.
 `CUMO_TEST_BINARY` optionally selects the compiled engine; default is
 `target/debug/cumo`. Screenshots go to the temporary directory printed by the test.
+
+## Recovery and certificate review safeguards
+
+Restoring also disables all detection-feed schedules and cancels pending AD follow-ups. Reactivate schedules or create a new authorized discovery explicitly. Backup preview validates discovery scopes, safe task/profile consistency, AD/detection bounds and service evidence before replacement. The native scanner treats the task's safe profile as authoritative.
+
+The private restore journal preserves existing custom dictionaries during rollback; these already belong to the owner-only persisted workspace. Transient task password lists remain excluded. Catalog write failure during workspace deletion leaves the existing workspace registered and its workers usable.
+
+Certificate Inspect opens recorded evidence. Certificate Verify selects a linked `tls-cert-*` finding rather than an unrelated issue on the same host/port; without an eligible case it remains an explicit unavailable operation.

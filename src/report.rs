@@ -561,7 +561,7 @@ fn service_detail(db: &Store, service: &crate::model::Service) -> String {
         name = esc(&service.name),
         basis = esc(&service.basis),
         evidence = esc(&service.evidence),
-        advanced_identity=esc(&serde_json::json!({"os_hints":fingerprint.os_hints,"cdn_waf":fingerprint.edge_services,"web_feature_ids":fingerprint.web_fids}).to_string()),
+        advanced_identity=esc(&serde_json::json!({"service_detection":fingerprint.service_detection,"tcp_stack":fingerprint.tcp_stack,"protocol_checks":fingerprint.protocol_checks,"os_hints":fingerprint.os_hints,"cdn_waf":fingerprint.edge_services,"web_feature_ids":fingerprint.web_fids,"safe_observation":fingerprint.safe_observation,"inventory_checks":fingerprint.inventory_checks}).to_string()),
         verified = esc(fingerprint.service_name.as_deref().unwrap_or("Unknown")),
         product = esc(if product.is_empty() {
             "Unknown"
@@ -630,33 +630,7 @@ fn esc(value: &str) -> String {
 }
 
 fn format_unix(seconds: u64) -> String {
-    let days = (seconds / 86_400) as i64;
-    let time = seconds % 86_400;
-    let (year, month, day) = civil_from_days(days);
-    format!(
-        "{year:04}-{month:02}-{day:02} {:02}:{:02}:{:02}",
-        time / 3600,
-        (time % 3600) / 60,
-        time % 60
-    )
-}
-
-fn civil_from_days(days: i64) -> (i64, u32, u32) {
-    let z = days + 719_468;
-    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
-    let doe = (z - era * 146_097) as u64;
-    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
-    let year = yoe as i64 + era * 400;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let month_part = (5 * doy + 2) / 153;
-    let day = (doy - (153 * month_part + 2) / 5 + 1) as u32;
-    let month = if month_part < 10 {
-        month_part + 3
-    } else {
-        month_part - 9
-    };
-    let year = if month <= 2 { year + 1 } else { year };
-    (year, month as u32, day)
+    crate::time_format::unix_utc(seconds)
 }
 
 fn base64(data: &[u8]) -> String {
@@ -756,6 +730,9 @@ mod tests {
                         evidence: "<script>untrusted-advertisement</script>".into(),
                         records: vec![],
                     }],
+                    os_fingerprint: None,
+                    network_path: None,
+                    neighbor: None,
                 },
             });
             db.workspace.tasks.push(task);
@@ -805,6 +782,7 @@ mod tests {
 
     fn empty_task() -> Task {
         Task {
+            safe_discovery: None,
             nuclei: None,
             nuclei_report: Default::default(),
             id: "task-1".into(),

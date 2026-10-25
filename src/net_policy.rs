@@ -9,7 +9,7 @@ use std::{
 };
 
 /// Common printer / JetDirect / IPP / LPD ports skipped when exclusion is enabled.
-pub const PRINTER_PORTS: &[u16] = &[515, 631, 9100, 9101, 9102, 9112, 3702];
+pub const PRINTER_PORTS: &[u16] = &[515, 631, 9100, 9101, 9102, 9112, 3702, 8611, 8612];
 
 #[derive(Clone, Debug, Serialize)]
 pub struct NetworkInterface {
@@ -42,6 +42,7 @@ pub fn is_printer_device(device_class: Option<&str>, service_name: &str) -> bool
         || name.contains("jetdirect")
         || name.contains("cups")
         || name == "lpd"
+        || name == "bjnp"
 }
 
 pub fn validate_interface_name(name: &str) -> Result<(), String> {
@@ -283,11 +284,67 @@ pub fn apply_curl_proxy(command: &mut Command, proxy: &str) {
     }
 }
 
+pub fn scoped_address(ip: IpAddr, port: u16, interface: &str) -> Result<SocketAddr, String> {
+    let mut address = SocketAddr::new(ip, port);
+    if let IpAddr::V6(ip) = ip
+        && ip.is_unicast_link_local()
+    {
+        validate_interface_name(interface)?;
+        if interface.is_empty() {
+            return Err("A link-local IPv6 target requires a selected network interface".into());
+        }
+        #[cfg(target_os = "linux")]
+        {
+            unsafe extern "C" {
+                fn if_nametoindex(name: *const i8) -> u32;
+            }
+            let name = std::ffi::CString::new(interface).map_err(|_| "Invalid interface")?;
+            let index = unsafe { if_nametoindex(name.as_ptr()) };
+            if index == 0 {
+                return Err("Selected interface is unavailable".into());
+            }
+            if let SocketAddr::V6(value) = &mut address {
+                value.set_scope_id(index);
+            }
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            return Err("Link-local IPv6 interface selection requires Linux".into());
+        }
+    }
+    Ok(address)
+}
+
+pub(crate) fn bind_existing_datagram(
+    socket: UdpSocket,
+    interface: &str,
+) -> Result<UdpSocket, String> {
+    if interface.is_empty() {
+        return Ok(socket);
+    }
+    validate_interface_name(interface)?;
+    #[cfg(target_os = "linux")]
+    {
+        linux_bind_device(socket, interface)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = socket;
+        Err("Interface binding requires Linux".into())
+    }
+}
+
 pub fn tcp_connect(
     address: SocketAddr,
     timeout: Duration,
     interface: &str,
 ) -> Result<TcpStream, String> {
+    let address = if matches!(address,SocketAddr::V6(value) if value.ip().is_unicast_link_local() && value.scope_id()==0)
+    {
+        scoped_address(address.ip(), address.port(), interface)?
+    } else {
+        address
+    };
     if interface.is_empty() {
         return TcpStream::connect_timeout(&address, timeout).map_err(|e| e.to_string());
     }
@@ -520,6 +577,9 @@ mod tests {
     #[test]
     fn printer_ports_and_proxy_validation() {
         assert!(is_printer_port(9100));
+        assert!(is_printer_port(8611));
+        assert!(is_printer_port(8612));
+        assert!(is_printer_device(None, "BJNP"));
         assert!(!is_printer_port(22));
         assert_eq!(filter_tcp_ports(vec![22, 9100, 80], true), vec![22, 80]);
         assert!(validate_http_proxy("").is_ok());

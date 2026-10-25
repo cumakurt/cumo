@@ -105,6 +105,21 @@ fn ecosystem_package(tech: &str) -> Option<(&'static str, &'static str)> {
     }
 }
 
+pub fn supported_ecosystem(name: &str) -> bool {
+    [
+        "npm",
+        "PyPI",
+        "Maven",
+        "Go",
+        "crates.io",
+        "RubyGems",
+        "Packagist",
+        "NuGet",
+        "WordPress",
+    ]
+    .contains(&name)
+        || name.starts_with("Debian:")
+}
 pub fn analyze(
     host: &str,
     service: &Service,
@@ -258,14 +273,20 @@ fn query_package(
     package: &PackageEvidence,
     budget: &mut QueryBudget,
 ) -> Result<Vec<Value>, String> {
-    let cache_key = format!(
-        "{}__{}__{}",
-        sanitize(&package.ecosystem),
-        sanitize(&package.name),
-        sanitize(&package.version)
-    );
+    let identity = serde_json::to_vec(&(
+        package.ecosystem.as_str(),
+        package.name.as_str(),
+        package.version.as_str(),
+    ))
+    .map_err(|e| e.to_string())?;
+    let cache_key = crate::operations::hash(&identity);
     let cache_path = budget.cache_dir.join(format!("{cache_key}.json"));
-    if let Ok(bytes) = fs::read(&cache_path)
+    if fs::metadata(&cache_path)
+        .ok()
+        .and_then(|m| m.modified().ok())
+        .and_then(|t| t.elapsed().ok())
+        .is_some_and(|age| age.as_secs() < 86400)
+        && let Ok(bytes) = fs::read(&cache_path)
         && bytes.len() <= MAX_CACHE_BYTES
         && let Ok(value) = serde_json::from_slice::<Value>(&bytes)
     {
@@ -310,6 +331,7 @@ fn fetch_osv_query(body: &Value) -> Result<Vec<u8>, String> {
     let payload = serde_json::to_vec(body).map_err(|e| e.to_string())?;
     let mut command = Command::new("curl");
     command.args([
+        "--disable",
         "--silent",
         "--show-error",
         "--fail",
@@ -363,20 +385,6 @@ fn fetch_osv_query(body: &Value) -> Result<Vec<u8>, String> {
         return Err("OSV query failed; check network access and try later".into());
     }
     Ok(bytes)
-}
-
-fn sanitize(value: &str) -> String {
-    value
-        .chars()
-        .map(|c| {
-            if c.is_ascii_alphanumeric() || c == '.' || c == '-' || c == '_' {
-                c
-            } else {
-                '_'
-            }
-        })
-        .take(80)
-        .collect()
 }
 
 #[cfg(test)]

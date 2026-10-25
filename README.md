@@ -172,6 +172,35 @@ Interface language: **Settings → Appearance** (English / Turkish). Theme: ligh
 - Advanced discovery (UDP, ICMP, NetBIOS/LLMNR, mDNS/UPnP, …): see [ADVANCED-DISCOVERY.md](docs/ADVANCED-DISCOVERY.md)
 - Optional: Linux interface bind, HTTP(S) proxy for curl/Nuclei (screenshots stay direct), printer exclusion
 
+- Normal scans can optionally add bounded Active Directory follow-up; results appear in **Analysis → Active Directory**. Fifteen editable TCP port profiles include directory, Windows, storage, virtualization, containers, telemetry and messaging scopes. [AD workflow](docs/ACTIVE-DIRECTORY.md).
+
+### Advanced native discovery
+
+Extended protocol inventories include MongoDB build/status/catalog metadata,
+HTTP API advertisements, SNMP engine identity, EtherNet/IP and BACnet device
+metadata, Telnet/HTTP NTLM target advertisements, UDP/DTLS CoAP resource lists and
+crawler policy directives. Results retain explicit scope and incomplete/denied
+outcomes in the existing analysis views. See
+[Native protocol checks](docs/NATIVE-PROTOCOL-CHECKS.md) for tested coverage and limits.
+
+Optional scan controls provide readiness preview, adaptive socket timing and bounded
+retries, correlated TCP outcome reasons, on-link IPv4/IPv6 neighbor evidence,
+observed UDP network paths and SNMPv3/IKEv2/QUIC discovery. Extended protocol checks
+add explicit TLS capability negotiation, pinned read-only HTTP diagnostics and
+bounded Redis/Memcached metadata access checks. Active identification supports
+custom ports and supported services behind TLS; SMTP/IMAP/POP3/FTP checks can
+perform explicit TLS upgrades. The read-only check catalog reports per-behavior
+migration limits separately from executable native results.
+Native SSH algorithm, mail capability, Rsync module, SOCKS5 method and AMQP property
+inventories preserve structured evidence in existing asset details and exports.
+Daytime, RFC868 Time and correlated STUN discovery add bounded clock/address metadata.
+DNS identity, passive MySQL handshake and Erlang node inventories preserve scope;
+HTTP inventories retain repeated fields, clock advertisements and parsed authentication
+metadata while redacting sensitive values.
+OS candidates and conflicting evidence remain estimates. See
+[NATIVE-PROTOCOL-CHECKS.md](docs/NATIVE-PROTOCOL-CHECKS.md) for behavior, limits and
+actual implementation coverage.
+
 ### Vulnerability and intelligence
 
 - **62** typed built-in exposure checks (`src/builtin_rules.rs`) when vulnerability scan is enabled
@@ -234,6 +263,18 @@ Full coverage and gaps: [FEATURES.md](docs/FEATURES.md).
 
 ## Verification
 
+Run the native assessment validation as one batch (Rust, Clippy, UI contracts,
+local TLS fixtures, release build and release API persistence checks):
+
+```sh
+python3 tools/validate-native.py --tls --ssh --target-dir target/ad-validated
+```
+
+Use `--no-release` for a test-only batch. Per-stage logs are saved under
+`target/native-validation`. The TLS option selects named local fixtures only;
+authorized live-lab and locally supplied archive tests are not enabled by it.
+
+
 ```sh
 cargo fmt --check
 cargo test --offline --bin cumo
@@ -267,6 +308,9 @@ Node UI contracts need the system `postcss` package (`node-postcss` on Debian). 
 | [ADVANCED-DISCOVERY.md](docs/ADVANCED-DISCOVERY.md) | UDP/ICMP/IPv6 and related |
 | [TARGET-FORMATS.md](docs/TARGET-FORMATS.md) | Target syntax |
 | [ANALYTICS.md](docs/ANALYTICS.md) | Analysis module |
+| [SAFE-ATTACK-SURFACE.md](docs/SAFE-ATTACK-SURFACE.md) | Scoped protocol discovery and attack surface map |
+| [ACTIVE-DIRECTORY.md](docs/ACTIVE-DIRECTORY.md) | AD discovery, read-only checks and deployment permissions |
+| [DETECTION.md](docs/DETECTION.md) | Detection schedules, package inventory, SSH/WinRM and API role checks |
 | [INTEGRATIONS.md](docs/INTEGRATIONS.md) | FOFA and connected services |
 | [VALIDATION.md](docs/VALIDATION.md) | Test outcomes |
 | [TECHNOLOGY-ICONS.md](docs/TECHNOLOGY-ICONS.md) | Icon catalog |

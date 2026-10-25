@@ -20,7 +20,7 @@ use std::{
 };
 
 const FEED_BASE: &str = "https://nvd.nist.gov/feeds/json/cve/2.0/";
-const INDEX_SCHEMA: u32 = 3;
+const INDEX_SCHEMA: u32 = 4;
 const MAX_GZIP: u64 = 256 * 1024 * 1024;
 const MAX_RAW: u64 = 2 * 1024 * 1024 * 1024;
 const MAX_RANGES: usize = 2_000_000;
@@ -80,6 +80,14 @@ pub struct Snapshot {
 }
 
 impl Snapshot {
+    pub fn applicability_gaps(&self, service: &crate::model::Service) -> usize {
+        self.shards
+            .iter()
+            .map(AsRef::as_ref)
+            .chain(std::iter::once(&self.manual))
+            .map(|c| c.applicability_gaps(service))
+            .sum()
+    }
     pub fn analyze(
         &self,
         host: &str,

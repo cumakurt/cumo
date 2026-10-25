@@ -26,6 +26,7 @@ pub struct Host {
     pub refused: Vec<u16>,
     pub silent: Vec<u16>,
     pub errors: Vec<u16>,
+    pub reasons: BTreeMap<u16, crate::scan_runtime::Probe>,
 }
 pub fn begin(w: &mut Workspace, id: &str) {
     let policy_revision = w.assurance.policy.revision;
@@ -71,6 +72,37 @@ pub fn record(w: &mut Workspace, id: &str, host: &str, ip: &str, port: u16, stat
     values.push(port);
     run.recorded += 1;
 }
+pub fn record_probe(
+    w: &mut Workspace,
+    id: &str,
+    host: &str,
+    ip: &str,
+    port: u16,
+    probe: crate::scan_runtime::Probe,
+) {
+    if !probe.valid() {
+        return;
+    }
+    let Some(run) = w.assurance.coverage.get_mut(id) else {
+        return;
+    };
+    if run.recorded >= MAX_RECORDS {
+        run.truncated = true;
+        return;
+    }
+    let legacy = match probe.state.as_str() {
+        "open" => "responded",
+        "closed" => "refused",
+        "filtered" | "unreachable" | "no_response" => "no_response",
+        _ => "error",
+    };
+    record(w, id, host, ip, port, legacy);
+    if let Some(run) = w.assurance.coverage.get_mut(id)
+        && let Some(entry) = run.hosts.get_mut(host)
+    {
+        entry.reasons.insert(port, probe);
+    }
+}
 pub fn finish(w: &mut Workspace, id: &str) {
     if let Some(run) = w.assurance.coverage.get_mut(id) {
         run.finished_at = now();
@@ -97,6 +129,13 @@ pub fn validate(runs: &BTreeMap<String, Run>) -> Result<(), String> {
         || runs.values().any(|r| {
             r.recorded > MAX_RECORDS
                 || r.hosts.len() > 65536
+                || r.hosts.values().any(|host| {
+                    host.reasons.len() > MAX_RECORDS
+                        || host
+                            .reasons
+                            .iter()
+                            .any(|(port, probe)| *port == 0 || !probe.valid())
+                })
                 || r.resolution_errors.len() > 65536
                 || r.hosts
                     .values()
@@ -156,6 +195,7 @@ pub fn outcome(
                 match probe.status.as_str() {
                     "responded" => "responded",
                     "unknown" => "no_response",
+                    "closed" => "refused",
                     _ => "error",
                 },
                 t.finished_at.unwrap_or(t.created_at),
@@ -292,7 +332,13 @@ pub fn page(w: &Workspace, q: &BTreeMap<String, String>) -> Result<Value, String
             .map_or(defaults.as_slice(), |p| p.as_slice());
         for port in ports.iter().copied().take(width).skip(skip) {
             let (state, observed_at) = outcome(w, t, host, port, protocol);
-            rows.push(json!({"host":host,"port":if protocol=="icmp"{None}else{Some(port)},"protocol":protocol,"state":state,"observed_at":observed_at,"stale":observed_at>0&&now().saturating_sub(observed_at)>86400}));
+            let probe = w
+                .assurance
+                .coverage
+                .get(&t.id)
+                .and_then(|r| r.hosts.get(host))
+                .and_then(|h| h.reasons.get(&port));
+            rows.push(json!({"detail":probe,"host":host,"port":if protocol=="icmp"{None}else{Some(port)},"protocol":protocol,"state":state,"observed_at":observed_at,"stale":observed_at>0&&now().saturating_sub(observed_at)>86400}));
             if rows.len() == 50 {
                 break;
             }

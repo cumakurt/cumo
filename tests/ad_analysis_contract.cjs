@@ -1,0 +1,25 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+const fs=require('node:fs'),vm=require('node:vm'),assert=require('node:assert/strict');
+const context={document:{addEventListener(){}},console};vm.createContext(context);
+vm.runInContext(fs.readFileSync(require('node:path').join(__dirname,'../ui/ad.js'),'utf8'),context);
+const row=(status='risk_indicator',extra={})=>({controller:'192.0.2.1',domain:'lab.test',check_id:'policy',severity:'high',status,title:'Policy fixture',evidence:'Bounded evidence',remediation:'Review lockout policy',...extra});
+const dc={address:'192.0.2.1',hostname:'dc.lab.test',domain:'lab.test',forest:'lab.test',services:{ldaps_error:'Fixture TLS failure'},checks:{Policy:'not_assessed'},coverage:{}};
+context.reports=[{id:'old',created_at:100,controllers:[dc],findings:[row()]},{id:'new',created_at:200,truncated:true,omitted_findings:2,controllers:[dc],findings:[row('not_assessed',{severity:'info'})]},{id:'orphan',created_at:150,controllers:[],findings:[row('not_assessed',{controller:'',domain:'other.test',check_id:'dns',severity:'info'})]}];
+const run=source=>vm.runInContext(source,context),before=JSON.stringify(context.reports);
+assert.equal(run('buildAdAnalysis(reports).rows.length'),2);
+assert.equal(run('buildAdAnalysis(reports).risks'),0);
+assert.equal(run('buildAdAnalysis(reports,{severity:"high"}).rows.length'),0,'filter must not resurrect older risk');
+assert.equal(run('buildAdAnalysis(reports,{history:"all"}).rows.length'),3);
+assert.equal(run('buildAdAnalysis(reports,{report:"old"}).risks'),1);
+assert.equal(run('buildAdAnalysis(reports,{domain:"other.test"}).rows[0].check_id'),'dns');
+assert.equal(run('buildAdAnalysis(reports,{controller:"192.0.2.1"}).rows.length'),1);
+assert.equal(run('buildAdAnalysis(reports,{check:"dns"}).rows.length'),1);
+assert.equal(run('buildAdAnalysis(reports,{search:"lockout"}).rows.length'),2);
+assert.equal(run('buildAdAnalysis(reports,{search:"dc.lab.test"}).rows.length'),1);
+assert.equal(run('buildAdAnalysis(reports,{status:"risk_indicator"}).rows.length'),0);
+assert.equal(run('buildAdAnalysis(reports,{days:"7"},1000000).rows.length'),0);
+assert.equal(run('buildAdAnalysis([]).rows.length'),0);
+assert.equal(run('buildAdAnalysis(reports).rows.find(r=>r.reportId==="new").omitted'),2);
+assert.equal(run('buildAdAnalysis(reports).controllers[0].report'),undefined,'filtered export must not embed unfiltered reports');
+assert.equal(JSON.stringify(context.reports),before);
+console.log('AD analysis contracts passed: latest/history, orphan errors, filters, source provenance, limits and immutable input.');

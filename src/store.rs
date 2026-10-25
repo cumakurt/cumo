@@ -17,6 +17,7 @@ pub fn now() -> u64 {
 }
 
 pub struct Store {
+    pub detection_busy: bool,
     pub workspace: Workspace,
     /// Absolute path to workspace.json (parent is the data directory).
     pub path: PathBuf,
@@ -26,10 +27,18 @@ pub struct Store {
     pub shutting_down: AtomicBool,
     pub nuclei: crate::nuclei::Runtime,
     pub nvd_mirror: crate::nvd_mirror::Mirror,
-    _lock: File,
+    _lock: WorkspaceLock,
 }
 
-fn lock_workspace(directory: &Path) -> Result<File, String> {
+struct WorkspaceLock(File);
+impl Drop for WorkspaceLock {
+    fn drop(&mut self) {
+        // A concurrently forked child may briefly retain this open file description
+        // before exec closes it. Release ownership when the owning Store closes.
+        let _ = self.0.unlock();
+    }
+}
+fn lock_workspace(directory: &Path) -> Result<WorkspaceLock, String> {
     let path = directory.join(".cumo.lock");
     let mut options = fs::OpenOptions::new();
     options.read(true).write(true).create(true).truncate(false);
@@ -47,7 +56,7 @@ fn lock_workspace(directory: &Path) -> Result<File, String> {
     file.set_len(0)
         .map_err(|e| format!("Reset workspace lock metadata: {e}"))?;
     writeln!(file, "{}", std::process::id()).map_err(|e| format!("Write workspace lock: {e}"))?;
-    Ok(file)
+    Ok(WorkspaceLock(file))
 }
 
 impl Store {
@@ -105,6 +114,11 @@ impl Store {
         })?;
         crate::vuln_intel::validate_kev_ids(&workspace.kev_ids)?;
         for task in &mut workspace.tasks {
+            crate::surface_api::validate_task(task)?;
+            if let Some(config) = &task.safe_discovery {
+                crate::safe_scan::validate(config)?;
+                workspace.safe_scans.insert(task.id.clone(), config.clone());
+            }
             crate::nuclei::validate_report(&task.nuclei_report)?;
             if let Some(config) = &task.nuclei {
                 crate::nuclei::validate(config)?;
@@ -113,6 +127,12 @@ impl Store {
                 task.nuclei_report.status = "interrupted".into();
             }
             crate::advanced::validate(&task.advanced)?;
+            for asset in &task.assets {
+                crate::advanced::validate_report(&asset.discovery)?;
+                for service in &asset.services {
+                    crate::identification::validate_fingerprint(&service.fingerprint)?;
+                }
+            }
             crate::rules::validate(&task.custom_rule_snapshot).map_err(|e| {
                 format!("Invalid task rule snapshot; preserve the file before recovery: {e}")
             })?;
@@ -150,11 +170,27 @@ impl Store {
                     log
                 });
         }
+        workspace
+            .ad_discoveries
+            .retain(|id, _| workspace.tasks.iter().any(|t| &t.id == id));
+        crate::ad_discovery::validate_jobs(&workspace)?;
+        for job in workspace.ad_discoveries.values_mut() {
+            if job.status == "running" {
+                job.status = "queued".into();
+            }
+        }
+        workspace
+            .safe_scans
+            .retain(|id, _| workspace.tasks.iter().any(|t| &t.id == id));
+        crate::surface_api::validate_workspace(&workspace)?;
+        crate::ad::validate_reports(&workspace.ad_reports)?;
+        crate::detection::validate(&workspace.detection)?;
         crate::operations::validate(&workspace.operations)?;
         crate::assurance::validate(&workspace.assurance)?;
         crate::operations::bootstrap(&mut workspace);
         Ok(Self {
             workspace,
+            detection_busy: false,
             path,
             active_tasks: BTreeSet::new(),
             shutting_down: AtomicBool::new(false),
@@ -173,7 +209,8 @@ impl Store {
     }
 
     pub fn has_active_scan(&self) -> bool {
-        !self.active_tasks.is_empty()
+        self.detection_busy
+            || !self.active_tasks.is_empty()
             || self
                 .workspace
                 .tasks
@@ -326,12 +363,47 @@ impl Store {
         operation: impl FnOnce(&mut Self) -> Result<T, String>,
     ) -> Result<T, String> {
         let snapshot = self.workspace.clone();
-        match operation(self).and_then(|value| self.save().map(|_| value)) {
+        match operation(self).and_then(|value| {
+            self.workspace
+                .ad_discoveries
+                .retain(|id, _| self.workspace.tasks.iter().any(|t| &t.id == id));
+            self.workspace
+                .safe_scans
+                .retain(|id, _| self.workspace.tasks.iter().any(|t| &t.id == id));
+            for task in &self.workspace.tasks {
+                if let Some(config) = &task.safe_discovery {
+                    self.workspace
+                        .safe_scans
+                        .insert(task.id.clone(), config.clone());
+                }
+            }
+            self.save().map(|_| value)
+        }) {
             Ok(value) => Ok(value),
             Err(error) => {
                 self.workspace = snapshot;
                 Err(error)
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod workspace_lock_tests {
+    use super::*;
+    #[test]
+    fn workspace_lock_releases_with_its_owner_even_if_a_fork_retains_the_description() {
+        let directory = std::env::temp_dir().join(crate::operations::id("cumo-lock-owner"));
+        fs::create_dir_all(&directory).unwrap();
+        let owner = lock_workspace(&directory).unwrap();
+        let inherited = owner.0.try_clone().unwrap();
+        assert!(lock_workspace(&directory).is_err());
+        drop(owner);
+        let replacement = lock_workspace(&directory).unwrap();
+        drop(inherited);
+        assert!(lock_workspace(&directory).is_err());
+        drop(replacement);
+        assert!(lock_workspace(&directory).is_ok());
+        fs::remove_dir_all(directory).unwrap();
     }
 }

@@ -95,6 +95,11 @@ impl Browser {
                 if dup2(browser_in, 3) < 0 || dup2(browser_out, 4) < 0 {
                     return Err(io::Error::last_os_error());
                 }
+                // dup2(fd, fd) preserves close-on-exec when a pipe already occupies
+                // descriptor 3 or 4. Both protocol descriptors must survive exec.
+                if fcntl(3, 2, 0) < 0 || fcntl(4, 2, 0) < 0 {
+                    return Err(io::Error::last_os_error());
+                }
                 for fd in [browser_in, browser_out, parent_in, parent_out] {
                     if fd > 4 {
                         close(fd);

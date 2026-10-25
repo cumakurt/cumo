@@ -14,13 +14,39 @@ use std::{
 const GENERIC: &str =
     "Authentication could not be completed (connection, TLS, host-key, or protocol error).";
 
+#[cfg(test)]
 pub fn perform(request: &Value) -> Result<bool, String> {
-    match dispatch(request) {
+    match dispatch(request, None) {
         Ok(success) => Ok(success),
         Err(AttemptError::Rejected) => Ok(false),
         Err(AttemptError::Message(message)) => Err(message),
         Err(AttemptError::Generic) => Err(GENERIC.into()),
     }
+}
+
+pub(crate) struct InventoryContext<'a> {
+    pub rows: &'a mut Vec<crate::protocol_checks::ResultRow>,
+    pub active: &'a mut dyn FnMut() -> bool,
+}
+pub(crate) fn perform_with_evidence(
+    request: &Value,
+    active: &mut dyn FnMut() -> bool,
+) -> Result<(bool, Vec<crate::protocol_checks::ResultRow>), String> {
+    let mut rows = Vec::new();
+    let result = dispatch(
+        request,
+        Some(&mut InventoryContext {
+            rows: &mut rows,
+            active,
+        }),
+    );
+    let accepted = match result {
+        Ok(accepted) => accepted,
+        Err(AttemptError::Rejected) => false,
+        Err(AttemptError::Message(message)) => return Err(message),
+        Err(AttemptError::Generic) => return Err(GENERIC.into()),
+    };
+    Ok((accepted, rows))
 }
 
 #[derive(Debug)]
@@ -30,7 +56,10 @@ enum AttemptError {
     Generic,
 }
 
-fn dispatch(request: &Value) -> Result<bool, AttemptError> {
+fn dispatch(
+    request: &Value,
+    inventory: Option<&mut InventoryContext<'_>>,
+) -> Result<bool, AttemptError> {
     let protocol = text(request, "protocol")?;
     let host = text(request, "host")?;
     let port = request
@@ -94,9 +123,20 @@ fn dispatch(request: &Value) -> Result<bool, AttemptError> {
             timeout,
         ),
         "ssh" => ssh(host, port, username, password),
-        "mysql" => mysql(host, port, username, password, timeout),
+        "mysql" => mysql(host, port, username, password, timeout, inventory),
         "postgres" => postgres(host, port, username, password, timeout),
-        "mssql" => mssql(host, port, username, password, timeout),
+        "mssql" => mssql(
+            host,
+            port,
+            username,
+            password,
+            timeout,
+            request
+                .get("mssql_ca_certificates")
+                .and_then(Value::as_str)
+                .unwrap_or(""),
+            inventory,
+        ),
         "smb" => smb(
             host,
             port,
@@ -108,7 +148,7 @@ fn dispatch(request: &Value) -> Result<bool, AttemptError> {
                 .unwrap_or(""),
             timeout,
         ),
-        "snmp" => snmp(host, port, password, timeout),
+        "snmp" => snmp(host, port, password, timeout, inventory),
         "mqtt" => mqtt(host, port, username, password, timeout),
         "vnc" => vnc(host, port, password, timeout),
         _ => Err(AttemptError::Message(
@@ -151,7 +191,9 @@ fn recvall(stream: &mut impl Read, size: usize) -> Result<Vec<u8>, AttemptError>
 
 fn tls_map(error: TlsError, certificate: &str, handshake: &str) -> AttemptError {
     match error {
-        TlsError::Certificate => AttemptError::Message(certificate.into()),
+        TlsError::Certificate | TlsError::CertificateVerification(_) | TlsError::TrustStore => {
+            AttemptError::Message(certificate.into())
+        }
         TlsError::Handshake => AttemptError::Message(handshake.into()),
         TlsError::Io(error) => {
             let _ = error.kind();
@@ -240,7 +282,7 @@ fn run_bounded(mut child: Child, seconds: u64) -> io::Result<(std::process::Outp
 }
 
 unsafe extern "C" {
-    fn prctl(option: i32, arg: usize) -> i32;
+    fn prctl(option: i32, ...) -> i32;
 }
 
 fn rdp(host: &str, port: u16, username: &str, password: &str) -> Result<bool, AttemptError> {
@@ -297,7 +339,7 @@ fn rdp(host: &str, port: u16, username: &str, password: &str) -> Result<bool, At
         .stderr(Stdio::piped());
     unsafe {
         command.pre_exec(|| {
-            prctl(1, 9);
+            prctl(1, 9usize, 0usize, 0usize, 0usize);
             Ok(())
         });
     }
@@ -1305,8 +1347,12 @@ fn mysql(
     username: &str,
     password: &str,
     timeout: Duration,
+    inventory: Option<&mut InventoryContext<'_>>,
 ) -> Result<bool, AttemptError> {
-    let mut stream = Io::Tcp(connect(host, port, timeout)?);
+    let deadline = Instant::now() + timeout;
+    let plain = connect(host, port, timeout)?;
+    let control = plain.try_clone().map_err(|_| AttemptError::Generic)?;
+    let mut stream = Io::Tcp(plain);
     let (mut sequence, payload) = mysql_read(&mut stream)?;
     let mut secure = false;
     if mysql_capabilities(&payload).is_some_and(|caps| caps & 0x800 != 0) {
@@ -1329,7 +1375,32 @@ fn mysql(
         );
         secure = true;
     }
-    mysql_login(&mut stream, sequence, payload, username, password, secure)
+    let accepted = mysql_login(&mut stream, sequence, payload, username, password, secure)?;
+    if accepted {
+        let healthy = if let Some(context) = inventory {
+            if password.is_empty() {
+                context
+                    .rows
+                    .push(crate::native_mysql_session::empty_secret(secure));
+            }
+            let (rows, healthy) = crate::native_mysql_session::run(
+                &mut stream,
+                &control,
+                password,
+                deadline,
+                context.active,
+            );
+            context.rows.extend(rows);
+            healthy
+        } else {
+            true
+        };
+        if healthy && Instant::now() < deadline {
+            // Cleanup cannot invalidate an already accepted authentication result.
+            let _ = mysql_write(&mut stream, 0, &[0x01]);
+        }
+    }
+    Ok(accepted)
 }
 fn mysql_login(
     stream: &mut Io,
@@ -1379,7 +1450,6 @@ fn mysql_login(
         }
         match payload[0] {
             0x00 if payload.len() >= 7 => {
-                mysql_write(stream, sequence.wrapping_add(1), &[0x01])?;
                 return Ok(true);
             }
             0xFF => {
@@ -1740,10 +1810,10 @@ fn mssql_password(password: &str) -> Vec<u8> {
 fn mssql_login_packet(username: &str, password: &str, server: &str) -> Vec<u8> {
     let values = [
         ("host", "cumo"),
-        ("user", &username[..username.len().min(128)]),
+        ("user", username),
         ("password", password),
         ("app", "cumo"),
-        ("server", &server[..server.len().min(128)]),
+        ("server", server),
         ("library", "cumo"),
         ("database", "master"),
     ];
@@ -1791,79 +1861,54 @@ fn tds_packet(packet_type: u8, payload: &[u8]) -> Vec<u8> {
     packet
 }
 
-fn read_tds(stream: &mut impl Read) -> Result<Vec<u8>, AttemptError> {
-    let mut parts = Vec::new();
-    for _ in 0..8 {
-        let header = recvall(stream, 8)?;
-        let length = u16::from_be_bytes([header[2], header[3]]) as usize;
-        if header[0] != 4 || !(8..=65536).contains(&length) {
-            return Err(AttemptError::Generic);
-        }
-        parts.extend(recvall(stream, length - 8)?);
-        if header[1] & 0x01 != 0 {
-            return Ok(parts);
-        }
-    }
-    Err(AttemptError::Generic)
-}
-
 fn tds_encryption(payload: &[u8]) -> Option<u8> {
     let mut index = 0;
-    while index + 5 <= payload.len() && payload[index] != 0xFF {
-        let token = payload[index];
-        let offset = u16::from_be_bytes([payload[index + 1], payload[index + 2]]) as usize;
-        let length = u16::from_be_bytes([payload[index + 3], payload[index + 4]]) as usize;
-        index += 5;
-        if token == 1 && length == 1 {
-            return payload.get(offset).copied();
+    let mut entries = Vec::new();
+    let mut tokens = std::collections::BTreeSet::new();
+    loop {
+        let token = *payload.get(index)?;
+        index += 1;
+        if token == 0xff {
+            break;
+        }
+        if entries.len() >= 16 || !tokens.insert(token) {
+            return None;
+        }
+        let header = payload.get(index..index + 4)?;
+        let offset = u16::from_be_bytes([header[0], header[1]]) as usize;
+        let length = u16::from_be_bytes([header[2], header[3]]) as usize;
+        entries.push((token, offset, length));
+        index += 4;
+    }
+    let mut encryption = None;
+    let mut spans = Vec::new();
+    for (token, offset, length) in entries {
+        let end = offset.checked_add(length)?;
+        if offset < index
+            || end > payload.len()
+            || spans
+                .iter()
+                .any(|(start, stop)| offset < *stop && end > *start)
+        {
+            return None;
+        }
+        spans.push((offset, end));
+        if token == 1 {
+            if length != 1 {
+                return None;
+            }
+            encryption = payload.get(offset).copied();
         }
     }
-    None
+    encryption
 }
 
 fn classify_mssql(payload: &[u8]) -> &'static str {
-    let mut index = 0;
-    let mut accepted = false;
-    while index < payload.len() {
-        let token = payload[index];
-        index += 1;
-        if matches!(token, 0xFD..=0xFF) {
-            let Some(done) = payload.get(index..index + 12) else {
-                return "error";
-            };
-            if u16::from_le_bytes([done[0], done[1]]) & 0x0102 != 0 {
-                return "error";
-            }
-            index += 12;
-            continue;
-        }
-        if !matches!(token, 0xAA | 0xAD | 0xAB | 0xE3 | 0xE4 | 0xE5) {
-            return "error";
-        }
-        let Some(length) = payload.get(index..index + 2) else {
-            return "error";
-        };
-        let length = u16::from_le_bytes([length[0], length[1]]) as usize;
-        index += 2;
-        let Some(body) = payload.get(index..index + length) else {
-            return "error";
-        };
-        index += length;
-        if token == 0xAA {
-            return if body.get(..4).is_some_and(|n| n == 18456u32.to_le_bytes()) {
-                "denied"
-            } else {
-                "error"
-            };
-        }
-        if token == 0xAD {
-            if body.len() < 10 || body[0] != 1 {
-                return "error";
-            }
-            accepted = true;
-        }
+    match crate::native_mssql_session::login(payload) {
+        crate::native_mssql_session::Login::Accepted { .. } => "ok",
+        crate::native_mssql_session::Login::Rejected => "denied",
+        crate::native_mssql_session::Login::Invalid => "error",
     }
-    if accepted { "ok" } else { "error" }
 }
 
 fn mssql_prelogin() -> Vec<u8> {
@@ -1898,15 +1943,38 @@ fn mssql(
     username: &str,
     password: &str,
     timeout: Duration,
+    ca_pem: &str,
+    mut inventory: Option<&mut InventoryContext<'_>>,
 ) -> Result<bool, AttemptError> {
+    if username.encode_utf16().count() > 128 || host.len() > 128 {
+        return Err(AttemptError::Message("MSSQL login name or server name exceeds the supported LOGIN7 bound; no credentials sent.".into()));
+    }
+    if !ca_pem.is_empty() {
+        crate::tls::validate_ca_certificates(ca_pem).map_err(|_| {
+            AttemptError::Message("Invalid MSSQL CA certificates; no credentials sent.".into())
+        })?;
+    }
+    let deadline = Instant::now() + timeout;
+    let mut fallback = || true;
+    let active = match inventory.as_mut() {
+        Some(context) => &mut *context.active,
+        None => &mut fallback,
+    };
+    if !active() {
+        return Err(AttemptError::Generic);
+    }
     let mut stream = connect(host, port, timeout)?;
-    stream
-        .write_all(&mssql_prelogin())
-        .map_err(|_| AttemptError::Generic)?;
-    let response = read_tds(&mut stream)?;
+    let control = stream.try_clone().map_err(|_| AttemptError::Generic)?;
+    let response = {
+        let mut io = crate::native_audit_io::Stream::new(&mut stream, &control, deadline, active);
+        io.send(&mssql_prelogin())
+            .map_err(|_| AttemptError::Generic)?;
+        crate::native_mssql_session::message(&mut io, &mut 32768)
+            .map_err(|_| AttemptError::Generic)?
+    };
     mssql_require_tls(&response)?;
     let mut secured = Io::Tds(
-        crate::tls::TdsTls::handshake(stream, host).map_err(|error| {
+        crate::tls::TdsTls::handshake(stream, host, ca_pem, deadline, active).map_err(|error| {
             tls_map(
                 error,
                 "MSSQL TLS certificate is not trusted.",
@@ -1914,27 +1982,42 @@ fn mssql(
             )
         })?,
     );
-    mssql_login(&mut secured, username, password, host)
-}
-fn mssql_login(
-    secured: &mut Io,
-    username: &str,
-    password: &str,
-    host: &str,
-) -> Result<bool, AttemptError> {
-    secured
-        .write_all(&tds_packet(
+    let login_response = {
+        let mut io = crate::native_audit_io::Stream::new(&mut secured, &control, deadline, active);
+        io.send(&tds_packet(
             0x10,
             &mssql_login_packet(username, password, host),
         ))
         .map_err(|_| AttemptError::Generic)?;
-    match classify_mssql(&read_tds(secured)?) {
-        "ok" => Ok(true),
-        "denied" => Err(AttemptError::Rejected),
-        _ => Err(AttemptError::Message(
-            "MSSQL login could not be completed.".into(),
-        )),
+        crate::native_mssql_session::message(&mut io, &mut 32768)
+            .map_err(|_| AttemptError::Generic)?
+    };
+    match classify_mssql(&login_response) {
+        "ok" => {}
+        "denied" => return Err(AttemptError::Rejected),
+        _ => {
+            return Err(AttemptError::Message(
+                "MSSQL login could not be completed.".into(),
+            ));
+        }
     }
+    let supported = crate::native_mssql_session::login_supports_metadata(&login_response);
+    if let Some(context) = inventory {
+        if password.is_empty() {
+            context
+                .rows
+                .push(crate::native_mssql_session::empty_secret());
+        }
+        context.rows.extend(crate::native_mssql_session::run(
+            &mut secured,
+            &control,
+            password,
+            deadline,
+            context.active,
+            supported,
+        ));
+    }
+    Ok(true)
 }
 
 fn ntlmv2_material(
@@ -1997,7 +2080,7 @@ fn rc4(key: &[u8], data: &[u8]) -> Vec<u8> {
 const NTLM_FLAGS: u32 = 0xE288_8235;
 const NTLM_VERSION: [u8; 8] = [10, 0, 0x61, 0x4A, 0, 0, 0, 15];
 
-fn ntlm_type1() -> Vec<u8> {
+pub(crate) fn ntlm_type1() -> Vec<u8> {
     let mut message = vec![0u8; 40];
     message[..8].copy_from_slice(b"NTLMSSP\x00");
     message[8..12].copy_from_slice(&1u32.to_le_bytes());
@@ -2554,7 +2637,14 @@ fn snmp_response(packet: &[u8], request_id: u64, community: &str) -> bool {
     end == binding.len()
 }
 
-fn snmp(host: &str, port: u16, community: &str, timeout: Duration) -> Result<bool, AttemptError> {
+fn snmp(
+    host: &str,
+    port: u16,
+    community: &str,
+    timeout: Duration,
+    inventory: Option<&mut InventoryContext<'_>>,
+) -> Result<bool, AttemptError> {
+    let deadline = Instant::now() + timeout;
     let address = (host, port)
         .to_socket_addrs()
         .map_err(|_| AttemptError::Generic)?
@@ -2577,7 +2667,19 @@ fn snmp(host: &str, port: u16, community: &str, timeout: Duration) -> Result<boo
     socket.send(&packet).map_err(|_| AttemptError::Generic)?;
     let mut buffer = [0u8; 2048];
     match socket.recv(&mut buffer) {
-        Ok(size) if snmp_response(&buffer[..size], request_id, community) => Ok(true),
+        Ok(size) if snmp_response(&buffer[..size], request_id, community) => {
+            if let Some(context) = inventory {
+                context.rows.extend(crate::native_snmp_inventory::run(
+                    &socket,
+                    community,
+                    &buffer[..size],
+                    request_id,
+                    deadline,
+                    context.active,
+                ));
+            }
+            Ok(true)
+        }
         Ok(_) => Err(AttemptError::Message(
             "SNMP response could not be authenticated.".into(),
         )),

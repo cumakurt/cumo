@@ -411,3 +411,99 @@ fn editing_monitor_keeps_last_run_history() {
     assert_eq!(db.workspace.operations.monitors[0].last_run, 100);
     assert_eq!(db.workspace.operations.monitors[0].last_task, last_task);
 }
+
+#[test]
+fn restore_disables_detection_and_ad_followups_and_rejects_invalid_new_state() {
+    let mut f = Fixture::new();
+    let db = f.db();
+    let source = db.workspace.tasks[0].id.clone();
+    let finished = db.workspace.tasks[0].finished_at;
+    db.workspace.ad_discoveries.insert(
+        source.clone(),
+        crate::ad_discovery::Job {
+            task_id: source.clone(),
+            scope: db.workspace.tasks[0].targets.clone(),
+            exclusions: db.workspace.tasks[0].exclusions.clone(),
+            status: "queued".into(),
+            ..Default::default()
+        },
+    );
+    let pass = "fixture-review-backup-passphrase";
+    let backup = crate::backup::create(db, pass).unwrap();
+    let preview = crate::backup::preview(db, &backup, pass).unwrap();
+    crate::backup::restore(db, &backup, pass, preview["sha256"].as_str().unwrap()).unwrap();
+    for feed in crate::detection::FEEDS {
+        assert_eq!(
+            db.workspace
+                .detection
+                .schedules
+                .get(feed)
+                .unwrap()
+                .interval_hours,
+            0,
+            "{feed} must require explicit reactivation"
+        );
+    }
+    let job = &db.workspace.ad_discoveries[&source];
+    assert_eq!(job.status, "failed");
+    assert_eq!(job.source_finished_at, finished);
+    db.workspace
+        .detection
+        .schedules
+        .get_mut("nvd")
+        .unwrap()
+        .interval_hours = 721;
+    let invalid = crate::backup::create(db, pass).unwrap();
+    assert!(crate::backup::preview(db, &invalid, pass).is_err());
+}
+
+#[test]
+fn failed_restore_preserves_custom_dictionaries_after_reopening() {
+    let mut f = Fixture::new();
+    let db = f.db();
+    let pass = "fixture-rollback-passphrase";
+    let backup = crate::backup::create(db, pass).unwrap();
+    let preview = crate::backup::preview(db, &backup, pass).unwrap();
+    crate::auth::replace_dictionary(
+        &mut db.workspace.dictionary_overrides,
+        "ssh",
+        "operator:fixture-only-value\n",
+    )
+    .unwrap();
+    let expected = db.workspace.dictionary_overrides["ssh"].clone();
+    db.save().unwrap();
+    let path = db.directory().to_path_buf();
+    // Block only Store::save; journal recovery uses its separate atomic temporary name.
+    std::fs::create_dir(path.join("workspace.json.tmp")).unwrap();
+    assert!(
+        crate::backup::restore(db, &backup, pass, preview["sha256"].as_str().unwrap()).is_err()
+    );
+    f.db.take();
+    let reopened = Store::open(&path).unwrap();
+    assert_eq!(
+        reopened
+            .workspace
+            .dictionary_overrides
+            .get("ssh")
+            .map(String::as_str),
+        Some(expected.as_str())
+    );
+}
+
+#[test]
+fn backup_preview_rejects_safe_task_with_a_missing_profile_index() {
+    let mut f = Fixture::new();
+    let db = f.db();
+    let task = &mut db.workspace.tasks[0];
+    task.safe_discovery = Some(Default::default());
+    task.nuclei = None;
+    task.audit = Default::default();
+    task.advanced.host_liveness = false;
+    let pass = "fixture-profile-integrity-passphrase";
+    let backup = crate::backup::create(db, pass).unwrap();
+    assert!(
+        crate::backup::preview(db, &backup, pass)
+            .unwrap_err()
+            .contains("profile index")
+    );
+}

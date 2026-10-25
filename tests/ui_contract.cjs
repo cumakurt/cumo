@@ -37,12 +37,42 @@ vm.runInContext(fs.readFileSync(path.join(root,'ui/technology-icons.js'),'utf8')
 vm.runInContext(fs.readFileSync(path.join(root,'ui/analysis.js'),'utf8'),sandbox);
 vm.runInContext(fs.readFileSync(path.join(root,'ui/operations.js'),'utf8'),sandbox);
 vm.runInContext(fs.readFileSync(path.join(root,'ui/assurance.js'),'utf8'),sandbox);
+vm.runInContext(fs.readFileSync(path.join(root,'ui/detection.js'),'utf8'),sandbox);
+vm.runInContext(fs.readFileSync(path.join(root,'ui/ad.js'),'utf8'),sandbox);
+vm.runInContext(fs.readFileSync(path.join(root,'ui/surface.js'),'utf8'),sandbox);
 const source=fs.readFileSync(path.join(root,'ui/app.js'),'utf8');
 // Leave initialization to a real browser; test the same view/export functions directly.
 vm.runInContext(source.replace('hydrateIcons();refresh();setInterval(', 'hydrateIcons();setInterval('),sandbox);
 vm.runInContext(fs.readFileSync(path.join(root,'ui/ux.js'),'utf8').replace('hydrateIcons();refresh();',''),sandbox);
 const run = code => vm.runInContext(code,sandbox);
 let checks=0;
+// Explicit guest-session scope and optional DNS zone reach the existing scan API;
+// neither is enabled by ordinary task defaults.
+const nativeDefaults=JSON.parse(JSON.stringify(run("nativeScanOptions(new Map([['advanced_tcp','on']]))")));
+assert.equal(nativeDefaults.afp_guest_inventory,false);
+assert.equal(nativeDefaults.dns_zone,'');
+assert.equal(nativeDefaults.ldap_search_base,'');
+assert.deepEqual(nativeDefaults.http_metadata_paths,[]);
+assert.deepEqual(nativeDefaults.http_virtual_hosts,[]);
+assert.equal(nativeDefaults.socks_echo_target,'');
+assert.equal(nativeDefaults.mms_identify,false);
+assert.equal(nativeDefaults.ssh_userauth_username,'');
+assert.equal(nativeDefaults.ssh_userauth_public_key,'');
+assert.equal(nativeDefaults.ssh_userauth_hostkey,'');
+const nativeOptIn=JSON.parse(JSON.stringify(run("nativeScanOptions(new Map([['advanced_tcp','on'],['advanced_extended_checks','on'],['advanced_afp_guest_inventory','on'],['advanced_dns_zone',' example.test '],['advanced_ldap_search_base',' DC=example,DC=test '],['advanced_http_metadata_paths',' /~reader '+String.fromCharCode(10)+'/settings.ini.bak '],['advanced_http_virtual_hosts',' app.example.test '+String.fromCharCode(10)+'portal.example.test '],['advanced_socks_echo_target',' 192.0.2.10:7007 '],['advanced_mms_identify','on'],['advanced_ssh_userauth_username',' selected-user '],['advanced_ssh_userauth_public_key',' ssh-ed25519 PUBLIC_SCOPE '],['advanced_ssh_userauth_hostkey',' SHA256:PUBLIC_PIN ']]))")));
+assert.equal(nativeOptIn.afp_guest_inventory,true);
+assert.equal(nativeOptIn.extended_checks,true);
+assert.equal(nativeOptIn.dns_zone,'example.test');
+assert.equal(nativeOptIn.ldap_search_base,'DC=example,DC=test');
+assert.deepEqual(nativeOptIn.http_metadata_paths,['/~reader','/settings.ini.bak']);
+assert.deepEqual(nativeOptIn.http_virtual_hosts,['app.example.test','portal.example.test']);
+assert.equal(nativeOptIn.socks_echo_target,'192.0.2.10:7007');
+assert.equal(nativeOptIn.mms_identify,true);
+assert.equal(nativeOptIn.ssh_userauth_username,'selected-user');
+assert.equal(nativeOptIn.ssh_userauth_public_key,'ssh-ed25519 PUBLIC_SCOPE');
+assert.equal(nativeOptIn.ssh_userauth_hostkey,'SHA256:PUBLIC_PIN');
+checks+=21;
+
 for(const view of ['assuranceView','operationsView','analysisView','iconCatalogView','overviewView','assetsView','findingsView','nvdView','accountsView','tasksView','networkView','webView','rulesView','reportsView','activityView','settingsView','capabilitiesView','connectedServicesView','aboutView']) {
   const html=run(`${view}()`);assert.ok(html.includes('<h1>'),view);assert.ok(!html.includes('undefined'),view);checks++;
 }
@@ -543,6 +573,45 @@ await run('pollTaskLog()');assert.equal(run('taskLogSession.entries.length'),2);
 run('taskLogSession.paused=true');await run('pollTaskLog()');assert.equal(sandbox.logCalls.length,2);
 await listeners.get('input')({target:{id:'task-log-filter',value:'completed'}});assert.ok(!node('task-log-entries').innerHTML.includes('First'));assert.ok(node('task-log-entries').innerHTML.includes('Completed'));
 run('state.settings.language="tr"');assert.equal(run("tr('Live logs')"),'Canlı loglar');assert.equal(run("tr('Running scans')"),'Çalışan taramalar');run('state.settings.language="en";taskLogSession=null');
+// Certificate verification must select a certificate case, never the first unrelated endpoint issue.
+run(`state.tasks[0].findings.push({id:'unrelated-case-fixture',host:'192.0.2.10',port:443,rule_id:'ssh-legacy-algorithm'});state.tasks[0].findings.push({id:'tls-case-fixture',host:'192.0.2.10',port:443,rule_id:'tls-cert-expired'});opsData={cases:[{key:'unrelated-case',host:'192.0.2.10',port:443,task_id:state.tasks[0].id,finding_id:'unrelated-case-fixture'},{key:'certificate-case',host:'192.0.2.10',port:443,task_id:state.tasks[0].id,finding_id:'tls-case-fixture'}]}`);
+assert.equal(run("certificateFindingCase('192.0.2.10',443).key"),'certificate-case');assert.equal(run("certificateFindingCase('198.51.100.1',443)"),undefined);
+// Workspace caches and late API replies must not leak AD metadata across scopes.
+run("adAnalysisFilters.domain='private.test';adAnalysisPage=2;adWorkspace=currentWorkspaceId();adData={reports:[{id:'private-fixture'}]};surfacePreview={scope:'old'};surfacePreviewInput='old';detectionData={reports:[]}");
+assert.equal(run('currentAdReports().length'),1);
+run("adoptWorkspace('review-workspace-b')");assert.equal(run('adAnalysisFilters.domain'),'all');assert.equal(run('adAnalysisPage'),0);assert.equal(run('currentAdReports().length'),0);assert.equal(run('surfacePreview'),null);assert.equal(run('detectionData'),null);
+run("globalThis.pendingAdReplies=[];globalThis.apiBeforeReview=api;api=()=>new Promise(resolve=>pendingAdReplies.push(resolve));page='overview'");
+const oldAdRequest=run('refreshAd(true)');
+run("adoptWorkspace('review-workspace-c')");
+const currentAdRequest=run('refreshAd(true)');
+run("pendingAdReplies[0]({reports:[{id:'old-workspace-report'}]})");await oldAdRequest;
+assert.equal(run('adLoading'),true);assert.equal(run('currentAdReports().length'),0);
+run("pendingAdReplies[1]({reports:[{id:'current-workspace-report'}]})");await currentAdRequest;
+assert.equal(run('currentAdReports()[0].id'),'current-workspace-report');assert.equal(run('adLoading'),false);
+run('api=apiBeforeReview');
+assert.equal(run("scanPortsWithAd('1-65535')"),'1-65535');
+assert.ok(run("scanPortsWithAd('22')").includes('389'));
+for(const [name,ports] of Object.entries(run('presets'))){const unique=new Set();for(const part of ports.split(',')){const [start,end=start]=part.split('-').map(Number);assert(start>=1&&end>=start&&end<=65535,name);for(let port=start;port<=end;port++)unique.add(port);}assert(unique.size>0,name);}
+assert.ok(run("presets['Active Directory']").includes('9389'));assert.ok(run("presets['Containers and APIs']").includes('10250'));
+run("state.vulnerability_intel_status={mirror:{running:true,phase:'loading',catalog_complete:false}}");
+assert.equal(run("nvdScanWaiting({status:'queued',assessments:true,safe_discovery:{}})"),false);
+assert.equal(run("nvdScanWaiting({status:'queued',assessments:true})"),true);
+assert.ok(run("adControllerHtml({address:'192.0.2.10',hostname:'DC.EXAMPLE.TEST',domain:'example.test',services:{},root_dse:{},checks:{Policy:'search_completed',Spn:'not_assessed'}},'fixture',0)").includes('1/2'));
+run(`globalThis.adOverviewFixtures=[
+ {id:'old',created_at:10,controllers:[{address:'192.0.2.10',directory_type:'active_directory',domain:'example.test'}],findings:[{controller:'192.0.2.10',check_id:'spn',affected_object:'old-mask',severity:'critical',status:'risk_indicator'}]},
+ {id:'new',created_at:20,controllers:[{address:'192.0.2.10',directory_type:'active_directory',domain:'example.test',checks:{Policy:'search_completed',Spn:'not_assessed'}}],findings:[{controller:'192.0.2.10',check_id:'smb_signing',title:'SMB signing',severity:'medium',status:'confirmed_misconfiguration'},{controller:'192.0.2.10',check_id:'Spn',severity:'info',status:'not_assessed'}]},
+ {id:'other',created_at:15,controllers:[{address:'192.0.2.11',directory_type:'ldap_unconfirmed'}],findings:[]}
+]`);
+assert.equal(run('buildAdOverview(adOverviewFixtures).controllers.length'),2);
+assert.equal(run('buildAdOverview(adOverviewFixtures).verifiedControllers'),1);
+assert.equal(run('buildAdOverview(adOverviewFixtures).confirmed'),1);
+assert.equal(run('buildAdOverview(adOverviewFixtures).unassessed'),1);
+assert.equal(run('buildAdOverview(adOverviewFixtures).queriesCompleted'),1);
+assert.equal(run('buildAdOverview(adOverviewFixtures).priorities.length'),1);
+assert.equal(run("buildAdOverview(adOverviewFixtures,{severity:'critical'}).priorities.length"),0);
+assert.equal(run("buildAdOverview(adOverviewFixtures,{status:'risk_indicator'}).priorities.length"),0);
+assert.equal(run('buildAdOverview(adOverviewFixtures.slice().reverse()).controllers[0].reportId'),'new');
+assert.ok(!run("adOverviewHtml([{id:'<img src=x>',created_at:1,controllers:[{address:'<script>bad</script>',hostname:'<img src=x>',services:{}}],findings:[]}])").includes('<img src=x>'));
 const postcss=require('postcss');postcss.parse(fs.readFileSync(path.join(root,'ui/style.css'),'utf8'));
 console.log(`UI contracts passed: ${checks} empty/populated views, reference wrapper/paging/filters, custom editor/offline validation, XSS escaping, CSV/report flow and CSS syntax.`);
 })().catch(error=>{console.error(error);process.exitCode=1;});

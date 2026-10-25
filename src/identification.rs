@@ -269,6 +269,7 @@ pub fn http(header: &str, body: &str, result: &mut Fingerprint) {
 pub fn apply_options(result: &mut Fingerprint, options: &crate::advanced::Options) {
     if !options.os_fingerprinting {
         result.os_hints.clear();
+        result.tcp_stack = None;
         result.operating_system = None;
         result.os_confidence.clear();
     }
@@ -285,10 +286,26 @@ pub fn apply_options(result: &mut Fingerprint, options: &crate::advanced::Option
 /// Merge OS hints and product/vendor/service keywords into confidence + device class.
 /// OUI registrant alone never sets operating_system.
 pub fn fuse_identity(result: &mut Fingerprint) {
+    let network = result
+        .tcp_stack
+        .as_ref()
+        .and_then(|stack| crate::advanced::infer_os(std::slice::from_ref(stack)));
+    let network_family = network.as_ref().and_then(|estimate| {
+        if estimate.confidence == "conflicting" {
+            None
+        } else if estimate.family.starts_with("Linux") {
+            Some("Linux")
+        } else if estimate.family.starts_with("Windows") {
+            Some("Windows")
+        } else {
+            None
+        }
+    });
     let families: BTreeSet<_> = result
         .os_hints
         .iter()
         .map(|hint| hint.family.as_str())
+        .chain(network_family)
         .collect();
     if families.is_empty() {
         result.os_confidence.clear();
@@ -296,10 +313,15 @@ pub fn fuse_identity(result: &mut Fingerprint) {
             result.os_confidence = "unverified_hint".into();
         }
     } else if families.len() == 1 {
-        result.os_confidence = "consistent_hints".into();
+        result.os_confidence = if result.os_hints.is_empty() {
+            "unverified_hint"
+        } else {
+            "consistent_hints"
+        }
+        .into();
         if result.operating_system.is_none() {
             let family = *families.iter().next().unwrap();
-            result.operating_system = Some(format!("{family} (unverified banner hint)"));
+            result.operating_system = Some(format!("{family} (unverified OS evidence)"));
         }
     } else {
         result.os_confidence = "conflicting".into();
@@ -391,6 +413,45 @@ fn classify_device(text: &str) -> Option<String> {
 }
 
 pub fn validate_fingerprint(result: &Fingerprint) -> Result<(), String> {
+    if result
+        .service_detection
+        .as_ref()
+        .is_some_and(|value| !crate::service_probe::valid(value))
+    {
+        return Err("Invalid native service identification evidence".into());
+    }
+    if !crate::protocol_checks::validate(&result.protocol_checks) {
+        return Err("Invalid native protocol check evidence".into());
+    }
+    if let Some(o) = &result.safe_observation
+        && (o.protocol.len() > 100
+            || o.method.len() > 1000
+            || o.checks.len() > 64
+            || o.checks.iter().any(|c| {
+                c.evidence.len() > 4096
+                    || c.id.len() > 100
+                    || ![
+                        "observed",
+                        "not_assessed",
+                        "risk_indicator",
+                        "confirmed_misconfiguration",
+                    ]
+                    .contains(&c.status.as_str())
+            }))
+    {
+        return Err("Invalid safe protocol observation".into());
+    }
+    if result.inventory_checks.len() > 12 || result.inventory_checks.iter().any(|c| !c.valid()) {
+        return Err("Invalid authenticated configuration evidence".into());
+    }
+    if result.inventory_cpes.len() > crate::inventory::MAX_PACKAGES
+        || result
+            .inventory_cpes
+            .iter()
+            .any(|c| !crate::inventory::valid_cpe(c))
+    {
+        return Err("Invalid CPE inventory evidence".into());
+    }
     let valid_id = |id: &str| {
         id.strip_prefix("cumo-fid-v1:")
             .is_some_and(|hash| hash.len() == 64 && hash.bytes().all(|b| b.is_ascii_hexdigit()))
@@ -406,6 +467,13 @@ pub fn validate_fingerprint(result: &Fingerprint) -> Result<(), String> {
             .os_hints
             .iter()
             .any(|h| h.family.len() > 80 || h.evidence.len() > 1024 || h.confidence.len() > 80)
+        || result.tcp_stack.as_ref().is_some_and(|stack| {
+            stack.ttl == 0
+                || stack.tcp_options.len() > 16
+                || stack.tcp_options.iter().any(|option| option.len() > 40)
+                || stack.window_scale.is_some_and(|scale| scale > 14)
+                || stack.mss == Some(0)
+        })
         || !["", "unverified_hint", "consistent_hints", "conflicting"]
             .contains(&result.os_confidence.as_str())
         || result.device_class.as_ref().is_some_and(|c| c.len() > 40)

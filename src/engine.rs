@@ -37,6 +37,7 @@ pub struct Engine {
     stores: Mutex<HashMap<String, SharedStore>>,
     nvd: Mirror,
     nuclei: nuclei::Runtime,
+    background_workers: std::sync::atomic::AtomicBool,
 }
 
 impl Engine {
@@ -91,15 +92,19 @@ impl Engine {
             stores: Mutex::new(stores),
             nvd,
             nuclei,
+            background_workers: std::sync::atomic::AtomicBool::new(false),
         });
         Ok(engine)
     }
 
     pub fn start_workers(self: &Arc<Self>) {
+        self.background_workers
+            .store(true, std::sync::atomic::Ordering::SeqCst);
         let stores = self.stores.lock().expect("workspace map").clone();
         for store in stores.values() {
             crate::scanner::start_scheduler(store.clone());
             crate::operations_worker::start(store.clone());
+            crate::detection::start(store.clone());
         }
     }
 
@@ -222,8 +227,14 @@ impl Engine {
                 return Err(error);
             }
         };
-        crate::scanner::start_scheduler(store.clone());
-        crate::operations_worker::start(store.clone());
+        if self
+            .background_workers
+            .load(std::sync::atomic::Ordering::SeqCst)
+        {
+            crate::scanner::start_scheduler(store.clone());
+            crate::operations_worker::start(store.clone());
+            crate::detection::start(store.clone());
+        }
         {
             let mut stores = self
                 .stores
@@ -313,14 +324,17 @@ impl Engine {
             if let Some(reason) = Self::delete_block_reason(&db) {
                 return Err(reason.into());
             }
-            // Ask scheduler/ops workers to exit before the directory is removed.
+            let mut next = catalog.clone();
+            next.entries.remove(index);
+            if next.active_id == id {
+                next.active_id = next.entries[0].id.clone();
+            }
+            // Persist before changing memory or stopping workers. Keep the store locked
+            // so a scheduler cannot start new work between the check and the commit.
+            save_catalog(&self.root, &next)?;
             db.request_shutdown();
+            *catalog = next;
         }
-        catalog.entries.remove(index);
-        if catalog.active_id == id {
-            catalog.active_id = catalog.entries[0].id.clone();
-        }
-        save_catalog(&self.root, &catalog)?;
         drop(catalog);
         // Workers poll about once per second; give them a moment to observe shutdown.
         thread::sleep(Duration::from_millis(250));
@@ -443,6 +457,35 @@ fn new_id() -> String {
 mod tests {
     use super::*;
 
+    #[test]
+    fn failed_catalog_commit_does_not_remove_or_shutdown_a_workspace() {
+        let root = std::env::temp_dir().join(crate::operations::id("cumo-delete-rollback"));
+        let engine = Engine::open(&root).unwrap();
+        let created = engine.create("Retained fixture").unwrap();
+        let id = created["id"].as_str().unwrap();
+        fs::create_dir(root.join("workspaces.json.tmp")).unwrap();
+        assert!(engine.delete(id).is_err());
+        assert_eq!(
+            engine.list().unwrap()["workspaces"]
+                .as_array()
+                .unwrap()
+                .len(),
+            2
+        );
+        assert!(
+            !engine
+                .resolve(Some(id))
+                .unwrap()
+                .1
+                .lock()
+                .unwrap()
+                .is_shutting_down()
+        );
+        fs::remove_dir(root.join("workspaces.json.tmp")).unwrap();
+        engine.select(id).unwrap();
+        drop(engine);
+        fs::remove_dir_all(root).unwrap();
+    }
     #[test]
     fn legacy_workspace_migrates_and_create_select_delete_work() {
         let root = std::env::temp_dir().join(format!("cumo-engine-{}", std::process::id()));

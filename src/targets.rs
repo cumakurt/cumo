@@ -365,6 +365,10 @@ impl Scope {
 /// Validated interval membership without expanding large CIDRs.
 pub struct NetworkScope(Scope);
 impl NetworkScope {
+    /// Exclusion identities can include DNS names; literal addresses still match intervals.
+    pub fn from_exclusions(input: &str) -> Result<Self, String> {
+        Ok(Self(Scope::parse(input, true)?))
+    }
     pub fn new(text: &str) -> Result<Self, String> {
         let scope = Scope::parse(text, true)?;
         if !scope.names.is_empty() {

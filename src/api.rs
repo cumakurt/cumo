@@ -150,6 +150,7 @@ fn merge_vulnerability_intel(
                     && existing.vendor == record.vendor
                     && existing.product == record.product
                     && existing.platform == record.platform
+                    && existing.applicability == record.applicability
                     && existing.exact_version == record.exact_version
                     && existing.version_start_including == record.version_start_including
                     && existing.version_start_excluding == record.version_start_excluding
@@ -199,6 +200,7 @@ fn nvd_keyword_update(store: &SharedStore, keyword: &str) -> Result<Value, Strin
     db.change(|db| {
         let imported = merge_vulnerability_intel(db, incoming)?;
         db.workspace.nvd_imported_at = Some(now());
+        db.workspace.detection.evaluated_revision.clear();
         let total = db.workspace.vulnerability_intel.len();
         db.event(format!(
             "NVD keyword update: {imported} imported, {total} product/version ranges total"
@@ -219,6 +221,7 @@ fn cisa_kev_update(store: &SharedStore) -> Result<Value, String> {
     db.change(|db| {
         db.workspace.kev_ids = incoming;
         db.workspace.kev_imported_at = Some(now());
+        db.workspace.detection.evaluated_revision.clear();
         crate::vuln_intel::validate_kev_ids(&db.workspace.kev_ids)?;
         crate::vuln_intel::apply_kev(&mut db.workspace.vulnerability_intel, &db.workspace.kev_ids);
         let ids = db.workspace.kev_ids.len();
@@ -250,6 +253,7 @@ fn epss_update(store: &SharedStore) -> Result<Value, String> {
         let count = incoming.len();
         db.workspace.epss_scores = incoming;
         db.workspace.epss_imported_at = Some(now());
+        db.workspace.detection.evaluated_revision.clear();
         db.event(format!("FIRST EPSS catalog update: {count} CVE scores"));
         Ok(json!({"ok":true,"epss_scores":count}))
     })
@@ -280,7 +284,33 @@ pub fn dispatch(
     path: &str,
     body: &[u8],
 ) -> Result<Value, String> {
+    if path.starts_with("/api/surface/") {
+        return crate::surface_api::dispatch(store, method, path, body);
+    }
+    if path == "/api/ad" || path.starts_with("/api/ad/") {
+        return crate::ad_api::dispatch(store, method, path, body);
+    }
+    if path == "/api/detection" || path.starts_with("/api/detection/") {
+        return crate::detection_api::dispatch(store, method, path, body);
+    }
+    if method == "POST" && path == "/api/native/prepare-targets" {
+        if body.len() > 65536 {
+            return Err("Target preparation request exceeds 64 KiB".into());
+        }
+        let request = serde_json::from_slice::<crate::native_target_planner::Request>(body)
+            .map_err(|_| "Invalid target preparation request")?;
+        return serde_json::to_value(crate::native_target_planner::prepare(request)?)
+            .map_err(|_| "Target preparation encoding failed".into());
+    }
     let mut db = store.lock().map_err(|_| "Workspace lock failed")?;
+    if method == "POST" && path == "/api/native/saved-analysis" {
+        if body.len() > 2 * 1024 * 1024 {
+            return Err("Saved-analysis request exceeds 2 MiB".into());
+        }
+        let request = serde_json::from_slice::<crate::native_saved_analysis::Request>(body)
+            .map_err(|_| "Invalid saved-analysis request")?;
+        return crate::native_saved_analysis::analyze(&db.workspace, request);
+    }
     if method == "GET" && path == "/api/assurance" {
         return Ok(crate::assurance::snapshot(&db.workspace));
     }
@@ -297,6 +327,37 @@ pub fn dispatch(
     }
     if method == "GET" && path == "/api/operations" {
         return Ok(crate::operations::snapshot(&db));
+    }
+    if method == "POST" && path == "/api/scan/preview" {
+        let request: NewTask = decode(body)?;
+        let (hosts, ports) = task_endpoints(&request)?;
+        crate::scan_policy::check(
+            &db.workspace.assurance.policy,
+            &hosts,
+            &ports,
+            &request.advanced,
+            request.audit.enabled,
+            request
+                .nuclei
+                .unwrap_or(db.workspace.settings.nuclei.enabled),
+            None,
+        )?;
+        let ipv6 = hosts.iter().any(|host| {
+            crate::targets::Target::parse(host)
+                .is_ok_and(|target| target.host.parse::<std::net::Ipv6Addr>().is_ok())
+        });
+        return Ok(
+            json!({"preflight":crate::scan_runtime::preflight(&db.workspace.settings,ipv6),"targets":hosts.len(),"progress_units":total_endpoints(&request,&hosts,&ports),"retry_limit":1,"trace_route":request.advanced.trace_route,"trace_port":request.advanced.trace_port,"local_neighbor":request.advanced.local_neighbor,"extended_checks":request.advanced.extended_checks,"resolved":false,"queued":false}),
+        );
+    }
+    if method == "GET" && path == "/api/scan/preflight" {
+        return Ok(json!(crate::scan_runtime::preflight(
+            &db.workspace.settings,
+            false
+        )));
+    }
+    if method == "GET" && path == "/api/scan/check-catalog" {
+        return Ok(crate::check_catalog::snapshot());
     }
     if method == "GET" && path == "/api/network-interfaces" {
         return Ok(json!({"interfaces": crate::net_policy::list_interfaces()}));
@@ -713,7 +774,7 @@ pub fn dispatch(
             let incoming=crate::vuln_intel::import_nvd(body,&db.workspace.kev_ids)?;
             if incoming.is_empty(){return Err("The NVD document contained no unambiguous product/version ranges to import".into());}
             let updated=merge_vulnerability_intel(db,incoming)?;
-            db.workspace.nvd_imported_at=Some(now());
+            db.workspace.nvd_imported_at=Some(now());db.workspace.detection.evaluated_revision.clear();
             let total=db.workspace.vulnerability_intel.len();
             db.event(format!("NVD vulnerability intelligence imported: {updated} records, {total} product/version ranges total"));
             Ok(json!({"ok":true,"imported":updated,"records":total}))
@@ -722,7 +783,7 @@ pub fn dispatch(
             if db.has_active_scan() { return Err("Stop queued and active scans before importing vulnerability intelligence".into()); }
             let incoming=crate::vuln_intel::import_kev(body)?;
             db.workspace.kev_ids = incoming;
-            db.workspace.kev_imported_at=Some(now());
+            db.workspace.kev_imported_at=Some(now());db.workspace.detection.evaluated_revision.clear();
             crate::vuln_intel::apply_kev(&mut db.workspace.vulnerability_intel,&db.workspace.kev_ids);
             let ids=db.workspace.kev_ids.len();
             let matched=db.workspace.vulnerability_intel.iter().filter(|r|r.known_exploited).map(|r|r.cve_id.as_str()).collect::<std::collections::BTreeSet<_>>().len();
@@ -740,6 +801,7 @@ pub fn dispatch(
             let count = incoming.len();
             db.workspace.epss_scores = incoming;
             db.workspace.epss_imported_at = Some(now());
+        db.workspace.detection.evaluated_revision.clear();
             db.event(format!("FIRST EPSS catalog imported: {count} CVE scores"));
             Ok(json!({"ok":true,"epss_scores":count}))
         },
@@ -756,6 +818,8 @@ pub fn dispatch(
         "/api/tasks"=> {
             let request:NewTask=decode(body)?;
             crate::auth::validate(&request.audit)?;
+            if let Some(config)=&request.safe_discovery {crate::surface_api::validate_new(&request,config)?;}
+            if request.ad_discovery {crate::ad_discovery::validate_new(&request)?;if db.workspace.ad_discoveries.len()>=10{return Err("Remove an old AD discovery task before creating more than 10 jobs".into());}}
             // The assessment switch is task-scoped; individual rule selection remains disabled.
             let _legacy_rule_selection = &request.rule_ids;
             if request.name.trim().is_empty() || request.name.len()>120 {return Err("Task name must contain 1 to 120 characters".into());}
@@ -772,7 +836,9 @@ pub fn dispatch(
             crate::net_policy::validate_interface_name(&network_interface)?;
             crate::net_policy::validate_http_proxy(&http_proxy)?;
             let nuclei=if request.nuclei.unwrap_or(db.workspace.settings.nuclei.enabled) {Some(db.workspace.settings.nuclei.clone())} else {None};
-            db.workspace.tasks.insert(0,Task{nuclei,nuclei_report:Default::default(),id:id.clone(),name:request.name.trim().into(),targets:request.targets,ports:request.ports,exclusions:request.exclusions,status:"queued".into(),created_at:now(),scheduled_at:request.scheduled_at,finished_at:None,checked:0,total,assets:vec![],findings:vec![],error:None,phase:"discovery".into(),discovery_mode:String::new(),random_scan_ip,deep_analysis,advanced:request.advanced,audit:request.audit,rule_ids:None,custom_rule_snapshot:db.workspace.custom_rules.clone(),assessments,append_mode:false,network_interface,http_proxy});
+            db.workspace.tasks.insert(0,Task{safe_discovery:request.safe_discovery.clone(),nuclei,nuclei_report:Default::default(),id:id.clone(),name:request.name.trim().into(),targets:request.targets,ports:request.ports,exclusions:request.exclusions,status:"queued".into(),created_at:now(),scheduled_at:request.scheduled_at,finished_at:None,checked:0,total,assets:vec![],findings:vec![],error:None,phase:"discovery".into(),discovery_mode:String::new(),random_scan_ip,deep_analysis,advanced:request.advanced,audit:request.audit,rule_ids:None,custom_rule_snapshot:db.workspace.custom_rules.clone(),assessments,append_mode:false,network_interface,http_proxy});
+            if let Some(config)=request.safe_discovery {db.workspace.safe_scans.insert(id.clone(),config);}
+            if request.ad_discovery {let task=&db.workspace.tasks[0];db.workspace.ad_discoveries.insert(id.clone(),crate::ad_discovery::Job{task_id:id.clone(),status:"waiting_scan".into(),scope:task.targets.clone(),exclusions:task.exclusions.clone(),..Default::default()});}
             db.event(format!("Task created: {id}"));Ok(json!({"id":id}))
         },
         "/api/nuclei/settings"=> {
@@ -877,13 +943,14 @@ pub fn dispatch(
             let mut tasks:Vec<Task>=serde_json::from_value(value["tasks"].clone()).map_err(|e|format!("Invalid task export: {e}"))?;
             if tasks.is_empty() || tasks.len()+db.workspace.tasks.len()>200 {return Err("Import must contain tasks, with at most 200 tasks in the workspace".into());}
             for task in &mut tasks {
+                crate::surface_api::validate_task(task)?;
                 crate::rules::validate(&task.custom_rule_snapshot)?;
                 if task.custom_rule_snapshot.is_empty() && task.rule_ids.as_ref().is_some_and(|ids| ids.iter().any(|id| id.starts_with("custom-"))) {
                     task.custom_rule_snapshot = db.workspace.custom_rules.clone();
                 }
                 crate::rules::validate_selection(task.rule_ids.as_deref(), &task.custom_rule_snapshot)?;
                 if task.name.is_empty() || task.name.len()>120 || task.assets.len()>crate::targets::MAX_TARGETS || task.findings.len()>10000 {return Err("Imported task exceeds workspace limits".into());}
-                let (hosts,ports)=task_endpoints(&NewTask{nuclei:Some(false),name:task.name.clone(),targets:task.targets.clone(),ports:task.ports.clone(),exclusions:task.exclusions.clone(),scheduled_at:0,assessments:true,rule_ids:None,advanced:task.advanced.clone(),audit:Default::default()})?;
+                let (hosts,ports)=task_endpoints(&NewTask{safe_discovery:None,ad_discovery:false,nuclei:Some(false),name:task.name.clone(),targets:task.targets.clone(),ports:task.ports.clone(),exclusions:task.exclusions.clone(),scheduled_at:0,assessments:true,rule_ids:None,advanced:task.advanced.clone(),audit:Default::default()})?;
                 task.total=hosts.iter().map(|host| if task.advanced.tcp {crate::targets::port_count(host,&ports)}else{0}).sum::<usize>()+hosts.len()*crate::advanced::probe_count(&task.advanced)+hosts.len()*crate::advanced::liveness_probe_budget(&task.advanced,&ports);
                 if task.checked>task.total {return Err("Imported progress exceeds task size".into());}
                 for asset in &mut task.assets {
@@ -899,7 +966,7 @@ pub fn dispatch(
                     }
                     if parse_targets(&asset.host)?.len()!=1 || asset.services.len()>65535 || asset.notes.len()>8000 || asset.tags.len()>300 || asset.services.iter().any(|s|s.port==0 || s.evidence.len()>8192 || s.name.len()>120) {return Err("Invalid imported asset".into());}
                 }
-                if task.findings.iter().any(|f|! ["critical","high","medium","low","info"].contains(&f.severity.as_str()) || !["open","reviewed","accepted","resolved","not_applicable"].contains(&f.status.as_str()) || f.evidence.len()>16000 || f.title.len()>300 || f.references.len()>8 || f.references.iter().any(|url|url.len()>2048 || !(url.starts_with("https://")||url.starts_with("http://"))) || f.cvss_score.is_some_and(|score|!score.is_finite()||!(0.0..=10.0).contains(&score)) || f.history.len()>64 || f.history.iter().any(|event| !["observed","status_changed"].contains(&event.action.as_str()) || !["open","reviewed","accepted","resolved","not_applicable"].contains(&event.status.as_str()) || event.evidence.len()>16000)) {return Err("Invalid imported finding".into());}
+                if task.findings.iter().any(|f|! ["critical","high","medium","low","info"].contains(&f.severity.as_str()) || !["open","reviewed","accepted","resolved","not_applicable"].contains(&f.status.as_str()) || f.evidence.len()>16000 || f.title.len()>300 || f.references.len()>8 || f.references.iter().any(|url|url.len()>2048 || !(url.starts_with("https://")||url.starts_with("http://"))) || f.cvss_score.is_some_and(|score|!score.is_finite()||!(0.0..=10.0).contains(&score)) || f.history.len()>64 || f.history.iter().any(|event| !["observed","status_changed","intelligence_reassessment"].contains(&event.action.as_str()) || !["open","reviewed","accepted","resolved","not_applicable"].contains(&event.status.as_str()) || event.evidence.len()>16000)) {return Err("Invalid imported finding".into());}
                 crate::nuclei::validate_report(&task.nuclei_report)?;
                 task.nuclei=None;task.id=identifier();task.status="imported".into();task.error=None;task.audit.passwords.clear();
             }
@@ -947,7 +1014,12 @@ pub fn dispatch(
                 "delete" if !["running","paused"].contains(&task.status.as_str())=>db.workspace.tasks.retain(|t|t.id!=id),
                 _=>return Err("Action is not available for the task's current state".into()),
             }
-            if action=="rerun" || action=="append" {db.workspace.task_logs.entry(id.into()).or_default().reset();db.workspace.assurance.coverage.remove(id); }
+            if action=="rerun" || action=="append" {
+                db.workspace.task_logs.entry(id.into()).or_default().reset();db.workspace.assurance.coverage.remove(id);
+                if let Some(job)=db.workspace.ad_discoveries.get_mut(id) {
+                    *job=crate::ad_discovery::Job {task_id:job.task_id.clone(),scope:job.scope.clone(),exclusions:job.exclusions.clone(),status:"waiting_scan".into(),..Default::default()};
+                }
+            }
             if action=="delete" {db.workspace.task_logs.remove(id);}
             db.event(format!("Task {action}: {id}"));Ok(json!({"ok":true}))
         }
@@ -1007,6 +1079,31 @@ mod tests {
         (directory, store)
     }
 
+    #[test]
+    fn manual_intelligence_merge_preserves_distinct_companion_conditions() {
+        let (_dir, store) = rule_test_store();
+        let mut db = store.lock().unwrap();
+        let record = crate::vuln_intel::VulnerabilityRecord {
+            cve_id: "CVE-2026-12345".into(),
+            vendor: "acme".into(),
+            product: "widget".into(),
+            exact_version: Some("1".into()),
+            severity: "high".into(),
+            summary: "Synthetic condition fixture".into(),
+            applicability: Some(
+                json!({"operator":"OR","cpeMatch":[{"vulnerable":true,"criteria":"cpe:2.3:a:acme:widget:1:*:*:*:*:*:x64:*"}]}),
+            ),
+            ..Default::default()
+        };
+        let mut other = record.clone();
+        other.applicability = Some(
+            json!({"operator":"OR","cpeMatch":[{"vulnerable":true,"criteria":"cpe:2.3:a:acme:widget:1:*:*:*:*:*:arm64:*"}]}),
+        );
+        merge_vulnerability_intel(&mut db, vec![record.clone(), other]).unwrap();
+        assert_eq!(db.workspace.vulnerability_intel.len(), 2);
+        merge_vulnerability_intel(&mut db, vec![record]).unwrap();
+        assert_eq!(db.workspace.vulnerability_intel.len(), 2);
+    }
     #[test]
     fn vulnerability_feeds_import_atomically_and_apply_kev_tags() {
         let (directory, store) = rule_test_store();
@@ -1328,9 +1425,58 @@ mod tests {
     }
 
     #[test]
+    fn offline_target_preparation_never_creates_a_task_or_mutates_the_workspace() {
+        let (directory, store) = rule_test_store();
+        let before = dispatch(&store, "GET", "/api/export", b"").unwrap();
+        let request =
+            json!({"mode":"ipv6_eui64","prefix":"2001:db8::/64","values":"00:11:22:33:44:55"});
+        let result = dispatch(
+            &store,
+            "POST",
+            "/api/native/prepare-targets",
+            &serde_json::to_vec(&request).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(result["targets"], json!(["2001:db8::211:22ff:fe33:4455"]));
+        assert_eq!(result["network_requests"], 0);
+        assert_eq!(result["task_created"], false);
+        let observed_path = json!({"mode":"observed_path","values":json!({"status":"partial","target":"192.0.2.99","port":33434,"hops":[{"ttl":1,"address":"192.0.2.1"}]}).to_string()});
+        let prepared = dispatch(
+            &store,
+            "POST",
+            "/api/native/prepare-targets",
+            &serde_json::to_vec(&observed_path).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(prepared["targets"], json!(["192.0.2.1"]));
+        assert_eq!(prepared["network_requests"], 0);
+        assert!(
+            dispatch(
+                &store,
+                "POST",
+                "/api/native/prepare-targets",
+                &vec![b'x'; 65537]
+            )
+            .is_err()
+        );
+        assert!(
+            dispatch(
+                &store,
+                "POST",
+                "/api/native/prepare-targets",
+                br#"{"mode":"xml","values":"<host>"}"#
+            )
+            .is_err()
+        );
+        assert_eq!(dispatch(&store, "GET", "/api/export", b"").unwrap(), before);
+        drop(store);
+        fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
     fn advanced_scope_options_and_progress_round_trip_without_starting_network() {
         let (directory, store) = rule_test_store();
-        let request = json!({"name":"Advanced scope fixture","targets":"https://[::1]:8443/app?q=1 2001:db8::1 192.0.2.1","ports":"80,443","advanced":{"udp":true,"udp_ports":"53","mdns":true,"upnp":true,"icmp_ping":true}});
+        let request = json!({"name":"Advanced scope fixture","targets":"https://[::1]:8443/app?q=1 2001:db8::1 192.0.2.1","ports":"80,443","advanced":{"udp":true,"udp_ports":"53","mdns":true,"upnp":true,"icmp_ping":true,"extended_checks":true,"dns_zone":"example.test","ldap_search_base":"DC=example,DC=test","http_metadata_paths":["/~reader","/settings.ini.bak"],"http_virtual_hosts":["app.example.test"],"socks_echo_target":"192.0.2.10:7007","afp_guest_inventory":true}});
         dispatch(
             &store,
             "POST",
@@ -1342,6 +1488,24 @@ mod tests {
         // 17 discovery probes + 3 hosts × (ICMP + 2 preferred TCP liveness ports).
         assert_eq!(backup["tasks"][0]["total"], 26);
         assert_eq!(backup["tasks"][0]["advanced"]["udp"], true);
+        assert_eq!(backup["tasks"][0]["advanced"]["dns_zone"], "example.test");
+        assert_eq!(backup["tasks"][0]["advanced"]["afp_guest_inventory"], true);
+        assert_eq!(
+            backup["tasks"][0]["advanced"]["ldap_search_base"],
+            "DC=example,DC=test"
+        );
+        assert_eq!(
+            backup["tasks"][0]["advanced"]["http_metadata_paths"],
+            json!(["/~reader", "/settings.ini.bak"])
+        );
+        assert_eq!(
+            backup["tasks"][0]["advanced"]["http_virtual_hosts"],
+            json!(["app.example.test"])
+        );
+        assert_eq!(
+            backup["tasks"][0]["advanced"]["socks_echo_target"],
+            "192.0.2.10:7007"
+        );
         dispatch(
             &store,
             "POST",
@@ -1350,6 +1514,33 @@ mod tests {
         )
         .unwrap();
         assert_eq!(store.lock().unwrap().workspace.tasks[0].status, "imported");
+        assert!(
+            store.lock().unwrap().workspace.tasks[0]
+                .advanced
+                .afp_guest_inventory
+        );
+        assert_eq!(
+            store.lock().unwrap().workspace.tasks[0].advanced.dns_zone,
+            "example.test"
+        );
+        assert_eq!(
+            store.lock().unwrap().workspace.tasks[0]
+                .advanced
+                .ldap_search_base,
+            "DC=example,DC=test"
+        );
+        assert_eq!(
+            store.lock().unwrap().workspace.tasks[0]
+                .advanced
+                .http_virtual_hosts,
+            vec!["app.example.test"]
+        );
+        assert_eq!(
+            store.lock().unwrap().workspace.tasks[0]
+                .advanced
+                .socks_echo_target,
+            "192.0.2.10:7007"
+        );
         let before = dispatch(&store, "GET", "/api/state", b"").unwrap();
         let mut invalid = request.clone();
         invalid["advanced"]["udp_ports"] = json!("1-129");
@@ -1359,6 +1550,18 @@ mod tests {
                 "POST",
                 "/api/tasks",
                 &serde_json::to_vec(&invalid).unwrap()
+            )
+            .is_err()
+        );
+        assert_eq!(dispatch(&store, "GET", "/api/state", b"").unwrap(), before);
+        let mut invalid_guest = request.clone();
+        invalid_guest["advanced"]["extended_checks"] = json!(false);
+        assert!(
+            dispatch(
+                &store,
+                "POST",
+                "/api/tasks",
+                &serde_json::to_vec(&invalid_guest).unwrap()
             )
             .is_err()
         );

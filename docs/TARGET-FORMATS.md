@@ -24,3 +24,22 @@ IPv4 accepts prefixes /0–/32 and IPv6 /0–/128, but a task has a maximum of 6
 Exclusions support the same syntax. Exclusion CIDRs cover all addresses, including network/broadcast boundaries, and are subtracted before capacity checks. A broad excluded subnet need not be enumerated. Domain exclusions also exclude URLs with that exact host; URL exclusions remove only their canonical scheme/port/path identity. Domain exclusions do not resolve DNS aliases. Link-local IPv6 zone identifiers remain unsupported and return an explicit error; interface selection uses the existing task settings.
 
 Port lists are shared during discovery instead of copied for every target. Each target uses a deterministic permutation of the shared list, visiting every chosen port exactly once. URL port overrides remain separate. Task queueing/export/import tests use the API directly without starting network workers.
+
+Literal IP/network exclusions are also checked after hostname resolution, before liveness, discovery or service connections. A hostname resolving to an excluded address fails the task with an explicit scope error and records the resolution outcome. This prevents DNS targets from bypassing IP exclusions. Name exclusions remain name-based and do not trigger alias-resolution requests.
+
+
+The scan scope also offers an offline target-preparation preview, backed by
+`POST /api/native/prepare-targets`. A request supplies `mode`, `values`, optional
+`prefix`, `exclusions` and `align_left`. Modes are `xml`, `ipv6_eui64`,
+`ipv4_in_ipv6` and `ipv6_suffixes`. At most 128 explicit values/addresses are
+accepted; XML is limited to 32 KiB and imports only unqualified
+`host/status[state=up]/address[addr]` literal IPv4/IPv6 records. DTDs, external
+entities, DNS names and returned links are unsupported. IPv6 modes require a
+canonical network prefix with zero host bits: /64 for modified EUI-64, /16–/96
+for low-order IPv4 embedding, /16–/120 for explicit hexadecimal suffixes.
+
+The API returns bounded deduplicated candidates, excluded/duplicate counts and
+limitations, without resolving names, sending packets, saving state or creating a
+task. The form requires an explicit action to add the preview to the target field.
+Candidates do not prove host presence, ownership, routing, transition mechanisms
+or identifier policy. Actual scans still use normal scope limits and exclusions.
