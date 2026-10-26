@@ -51,7 +51,7 @@ fn opted_in_advertised_guest_session_lists_only_names_then_logs_out_and_closes()
         response(&mut socket, 4, id, 0, &[0, 4, 0, 1, 0, 0]);
         let (next, body) = request(&mut socket, 2);
         assert_eq!(next, id.wrapping_add(1));
-        assert_eq!(body, b"\x12\x06AFP3.2\x0eNo User Authent");
+        assert_eq!(body, b"\x12\x06AFP3.2\x0fNo User Authent");
         response(&mut socket, 2, next, 0, &[]);
         let (next, body) = request(&mut socket, 2);
         assert_eq!(next, id.wrapping_add(2));

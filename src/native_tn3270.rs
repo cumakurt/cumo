@@ -38,13 +38,13 @@ fn character(byte: u8) -> char {
     // punctuation is replaced rather than claiming an unnegotiated code page.
     match byte {
         0x00 | 0x40 => ' ',
-        0x81..=0x89 => char::from(b'a' + byte - 0x81),
-        0x91..=0x99 => char::from(b'j' + byte - 0x91),
-        0xa2..=0xa9 => char::from(b's' + byte - 0xa2),
-        0xc1..=0xc9 => char::from(b'A' + byte - 0xc1),
-        0xd1..=0xd9 => char::from(b'J' + byte - 0xd1),
-        0xe2..=0xe9 => char::from(b'S' + byte - 0xe2),
-        0xf0..=0xf9 => char::from(b'0' + byte - 0xf0),
+        0x81..=0x89 => char::from(b'a' + (byte - 0x81)),
+        0x91..=0x99 => char::from(b'j' + (byte - 0x91)),
+        0xa2..=0xa9 => char::from(b's' + (byte - 0xa2)),
+        0xc1..=0xc9 => char::from(b'A' + (byte - 0xc1)),
+        0xd1..=0xd9 => char::from(b'J' + (byte - 0xd1)),
+        0xe2..=0xe9 => char::from(b'S' + (byte - 0xe2)),
+        0xf0..=0xf9 => char::from(b'0' + (byte - 0xf0)),
         _ => '?',
     }
 }

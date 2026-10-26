@@ -42,6 +42,7 @@ LOCAL_SMB_TESTS = (
 )
 LOCAL_SSH_TESTS = (
     'native_ssh_hostkey::tests::ssh_hostkey_matches_real_daemon_fingerprint_and_stops_before_user_authentication',
+    'native_ssh_userauth::tests::wrong_host_key_pin_stops_before_any_user_authentication_message',
     'native_ssh_userauth::tests::real_ssh_daemon_returns_fresh_methods_and_unsigned_public_key_decline_without_signed_login',
 )
 LOCAL_WEBDAV_TESTS = (

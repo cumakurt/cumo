@@ -425,7 +425,7 @@ mod tests {
         assert_eq!(result.targets, ["2001:db8::1", "2001:db8::dead:beef"]);
         let mut input = request(Mode::Ipv6Suffixes, "2001:db8::/64", "cafe");
         input.align_left = true;
-        assert_eq!(prepare(input).unwrap().targets, ["2001:db8::cafe:0:0:0"]);
+        assert_eq!(prepare(input).unwrap().targets, ["2001:db8:0:0:cafe::"]);
         assert_eq!(
             prepare(request(Mode::Ipv6Suffixes, "2001:db8::/120", "1"))
                 .unwrap()

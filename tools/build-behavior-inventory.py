@@ -24,12 +24,12 @@ PARTIAL = {
     'http-cross-domain-policy': ('native_http', 'Bounded wildcard metadata indicator'),
     'ssl-cert': ('tls', 'Certificate inventory; full reference output parity is not established'),
     'ssl-enum-ciphers': ('protocol_checks', 'Selected cipher profiles; exhaustive enumeration remains pending'),
-    'smb-protocols': ('safe_scan/native_smb', 'Five direct-TCP SMB2/3 dialect attempts plus separate legacy negotiation; NetBIOS session and complete legacy protocol coverage remain pending'),
+    'smb-protocols': ('safe_scan/native_smb', 'Five direct-TCP SMB2/3 dialect attempts plus one NetBIOS-session SMB1 negotiation on TCP/139 with a fixed four-dialect offer, positive session confirmation and bounded NT LM 0.12 reply; selected dialect and security-mode advertisements only, no session setup, credential, tree/file access or enforcement inference. NetBIOS name resolution/called-name, down-level reply layouts and authenticated session policy remain pending'),
     'rdp-enum-encryption': ('safe_scan', 'NLA/TLS negotiation; exhaustive security-layer coverage remains pending'),
     'nfs-showmount': ('safe_scan', 'Bounded export metadata; no mount or file access'),
     'ms-sql-info': ('safe_scan', 'Pre-login metadata; authenticated inventory remains separate'),
     'redis-info': ('native_datastore', 'Server section only; keys, configuration and other INFO sections are not read'),
-    'ike-version': ('datagram_discovery', 'IKEv2 correlated response only; other versions/transforms remain pending'),
+    'ike-version': ('datagram_discovery', 'Correlated IKEv1 Main Mode SA (3DES-CBC/AES-128-CBC, SHA-1, PSK, group 2) and IKEv2 SA-init responses on one connected selected-peer socket, exact cookie/exchange/length/SA-attribute parsing; version and numeric protocol/encryption advertisements only. Aggressive mode, other encryption/hash/auth/group combinations, policy strength, PSK/certificate validity, peer identity, NAT-T negotiation, fragmentation, phase 2 and key derivation remain pending'),
 }
 
 # Completed bounded CUMO workflows, each with a real native request/result path.
@@ -147,7 +147,7 @@ IMPLEMENTED = {
     'rsa-vuln-roca': ('native_roca/native_certificate/observe/protocol_checks', 'native-rsa-roca', 'Offline selected already-observed TLS leaf RSA-encryption SPKI, complete bounded key DER and exact generator-65537 subgroup fingerprint with cross-prime exponent consistency over 39 primes; key risk indicator/CVE association only, no factorization, key recovery, trust/vendor inference or additional request; other RSA transports/key profiles pending'),
     'ssh-hostkey': ('native_ssh_hostkey/native_ssh_crypto/native_ssh/scanner', 'native-ssh-hostkey', 'Pinned selected X25519/SHA-256 plus Ed25519 key exchange with complete transcript signature verification, standard OpenSSL crypto and cleansed ephemeral secrets; verified public key/fingerprint retained, other key/certificate profiles unassessed, no client NEWKEYS, user authentication, credentials or session operation'),
     'afp-serverinfo': ('native_afp/native_inventory', 'native-afp-server-info', 'One pinned correlated DSI GetStatus/AFP GetSrvrInfo with bounded modern nonoverlapping offsets, typed MacRoman/UTF-8 names, AFP/UAM lists and selected endpoint ads; signatures/icons discarded, older layouts unassessed, no session, login, volume/file access or returned targets'),
-    'ipmi-version': ('native_ipmi/native_udp', 'native-ipmi-info', 'Pinned sessionless current-channel authentication capabilities with fresh six-bit sequence, RMCP/session/address/netfn/command/length/checksum checks, one legacy retry only after C1/CC, then optional device ID; ads and partial errors explicit, no login/RAKP, user listing, cipher/power/configuration operations or returned targets'),
+    'ipmi-version': ('native_ipmi/native_udp', 'native-ipmi-info', 'Pinned sessionless current-channel authentication capabilities with fresh six-bit sequence, RMCP/session/address/netfn/command/length/checksum checks, one legacy retry only after C1/CC, then optional device ID; ads and partial errors explicit, read-only bounded Get Channel Cipher Suites after v2 capability advertisement; no login/RAKP, user listing, session cipher negotiation, power/configuration operation or returned target'),
     'omron-info': ('native_fins/native_inventory', 'native-fins-controller-info', 'Pinned bounded FINS/TCP auto-node negotiation and fixed CPU UNIT DATA READ selector 00 with fresh SID, route/command/length checks, typed model/version/raw area capacities and explicit errors; system bytes discarded, TCP profile only, no memory/program/control/write access or returned targets'),
     'ganglia-info': ('native_ganglia/native_xml/native_inventory', 'native-ganglia-info', 'One pinned passive EOF-framed bounded XML snapshot, UTF-8/declared Latin-1, inert internal ELEMENT/ATTLIST declarations discarded without application, entity/external declarations rejected; selected typed host/metric ads with explicit display omissions, no requests, owner/extra metadata or returned-target access'),
     'dns-recursion': ('native_dns_recursion/native_udp', 'native-dns-recursion', 'Two correlated A/IN queries for reserved example.com, RD unset/set with distinct fresh transactions and one pinned UDP peer/deadline, complete bounded headers/questions/RR framing; RA/rcode/AA/count advertisements are separate from upstream recursion proof, no returned targets, cache snooping, transfer or update'),
@@ -195,6 +195,13 @@ IMPLEMENTED = {
     'http-favicon': ('native_http/native_http_extra', 'native-http-favicon', 'Pinned selected favicon GET, complete bounded matching image MIME/signature and ICO directory bounds with MD5/SHA-256 content identifiers; no rendering, HTML icon crawling, redirects or product database inference'),
     'http-apache-server-status': ('native_http/native_http_extra', 'native-http-apache-status', 'One pinned auto-format status GET, complete bounded UTF-8 schema with required typed access/uptime counters and selected numeric/version/MPM advertisements; client/request/URL and unknown fields discarded, no administrative actions'),
     'http-trace': ('native_http/native_http_extra', 'native-http-trace', 'One credential-free pinned TRACE on bare-host scan scope with a fresh diagnostic marker, complete message/http and exact request/header reflection checks; marker/body discarded, no cookie/authentication or browser exploit'),
+    'http-traceroute': ('native_http', 'native-http-trace-hop', 'At most five bounded TRACE requests on the fixed root path, one per Max-Forwards budget 0-4 with a fresh inert marker and a closed connection; smallest echoing budget bounds the forwarding distance, uniform explicit 405/501 records only method policy. Content/headers/cookies discarded, no budget above four, proxy enumeration, mutation, body, credential or redirect; hop advertisements do not prove proxy presence, topology or vulnerability'),
+    'dhcp-discover': ('advanced/native_dhcp/native_udp', 'native-dhcp-offer', 'One connected selected-peer DHCPDISCOVER with a fresh xid and random chaddr, single correlated DHCPOFFER/ACK required with complete bounded option stream; offered address/mask/routers/DNS/domain/broadcast/lease/server advertisements only, identifiers and relay data discarded. No REQUEST, commit, renewal, release, broadcast, relay or retry; source-port-68 servers and pool/authorization state remain unassessed'),
+    'http-aspnet-debug': ('native_aspnet_trace/native_http', 'native-http-aspnet-trace', 'One bounded GET on the fixed /trace.axd path; row only for complete HTTP 200 text/html containing both case-insensitive trace-page markers within the body limit. Body/headers/cookies discarded, configuration-exposure observation only, no case variant, traversal, query, POST, credential, redirect or repeat request'),
+    'ssl-poodle': ('native_sslv3_cbc/native_wire', 'native-sslv3-cbc', 'One SSLv3 ClientHello offering only three CBC suites on a pinned selected TLS endpoint, single bounded ServerHello classification; a selected SSLv3 CBC suite is CBC-mode negotiation evidence only. No ClientKeyExchange, CCS, Finished, keys or application data, no downgrade fallback or retry; exploitability, data recovery and CVE proof are not asserted'),
+    'ssl-ccs-injection': ('native_ccs_injection/native_wire', 'native-ccs-injection', 'One ClientHello immediately followed by an early ChangeCipherSpec before any ServerHello is consumed, at most four bounded records on a pinned TLS endpoint; explicit alert rejection, early-CCS acceptance, or ServerHello without CCS. No ClientKeyExchange, Finished, application data, keys or retransmission; CVE-2014-0224-class precondition only, no exploit or decryption claim'),
+    'http-waf-detect': ('native_http_waf/native_wire/native_http', 'native-http-waf-response-filter', 'Two inert GETs on the same pinned endpoint (baseline and angle-bracket marker query), bounded status/Location/body-length comparison with a bounded vendor/interstitial phrase list; failed baseline suppresses the marker request. Bodies/headers/cookies discarded, no script/SQL/shell/traversal/header-injection/POST/credential/redirect; filtering observation only, no WAF product, rule coverage or bypass claim'),
+    'dns-cache-snoop': ('native_dns_cache/native_dns/native_wire', 'native-dns-cache-snoop', 'At most six connected selected-peer RD=0 A queries for a fixed compile-time public name list, one datagram each with fresh identifiers and no retry; cache presence requires an echoed question/id, TC=0, RCODE=0 and an owned A record. One bounded row with matched public names or an explicit unassessed record; no user names, dictionary, zone transfer, recursion request, DNSSEC validation or address follow-up'),
     'http-internal-ip-disclosure': ('native_http/native_http_extra', 'native-http-internal-address', 'Bare-host selected path and images HTTP/1.0 GET without Host; complete supported single redirect Location with private IP-literal parsing and mapped normalization, excluding connected peer; raw URLs/secrets discarded, no redirect, DNS or target creation'),
 
     'gopher-ls': ('native_gopher/native_inventory', 'native-gopher-menu', 'One pinned empty-selector request with complete CRLF/period framing, at most 128 typed root menu records and 16 KiB; separate information/error counts, first 32 resource advertisements retained with explicit display limits; no returned host, selector, URL, file, search or session is followed'),
@@ -258,11 +265,525 @@ IMPLEMENTED = {
 }
 
 
+# Reviewed native scope, including conservative partial and explicit deferral records.
+IMPLEMENTED.update({'acarsd-info': ('native_acarsd/native_inventory',
+                 'native-acarsd-info',
+                 'One passive selected-peer greeting max4096B with acarsd marker plus selected '
+                 'version/API/authorization/client/frequency/license ads; admin email/host/port/UUID/raw '
+                 'data discarded, no command/login/client-list/returned peer'),
+ 'afp-ls': ('native_afp_ls/native_afp_volumes/native_afp/scanner/advanced',
+            'native-afp-ls',
+            'Explicit afp_guest_inventory and observed supported AFP status/NoUserAuthent; one bounded guest '
+            'volume-root listing, max32 name/type ads, own volume/session resources closed; no '
+            'contents/owners/IDs/credentials/recursive traversal or complete-directory claim'),
+ 'auth-owners': ('native_ident/native_inventory',
+                 'native-ident-control-owner',
+                 'Exact owned selected control-connection port pair only; correlated RFC1413 USERID/error '
+                 'parsing and bounded ASCII UNIX owner advertisement when supported; no unrelated '
+                 'connection/user lookup, login or verified identity proof'),
+ 'auth-spoof': ('native_ident/native_inventory',
+                'native-ident-invalid-pair-context',
+                'One fresh invalid zero-port pair only after complete valid owned-pair reply; qualified '
+                'response-policy context with synthetic identifiers discarded, no '
+                'malware/authentication-bypass proof or unrelated owner lookup'),
+ 'backorifice-info': ('native_backorifice/native_udp',
+                      'native-backorifice-info',
+                      'One no-password PING on selected connected UDP/31337 using documented obfuscation and '
+                      'a fresh packet ID; exact decrypted magic, size, echoed packet identifier and packet '
+                      'type and bounded complete PONG version/host structure required. Only a bounded '
+                      'unverified version advertisement is retained; host, packet ID and raw payload '
+                      'discarded. Full SYSINFO/host/plugin inventory is deliberately excluded; no password '
+                      'guessing, process/file/registry/plugin action, redirect, flood or returned-peer '
+                      'connection. Invalid/missing/password-required replies remain unassessed Echoed packet '
+                      'ID must match the fresh request, but the shared no-password obfuscation is not '
+                      'authenticated identity or cryptographic replay protection.'),
+ 'bittorrent-discovery': ('native_dht/native_udp',
+                          'native-dht-discovery',
+                          'At most one BEP 5 ping and one BEP 5/32 find_node on the same selected connected '
+                          'UDP/6881-6889 peer; fresh distinct transaction IDs, stable responder ID and '
+                          'canonical bounded bencoding required. Random local node ID is the search target; '
+                          'up to128 contacts per family parsed and first16 distinct endpoint advertisements '
+                          'displayed. No bootstrap, get_peers, infohash/file/user lookup, token use, '
+                          'announce_peer, traversal, returned-peer connection or target expansion; '
+                          'advertised peers are not confirmed reachable clients'),
+ 'cccam-version': ('native_cccam/native_inventory',
+                   'native-cccam-version',
+                   'At most two independent passive TCP greetings share one original cancellable deadline on '
+                   'the selected pinned endpoint. Both exact16-byte greetings must pass the bounded '
+                   'chi-square screen and20ms quiet/EOF window and must differ; no client byte, credential '
+                   'or raw greeting retained. Low-confidence protocol heuristic only, unrelated '
+                   'random-challenge protocols can match; no actual '
+                   'product/release/authentication/installed-state proof or confirmed-protocol promotion. '
+                   'Automatic candidate ports12000/12001/16000/16001 or explicitCCCAM alias; no override of '
+                   'NDMP10000.'),
+ 'dhcp-discover': ('native_dhcp/native_udp/advanced',
+                   'native-dhcp-offer',
+                   'One connected selected-unicast UDP/67 DHCPDISCOVER with fresh xid and random chaddr; one '
+                   'complete correlated BOOTP/DHCP DHCPOFFER or DHCPACK with bounded options. Offered '
+                   'address, subnet, routers, DNS, domain, broadcast, lease and server metadata only; '
+                   'identifiers and relay data discarded. No DHCPREQUEST, lease commit/renewal/release, '
+                   'address/route changes, broadcast, relay or retry; servers requiring source port 68 and '
+                   'pool/authentication/security conclusions remain unassessed'),
+ 'dicom-cfind-ls': ('native_dicom_cfind/native_inventory',
+                    'native-dicom-cfind-ls',
+                    'After observed DICOM, one plaintext Study Root STUDY-level C-FIND under bounded UL '
+                    'association with max64 pending responses then cancel; only '
+                    'counts/attribute-presence/modality codes, no patient '
+                    'identifiers/names/UIDs/dates/content/retrieval/store or authorization proof'),
+ 'dicom-web-enum': ('native_dicomweb/scanner',
+                    'native-dicom-web-enum',
+                    'At most five fixed pinned QIDO-RS /studies?limit=21 candidate roots, stop on first '
+                    'complete typed DICOM JSON; counts/attribute-presence/modality only, PHI/UIDs/bodies '
+                    'discarded; no WADO/STOW/retrieval/write/credential/redirect or deployment/access proof'),
+ 'dns-nsec-enum': ('native_dns_nsec/native_dns_zone/scanner/advanced',
+                   'native-dns-nsec-intervals',
+                   'Explicit selected zone, at most four authoritative same-peer NSEC interval steps with '
+                   'complete IDs/questions/uncompressed next-owner/type bitmap validation; names remain '
+                   'within zone, no DNSSEC-signature/trust/global completeness or target expansion'),
+ 'dns-nsec3-enum': ('native_dns_nsec/native_dns_zone/scanner/advanced',
+                    'native-dns-nsec3-intervals',
+                    'Explicit selected zone, one NSEC3PARAM selection and at most four authoritative '
+                    'same-peer hashed interval steps, bounded SHA1<=250 extra iterations/32B salt, typed '
+                    'complete framing; no cracking/dictionary/DNSSEC signature/global completeness or '
+                    'returned-address scan'),
+ 'flume-master-info': ('native_flume/native_http/scanner',
+                       'native-flume-master-info',
+                       'Selected web port35871 or explicit /flumemaster.jsp gates at most three bounded '
+                       'fixed-page GETs preserving TLS and one overall deadline. HTTP200 text/html with '
+                       'exact Flume Master title/version context is required. Selected version/build/server, '
+                       'bounded node/quorum/root advertisements and exact environment/configuration '
+                       'properties only; builder/user identity, unknown keys and credential-bearing URI '
+                       'values discarded. No returned location, config change, command, credential, cookie, '
+                       'redirect, topology/trust/product/CVE proof.'),
+ 'freelancer-info': ('native_freelancer/native_udp',
+                     'native-freelancer-info',
+                     'One fixed 21-byte selected-unicast UDP/2302 status request and one at most 4096-byte '
+                     'reply with exact prefix, bounded fixed-offset player/password flags and complete '
+                     'name/description terminators. Public advertised counts/password flag/name/description '
+                     'only; sanitized bounded text retained, no installed-game/occupancy/access-policy/CVE '
+                     'proof. No game join, player query, session, broadcast, retry, returned-peer action or '
+                     'target expansion'),
+ 'http-chrono': ('native_http_chrono/native_http',
+                 'native-http-request-timing',
+                 'Monotonic elapsed time of already scheduled complete pinned diagnostic HTTP requests '
+                 'grouped by method/scope: at most 16 groups, 64 samples each, count/min/max/mean '
+                 'microseconds and status codes. Query values/digests discarded. No additional request, '
+                 'repeated benchmark load or crawl; measurement includes connection/TLS/transfer/scheduling '
+                 'and does not isolate server processing time or prove performance/DoS risk.'),
+ 'http-config-backup': ('native_http_resources/native_http/scanner',
+                        'native-http-config-backup-metadata',
+                        'At most eight explicit relative metadata paths; only supported config/settings '
+                        'backup-suffixed paths with successful complete HEAD receive one bounded GET on the '
+                        'pinned endpoint preserving TLS. Strict selected JSON-object or INI field and '
+                        'credential-shaped-key counts only; keys, values and bodies discarded. No filename '
+                        'generation, CMS PHP/swap coverage, traversal, secret retention, login, write, '
+                        'redirect or deployment/vulnerability proof.'),
+ 'http-default-accounts': ('auth/factory_credentials/scanner',
+                           'native-http-default-account',
+                           'Fresh explicitly enabled credential audit only: a documented product-specific '
+                           'RabbitMQ management or ActiveMQ Classic HTTP Basic pair was actually accepted '
+                           'under existing protocol/candidate/attempt/delay limits. Projection adds no '
+                           'attempt or saved-credential replay; retains product/profile/protocol only, no '
+                           'usernames, secrets, indexes or cookies. Accepted authentication is not effective '
+                           'privilege, factory configuration, arbitrary product/account coverage or CVE '
+                           'proof.'),
+ 'http-drupal-enum': ('native_drupal_manifest/native_http/scanner',
+                      'native-http-drupal-manifest',
+                      'Only explicitly selected machine-name .info.yml or .info paths receive HEAD and, '
+                      'after HTTP200, one bounded same-peer GET preserving TLS. Modern and legacy selected '
+                      'scalar manifest fields only; strict duplicate/unsupported-text profiles rejected, '
+                      'descriptions/dependencies/links discarded. No wordlist, LICENSE probing, crawl, '
+                      'installed/enabled-component, effective compatibility, exact deployed-release or CVE '
+                      'proof; unsupported YAML/INI remains unassessed.'),
+ 'http-exif-spider': ('native_image_metadata/native_http',
+                      'native-http-selected-image-metadata',
+                      'Only explicitly selected .jpg/.jpeg URI receives the existing pinned GET: complete '
+                      'HTTP200 image/jpeg, bounded JPEG segment/scan framing, one EXIF APP1 and supported '
+                      'TIFF IFD0 selected tags. Make/model/software/orientation and frame dimensions are '
+                      'unverified advertisements; GPS/people/date/serial/raw image data discarded. No '
+                      'spider, image-link traversal, rendering/pixel validation, device/ownership/OS '
+                      'identity or vulnerability proof; over32KiB and unsupported profiles unassessed.'),
+ 'http-fetch': ('native_http_fetch/native_http/scanner',
+                'native-http-fetch',
+                'At most eight explicitly configured unique relative metadata paths receive one bounded GET '
+                'on the pinned endpoint preserving TLS and one overall deadline. Complete response status, '
+                'normalized MIME type and discarded-body byte count only. No response '
+                'body/header/cookie/credential/redirect-location retention, pattern spider, local '
+                'destination file write, extraction, returned target or resource/access/vulnerability '
+                'proof.'),
+ 'http-open-redirect': ('native_redirect_query/native_http/scanner',
+                        'native-http-open-redirect',
+                        'Only explicit selected URLs with exactly one allowlisted redirect query parameter '
+                        'permit one pinned GET with a fresh128-bit reserved.invalid HTTPS destination '
+                        'replacing only that value. Other query bytes/order/path, '
+                        'peer/interface/TLS/Host/SNI preserved; strict unambiguous3xx Location must exactly '
+                        'equal entire canary for qualified low-risk arbitrary-destination indicator. No '
+                        'destination DNS/follow-up, crawler, auth/cookie/header/query/body/canary retention '
+                        'or executable-injection/CVE proof; fixed approved targets and malformed/ambiguous '
+                        'responses cannot qualify.'),
+ 'http-traceroute': ('native_http_trace/native_wire/scanner',
+                     'native-http-trace-hop',
+                     'One pinned TRACE / with Max-Forwards:0 under explicit extended HTTP checks, bounded '
+                     'response status and reflected request-line/header framing, Via advertisement only; no '
+                     'multi-hop route reconstruction, topology or transparent proxy identity proof, '
+                     'credential or redirect follow-up.'),
+ 'http-unsafe-output-escaping': ('native_output_context/native_html/observe',
+                                 'native-http-inert-output-context',
+                                 'Existing selected HTML must contain an explicitly supplied inert '
+                                 'cumo-escape-probe tag/nonce query value as actual markup outside comments, '
+                                 'attributes and raw-text/foreign/template contexts. Only selected parameter '
+                                 'names retained; nonce/query/response snippets discarded. No payload '
+                                 'generation, extra request, script execution, crawl or executable-XSS '
+                                 'proof; intentional rich-text handling can match.'),
+ 'http-vhosts': ('native_http_vhosts/native_http/scanner',
+                 'native-http-explicit-vhosts',
+                 'One baseline root GET plus at most eight operator-supplied DNS-name root GETs on the same '
+                 'pinned IP/port/interface within one deadline, preserving HTTPS and using each selected '
+                 'name as Host/SNI. Existing exclusions apply to peer/original/virtual names. '
+                 'Status/media-type/ephemeral-body-equality comparison only; no retained '
+                 'body/hash/header/cookie, DNS/wordlist/control hostname, redirect, hostname '
+                 'existence/ownership/application or trusted-identity proof.'),
+ 'iec61850-mms': ('native_mms/native_inventory/scanner/advanced',
+                  'native-mms-identify',
+                  'Pinned selector1 ISO/COTP/session/presentation/ACSE/MMSv1 Identify-only association with '
+                  'fresh invoke, definite BER and bounded segmentation; vendor/model/revision advertisements '
+                  'then conclude/release; no variables/datasets/files/control/credentials or full '
+                  'interoperability claim'),
+ 'ldap-search': ('native_ldap_search/native_inventory/scanner/advanced',
+                 'native-ldap-selected-object',
+                 'Explicit ldap_search_base plus TCP extended checks after LDAP identification; one '
+                 'exact-object anonymous base search with twelve selected text attributes, exact returned DN '
+                 'and complete entry/result required; no bind/tree walk/referral/password/hash/write'),
+ 'lexmark-config': ('native_lexmark/native_udp',
+                    'native-lexmark-config',
+                    'One 17-byte selected-unicast root IN-PTR query on UDP/9100, or supplemental UDP/5353 '
+                    'after existing DNS-SD only when printers are allowed. One at most 4096-byte complete '
+                    'bounded DNS response with matching or mDNS zero transaction ID, nontruncated success '
+                    'flags, root/empty question and bounded record sections. Product/IEEE1284 model and '
+                    'password-set/type flags only; MDNSNAME, hosts, addresses, serials, hardware/product IDs '
+                    'and raw TXT discarded. Printer exclusion honored; no broadcast/multicast, credential, '
+                    'configuration write, returned-target connection or identity/vulnerability proof'),
+ 'maxdb-info': ('native_maxdb/native_inventory',
+                'native-maxdb-info',
+                'One selected TCP DBM handshake/dbm_version/db_enum sequence, max16KiB per framed reply; '
+                'selected VERSION/BUILD/OS/INSTROOT/SYSNAME and database instance/path/version/kernel/state '
+                'advertisements only; unknown fields discarded, no logon/password/SQL/configuration or '
+                'returned peer, legacy profile and unverified advertisements'),
+ 'mikrotik-routeros-version': ('native_mikrotik/native_inventory',
+                               'native-mikrotik-routeros-version',
+                               'Two fixed legacy plaintext Winbox index/list requests over pinned '
+                               'connections, bounded header/body/chunk framing and selected module/package '
+                               'dotted-version ads; no login/configuration/file/returned peer, secure/newer '
+                               'profiles and patch proof unassessed'),
+ 'ms-sql-config': ('native_mssql_session/auth_attempt/auth/scanner',
+                   'native-mssql-config',
+                   'Fresh accepted explicitly configured verified-TLS SQL audit session; fixed eight-name '
+                   'sys.configurations value_in_use projection, strict bounded TDS rows; no arbitrary SQL, '
+                   'secret, setting change or effective-configuration claim'),
+ 'ms-sql-dac': ('native_sql_browser/native_udp',
+                'native-mssql-dac',
+                'One directed UDP/1434 SQL Browser instance query and at most four per-instance DAC-port '
+                'queries within one original cancellable deadline; complete bounded ASCII records and exact '
+                'DAC version/length required. Retained local bindings force distinct local source ports to '
+                'reduce late-response confusion because replies do not echo an instance or nonce. Returned '
+                'instance/version/port metadata only; names/optional paths discarded; port 0 and silence do '
+                'not prove disabled or secure DAC. No advertised-port TCP connection, login, SQL command or '
+                'administrative session'),
+ 'ms-sql-empty-password': ('native_mssql_session/auth_attempt/auth/scanner',
+                           'native-mssql-empty-password',
+                           'Qualified projection only after a fresh explicitly configured SQL login accepted '
+                           'an empty supplied secret over verified TLS; no added login, credential '
+                           'retention, stored-password or privilege proof'),
+ 'ms-sql-hasdbaccess': ('native_mssql_session/auth_attempt/auth/scanner',
+                        'native-mssql-database-access',
+                        'Fresh accepted configured SQL session; TOP16 sys.databases name/HAS_DBACCESS '
+                        'advertisements only, no database switch, object/data access or '
+                        'completeness/privilege proof'),
+ 'ms-sql-query': ('native_mssql_session/auth_attempt/auth/scanner',
+                  'native-mssql-query',
+                  'Only fixed ProductVersion/DB_NAME/transaction-count metadata on fresh accepted configured '
+                  'audit; bounded correlated TDS, no operator-supplied SQL, file or data query'),
+ 'ms-sql-tables': ('native_mssql_session/auth_attempt/auth/scanner',
+                   'native-mssql-tables',
+                   'Fresh configured accepted audit, TOP16 current-database INFORMATION_SCHEMA.TABLES '
+                   'schema/name/type advertisements only; no table rows, arbitrary SQL, traversal or '
+                   'completeness claim'),
+ 'msrpc-enum': ('native_msrpc/native_inventory',
+                'native-msrpc-endpoint-map',
+                'Pinned EPMv3/NDR32 bind, at most four one-entry endpoint-map pages and same-association '
+                'cursor free within original budget; bounded interface/version/transport/port ads only, no '
+                'annotations/object IDs, service invocation or endpoint following'),
+ 'mysql-empty-password': ('native_mysql_session/auth_attempt/auth/scanner',
+                          'native-mysql-empty-password',
+                          'Qualified projection only from fresh explicitly configured classic MySQL '
+                          'acceptance of an empty supplied secret; records actual TCP/verified-TLS context, '
+                          'no extra login or stored-password/privilege proof'),
+ 'ncp-enum-users': ('native_ncp_users/native_inventory',
+                    'native-ncp-enum-users',
+                    'After validated selected NCP server metadata, one separate owned anonymous slot, '
+                    'literal root resolve and one class-filtered NDS User search then destroy when '
+                    'synchronized; sequence/task/full16-bit slot and bounded independently flagged DSI '
+                    'fields, counts only, no identities/login/continuation/treewalk/write/returned endpoint'),
+ 'netbus-version': ('native_netbus/native_inventory',
+                    'native-netbus-version',
+                    'Passive bounded CR-terminated NetBus banner with selected strict dotted numeric version '
+                    'token only; no credentials or host commands, reference authentication-dependent '
+                    'honeypot distinction omitted; advertisements do not prove product or installed version'),
+ 'nfs-ls': ('native_nfs4/native_inventory',
+            'native-nfs4-root-list',
+            'One anonymous NFSv4.0 PUTROOTFH+initial READDIR, max8KiB/64 parsed/first16 name/type/size '
+            'advertisements; namespace root only, no continuation/child LOOKUP/file read/mount/session/write '
+            'or completeness proof'),
+ 'nfs-statfs': ('native_nfs4/native_inventory',
+                'native-nfs4-space',
+                'Pinned NFSv4.0 anonymous PUTROOTFH+GETATTR for six file/byte-capacity attributes only, '
+                'fresh RPC XID/echoed tag and strict bounded XDR; partial supported subsets explicit, no '
+                'MOUNT/session/open/content/referral/returned-host action'),
+ 'ovs-agent-version': ('native_agent_document/native_xmlrpc/native_http/observe',
+                       'native-http-ovs-agent-document',
+                       'Historical response-pattern fingerprint only: exact selected-root interface document '
+                       'gives a2.2-compatible candidate; root HEAD501 gates GET501 then one existing fixed '
+                       'read-only XML-RPC system.listMethods POST, exact supported403 error shapes '
+                       'give3.0/3.0.1-compatible candidates. No getter, arbitrary RPC, credentials/cookies, '
+                       'management action, duplicate POST, returned endpoint or confirmed '
+                       'installed-product/release/identity claim; addresses/error bodies discarded.'),
+ 'quake3-master-getservers': ('native_quake_master/native_udp',
+                              'native-quake3-master',
+                              'One classic getservers protocol68 request on selected connected UDP/27950 and '
+                              'only its first complete bounded response datagram; exact response prefix, '
+                              'fixed seven-byte endpoints and terminal EOT required. At most256 '
+                              'advertisements parsed and first32 distinct displayed. EOT ends the datagram, '
+                              'not a complete/fresh master inventory; wire protocol has no echoed nonce or '
+                              'authenticated identity. No public master lookup, protocol sweep, '
+                              'registration, game/player/rcon action, returned endpoint following or scope '
+                              'expansion'),
+ 'rpc-grind': ('native_rpc_programs/native_inventory',
+               'native-rpc-program-identification',
+               'Six fixed selected-peer RPC NULL program profiles and at most two explicit version retries; '
+               'fresh IDs, complete bounded XDR, stops on first confirmation or explicit auth rejection; no '
+               'arbitrary program walk, call body or returned endpoint'),
+ 'rusers': ('native_rpc_programs/native_inventory',
+            'native-rpc-rusers',
+            'One same-connection version2/3 NAMES after confirmed rusers profile; complete bounded XDR, '
+            'first16 user/terminal/type/idle advertisements, remote host/time discarded; no session action '
+            'or returned-host request'),
+ 'skypev2-version': ('native_skype/native_inventory',
+                     'native-skypev2-version',
+                     'Two separate pinned connections under one deadline: exact HTTP/1.0 404 sentinel then '
+                     'bounded random-data response with at least three non-text bytes; only heuristic '
+                     'response measurements retained, no actual product-version/account/call inference'),
+ 'smb-double-pulsar-backdoor': ('native_smb_pulsar/native_smb/native_inventory',
+                                'native-smb-double-pulsar-backdoor',
+                                'Bounded selected TCP445 SMB1 negotiation/null session/IPC$ tree plus one '
+                                'TRANSACTION2 SESSION_SETUP ping and fixed response-MID signature; signing '
+                                'material discarded, cleanup attempted; no implant '
+                                'command/upload/execution/key use, positive is compromise indicator not '
+                                'forensic proof'),
+ 'smb-security-mode': ('native_smb/native_inventory',
+                       'native-smb1-negotiate',
+                       'Distinct from SMB2 baseline: one TCP139 NetBIOS session request and fixed SMB1 '
+                       'dialect negotiation; complete bounded NT LM 0.12 security-mode auth/password/signing '
+                       'advertisements only, no session setup/credential/file or effective signing '
+                       'enforcement proof'),
+ 'socks-open-proxy': ('native_socks_echo/native_inventory/scanner/advanced',
+                      'native-socks-controlled-echo',
+                      'Explicit empty-default owned literal-unicast echo target only after observed SOCKS5; '
+                      'exclusions apply both ends, one no-auth CONNECT and fresh nonce exact echo; no public '
+                      'destination/default, DNS/BIND/UDP, unrestricted proxy or vulnerability proof'),
+ 'ssh-auth-methods': ('native_ssh_userauth/native_ssh_protected/native_ssh_hostkey/scanner/advanced',
+                      'native-ssh-auth-methods',
+                      'Explicit username only, verified bounded fresh SSH2 KEX and protected transport, one '
+                      'none request; optional configured host-key pin checked before username, no '
+                      'guessing/password/signed login/channel/command, methods advertisements only'),
+ 'ssh-publickey-acceptance': ('native_ssh_userauth/native_ssh_protected/scanner/advanced',
+                              'native-ssh-publickey-precheck',
+                              'Explicit one canonical Ed25519 public key and username; unsigned precheck '
+                              'only after advertised publickey and nonpartial authentication, exact PK_OK '
+                              'echo; no private key/signature/actual-login proof'),
+ 'ssl-heartbleed': ('native_heartbleed/native_wire/scanner',
+                    'native-ssl-heartbleed',
+                    'One pinned selected TLS endpoint, bounded TLS1.0-1.2 ClientHello/ServerHelloDone '
+                    'profile preserving selected DNS SNI and one malformed heartbeat with declared payload21 '
+                    'for20 actual bytes. A risk indicator requires matching the full fresh20-byte sent '
+                    'prefix, exact21-byte declared echo, negotiated record version and RFC6520 padding; the '
+                    'extra byte is never inspected or retained. No key exchange, Finished, application data, '
+                    'retry, secret retention or compromise/absence proof; unsupported profiles unassessed.'),
+ 'tls-nextprotoneg': ('native_npn/tls/scanner',
+                      'native-tls-npn',
+                      'One pinned completed TLS<=1.2 NPN inventory handshake, max32 printable protocols/4KiB '
+                      'under650ms; default cipher policy, no application data or '
+                      'trust/usable-protocol/absence proof'),
+ 'tn3270-screen': ('native_tn3270/native_telnet/native_inventory',
+                   'native-tn3270-initial-screen',
+                   'One classic BINARY/EOR/terminal-type IBM-3278-2 negotiation and first bounded 24x80 '
+                   'Erase/Write display projection, masked non-display fields and unsupported code pages '
+                   'explicit; no input/AID/Enter/PF/logon/read-buffer or extended profiles'),
+ 'ventrilo-info': ('native_ventrilo/native_udp',
+                   'native-ventrilo-info',
+                   'One fixed 36-byte credential-free public status request on selected connected UDP/3784; '
+                   'echoed status identifier, consistent packet count/length, at most 492 bytes per packet, '
+                   'at most 60000 bytes across at most 128 packets, unique indices and whole-body CRC '
+                   'required. Public version/platform/auth/count/codec/uptime advertisements only; '
+                   'server/channel/client names, comments, identifiers, addresses and serials discarded. '
+                   'Fixed request ID and CRC are not freshness/authenticated identity proof; no login, '
+                   'player/channel action, credential, follow-up or returned-peer connection'),
+ 'versant-info': ('native_versant/native_inventory',
+                  'native-versant-info',
+                  'One pinned fixed getNodeInfo request, bounded complete count/record framing, first16 '
+                  'database-name/per-database-version advertisements; owner/creation fields discarded, no '
+                  'secondary OBE port/hostname/path/global-version phase or login/database '
+                  'read/write/returned peer'),
+ 'vuze-dht-info': ('native_vuze/native_udp',
+                   'native-vuze-dht-info',
+                   'One correlated Vuze/Azureus PING on selected connected UDP/17555 or 49160-49162, fresh '
+                   'connection/transaction/instance identifiers, protocol 50 offer, local socket address and '
+                   'timestamp. One at most 1024-byte complete version-dependent reply header with matching '
+                   'transaction and connection IDs required. Only numeric protocol version/vendor/network '
+                   'advertisements retained, not a product release/version proof; '
+                   'identifiers/coordinates/error addresses discarded. No '
+                   'FIND_NODE/FIND_VALUE/STORE/bootstrap/traversal, alternate-address retry, returned-peer '
+                   'connection or target expansion'),
+ 'wdb-version': ('native_wdb/native_udp',
+                 'native-wdb-version',
+                 'One selected connected UDP/17185 WDB_TARGET_CONNECT RPC with fresh transaction ID, bounded '
+                 'checksum/sequence wrapper and null credentials; correlated accepted reply plus bounded XDR '
+                 'framing required. Only agent/VxWorks/BSP/MTU and memory-region count advertisements '
+                 'retained; complete boot line and memory/host-pool contents discarded. Original total '
+                 'timeout capped at 3 seconds, lookup ends within first 75 percent with one polling-slice '
+                 'reserve for best-effort same-socket WDB_TARGET_DISCONNECT; actual cancellation forbids '
+                 'further sends and cleanup uncertainty is persisted. Disconnect transmission does not '
+                 'confirm remote session release; no memory/register read/write, task/symbol/exec/control, '
+                 'credential, returned-peer connection or vulnerability proof')})
+
+PARTIAL.update({'cics-info': ('native_cics/native_tn3270/native_inventory',
+               'Existing successful native TN3270 initial-screen CICS marker advertisements only '
+               '(native-cics-info), with no additional connection; no CEMT INQUIRE, sign-on, '
+               'APPLID/version/dataset/library/user/program inventory. Markers do not establish complete '
+               'CICS inventory.'),
+ 'http-backup-finder': ('native_http_resources/native_http/scanner',
+                        'Check native-http-backup-container-metadata validates bounded ZIP central-directory '
+                        'metadata only for explicit .zip paths after HEAD200 and one GET; '
+                        'names/content/comments are discarded, with no decompression or extraction. Missing '
+                        'core backup-finding behavior: no crawl/discovered-source relation, backup filename '
+                        'variants or actual backup ownership. A selected public ZIP is not proof of a '
+                        'discovered backup.'),
+ 'http-enum': ('native_http_resources/native_http/scanner',
+               'Check native-http-selected-paths records complete HEAD response statuses for at most eight '
+               'explicit relative paths on the pinned endpoint. Missing application-directory enumeration '
+               'core: no application fingerprint database/content match, generated candidate path, negative '
+               'random-file/catch-all control, application/version or resource-existence proof. No crawl, '
+               'path mutation, credentials or redirects.'),
+ 'http-method-tamper': ('native_http_resources/native_http/scanner',
+                        'Check native-http-selected-method-policy compares one explicitly selected path '
+                        'whose HEAD returned401/403 with a bounded GET and records statuses/byte count only. '
+                        'Missing protected-GET method-tampering core: no confirmed GET401 baseline followed '
+                        'by HEAD/POST/unknown-method assessment, no protected-content validation or '
+                        'demonstrated authorization bypass. Intended routing/errors can behave identically; '
+                        'no credentials, cookies, overrides, mutation or redirects.'),
+ 'http-passwd': ('native_http_resources/native_http/scanner',
+                 'Check native-http-passwd-record-shape reads only explicit passwd/passwd.txt/.passwd paths '
+                 'after HEAD200 and one bounded GET, requiring multiple complete seven-field records and a '
+                 'UID/GID-zero advertisement; only counts retained, usernames/hash/IDs/paths/body discarded. '
+                 'Missing core directory-traversal assessment: no traversal/encoded/query payloads, boot.ini '
+                 'test or filesystem-origin/unauthorized-content proof. Intended example records can match.'),
+ 'http-sap-netweaver-leak': ('native_sap_navigation/native_http/native_html/scanner',
+                             'Check native-http-sap-km-navigation-context performs HEAD200-gated GET only '
+                             'for an explicit no-query /irj/go/km/navigation path and counts at least two '
+                             'distinct same-route nonroot Uri-shaped link advertisements. '
+                             'Labels/targets/users/LDAP names/raw HTML are discarded; no returned link, '
+                             'script, credential or mutation. Missing core anonymous KM root listing '
+                             'assessment: no Uri=/ request, repository/file/directory disclosure '
+                             'verification or authorization/CVE proof.'),
+ 'http-trane-info': ('native_obix_about/native_xml/native_http/scanner',
+                     'Check native-http-obix-about reads explicitly selected about/about.xml resources with '
+                     'HEAD200-gated GET and strict bounded XML scalar vendor/product/version projection; '
+                     'literal Trane/Tracer SC labels are unverified context. Missing Trane-specific '
+                     'controller inventory: no installedSummary/equipment, proprietary '
+                     'hardware/kernel/serial fields or confirmed controller identity. Generic oBIX About '
+                     'results can exist for unrelated products, so full Trane assessment remains '
+                     'unimplemented.'),
+ 'http-userdir-enum': ('native_http_resources/native_http/scanner',
+                       'Check native-http-userdir-context records HEAD statuses only for explicit /~name '
+                       'metadata paths. No username candidate enumeration, negative catch-all control or '
+                       'real account/home-directory verification is performed; wildcard/custom errors can '
+                       'match. No login, content retrieval, returned-location follow-up or account-existence '
+                       'conclusion.'),
+ 'ike-version': ('datagram_discovery/native_udp',
+                 'Correlated IKEv1 Main Mode SA offers (3DES-CBC/AES-128-CBC, SHA-1, PSK, group 2) and IKEv2 '
+                 'SA-init observations on the selected connected UDP/500 or 4500 endpoint; exact '
+                 'initiator/responder cookie, exchange, length and bounded SA attribute parsing. '
+                 'Protocol/version/numeric transform advertisements only. Aggressive mode, other '
+                 'encryption/hash/auth/group profiles, policy strength, PSK/certificate validity, '
+                 'identity/vendor/version proof, NAT-T negotiation, fragmentation, phase 2 and key '
+                 'derivation remain unassessed; UDP 4500 marker is framing only'),
+ 'ipmi-cipher-zero': ('native_ipmi/native_udp',
+                      'Sessionless current-channel Get Channel Cipher Suites only after v2-capability '
+                      'advertisement; up to eight bounded 16-byte pages on the same connected selected '
+                      'UDP/623 peer and original deadline, exact reply/channel/sequence/checksum and '
+                      'complete packed-suite framing required. Suite0 advertisement is a configuration risk '
+                      'indicator only. No RMCP+ Open Session, RAKP, negotiated cipher 0 session, '
+                      'authentication-bypass proof, privilege proof, credential, user enumeration, key or '
+                      'power/configuration action. Usable cipher 0 acceptance and authenticated/session '
+                      'behavior remain unassessed; do not promote to fully implemented vulnerability '
+                      'detection'),
+ 'netbus-info': ('native_netbus/native_inventory',
+                 'Only passive native-netbus-info banner projection, duplicated source read with '
+                 'netbus-version; original authenticated GetInfo/GetSetup/GetACL/GetApps/GetVolume host '
+                 'inventory is not performed, no credential or command action'),
+ 'smb2-vuln-uptime': ('native_smb/native_inventory/time_format',
+                      'Reuses already cataloged native-smb2-time system/start-time advertisements only; no '
+                      'distinct request/check, patch-age logic/CVE inference or installed patch '
+                      'verification, do not count duplicate baseline row as new implementation'),
+ 'targets-ipv6-eui64': ('native_target_planner/api/ui',
+                        'Builds explicit modified-EUI64 candidates from supplied MAC values/prefix only; no '
+                        'OUI guessing, modern privacy-address prediction or scan; real read-only offline '
+                        'prepare API mode ipv6_eui64 with explicit preview/apply, exclusions/deduplication; '
+                        'no ResultRow or existing native-check identifier, so do not invent synthetic native '
+                        'IDs solely for catalog coverage'),
+ 'targets-ipv6-map4to6': ('native_target_planner/api/ui',
+                          'Builds low-order IPv4-embedded candidates from supplied IPv4/prefix only; no host '
+                          'discovery or implicit subnet expansion; real read-only offline prepare API mode '
+                          'ipv4_in_ipv6 with explicit preview/apply, exclusions/deduplication; no ResultRow '
+                          'or existing native-check identifier, so do not invent synthetic native IDs solely '
+                          'for catalog coverage'),
+ 'targets-ipv6-wordlist': ('native_target_planner/api/ui',
+                           'Builds supplied hexadecimal IPv6 suffix candidates only, optional left '
+                           'alignment; no built-in dictionary, guessing or scan; real read-only offline '
+                           'prepare API mode ipv6_suffixes with explicit preview/apply, '
+                           'exclusions/deduplication; no ResultRow or existing native-check identifier, so '
+                           'do not invent synthetic native IDs solely for catalog coverage'),
+ 'targets-traceroute': ('native_target_planner/api/ui',
+                        'Imports up to4 supplied native historical path JSON reports and max128 validated '
+                        'literal hop observations only; no live trace or automatic new target; real '
+                        'read-only offline prepare API mode observed_path with explicit preview/apply, '
+                        'exclusions/deduplication; no ResultRow or existing native-check identifier, so do '
+                        'not invent synthetic native IDs solely for catalog coverage'),
+ 'targets-xml': ('native_target_planner/api/ui',
+                 'Imports bounded up-host literal addresses from supplied XML only; no source-file/network '
+                 'fetch or task creation; real read-only offline prepare API mode xml with explicit '
+                 'preview/apply, exclusions/deduplication; no ResultRow or existing native-check identifier, '
+                 'so do not invent synthetic native IDs solely for catalog coverage')})
+
+DEFERRED = {'citrix-enum-apps': 'UDP ICA browser application enumeration remains unimplemented. Existing '
+                     'native-citrix-apps-xml HTTP POST at explicit /scripts/wpnbr.dll is already counted by '
+                     'citrix-enum-apps-xml and must not be reused as a second completed workflow.',
+ 'citrix-enum-servers': 'UDP ICA browser server enumeration remains unimplemented. Existing '
+                        'native-citrix-servers-xml HTTP POST at explicit /scripts/wpnbr.dll is already '
+                        'counted by citrix-enum-servers-xml and must not be reused as a second completed '
+                        'workflow.',
+ 'tls-ticketbleed': 'Deferred: native-tls-ticketbleed emits an explicit not_assessed row and opens no '
+                    'transport. A genuine server-issued ticket from a completed handshake plus a second '
+                    'resumption trigger is not implemented by the current bounded adapter; no protocol '
+                    'assessment or completion credit.'}
+
+
 def build(source):
     names = {script.stem for script in source.glob('*.nse')}
     if set(PARTIAL) & set(IMPLEMENTED):
         raise ValueError('A behavior cannot have conflicting coverage mappings')
-    if missing := (set(PARTIAL) | set(IMPLEMENTED)) - names:
+    if set(DEFERRED) & (set(PARTIAL) | set(IMPLEMENTED)):
+        raise ValueError('Deferred behaviors cannot earn partial or implemented coverage')
+    if missing := (set(PARTIAL) | set(IMPLEMENTED) | set(DEFERRED)) - names:
         raise ValueError(f'Coverage mapping refers to missing behavior IDs: {sorted(missing)}')
     check_ids = [binding[1] for binding in IMPLEMENTED.values()]
     if len(check_ids) != len(set(check_ids)) or any(not check.startswith('native-') for check in check_ids):
@@ -282,7 +803,7 @@ def build(source):
                                        ('dos', 'disruption_test_environment'), ('fuzzer', 'fuzz_test_environment')]:
             if category in categories:
                 prerequisites.append(prerequisite)
-        adapter, limits = PARTIAL.get(script.stem, ('', 'Native implementation and independent response fixtures are pending'))
+        adapter, limits = PARTIAL.get(script.stem, ('', DEFERRED.get(script.stem, 'Native implementation and independent response fixtures are pending')))
         check_id = ''
         coverage = 'partial' if adapter else 'pending'
         if script.stem in IMPLEMENTED:

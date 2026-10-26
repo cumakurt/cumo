@@ -32,6 +32,7 @@ mod tests {
         let rows = snapshot["behaviors"].as_array().unwrap();
         assert_eq!(rows.len(), 619);
         let mut ids = std::collections::BTreeSet::new();
+        let mut native_ids = std::collections::BTreeSet::new();
         for row in rows {
             assert!(ids.insert(row["id"].as_str().unwrap()));
             assert!(
@@ -43,6 +44,8 @@ mod tests {
                 assert!(!row["adapter"].as_str().unwrap().is_empty());
             }
             if row["coverage"] == "implemented" {
+                assert!(native_ids.insert(row["native_check_id"].as_str().unwrap()),
+                    "Shared native checks cannot be counted as distinct completed workflows");
                 assert!(
                     row["native_check_id"]
                         .as_str()

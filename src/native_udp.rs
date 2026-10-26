@@ -33,67 +33,94 @@ pub fn probe_on(
     let port = endpoint.address.port();
     let basic = || crate::advanced::udp_probe_on(endpoint.address, timeout, endpoint.interface);
     let mut observation = if options.extended_checks {
-        match port {
-            69 => crate::native_tftp::probe_on(endpoint, timeout, &mut *active),
-            5684 => crate::native_coap::probe_on(
-                Endpoint {
-                    tls: true,
-                    ..endpoint
-                },
-                &options.coap_resource,
-                timeout,
-                &mut *active,
-            ),
-            5683 if options.coap_resource != crate::native_coap::DEFAULT_RESOURCE => {
-                crate::native_coap::probe_on(
-                    endpoint,
+        if let Some(profile) = selected_metadata_profile(port) {
+            metadata_probe(profile, endpoint, timeout, active)
+        } else {
+            match port {
+                69 => crate::native_tftp::probe_on(endpoint, timeout, &mut *active),
+                67 => crate::native_dhcp::probe_on(endpoint, timeout, &mut *active),
+                500 | 4500 => crate::datagram_discovery::probe_on(endpoint, timeout, &mut *active),
+                5684 => crate::native_coap::probe_on(
+                    Endpoint {
+                        tls: true,
+                        ..endpoint
+                    },
                     &options.coap_resource,
                     timeout,
                     &mut *active,
-                )
+                ),
+                5683 if options.coap_resource != crate::native_coap::DEFAULT_RESOURCE => {
+                    crate::native_coap::probe_on(
+                        endpoint,
+                        &options.coap_resource,
+                        timeout,
+                        &mut *active,
+                    )
+                }
+                137 => crate::native_netbios::probe_on(endpoint, timeout, &mut *active),
+                177 => crate::native_xdmcp::probe_on(endpoint, timeout, &mut *active),
+                3702 => crate::native_wsdd::probe_on(endpoint, timeout, &mut *active),
+                5353 => crate::native_dnssd::probe_on(
+                    endpoint,
+                    options.exclude_printers,
+                    timeout,
+                    &mut *active,
+                ),
+                8611 | 8612 => crate::native_bjnp::probe_on(
+                    endpoint,
+                    if port == 8611 {
+                        crate::native_bjnp::Device::Printer
+                    } else {
+                        crate::native_bjnp::Device::Scanner
+                    },
+                    timeout,
+                    &mut *active,
+                ),
+                623 => crate::native_ipmi::probe_on(endpoint, timeout, &mut *active),
+                10001 => crate::native_ubiquiti::probe_on(endpoint, timeout, &mut *active),
+                31337 => crate::native_backorifice::probe_on(endpoint, timeout, &mut *active),
+                3784 => crate::native_ventrilo::probe_on(endpoint, timeout, &mut *active),
+                2302 => crate::native_freelancer::probe_on(endpoint, timeout, &mut *active),
+                64738 => crate::native_murmur::probe_on(endpoint, timeout, &mut *active),
+                4569 => crate::native_iax2::probe_on(endpoint, timeout, &mut *active),
+                5060 => crate::native_sip::probe_on(endpoint, timeout, &mut *active),
+                3671 => crate::native_knx::probe_on(endpoint, timeout, &mut *active),
+                6481 => crate::native_service_tags::probe_on(endpoint, timeout, &mut *active),
+                6881..=6889 => crate::native_dht::probe_on(endpoint, timeout, &mut *active),
+                1434 => crate::native_sql_browser::probe_on(endpoint, timeout, &mut *active),
+                11211 => crate::native_memcached::udp(endpoint, timeout, &mut *active),
+                111 => crate::native_rpc::udp(endpoint, timeout, &mut *active),
+                1258 | 2126 | 3123 | 12444 | 13200 | 22126 | 23196 | 27138 | 27244 | 27777
+                | 28138 => crate::native_ase::probe_on(endpoint, timeout, &mut *active),
+                27960 => crate::native_quake::probe_on(endpoint, timeout, &mut *active),
+                27950 => crate::native_quake_master::probe_on(endpoint, timeout, &mut *active),
+                26000..=26004 => crate::native_quake1::probe_on(endpoint, timeout, &mut *active),
+                _ => basic(),
             }
-            137 => crate::native_netbios::probe_on(endpoint, timeout, &mut *active),
-            177 => crate::native_xdmcp::probe_on(endpoint, timeout, &mut *active),
-            3702 => crate::native_wsdd::probe_on(endpoint, timeout, &mut *active),
-            5353 => crate::native_dnssd::probe_on(
-                endpoint,
-                options.exclude_printers,
-                timeout,
-                &mut *active,
-            ),
-            8611 | 8612 => crate::native_bjnp::probe_on(
-                endpoint,
-                if port == 8611 {
-                    crate::native_bjnp::Device::Printer
-                } else {
-                    crate::native_bjnp::Device::Scanner
-                },
-                timeout,
-                &mut *active,
-            ),
-            623 => crate::native_ipmi::probe_on(endpoint, timeout, &mut *active),
-            10001 => crate::native_ubiquiti::probe_on(endpoint, timeout, &mut *active),
-            64738 => crate::native_murmur::probe_on(endpoint, timeout, &mut *active),
-            4569 => crate::native_iax2::probe_on(endpoint, timeout, &mut *active),
-            5060 => crate::native_sip::probe_on(endpoint, timeout, &mut *active),
-            3671 => crate::native_knx::probe_on(endpoint, timeout, &mut *active),
-            6481 => crate::native_service_tags::probe_on(endpoint, timeout, &mut *active),
-            6881..=6889 => crate::native_dht::probe_on(endpoint, timeout, &mut *active),
-            1434 => crate::native_sql_browser::probe_on(endpoint, timeout, &mut *active),
-            11211 => crate::native_memcached::udp(endpoint, timeout, &mut *active),
-            111 => crate::native_rpc::udp(endpoint, timeout, &mut *active),
-            1258 | 2126 | 3123 | 12444 | 13200 | 22126 | 23196 | 27138 | 27244 | 27777 | 28138 => {
-                crate::native_ase::probe_on(endpoint, timeout, &mut *active)
-            }
-            27960 => crate::native_quake::probe_on(endpoint, timeout, &mut *active),
-            27950 => crate::native_quake_master::probe_on(endpoint, timeout, &mut *active),
-            26000..=26004 => crate::native_quake1::probe_on(endpoint, timeout, &mut *active),
-            _ => basic(),
         }
     } else {
         basic()
     };
     if options.extended_checks {
+        // Keep the existing DNS-SD exchange on this shared port. The printer
+        // metadata query is additional, directed and excluded by printer policy.
+        if port == 5353 && !options.exclude_printers && active() {
+            let lexmark = metadata_probe(MetadataProfile::Lexmark, endpoint, timeout, active);
+            if lexmark.status == "responded" {
+                observation.status = "responded".into();
+                observation.protocol = "DNS-SD / Lexmark HBN3 advertisements".into();
+                observation.evidence = "Bounded directed DNS-SD and Lexmark HBN3 advertisement exchanges on the same selected UDP endpoint. Metadata rows retain their protocol origin; returned addresses are never contacted".into();
+            }
+            // A shared-port DNS-SD inventory can fill the report budget before
+            // printer metadata is appended. Keep the workflow status first so
+            // truncation never turns missing or rejected metadata into success.
+            let (statuses, details): (Vec<_>, Vec<_>) = lexmark
+                .records
+                .into_iter()
+                .partition(|record| record.name.ends_with("/status"));
+            observation.records.splice(..0, statuses);
+            observation.records.extend(details);
+        }
         if port == 123 && observation.protocol == "NTP" {
             ntp_metadata(&mut observation, endpoint, timeout, &mut *active);
         }
@@ -124,6 +151,104 @@ pub fn probe_on(
     bound_records(&mut observation);
     observation
 }
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum MetadataProfile {
+    Lexmark,
+    Vuze,
+    Wdb,
+}
+
+fn selected_metadata_profile(port: u16) -> Option<MetadataProfile> {
+    match port {
+        9100 => Some(MetadataProfile::Lexmark),
+        17555 | 49160..=49162 => Some(MetadataProfile::Vuze),
+        17185 => Some(MetadataProfile::Wdb),
+        _ => None,
+    }
+}
+
+fn metadata_probe(
+    profile: MetadataProfile,
+    endpoint: Endpoint<'_>,
+    timeout: Duration,
+    active: &mut dyn FnMut() -> bool,
+) -> UdpObservation {
+    let (protocol, rows) = match profile {
+        MetadataProfile::Lexmark => (
+            "Lexmark HBN3 advertisement",
+            crate::native_lexmark::run(endpoint, timeout, active),
+        ),
+        MetadataProfile::Vuze => (
+            "Vuze/Azureus DHT advertisement",
+            crate::native_vuze::run(endpoint, timeout, active),
+        ),
+        MetadataProfile::Wdb => {
+            let mut observation = crate::native_wdb::probe_on(endpoint, timeout, active);
+            // The WDB adapter projects only an actual observed row as responded.
+            let status = if observation.status == "responded" {
+                "observed"
+            } else {
+                "not_assessed"
+            };
+            observation.records.insert(
+                0,
+                crate::advanced::Record {
+                    kind: "native-wdb-version".into(),
+                    name: "native-wdb-version/status".into(),
+                    value: status.into(),
+                },
+            );
+            return observation;
+        }
+    };
+    let mut observation = UdpObservation {
+        port: endpoint.address.port(),
+        status: "unknown".into(),
+        protocol: protocol.into(),
+        evidence: "Selected UDP inventory was cancelled before a complete advertisement".into(),
+        records: Vec::new(),
+    };
+    // Persist typed workflow outcomes before fields so a report limit cannot
+    // hide the difference between an advertisement and an unassessed exchange.
+    for row in &rows {
+        observation.records.push(crate::advanced::Record {
+            kind: row.id.clone(),
+            name: format!("{}/status", row.id),
+            value: row.status.clone(),
+        });
+    }
+    if rows.is_empty() {
+        let check_id = match profile {
+            MetadataProfile::Lexmark => "native-lexmark-config",
+            MetadataProfile::Vuze => "native-vuze-dht-info",
+            MetadataProfile::Wdb => "native-wdb-version",
+        };
+        observation.records.push(crate::advanced::Record {
+            kind: check_id.into(),
+            name: format!("{check_id}/status"),
+            value: "not_assessed".into(),
+        });
+    }
+    for row in rows {
+        observation.evidence = row.evidence;
+        if row.status == "observed" {
+            observation.status = "responded".into();
+        }
+        observation
+            .records
+            .extend(
+                row.details
+                    .into_iter()
+                    .map(|(name, values)| crate::advanced::Record {
+                        kind: row.id.clone(),
+                        name,
+                        value: values.join("; "),
+                    }),
+            );
+    }
+    observation
+}
+
 fn ntp_metadata(
     observation: &mut UdpObservation,
     endpoint: Endpoint<'_>,
@@ -355,5 +480,176 @@ mod tests {
             assert!(observation.evidence.contains("cancelled"));
         }
         assert!(socket.recv_from(&mut [0]).is_err());
+    }
+    #[test]
+    fn selected_metadata_ports_route_through_the_production_profile_and_persist() {
+        for (port, expected_kind) in [
+            (9100, "native-lexmark-config"),
+            (17555, "native-vuze-dht-info"),
+            (17185, "native-wdb-version"),
+        ] {
+            let socket = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+            socket
+                .set_read_timeout(Some(Duration::from_secs(2)))
+                .unwrap();
+            let address = socket.local_addr().unwrap();
+            let server = std::thread::spawn(move || {
+                let mut bytes = [0; 512];
+                let (size, peer) = socket.recv_from(&mut bytes).unwrap();
+                let mut reply = Vec::new();
+                match port {
+                    9100 => {
+                        assert_eq!(size, 17);
+                        assert_eq!(&bytes[12..17], &[0, 0, 12, 0, 1]);
+                        reply.extend_from_slice(&bytes[..2]);
+                        // Answer with no question and a single root IN TXT RR.
+                        reply.extend_from_slice(&[0x84, 0, 0, 0, 0, 1, 0, 0, 0, 0]);
+                        reply.extend_from_slice(&[0, 0, 16, 0, 1, 0, 0, 0, 0]);
+                        let value = b"PASSWORDSET: TRUE";
+                        reply.extend_from_slice(&((value.len() + 1) as u16).to_be_bytes());
+                        reply.push(value.len() as u8);
+                        reply.extend_from_slice(value);
+                    }
+                    17555 => {
+                        assert_eq!(size, 42);
+                        assert_eq!(&bytes[8..12], &1024u32.to_be_bytes());
+                        reply.extend_from_slice(&1025u32.to_be_bytes());
+                        reply.extend_from_slice(&bytes[12..16]);
+                        reply.extend_from_slice(&bytes[..8]);
+                        reply.extend_from_slice(&[50, 0]);
+                        reply.extend_from_slice(&[0; 8]);
+                    }
+                    17185 => {
+                        assert_eq!(size, 64);
+                        assert_eq!(&bytes[20..24], &1u32.to_be_bytes());
+                        let xid = u32::from_be_bytes(bytes[..4].try_into().unwrap());
+                        for word in [xid, 1, 0, 0, 0, 0, 0, 0, 0, 3, 0x322e3000, 1500, 0, 0] {
+                            reply.extend_from_slice(&word.to_be_bytes());
+                        }
+                    }
+                    _ => unreachable!(),
+                }
+                socket.send_to(&reply, peer).unwrap();
+                if port == 17185 {
+                    let (size, cleanup_peer) = socket.recv_from(&mut bytes).unwrap();
+                    assert_eq!(size, 64);
+                    assert_eq!(cleanup_peer, peer);
+                    assert_eq!(&bytes[20..24], &2u32.to_be_bytes());
+                }
+            });
+            let profile =
+                selected_metadata_profile(port).expect("selected production port profile");
+            let observation = metadata_probe(
+                profile,
+                Endpoint {
+                    address,
+                    host: "localhost",
+                    interface: "",
+                    tls: false,
+                },
+                Duration::from_millis(400),
+                &mut || true,
+            );
+            server.join().unwrap();
+            assert_eq!(observation.status, "responded", "{port}");
+            assert!(
+                observation
+                    .records
+                    .iter()
+                    .any(|row| row.kind == expected_kind)
+            );
+            assert_eq!(
+                observation.records[0].name,
+                format!("{expected_kind}/status")
+            );
+            assert_eq!(observation.records[0].value, "observed");
+            let report = crate::advanced::Report {
+                udp: vec![observation],
+                ..Default::default()
+            };
+            crate::advanced::validate_report(&report).unwrap();
+            let reloaded: crate::advanced::Report =
+                serde_json::from_slice(&serde_json::to_vec(&report).unwrap()).unwrap();
+            crate::advanced::validate_report(&reloaded).unwrap();
+        }
+        for port in [49160, 49161, 49162] {
+            assert_eq!(selected_metadata_profile(port), Some(MetadataProfile::Vuze));
+        }
+        // Shared DNS-SD and BitTorrent ports keep their existing primary profiles.
+        assert_eq!(selected_metadata_profile(5353), None);
+        assert_eq!(selected_metadata_profile(6881), None);
+    }
+    #[test]
+    fn cancelled_selected_metadata_profiles_keep_not_assessed_status_before_any_fields() {
+        let socket = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+        socket.set_nonblocking(true).unwrap();
+        let endpoint = Endpoint {
+            address: socket.local_addr().unwrap(),
+            host: "localhost",
+            interface: "",
+            tls: false,
+        };
+        for (profile, id) in [
+            (MetadataProfile::Lexmark, "native-lexmark-config"),
+            (MetadataProfile::Vuze, "native-vuze-dht-info"),
+            (MetadataProfile::Wdb, "native-wdb-version"),
+        ] {
+            let observation =
+                metadata_probe(profile, endpoint, Duration::from_millis(100), &mut || false);
+            assert_eq!(observation.status, "unknown");
+            assert_eq!(observation.records[0].name, format!("{id}/status"));
+            assert_eq!(observation.records[0].value, "not_assessed");
+            assert!(socket.recv_from(&mut [0; 128]).is_err());
+            crate::advanced::validate_report(&crate::advanced::Report {
+                udp: vec![observation],
+                ..Default::default()
+            })
+            .unwrap();
+        }
+    }
+
+    #[test]
+    fn malformed_selected_metadata_stays_not_assessed_in_the_udp_adapter() {
+        for (profile, id) in [
+            (MetadataProfile::Lexmark, "native-lexmark-config"),
+            (MetadataProfile::Vuze, "native-vuze-dht-info"),
+        ] {
+            let socket = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+            socket
+                .set_read_timeout(Some(Duration::from_secs(2)))
+                .unwrap();
+            let address = socket.local_addr().unwrap();
+            let server = std::thread::spawn(move || {
+                let mut request = [0; 128];
+                let (_, peer) = socket.recv_from(&mut request).unwrap();
+                socket.send_to(&[0; 3], peer).unwrap();
+            });
+            let observation = metadata_probe(
+                profile,
+                Endpoint {
+                    address,
+                    host: "localhost",
+                    interface: "",
+                    tls: false,
+                },
+                Duration::from_millis(100),
+                &mut || true,
+            );
+            server.join().unwrap();
+            assert_eq!(observation.status, "unknown");
+            assert_eq!(observation.records[0].name, format!("{id}/status"));
+            assert_eq!(observation.records[0].value, "not_assessed");
+            assert!(
+                observation
+                    .records
+                    .iter()
+                    .all(|row| row.value != "observed")
+            );
+            crate::advanced::validate_report(&crate::advanced::Report {
+                udp: vec![observation],
+                ..Default::default()
+            })
+            .unwrap();
+        }
     }
 }

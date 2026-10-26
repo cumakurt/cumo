@@ -192,6 +192,65 @@ fn write_transport_message(socket: &mut TcpStream, bytes: &[u8]) {
         socket.write_all(&tpkt(&body)).unwrap();
     }
 }
+fn serve_identify_exchange(mut socket: TcpStream, wrong_invoke: bool) {
+    socket
+        .set_read_timeout(Some(Duration::from_secs(3)))
+        .unwrap();
+    let cr = read_packet(&mut socket);
+    assert_eq!(cr[1], 0xe0);
+    assert_eq!(&cr[2..4], &[0, 0]);
+    let parameters = session_fields(&cr[7..]).unwrap();
+    assert_eq!(field(&parameters, 0xc1).unwrap(), &[0, 1]);
+    assert_eq!(field(&parameters, 0xc2).unwrap(), &[0, 1]);
+    let mut confirm = vec![6, 0xd0];
+    confirm.extend(&cr[4..6]);
+    confirm.extend([0, 1, 0]);
+    socket.write_all(&tpkt(&confirm)).unwrap(); // No size option -> 128-byte default.
+    let association = read_transport_message(&mut socket);
+    assert_eq!(association[0], 13);
+    assert!(session_payload(&association, 13).is_ok());
+    let connect_accept = joined([
+        session_item(5, &joined([session_item(19, &[0]), session_item(22, &[2])])),
+        session_item(20, &[0, 2]),
+        session_item(52, &[0, 1]),
+        session_item(193, &accept_presentation(true)),
+    ]);
+    write_transport_message(&mut socket, &session_item(14, &connect_accept));
+    let request = read_transport_message(&mut socket);
+    let mut confirmed = Der {
+        bytes: single(mms_payload(&request).unwrap(), 0xa0).unwrap(),
+        at: 0,
+    };
+    let invoke = unsigned(confirmed.expected(2).unwrap()).unwrap();
+    assert_ne!(invoke, 0);
+    assert!(confirmed.expected(0x82).unwrap().is_empty());
+    confirmed.done().unwrap();
+    write_transport_message(
+        &mut socket,
+        &data(
+            &identify_reply(if wrong_invoke { invoke ^ 1 } else { invoke }),
+            3,
+        ),
+    );
+    if !wrong_invoke {
+        let conclude = read_transport_message(&mut socket);
+        assert!(
+            single(mms_payload(&conclude).unwrap(), 0x8b)
+                .unwrap()
+                .is_empty()
+        );
+        write_transport_message(&mut socket, &data(&tlv(0x8c, &[]), 3));
+        let finish = read_transport_message(&mut socket);
+        let release = presentation_payload(session_payload(&finish, 9).unwrap(), 1).unwrap();
+        assert_eq!(
+            unsigned(single(single(release, 0x62).unwrap(), 0x80).unwrap()).unwrap(),
+            0
+        );
+        let reply = presentation(1, &tlv(0x63, &[]));
+        write_transport_message(&mut socket, &session_item(10, &session_item(193, &reply)));
+    }
+    assert_eq!(socket.read(&mut [0; 64]).unwrap(), 0);
+}
 #[test]
 fn private_wire_exchange_identifies_with_fragmentation_and_releases_without_any_variable_operation()
 {
@@ -199,65 +258,8 @@ fn private_wire_exchange_identifies_with_fragmentation_and_releases_without_any_
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let address = listener.local_addr().unwrap();
         let peer = std::thread::spawn(move || {
-            let (mut socket, _) = listener.accept().unwrap();
-            socket
-                .set_read_timeout(Some(Duration::from_secs(3)))
-                .unwrap();
-            let cr = read_packet(&mut socket);
-            assert_eq!(cr[1], 0xe0);
-            assert_eq!(&cr[2..4], &[0, 0]);
-            let parameters = session_fields(&cr[7..]).unwrap();
-            assert_eq!(field(&parameters, 0xc1).unwrap(), &[0, 1]);
-            assert_eq!(field(&parameters, 0xc2).unwrap(), &[0, 1]);
-            let mut confirm = vec![6, 0xd0];
-            confirm.extend(&cr[4..6]);
-            confirm.extend([0, 1, 0]);
-            socket.write_all(&tpkt(&confirm)).unwrap(); // No size option -> 128-byte default.
-            let association = read_transport_message(&mut socket);
-            assert_eq!(association[0], 13);
-            assert!(session_payload(&association, 13).is_ok());
-            let connect_accept = joined([
-                session_item(5, &joined([session_item(19, &[0]), session_item(22, &[2])])),
-                session_item(20, &[0, 2]),
-                session_item(52, &[0, 1]),
-                session_item(193, &accept_presentation(true)),
-            ]);
-            write_transport_message(&mut socket, &session_item(14, &connect_accept));
-            let request = read_transport_message(&mut socket);
-            let mut confirmed = Der {
-                bytes: single(mms_payload(&request).unwrap(), 0xa0).unwrap(),
-                at: 0,
-            };
-            let invoke = unsigned(confirmed.expected(2).unwrap()).unwrap();
-            assert_ne!(invoke, 0);
-            assert!(confirmed.expected(0x82).unwrap().is_empty());
-            confirmed.done().unwrap();
-            write_transport_message(
-                &mut socket,
-                &data(
-                    &identify_reply(if wrong_invoke { invoke ^ 1 } else { invoke }),
-                    3,
-                ),
-            );
-            if !wrong_invoke {
-                let conclude = read_transport_message(&mut socket);
-                assert!(
-                    single(mms_payload(&conclude).unwrap(), 0x8b)
-                        .unwrap()
-                        .is_empty()
-                );
-                write_transport_message(&mut socket, &data(&tlv(0x8c, &[]), 3));
-                let finish = read_transport_message(&mut socket);
-                let release =
-                    presentation_payload(session_payload(&finish, 9).unwrap(), 1).unwrap();
-                assert_eq!(
-                    unsigned(single(single(release, 0x62).unwrap(), 0x80).unwrap()).unwrap(),
-                    0
-                );
-                let reply = presentation(1, &tlv(0x63, &[]));
-                write_transport_message(&mut socket, &session_item(10, &session_item(193, &reply)));
-            }
-            assert_eq!(socket.read(&mut [0; 64]).unwrap(), 0);
+            let (socket, _) = listener.accept().unwrap();
+            serve_identify_exchange(socket, wrong_invoke);
         });
         let row = run(
             Endpoint {
@@ -288,6 +290,26 @@ fn private_wire_exchange_identifies_with_fragmentation_and_releases_without_any_
         }
         assert!(crate::protocol_checks::validate(&[row]));
     }
+}
+#[test]
+fn inventory_dispatch_registers_a_validated_mms_identity_after_complete_association() {
+    let rows = crate::native_transport_fixture::run("MMS", |socket| {
+        serve_identify_exchange(socket, false)
+    });
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].id, "native-mms-identify");
+    assert_eq!(rows[0].status, "observed");
+    assert!(crate::protocol_checks::validate(&rows));
+    assert_eq!(
+        crate::native_inventory::confirmed_protocol(&rows),
+        Some("MMS")
+    );
+    assert_eq!(rows[0].details["Vendor advertisement"], ["Fixture vendor"]);
+    assert_eq!(rows[0].details["Model advertisement"], ["Fixture model"]);
+    assert_eq!(rows[0].details["Revision advertisement"], ["1.2.3"]);
+    let saved = serde_json::to_string(&rows).unwrap();
+    assert!(!saved.contains("\\u0003\\u0000"));
+    assert!(!saved.contains("\\u0002\\u00f0"));
 }
 #[test]
 fn unicast_scope_and_cancellation_precede_network_activity() {

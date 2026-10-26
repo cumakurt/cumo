@@ -1475,8 +1475,13 @@ mod tests {
 
     #[test]
     fn advanced_scope_options_and_progress_round_trip_without_starting_network() {
+        // Base64 of string("ssh-ed25519") + string(32 bytes of 0x07).
+        const PUBLIC_KEY: &str =
+            "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcH";
+        // SHA-256 of "cumo-ssh-host-key-fixture", base64 without padding.
+        const HOSTKEY: &str = "SHA256:Jc/Beb1A1ui9M5bd4DNWEv6JYPn+fzW4BvAyqKLL/f4";
         let (directory, store) = rule_test_store();
-        let request = json!({"name":"Advanced scope fixture","targets":"https://[::1]:8443/app?q=1 2001:db8::1 192.0.2.1","ports":"80,443","advanced":{"udp":true,"udp_ports":"53","mdns":true,"upnp":true,"icmp_ping":true,"extended_checks":true,"dns_zone":"example.test","ldap_search_base":"DC=example,DC=test","http_metadata_paths":["/~reader","/settings.ini.bak"],"http_virtual_hosts":["app.example.test"],"socks_echo_target":"192.0.2.10:7007","afp_guest_inventory":true}});
+        let request = json!({"name":"Advanced scope fixture","targets":"https://[::1]:8443/app?q=1 2001:db8::1 192.0.2.1","ports":"80,443","advanced":{"udp":true,"udp_ports":"53","mdns":true,"upnp":true,"icmp_ping":true,"extended_checks":true,"dns_zone":"example.test","ldap_search_base":"DC=example,DC=test","http_metadata_paths":["/~reader","/settings.ini.bak"],"http_virtual_hosts":["app.example.test"],"socks_echo_target":"192.0.2.10:7007","ssh_userauth_username":"audit-reader","ssh_userauth_public_key":PUBLIC_KEY,"ssh_userauth_hostkey":HOSTKEY,"mms_identify":true,"afp_guest_inventory":true}});
         dispatch(
             &store,
             "POST",
@@ -1506,6 +1511,19 @@ mod tests {
             backup["tasks"][0]["advanced"]["socks_echo_target"],
             "192.0.2.10:7007"
         );
+        assert_eq!(
+            backup["tasks"][0]["advanced"]["ssh_userauth_username"],
+            "audit-reader"
+        );
+        assert_eq!(
+            backup["tasks"][0]["advanced"]["ssh_userauth_public_key"],
+            PUBLIC_KEY
+        );
+        assert_eq!(
+            backup["tasks"][0]["advanced"]["ssh_userauth_hostkey"],
+            HOSTKEY
+        );
+        assert_eq!(backup["tasks"][0]["advanced"]["mms_identify"], true);
         dispatch(
             &store,
             "POST",
@@ -1541,6 +1559,29 @@ mod tests {
                 .socks_echo_target,
             "192.0.2.10:7007"
         );
+        assert_eq!(
+            store.lock().unwrap().workspace.tasks[0]
+                .advanced
+                .ssh_userauth_username,
+            "audit-reader"
+        );
+        assert_eq!(
+            store.lock().unwrap().workspace.tasks[0]
+                .advanced
+                .ssh_userauth_public_key,
+            PUBLIC_KEY
+        );
+        assert_eq!(
+            store.lock().unwrap().workspace.tasks[0]
+                .advanced
+                .ssh_userauth_hostkey,
+            HOSTKEY
+        );
+        assert!(
+            store.lock().unwrap().workspace.tasks[0]
+                .advanced
+                .mms_identify
+        );
         let before = dispatch(&store, "GET", "/api/state", b"").unwrap();
         let mut invalid = request.clone();
         invalid["advanced"]["udp_ports"] = json!("1-129");
@@ -1562,6 +1603,119 @@ mod tests {
                 "POST",
                 "/api/tasks",
                 &serde_json::to_vec(&invalid_guest).unwrap()
+            )
+            .is_err()
+        );
+        assert_eq!(dispatch(&store, "GET", "/api/state", b"").unwrap(), before);
+        let mut whitespace_username = request.clone();
+        whitespace_username["advanced"]["ssh_userauth_username"] = json!("two words");
+        assert!(
+            dispatch(
+                &store,
+                "POST",
+                "/api/tasks",
+                &serde_json::to_vec(&whitespace_username).unwrap()
+            )
+            .is_err()
+        );
+        assert_eq!(dispatch(&store, "GET", "/api/state", b"").unwrap(), before);
+        let mut malformed_public_key = request.clone();
+        malformed_public_key["advanced"]["ssh_userauth_public_key"] =
+            json!("ssh-ed25519 not-base64");
+        assert!(
+            dispatch(
+                &store,
+                "POST",
+                "/api/tasks",
+                &serde_json::to_vec(&malformed_public_key).unwrap()
+            )
+            .is_err()
+        );
+        assert_eq!(dispatch(&store, "GET", "/api/state", b"").unwrap(), before);
+        let mut abbreviated_hostkey = request.clone();
+        abbreviated_hostkey["advanced"]["ssh_userauth_hostkey"] = json!("SHA256:abc");
+        assert!(
+            dispatch(
+                &store,
+                "POST",
+                "/api/tasks",
+                &serde_json::to_vec(&abbreviated_hostkey).unwrap()
+            )
+            .is_err()
+        );
+        assert_eq!(dispatch(&store, "GET", "/api/state", b"").unwrap(), before);
+        let mut public_key_without_username = request.clone();
+        public_key_without_username["advanced"]["ssh_userauth_username"] = json!("");
+        assert!(
+            dispatch(
+                &store,
+                "POST",
+                "/api/tasks",
+                &serde_json::to_vec(&public_key_without_username).unwrap()
+            )
+            .is_err()
+        );
+        assert_eq!(dispatch(&store, "GET", "/api/state", b"").unwrap(), before);
+        let mut invalid_private_key = request.clone();
+        invalid_private_key["advanced"]["ssh_userauth_public_key"] =
+            json!("-----BEGIN OPENSSH PRIVATE KEY-----");
+        assert!(
+            dispatch(
+                &store,
+                "POST",
+                "/api/tasks",
+                &serde_json::to_vec(&invalid_private_key).unwrap()
+            )
+            .is_err()
+        );
+        assert_eq!(dispatch(&store, "GET", "/api/state", b"").unwrap(), before);
+        let mut noncanonical_pin = request.clone();
+        noncanonical_pin["advanced"]["ssh_userauth_hostkey"] =
+            json!("SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAB");
+        assert!(
+            dispatch(
+                &store,
+                "POST",
+                "/api/tasks",
+                &serde_json::to_vec(&noncanonical_pin).unwrap()
+            )
+            .is_err()
+        );
+        assert_eq!(dispatch(&store, "GET", "/api/state", b"").unwrap(), before);
+        // The MMS and SSH scope gates follow the other extended-check gates, so
+        // clear those independently rejected fields first; otherwise AFP, DNS,
+        // LDAP, HTTP or SOCKS validation would mask the gate under test.
+        let mut scope_gate = request.clone();
+        scope_gate["advanced"]["afp_guest_inventory"] = json!(false);
+        scope_gate["advanced"]["dns_zone"] = json!("");
+        scope_gate["advanced"]["ldap_search_base"] = json!("");
+        scope_gate["advanced"]["http_metadata_paths"] = json!([]);
+        scope_gate["advanced"]["http_virtual_hosts"] = json!([]);
+        scope_gate["advanced"]["socks_echo_target"] = json!("");
+        let mut mms_without_extended_checks = scope_gate.clone();
+        mms_without_extended_checks["advanced"]["extended_checks"] = json!(false);
+        mms_without_extended_checks["advanced"]["ssh_userauth_username"] = json!("");
+        mms_without_extended_checks["advanced"]["ssh_userauth_public_key"] = json!("");
+        mms_without_extended_checks["advanced"]["ssh_userauth_hostkey"] = json!("");
+        assert!(
+            dispatch(
+                &store,
+                "POST",
+                "/api/tasks",
+                &serde_json::to_vec(&mms_without_extended_checks).unwrap()
+            )
+            .is_err()
+        );
+        assert_eq!(dispatch(&store, "GET", "/api/state", b"").unwrap(), before);
+        let mut username_without_extended_checks = scope_gate.clone();
+        username_without_extended_checks["advanced"]["extended_checks"] = json!(false);
+        username_without_extended_checks["advanced"]["mms_identify"] = json!(false);
+        assert!(
+            dispatch(
+                &store,
+                "POST",
+                "/api/tasks",
+                &serde_json::to_vec(&username_without_extended_checks).unwrap()
             )
             .is_err()
         );

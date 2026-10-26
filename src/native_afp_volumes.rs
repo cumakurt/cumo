@@ -111,7 +111,9 @@ pub fn run(
         let version = version.unwrap();
         let mut login = vec![18, version.len() as u8];
         login.extend(version.as_bytes());
-        login.push(14);
+        // Pascal UAM string: the length is the full 15-byte name, matching the
+        // reference FPLogin "Bs1" encoding; a 14-byte prefix is truncated.
+        login.push(b"No User Authent".len() as u8);
         login.extend(b"No User Authent");
         session.send(&frame(2, id, &login))?;
         let (code, body) = reply(&mut session, 2, id)?;

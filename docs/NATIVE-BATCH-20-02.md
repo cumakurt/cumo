@@ -1,5 +1,8 @@
 # Second twenty-workflow delivery group
 
+> Historical checkpoint. Superseded by the single current continuation record in
+> [NATIVE-BATCH-200-01.md](NATIVE-BATCH-200-01.md); counts below are not current.
+
 Baseline: 173 implemented bounded workflows, 22 partial, 424 pending.
 Target: 193 implemented bounded workflows, 22 partial, 404 pending (619 total).
 Statuses change only after actual integration and independent fixtures exist.

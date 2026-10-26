@@ -1,5 +1,8 @@
 # Current twenty-workflow implementation batch
 
+> Historical checkpoint. Superseded by the single current continuation record in
+> [NATIVE-BATCH-200-01.md](NATIVE-BATCH-200-01.md); counts below are not current.
+
 Baseline: 153 implemented bounded workflows, 22 partial, 444 pending (619 entries).
 Implemented after this batch: 173 bounded workflows, 22 partial, 424 pending.
 Final validation is recorded at the end after all required stages pass.

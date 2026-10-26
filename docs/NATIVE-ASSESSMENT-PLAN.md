@@ -1,5 +1,9 @@
 # Native assessment implementation plan
 
+> Status: historical implementation contract. The single current continuation
+> and coverage record is [NATIVE-BATCH-200-01.md](NATIVE-BATCH-200-01.md);
+> current catalog counts come from `resources/native-behavior-inventory.json`.
+
 ## Delivery contract
 
 Each executable check requires a native request/response implementation, bounded
@@ -105,8 +109,10 @@ Selected MCMP proxy PING and redacted configuration summaries add one workflow,
 without backend parameters or management mutations. Fixed JRMP Registry.list adds
 partial RMI registry discovery; object/classpath enumeration remains pending.
 FTP SYST/STAT includes a bounded anonymous-only control fallback; directory/file
-authorization remains partial. Coverage is
-213 native workflows, 22 partial entries and 384 pending entries; complete reference
+authorization remains partial. At this checkpoint coverage was
+213 native workflows, 22 partial entries and 384 pending entries; the reconciled
+catalog is now 276 implemented, 38 partial and 305 pending, maintained in
+[NATIVE-BATCH-200-01.md](NATIVE-BATCH-200-01.md). Complete reference
 CLI compatibility remains unasserted. Exhaustive cipher/service/OS coverage and the pending CVE-specific,
 authenticated, external and state-changing workflows remain unfinished.
 
@@ -758,6 +764,7 @@ unasserted. IT and OT discovery remain in scope per the latest operator directio
 
 Operator cadence update: subsequent delivery/combined validation groups contain
 200 workflows, starting with `docs/NATIVE-BATCH-200-01.md`. The incomplete fourth
-20-workflow candidates are included in that group. Validated coverage remains
-213/22/384 until actual integration and the new combined gate succeed. IT and OT
-remain included; no full reference parity or placeholder execution is claimed.
+20-workflow candidates are included in that group. The reconciled catalog after
+the collective gate is 276 implemented, 38 partial and 305 pending; the single
+current continuation record is `docs/NATIVE-BATCH-200-01.md`. IT and OT remain
+included; no full reference parity or placeholder execution is claimed.

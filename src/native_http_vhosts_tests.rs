@@ -110,11 +110,13 @@ fn failed_baseline_and_cancelled_profiles_do_not_claim_distinct_virtual_hosts() 
     let response = SelectedResource {
         status: 200,
         mime: Some("text/plain".into()),
+        location: None,
         body: b"same".to_vec(),
     };
     let other = SelectedResource {
         status: 403,
         mime: None,
+        location: None,
         body: vec![],
     };
     assert!(comparison(&response, &other).contains("status"));

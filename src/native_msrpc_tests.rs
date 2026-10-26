@@ -12,7 +12,7 @@ fn floor(out: &mut Vec<u8>, lhs: &[u8], rhs: &[u8]) {
     out.extend((rhs.len() as u16).to_le_bytes());
     out.extend(rhs);
 }
-fn example_tower(port: u16) -> Vec<u8> {
+fn example_tower_at(port: u16, address: [u8; 4]) -> Vec<u8> {
     let mut bytes = 5u16.to_le_bytes().to_vec();
     let mut interface = vec![13];
     interface.extend([
@@ -28,10 +28,13 @@ fn example_tower(port: u16) -> Vec<u8> {
     floor(&mut bytes, &transfer, &[0, 0]);
     floor(&mut bytes, &[11], &[0, 0]);
     floor(&mut bytes, &[7], &port.to_be_bytes());
-    floor(&mut bytes, &[9], &[192, 0, 2, 99]);
+    floor(&mut bytes, &[9], &address);
     bytes
 }
 fn example_page(handle: [u8; 20], port: Option<u16>, status: u32) -> Vec<u8> {
+    example_page_at(handle, port, status, [192, 0, 2, 99])
+}
+fn example_page_at(handle: [u8; 20], port: Option<u16>, status: u32, address: [u8; 4]) -> Vec<u8> {
     let mut bytes = handle.to_vec();
     bytes.extend(u32::from(port.is_some()).to_le_bytes());
     for value in [1, 0, u32::from(port.is_some())] {
@@ -45,7 +48,7 @@ fn example_page(handle: [u8; 20], port: Option<u16>, status: u32) -> Vec<u8> {
         bytes.extend((label.len() as u32).to_le_bytes());
         bytes.extend(label);
         align(&mut bytes);
-        let tower = example_tower(port);
+        let tower = example_tower_at(port, address);
         for _ in 0..2 {
             bytes.extend((tower.len() as u32).to_le_bytes());
         }
@@ -252,6 +255,84 @@ fn private_wire_lookup_observes_four_one_entry_pages_reassembles_fragments_then_
     let saved = serde_json::to_string(&row).unwrap();
     assert!(!saved.contains("private-label"));
     assert!(!saved.contains("192.0.2.99"));
+}
+#[test]
+fn inventory_dispatch_registers_a_validated_msrpc_endpoint_advertisement() {
+    // Advertised endpoints point at live loopback listeners so a regression that
+    // follows returned towers is observable instead of silently connecting away.
+    let returned_endpoints = (0..4)
+        .map(|_| std::net::TcpListener::bind("127.0.0.1:0").unwrap())
+        .collect::<Vec<_>>();
+    let advertised_ports = returned_endpoints
+        .iter()
+        .map(|listener| listener.local_addr().unwrap().port())
+        .collect::<Vec<_>>();
+    let trapped_ports = advertised_ports.clone();
+    let rows = crate::native_transport_fixture::run("MSRPC", move |mut socket| {
+        let (call, body) = read_request(&mut socket, 11);
+        assert_eq!(body.len(), 56);
+        assert_eq!(&body[..4], &[0, 16, 0, 16]);
+        socket
+            .write_all(&wire(12, 3, call, &acknowledgment()))
+            .unwrap();
+        let mut previous = call;
+        let mut handle = [9; 20];
+        handle[..4].fill(0);
+        for (index, port) in trapped_ports.iter().enumerate() {
+            let (call, body) = read_request(&mut socket, 0);
+            assert_eq!(call, previous.wrapping_add(1));
+            previous = call;
+            // One-entry requests: stub length 40, operation 2 and a single count/maximum.
+            assert_eq!(&body[..8], &[40, 0, 0, 0, 0, 0, 2, 0]);
+            assert_eq!(&body[24..44], if index == 0 { &[0; 20] } else { &handle });
+            let stub = example_page_at(handle, Some(*port), 0, [127, 0, 0, 1]);
+            socket.write_all(&reply(call, &stub, 3)).unwrap();
+        }
+        let (call, body) = read_request(&mut socket, 0);
+        assert_eq!(call, previous.wrapping_add(1));
+        assert_eq!(&body[..8], &[20, 0, 0, 0, 0, 0, 4, 0]);
+        assert_eq!(&body[8..], &handle);
+        socket.write_all(&reply(call, &[0; 24], 3)).unwrap();
+        let deadline = std::time::Instant::now() + Duration::from_millis(200);
+        for listener in &returned_endpoints {
+            listener.set_nonblocking(true).unwrap();
+            loop {
+                match listener.accept() {
+                    Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                        if std::time::Instant::now() >= deadline {
+                            break;
+                        }
+                        std::thread::sleep(Duration::from_millis(5));
+                    }
+                    other => panic!("returned endpoint was connected to: {other:?}"),
+                }
+            }
+        }
+        socket.shutdown(std::net::Shutdown::Write).unwrap();
+    });
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].id, "native-msrpc-endpoint-map");
+    assert_eq!(rows[0].status, "observed");
+    assert!(crate::protocol_checks::validate(&rows));
+    assert_eq!(
+        crate::native_inventory::confirmed_protocol(&rows),
+        Some("MSRPC")
+    );
+    let advertisements = &rows[0].details["Endpoint advertisements"];
+    assert_eq!(advertisements.len(), 4);
+    for (advertisement, port) in advertisements.iter().zip(&advertised_ports) {
+        assert!(advertisement.contains("e1af8308-5d1f-11c9-91a4-08002b14a0fa v3.0"));
+        assert!(advertisement.contains(&format!("TCP port {port}")));
+        assert!(advertisement.contains("advertisement only"));
+    }
+    assert!(
+        rows[0].details["Enumeration scope"][0]
+            .contains("4 complete pages; one entry requested per page")
+    );
+    assert!(rows[0].details["Cursor cleanup"][0].contains("Explicit handle free completed"));
+    let saved = serde_json::to_string(&rows).unwrap();
+    assert!(!saved.contains("private-label"));
+    assert!(!saved.contains("127.0.0.1"));
 }
 #[test]
 fn malformed_later_page_keeps_prior_advertisement_and_still_releases_returned_cursor() {

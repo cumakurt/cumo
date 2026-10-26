@@ -2,6 +2,27 @@
 use super::*;
 use std::io::{BufRead, BufReader, Read, Write};
 #[test]
+fn heuristic_greetings_and_display_markers_cannot_confirm_an_application_protocol() {
+    for id in [
+        "native-cccam-version",
+        "native-skypev2-version",
+        "native-cics-info",
+    ] {
+        let row = ResultRow {
+            id: id.into(),
+            status: "observed".into(),
+            ..Default::default()
+        };
+        assert_eq!(confirmed_protocol(&[row]), None);
+    }
+    let screen = ResultRow {
+        id: "native-tn3270-initial-screen".into(),
+        status: "observed".into(),
+        ..Default::default()
+    };
+    assert_eq!(confirmed_protocol(&[screen]), Some("TN3270"));
+}
+#[test]
 fn native_transport_refinement_requires_supported_success_and_consistent_live_adapter_details() {
     let mut row = ResultRow {
         id: "native-nrpe-version".into(),

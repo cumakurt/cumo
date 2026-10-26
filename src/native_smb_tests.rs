@@ -189,3 +189,239 @@ fn cancelled_smb_and_netbios_session_endpoints_are_explicitly_unassessed() {
         assert_eq!(crate::native_inventory::confirmed_protocol(&rows), None);
     }
 }
+fn smb1_response(index: usize, mode: u8, tail: &[u8]) -> Vec<u8> {
+    let mut packet = vec![0; 69];
+    packet[..4].copy_from_slice(b"\xffSMB");
+    packet[4] = 0x72;
+    packet[9] = 0x98;
+    packet[10..12].copy_from_slice(&0x2801u16.to_le_bytes());
+    packet[30..32].copy_from_slice(&1u16.to_le_bytes());
+    packet[32] = 17;
+    packet[33..35].copy_from_slice(&(index as u16).to_le_bytes());
+    packet[35] = mode;
+    packet[56..64]
+        .copy_from_slice(&((11_644_473_600u64 + 1_700_000_000) * 10_000_000).to_le_bytes());
+    packet[67..69].copy_from_slice(&(tail.len() as u16).to_le_bytes());
+    packet.extend_from_slice(tail);
+    packet
+}
+fn session_message(packet: &[u8]) -> Vec<u8> {
+    let mut framed = vec![0, 0, (packet.len() >> 8) as u8, packet.len() as u8];
+    framed.extend_from_slice(packet);
+    framed
+}
+enum SessionReply {
+    Confirm(Vec<u8>),
+    Negative,
+}
+fn netbios_fixture(reply: impl FnOnce() -> SessionReply + Send + 'static) -> Vec<ResultRow> {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    let server = std::thread::spawn(move || {
+        let (mut socket, _) = listener.accept().unwrap();
+        socket
+            .set_read_timeout(Some(Duration::from_secs(3)))
+            .unwrap();
+        let mut header = [0; 4];
+        socket.read_exact(&mut header).unwrap();
+        assert_eq!(header[0], 0x81);
+        assert_eq!(header[1], 0);
+        let mut request = vec![0; u16::from_be_bytes([header[2], header[3]]) as usize];
+        socket.read_exact(&mut request).unwrap();
+        assert_eq!(&request[..4], b"\xffSMB");
+        assert_eq!(request[4], 0x72); // SMB_COM_NEGOTIATE
+        assert_eq!(request[9], 0x18);
+        assert_eq!(u16::from_le_bytes([request[30], request[31]]), 1);
+        assert_eq!(request[32], 0); // NEGOTIATE has no parameter words.
+        let byte_count = usize::from(u16::from_le_bytes([request[33], request[34]]));
+        assert_eq!(request.len(), 35 + byte_count);
+        let mut offset = 35;
+        let mut dialects = Vec::new();
+        while offset < request.len() {
+            assert_eq!(request[offset], 0x02);
+            let end = request[offset + 1..]
+                .iter()
+                .position(|byte| *byte == 0)
+                .map(|position| offset + 1 + position)
+                .unwrap();
+            dialects.push(std::str::from_utf8(&request[offset + 1..end]).unwrap());
+            offset = end + 1;
+        }
+        assert_eq!(dialects, SMB1_DIALECTS.to_vec());
+        match reply() {
+            SessionReply::Confirm(body) => {
+                let _ = socket.write_all(&[0x82, 0, 0, 0]);
+                let _ = socket.write_all(&body);
+            }
+            SessionReply::Negative => {
+                let _ = socket.write_all(&[0x83, 0, 0, 0]);
+            }
+        }
+        let _ = socket.shutdown(std::net::Shutdown::Write);
+        let _ = socket.read(&mut [0]);
+    });
+    let rows = run_transport(
+        Endpoint {
+            address,
+            host: "localhost",
+            interface: "",
+            tls: false,
+        },
+        true,
+        Duration::from_secs(1),
+        &mut || true,
+    );
+    server.join().unwrap();
+    assert!(crate::protocol_checks::validate(&rows));
+    rows
+}
+fn smb1_row_of(rows: &[ResultRow]) -> &ResultRow {
+    rows.iter()
+        .find(|row| row.id == "native-smb1-negotiate")
+        .expect("SMB1 row")
+}
+#[test]
+fn netbios_session_transport_is_selected_only_for_port_139() {
+    for (port, expected) in [(139, true), (445, false)] {
+        let endpoint = Endpoint {
+            address: format!("127.0.0.1:{port}").parse().unwrap(),
+            host: "localhost",
+            interface: "",
+            tls: false,
+        };
+        assert_eq!(is_netbios_session(endpoint), expected);
+    }
+}
+#[test]
+fn netbios_session_request_encodes_the_seventeen_bit_length_bound() {
+    assert_eq!(
+        netbios_session_request(&vec![0; 0x20000]).unwrap_err(),
+        Error::ByteLimit
+    );
+    let framed = netbios_session_request(&vec![0; 0x1ffff]).unwrap();
+    assert_eq!(&framed[..4], &[0x81, 0x01, 0xff, 0xff]);
+    let framed = netbios_session_request(b"\xffSMB").unwrap();
+    assert_eq!(&framed[..4], &[0x81, 0x00, 0x00, 0x04]);
+}
+#[test]
+fn smb1_netbios_session_reports_selected_dialect_and_signing_flags() {
+    let rows =
+        netbios_fixture(|| SessionReply::Confirm(session_message(&smb1_response(0, 0x0d, b""))));
+    assert_eq!(rows.len(), 4);
+    let smb1 = smb1_row_of(&rows);
+    assert_eq!(smb1.status, "observed");
+    assert_eq!(smb1.title, "SMB1 NetBIOS session negotiation");
+    assert_eq!(smb1.severity, "info");
+    assert!(smb1.details["Selected dialect"][0].contains("NT LM 0.12"));
+    assert!(smb1.details["Selected dialect"][0].contains("not installed-OS proof"));
+    for flag in [
+        "user-level authentication",
+        "signing enabled",
+        "signing required",
+    ] {
+        assert!(
+            smb1.details["Security mode"][0].contains(flag),
+            "missing {flag}"
+        );
+    }
+    assert!(!smb1.details["Security mode"][0].contains("encrypt passwords"));
+    assert!(smb1.details["Server time"][0].contains("unverified server clock advertisement"));
+    assert!(smb1.details["Server time"][0].contains("uptime is unassessed"));
+    for id in [
+        "native-smb2-capabilities",
+        "native-smb2-security-mode",
+        "native-smb2-time",
+    ] {
+        let row = rows.iter().find(|row| row.id == id).unwrap();
+        assert_eq!(row.status, "not_assessed", "{id}");
+        assert!(row.details["Transport assessment"][0].contains("TCP/139"));
+    }
+    let caps = rows
+        .iter()
+        .find(|row| row.id == "native-smb2-capabilities")
+        .unwrap();
+    assert!(caps.details.contains_key("SMB1 / NetBIOS session"));
+    assert!(caps.details["SMB1 / NetBIOS session"][0].contains("NT LM 0.12"));
+    let signing = rows
+        .iter()
+        .find(|row| row.id == "native-smb2-security-mode")
+        .unwrap();
+    assert!(signing.details["SMB1 / NetBIOS session"][0].contains("signing required"));
+    // A validated SMB1 negotiate row must refine an unknown 139 service.
+    assert_eq!(
+        crate::native_inventory::confirmed_protocol(&rows),
+        Some("SMB")
+    );
+}
+#[test]
+fn smb1_netbios_negative_session_response_is_a_typed_rejection() {
+    let rows = netbios_fixture(|| SessionReply::Negative);
+    assert_eq!(rows.len(), 4);
+    assert!(rows.iter().all(|row| row.status == "not_assessed"));
+    let smb1 = smb1_row_of(&rows);
+    assert!(smb1.details["NetBIOS session response"][0].contains("0x83"));
+    assert_eq!(crate::native_inventory::confirmed_protocol(&rows), None);
+}
+fn assert_unassessed_smb1(rows: &[ResultRow]) {
+    assert_eq!(rows.len(), 4);
+    assert!(rows.iter().all(|row| row.status == "not_assessed"));
+    let smb1 = smb1_row_of(rows);
+    assert!(smb1.details.contains_key("NetBIOS session response"));
+    assert_eq!(crate::native_inventory::confirmed_protocol(rows), None);
+}
+#[test]
+fn smb1_netbios_rejects_incomplete_inconsistent_or_unoffered_frames() {
+    let cases: Vec<Box<dyn FnOnce() -> SessionReply + Send>> = vec![
+        Box::new(|| {
+            let mut packet = smb1_response(0, 0x0d, b"");
+            packet[..4].copy_from_slice(b"\xfeSMB");
+            SessionReply::Confirm(session_message(&packet))
+        }),
+        Box::new(|| {
+            let mut packet = smb1_response(0, 0x0d, b"");
+            packet[5..9].copy_from_slice(&0xc00000bbu32.to_le_bytes());
+            SessionReply::Confirm(session_message(&packet))
+        }),
+        Box::new(|| {
+            let mut packet = smb1_response(0, 0x0d, b"");
+            packet[32] = 16;
+            SessionReply::Confirm(session_message(&packet))
+        }),
+        Box::new(|| {
+            let mut packet = smb1_response(0, 0x0d, b"");
+            let declared = packet.len() as u16 + 1;
+            packet[67..69].copy_from_slice(&declared.to_le_bytes());
+            SessionReply::Confirm(session_message(&packet))
+        }),
+        Box::new(|| SessionReply::Confirm(session_message(&smb1_response(4, 0x0d, b"")))),
+        Box::new(|| SessionReply::Confirm(session_message(&smb1_response(0, 0x10, b"")))),
+        Box::new(|| {
+            let mut body = vec![0, 0, 0, 120];
+            body.extend_from_slice(&smb1_response(0, 0x0d, b"")[..30]);
+            SessionReply::Confirm(body)
+        }),
+        Box::new(|| SessionReply::Confirm(vec![0, 0, 0x40, 0x01, 0, 1, 2])),
+    ];
+    for case in cases {
+        assert_unassessed_smb1(&netbios_fixture(case));
+    }
+}
+#[test]
+fn smb1_netbios_session_discards_server_strings_and_identifiers() {
+    let tail = b"\x02\x00NativeOS\x00Windows Server 2025\x00NativeLANManager\x00Samba 4.21\x00Domain\x00EXAMPLE\x00\x00{12345678-1234-1234-1234-1234567890ab}\x00";
+    let rows = netbios_fixture(move || {
+        SessionReply::Confirm(session_message(&smb1_response(0, 0x0d, tail)))
+    });
+    assert_eq!(smb1_row_of(&rows).status, "observed");
+    let serialized = serde_json::to_string(&rows).unwrap();
+    for needle in [
+        "NativeOS",
+        "Windows Server 2025",
+        "NativeLANManager",
+        "Samba 4.21",
+        "EXAMPLE",
+        "12345678",
+    ] {
+        assert!(!serialized.contains(needle), "leaked {needle}");
+    }
+}

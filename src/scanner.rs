@@ -1271,6 +1271,61 @@ fn analyze_open(
                                     });
                                     service.fingerprint.protocol_checks.push(row);
                                 }
+                                // Same selected-TLS applicability as the SSLv2 hello check:
+                                // observed implicit TLS or successful HTTPS, no configured
+                                // proxy. Each legacy-TLS observation is recorded separately.
+                                if crate::native_sslv2::applicable(service, &task.http_proxy) {
+                                    let row = crate::native_sslv3_cbc::run(
+                                        crate::native_wire::Endpoint {
+                                            address,
+                                            host: &target.host,
+                                            interface: &task.network_interface,
+                                            tls: true,
+                                        },
+                                        Duration::from_millis(settings.timeout_ms),
+                                        &mut || wait_until_runnable(store, id),
+                                    )
+                                    .unwrap_or_else(|error| {
+                                        crate::native_wire::failed(
+                                            "native-sslv3-cbc",
+                                            "SSLv3 CBC offer and selection assessment",
+                                            error,
+                                        )
+                                    });
+                                    service.fingerprint.protocol_checks.push(row);
+                                }
+                                if crate::native_sslv2::applicable(service, &task.http_proxy) {
+                                    let row = crate::native_heartbleed::run(
+                                        crate::native_wire::Endpoint { address, host: &target.host, interface: &task.network_interface, tls: true },
+                                        Duration::from_millis(settings.timeout_ms),
+                                        &mut || wait_until_runnable(store, id),
+                                    ).unwrap_or_else(|error| crate::native_wire::failed("native-ssl-heartbleed", "TLS heartbeat over-read assessment", error));
+                                    service.fingerprint.protocol_checks.push(row);
+                                    let row = crate::native_ticketbleed::run(
+                                        crate::native_wire::Endpoint { address, host: &target.host, interface: &task.network_interface, tls: true },
+                                        Duration::from_millis(settings.timeout_ms),
+                                        &mut || wait_until_runnable(store, id),
+                                    ).unwrap_or_else(|error| crate::native_wire::failed("native-tls-ticketbleed", "Ticketbleed assessment", error));
+                                    service.fingerprint.protocol_checks.push(row);
+                                    let row = crate::native_ccs_injection::run(
+                                        crate::native_wire::Endpoint {
+                                            address,
+                                            host: &target.host,
+                                            interface: &task.network_interface,
+                                            tls: true,
+                                        },
+                                        Duration::from_millis(settings.timeout_ms),
+                                        &mut || wait_until_runnable(store, id),
+                                    )
+                                    .unwrap_or_else(|error| {
+                                        crate::native_wire::failed(
+                                            "native-ccs-injection",
+                                            "Early ChangeCipherSpec acceptance assessment",
+                                            error,
+                                        )
+                                    });
+                                    service.fingerprint.protocol_checks.push(row);
+                                }
                             }
                             if task.advanced.extended_checks
                                 && task.http_proxy.is_empty()
@@ -1310,12 +1365,44 @@ fn analyze_open(
                                     crate::native_wire::Endpoint { address, host: &target.host, interface: &task.network_interface, tls: scheme == "https" },
                                     &task.advanced.http_metadata_paths, Duration::from_millis(settings.timeout_ms), &mut ||wait_until_runnable(store,id),
                                 ));
+                                rows.extend(crate::native_http_fetch::run(
+                                    crate::native_wire::Endpoint { address, host: &target.host, interface: &task.network_interface, tls: scheme == "https" },
+                                    &task.advanced.http_metadata_paths, Duration::from_millis(settings.timeout_ms), &mut ||wait_until_runnable(store,id),
+                                ));
+                                if target.scheme.is_some() {
+                                    rows.extend(crate::native_redirect_query::run(
+                                        crate::native_wire::Endpoint { address, host: &target.host, interface: &task.network_interface, tls: scheme == "https" },
+                                        &target.path, Duration::from_millis(settings.timeout_ms), &mut ||wait_until_runnable(store,id),
+                                    ));
+                                }
+                                if crate::native_flume::applicable(service.port, &target.path) {
+                                    rows.extend(crate::native_flume::run(
+                                        crate::native_wire::Endpoint { address, host: &target.host, interface: &task.network_interface, tls: scheme == "https" },
+                                        Duration::from_millis(settings.timeout_ms), &mut ||wait_until_runnable(store,id),
+                                    ));
+                                }
                                 for inspect in [crate::native_drupal_manifest::run, crate::native_obix_about::run, crate::native_sap_navigation::run] {
                                     rows.extend(inspect(
                                         crate::native_wire::Endpoint {address,host:&target.host,interface:&task.network_interface,tls:scheme=="https"},
                                         &task.advanced.http_metadata_paths,Duration::from_millis(settings.timeout_ms),&mut ||wait_until_runnable(store,id),
                                     ));
                                 }
+                                rows.extend(crate::native_dicomweb::run(
+                                    crate::native_wire::Endpoint {address,host:&target.host,interface:&task.network_interface,tls:scheme=="https"},
+                                    Duration::from_millis(settings.timeout_ms),&mut ||wait_until_runnable(store,id),
+                                ));
+                                rows.extend(crate::native_aspnet_trace::run(
+                                    crate::native_wire::Endpoint {address,host:&target.host,interface:&task.network_interface,tls:scheme=="https"},
+                                    Duration::from_millis(settings.timeout_ms),&mut ||wait_until_runnable(store,id),
+                                ));
+                                rows.extend(crate::native_http_trace::run(
+                                    crate::native_wire::Endpoint {address,host:&target.host,interface:&task.network_interface,tls:scheme=="https"},
+                                    Duration::from_millis(settings.timeout_ms),&mut ||wait_until_runnable(store,id),
+                                ));
+                                rows.extend(crate::native_http_waf::run(
+                                    crate::native_wire::Endpoint {address,host:&target.host,interface:&task.network_interface,tls:scheme=="https"},
+                                    Duration::from_millis(settings.timeout_ms),&mut ||wait_until_runnable(store,id),
+                                ));
                                 rows.extend(crate::native_http_vhosts::run(
                                     crate::native_wire::Endpoint { address, host: &target.host, interface: &task.network_interface, tls: scheme == "https" },
                                     &task.advanced.http_virtual_hosts, &task.exclusions, Duration::from_millis(settings.timeout_ms), &mut ||wait_until_runnable(store,id),
@@ -1423,17 +1510,42 @@ fn analyze_open(
                                     .fingerprint
                                     .protocol_checks
                                     .append(&mut inventory_rows);
-                                let identified = service
+                                // Owned copy: later native checks may refine the service name.
+                                let mut identified = service
                                     .fingerprint
                                     .service_name
-                                    .as_deref()
-                                    .unwrap_or(&service.name);
-                                if task.advanced.mms_identify && service.port==102 && !matches!(identified.to_ascii_uppercase().as_str(),"MMS"|"IEC61850-MMS"|"IEC-61850-MMS")
+                                    .clone()
+                                    .unwrap_or_else(|| service.name.clone());
+                                if task.advanced.mms_identify
+                                    && service.port == 102
+                                    && service.fingerprint.service_name.is_none()
                                     && !service.fingerprint.protocol_checks.iter().any(|r|r.id=="native-s7-info" && r.status=="observed") {
-                                    service.fingerprint.protocol_checks.push(crate::native_mms::run(
+                                    let row = crate::native_mms::run(
                                         crate::native_wire::Endpoint{address,host:&target.host,interface:&task.network_interface,tls:secure},
                                         Duration::from_millis(settings.timeout_ms),&mut ||wait_until_runnable(store,id),
-                                    ));
+                                    );
+                                    if row.status == "observed" {
+                                        // A positive bounded association/Identify is validated protocol
+                                        // evidence and overrides the unclassified port-102 hint.
+                                        service.fingerprint.service_name = Some("MMS".into());
+                                        service.name = "MMS".into();
+                                        service.basis = "Validated native MMS association/Identify advertisement".into();
+                                        let detection = service.fingerprint.service_detection.get_or_insert_default();
+                                        detection.protocol = "MMS".into();
+                                        detection.transport = if secure { "tls" } else { "tcp" }.into();
+                                        detection.status = "confirmed".into();
+                                        detection.evidence = "A live bounded MMS association and Identify response validated the protocol; details are retained in protocol assessments".into();
+                                        identified = "MMS".into();
+                                    }
+                                    service.fingerprint.protocol_checks.push(row);
+                                }
+                                if matches!(identified.to_ascii_uppercase().as_str(),"DNS"|"DNS-TLS") || service.port == 53 {
+                                    let mut rows = crate::native_dns_cache::run(
+                                        crate::native_wire::Endpoint { address, host: &target.host, interface: &task.network_interface, tls: secure },
+                                        Duration::from_millis(settings.timeout_ms),
+                                        &mut || wait_until_runnable(store, id),
+                                    );
+                                    service.fingerprint.protocol_checks.append(&mut rows);
                                 }
                                 if (identified.eq_ignore_ascii_case("DNS") || service.port == 53)
                                     && !task.advanced.dns_zone.is_empty()
@@ -1466,12 +1578,19 @@ fn analyze_open(
                                 if task.advanced.afp_guest_inventory && identified.eq_ignore_ascii_case("AFP")
                                     && let Some(status) = service.fingerprint.protocol_checks.iter().find(|r|r.id == "native-afp-server-info")
                                 {
-                                    let row = crate::native_afp_volumes::run(
-                                        crate::native_wire::Endpoint { address, host: &target.host, interface: &task.network_interface, tls: secure },
+                                    let endpoint = crate::native_wire::Endpoint { address, host: &target.host, interface: &task.network_interface, tls: secure };
+                                    let volumes = crate::native_afp_volumes::run(
+                                        endpoint,
                                         status, Duration::from_millis(settings.timeout_ms),
                                         &mut || wait_until_runnable(store,id),
                                     );
-                                    service.fingerprint.protocol_checks.push(row);
+                                    let listing = crate::native_afp_ls::run(
+                                        endpoint,
+                                        status, Duration::from_millis(settings.timeout_ms),
+                                        &mut || wait_until_runnable(store,id),
+                                    );
+                                    service.fingerprint.protocol_checks.push(volumes);
+                                    service.fingerprint.protocol_checks.push(listing);
                                 }
                                 if identified.eq_ignore_ascii_case("SSH")
                                     || (service.fingerprint.service_name.is_none()

@@ -141,6 +141,23 @@ workspace restart were performed.
 
 # Current validation record
 
+## Native batch reconciliation (2026-10-26)
+
+- Collective code gate: **1305 ordinary Rust tests passed, 0 failed, 35 ignored**;
+  **32 selected private real-service fixtures** passed; Clippy with warnings
+  denied, formatting, UI/analysis/AD/surface contracts and both mocked browser
+  contracts passed.
+- Final catalog validation: the strengthened embedded-catalog invariant test
+  passed on the reconciled 619-entry inventory, and the release API smoke passed
+  against the release binary built with that catalog (metadata-only, 619 total,
+  `full_parity == 0`). The smoke started no scan workers and needed no network.
+- Coverage: **276 implemented bounded, 38 partial, 305 pending**. The single
+  current continuation record is
+  [NATIVE-BATCH-200-01.md](NATIVE-BATCH-200-01.md).
+- Logs: `target/native-validation-reconciled/` (`rust-tests.log`,
+  `local-handshakes.log`, `clippy.log`, contract logs, `catalog-test.log`,
+  `release-build.log`, `release-api.log`).
+
 ## Control and assurance expansion (2026-10-17)
 
 - Delivered the six items in [ASSURANCE-PLAN.md](ASSURANCE-PLAN.md) through

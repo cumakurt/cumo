@@ -344,13 +344,20 @@ pub fn confirmed_protocol(rows: &[ResultRow]) -> Option<&'static str> {
             "native-rdp-ntlm-info" => Some("RDP"),
             "native-vnc-info" => Some("VNC"),
             "native-socks-authentication" => Some("SOCKS5"),
+            "native-netbus-info" | "native-netbus-version" => Some("NetBus"),
+            "native-acarsd-info" => Some("acarsd"),
+            "native-versant-info" => Some("Versant"),
+            "native-maxdb-info" => Some("MaxDB"),
+            "native-mikrotik-routeros-version" => Some("MikroTik"),
             "native-msrpc-endpoint-map" => Some("MSRPC"),
             "native-mms-identify" => Some("MMS"),
             "native-iec104-link-test" => Some("IEC-104"),
             "native-hartip-info" => Some("HART-IP"),
             "native-openwebnet-info" => Some("OpenWebNet"),
             "native-ncp-server-info" => Some("NCP"),
-            "native-smb2-capabilities" | "native-smb-ntlm-info" => Some("SMB"),
+            "native-smb2-capabilities" | "native-smb-ntlm-info" | "native-smb1-negotiate" => {
+                Some("SMB")
+            }
             "native-cassandra-info" => Some("Cassandra Thrift"),
             "native-modbus-device-info" => Some("Modbus"),
             "native-nbd-info" => Some("NBD"),
@@ -494,6 +501,13 @@ pub fn run(
         "HART-IP" | "HARTIP" | "HART-IP-TLS" => "HART-IP",
         "OPENWEBNET" | "OPENWEBNET-TLS" => "OpenWebNet",
         "NCP" | "NCP-TLS" => "NCP",
+        "NETBUS" | "NETBUS-SERVER" => "NetBus",
+        "ACARSD" | "ACARS DECODER" | "ACARS" => "acarsd",
+        "VERSANT" => "Versant",
+        "SKYPE" | "SKYPE2" => "Skype",
+        "CCCAM" | "CCCAM-SERVER" => "CCcam",
+        "MAXDB" | "SAP DB" | "SAPDB" => "MaxDB",
+        "MIKROTIK" | "ROUTEROS" | "WINBOX" => "MikroTik",
         "MYSQL" | "MARIADB" => "MySQL",
         "DNS" | "DOMAIN" => "DNS",
         "EPMD" => "EPMD",
@@ -602,6 +616,13 @@ pub fn run(
             502 => "Modbus",
             10809 => "NBD",
             10000 => "NDMP",
+            2202 => "acarsd",
+            5019 => "Versant",
+            7210 => "MaxDB",
+            8291 => "MikroTik",
+            12000 | 12001 | 16000 | 16001 => "CCcam",
+            80 => "Skype",
+            12345 => "NetBus",
             50000 => "DRDA",
             1911 | 4911 => "Fox",
             2947 => "GPSD",
@@ -677,6 +698,27 @@ pub fn run(
     if protocol == "MSRPC" {
         return vec![crate::native_msrpc::run(endpoint, timeout, &mut active)];
     }
+    if protocol == "NetBus" {
+        return crate::native_netbus::run(endpoint, timeout, &mut active);
+    }
+    if protocol == "acarsd" {
+        return crate::native_acarsd::run(endpoint, timeout, &mut active);
+    }
+    if protocol == "Versant" {
+        return crate::native_versant::run(endpoint, timeout, &mut active);
+    }
+    if protocol == "Skype" {
+        return crate::native_skype::run(endpoint, timeout, &mut active);
+    }
+    if protocol == "CCcam" {
+        return crate::native_cccam::run(endpoint, timeout, &mut active);
+    }
+    if protocol == "MaxDB" {
+        return crate::native_maxdb::run(endpoint, timeout, &mut active);
+    }
+    if protocol == "MikroTik" {
+        return crate::native_mikrotik::run(endpoint, timeout, &mut active);
+    }
     if protocol == "MMS" {
         return vec![crate::native_mms::run(endpoint, timeout, &mut active)];
     }
@@ -689,18 +731,34 @@ pub fn run(
     }
     if protocol == "TN3270" {
         endpoint.tls |= identified.eq_ignore_ascii_case("TN3270-TLS");
-        return vec![
+        let screen =
             crate::native_tn3270::run(endpoint, timeout, &mut active).unwrap_or_else(|error| {
                 crate::native_wire::failed(
                     "native-tn3270-initial-screen",
                     "TN3270 initial display projection",
                     error,
                 )
-            }),
-        ];
+            });
+        let mut rows = vec![screen];
+        // CICS context reuses this confirmed display; no second terminal
+        // connection or input is needed, including for an existing TLS screen.
+        if let Some(cics) = crate::native_cics::from_screen(&rows[0]) {
+            rows.push(cics);
+        }
+        return rows;
     }
     if protocol == "SMB" {
-        return crate::native_smb::run(endpoint, timeout, &mut active);
+        let mut rows = crate::native_smb::run(endpoint, timeout, &mut active);
+        // The Double Pulsar detector speaks direct SMB1 over TCP/445 only; it is
+        // a credential-free malware advertisement check, never an exploit.
+        if !endpoint.tls && endpoint.address.port() == 445 {
+            rows.extend(crate::native_smb_pulsar::run(
+                endpoint,
+                timeout,
+                &mut active,
+            ));
+        }
+        return rows;
     }
     if protocol == "VNC" {
         return crate::native_vnc::inventory(endpoint, timeout, &mut active);
@@ -722,7 +780,18 @@ pub fn run(
         endpoint.tls = true;
     }
     if protocol == "NCP" {
-        return vec![crate::native_ncp::run(endpoint, timeout, &mut active)];
+        let mut rows = vec![crate::native_ncp::run(endpoint, timeout, &mut active)];
+        // The search owns a separate short-lived slot and is attempted only
+        // after a correlated server-information response on this pinned peer.
+        if rows[0].status == "observed"
+            && rows[0]
+                .details
+                .contains_key("Server protocol version advertisement")
+            && active()
+        {
+            rows.push(crate::native_ncp_users::run(endpoint, timeout, &mut active));
+        }
+        return rows;
     }
     if protocol == "HART-IP" {
         return vec![crate::native_hartip::run(endpoint, timeout, &mut active)];
@@ -966,6 +1035,14 @@ pub fn run(
     let mut rows =
         vec![result.unwrap_or_else(|error| crate::native_wire::failed(id, title, error))];
     rows.extend(extra);
+    if protocol == "DICOM" && !endpoint.tls && rows[0].status == "observed" {
+        // One bounded Study Root C-FIND after the association ping succeeded.
+        rows.extend(crate::native_dicom_cfind::run(
+            endpoint,
+            timeout,
+            &mut active,
+        ));
+    }
     if protocol == "SMTP"
         && let Some(row) = smtp_port_context(&rows[0], endpoint.address.port(), endpoint.tls)
     {

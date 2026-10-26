@@ -117,7 +117,18 @@ fn incomplete_negotiation_and_read_request_never_produce_a_screen_or_terminal_da
             socket.read_exact(&mut offers).unwrap();
             socket.write_all(&payload).unwrap();
             socket.shutdown(std::net::Shutdown::Write).unwrap();
-            assert_eq!(socket.read(&mut [0; 32]).unwrap(), 0);
+            // The client rejects the incomplete exchange and may close with an
+            // RST while unread bytes are still queued. Either a clean EOF or a
+            // reset is acceptable; a terminal-data reply is not.
+            match socket.read(&mut [0; 32]) {
+                Ok(0) => {}
+                Err(error)
+                    if matches!(
+                        error.kind(),
+                        std::io::ErrorKind::ConnectionReset | std::io::ErrorKind::NotConnected
+                    ) => {}
+                result => panic!("unexpected terminal data reply: {result:?}"),
+            }
         });
         assert!(
             run(

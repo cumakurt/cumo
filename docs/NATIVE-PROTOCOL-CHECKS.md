@@ -57,11 +57,11 @@ this is a coarse family estimate, not an exact kernel/version fingerprint databa
 Authorized software inventory remains separate evidence.
 
 Directed UDP discovery includes DNS/NTP/mDNS/SSDP and correlated SNMPv3 engine
-reports, IKEv2 initial negotiation and QUIC version negotiation on their selected
-ports. SNMP engine discovery sends no community/user credentials. IKE discovery
-never derives session keys or completes authentication. QUIC responses must reverse
-the diagnostic connection identifiers. Unmatched replies retain an unverified
-protocol label.
+reports, IKEv1/IKEv2 initial negotiation and QUIC version negotiation on their
+selected ports. SNMP engine discovery sends no community/user credentials. IKE
+discovery never derives session keys or completes authentication. QUIC responses
+must reverse the diagnostic connection identifiers. Unmatched replies retain an
+unverified protocol label.
 
 On-link discovery queries native kernel route/neighbor information, then triggers
 bounded directed ICMP resolution. Cached neighbor rows are shown as cached and do
@@ -513,8 +513,8 @@ The complete per-behavior inventory is stored in
 `resources/native-behavior-inventory.json` and exposed read-only by
 `GET /api/scan/check-catalog`. It contains category/CVE identifiers, prerequisites,
 reference digests and explicit implemented/partial/pending adapter mappings. It
-contains no script bodies and is not executable. Currently **115** bounded native
-workflows are implemented, **18** entries have partial coverage and **486** remain
+contains no script bodies and is not executable. Currently **276** bounded native
+workflows are implemented, **38** entries have partial coverage and **305** remain
 pending. The workflows cover AMQP/MySQL properties, DNS identity, Erlang nodes,
 SSH algorithms, Rsync modules, SOCKS authentication, three mail capability inventories,
 Daytime, RFC868 Time, two STUN behaviors, MongoDB metadata/catalogs, two Telnet
@@ -2737,3 +2737,131 @@ Aggregated protocol rows retain the existing 64-row/64-KiB storage contract.
 Positive evidence receives priority over unassessed outcomes, stronger duplicates
 are retained, and omission/data-shape counts are explicit. Per-row display notes
 identify truncated metadata. Live findings are evaluated before storage limits.
+
+### Fixed ASP.NET trace endpoint
+
+`native-http-aspnet-trace` issues one bounded GET for the fixed path `/trace.axd`
+on a selected web endpoint with extended checks. A row is produced only for a
+complete HTTP 200 `text/html` response that contains both case-insensitive
+markers `application trace` and `request details` within the inspected body
+limit. Body, headers, cookies and session values are discarded. This is a
+configuration-exposure observation: intended public documentation, custom error
+pages or an unrelated page can contain the same strings, so it proves neither
+enabled ASP.NET tracing, an installed framework version, sensitive content,
+authorization bypass nor a CVE. No case variant, traversal, query, POST,
+credential, redirect follow-up, crawler or repeated request is used.
+
+### Directed DHCP offer metadata
+
+`native-dhcp-offer` sends one connected selected-peer DHCPDISCOVER on an
+explicitly selected unicast UDP endpoint with extended checks. A fresh 32-bit
+transaction identifier and random client hardware address correlate a single
+bounded reply that must carry BOOTP framing, the DHCP magic cookie, a complete
+bounded option stream with an end option and a DHCPOFFER or DHCPACK message
+type. Only offered address, subnet mask, routers, DNS servers, domain name,
+broadcast address, lease time and server identifier are retained; transaction
+identifier, client hardware address, client identifier, hostname, vendor class
+and relay data are discarded. No DHCPREQUEST, commit, renewal, release, decline,
+broadcast, relay, retry or address/route change occurs. Servers that require
+source port 68 or ignore unicast DISCOVER remain unassessed; an offer does not
+prove reachability, authorization, DHCP security or pool availability.
+
+### TRACE Max-Forwards hop advertisement
+
+`native-http-trace-hop` is separate from the existing `native-http-trace`
+credential-free reflection row. It sends at most five bounded TRACE requests to
+the fixed root path on the selected pinned web endpoint, one per `Max-Forwards`
+budget from 0 through 4, each using a fresh inert marker header and its own
+closed connection. An exact request-line plus marker echo counts as a
+TRACE-answering entity at that budget; the smallest echoing budget bounds the
+forwarding distance. Response content, headers, cookies and authorization data
+are discarded. Intermediaries may answer, rewrite, cache or block TRACE
+inconsistently, so this is a response-policy advertisement only and never proof
+of proxy presence, product identity, topology, trust boundary or a vulnerability.
+No budget above four, proxy enumeration, path/header mutation, request body,
+credential, redirect or repeated per-budget request is used. When every assessed
+budget explicitly rejects TRACE, the row records only that method policy.
+
+### Inert intermediary response-filter observation
+
+`native-http-waf-response-filter` issues exactly two bounded GETs on the same
+selected pinned web endpoint: an inert baseline query and an inert angle-bracket
+marker query. A row is emitted only for a differing response status, a differing
+redirect `Location`, or a differing successful body that also contains one
+bounded vendor/interstitial phrase. Only `?cumo_probe` values are used; no
+script, SQL, shell, traversal, encoding trick, header injection, POST, credential
+or redirect follow-up is sent, and a failed baseline suppresses the marker
+request. Bodies, headers and cookies are discarded. Application logic, caching,
+CDNs, localization, intended routing and rate limiting can behave identically, so
+this does not prove a WAF product, its version, rule coverage, bypassability or a
+vulnerability.
+
+### Early ChangeCipherSpec acceptance
+
+`native-ccs-injection` sends one ClientHello followed immediately by a
+ChangeCipherSpec before any ServerHello is consumed, on a selected pinned TLS
+endpoint. In the same shared deadline it reads at most four bounded records: an
+immediate alert is an explicit rejection, a ServerHello followed by a
+ChangeCipherSpec is early-CCS acceptance evidence, and a ServerHello without a
+following ChangeCipherSpec remains unassessed. Truncated, oversized, empty or
+unknown record types are errors. No ClientKeyExchange, Finished, application
+data, renegotiation, resumption, heartbeat or second ClientHello is sent, and no
+key material, session ID or client random is retained. Acceptance is a
+CVE-2014-0224-class precondition, not exploitability, key recovery, traffic
+decryption or proof about other virtual hosts.
+
+### Fixed-name resolver cache presence
+
+`native-dns-cache-snoop` sends at most six connected selected-peer UDP A
+queries with recursion desired unset for one fixed, compile-time public name
+list. Each query uses a fresh 16-bit identifier, one datagram and no retry, and
+the shared deadline is divided across the remaining names so a silent name cannot
+consume the whole budget. A name counts as cache-present only when the reply
+echoes the identifier and question, is not truncated, has RCODE zero and carries
+at least one A record owned by the question name; NXDOMAIN, CNAME-only chains,
+mismatched identifiers and partial datagrams are not evidence. One bounded row is
+retained: cached public names and a count when any matched, otherwise an explicit
+unassessed record explaining that resolver hardening, forwarder behaviour,
+recursion policy or a cold cache can look identical. No user-supplied name,
+dictionary, guessing, zone transfer, recursion request, DNSSEC validation, retry
+or address follow-up is used. Positive answers indicate cache presence for those
+public names only and do not prove cache sharing with other clients, a
+misconfiguration severity, privacy exposure of user data or a vulnerability.
+
+### SMB1 over NetBIOS session service
+
+`native-smb1-negotiate` covers selected TCP/139 with one NetBIOS session request
+(type `0x81`, seventeen-bit length) carrying a fixed-dialect `SMB_COM_NEGOTIATE`
+offer (`NT LM 0.12`, `LANMAN2.1`, `LANMAN1.0`, `PC NETWORK PROGRAM 1.0`). A
+positive session response (`0x82`, zero length) must be followed by a complete
+bounded SMB1 negotiate reply with zero status, consistent word/byte counts, a
+selected dialect inside the offered list and a valid security-mode byte; a
+negative session response (`0x83`) is a typed rejection. Only the selected
+dialect from the fixed list, security-mode flags and a fully bounded server time
+are retained. Native OS, LAN manager, domain, GUID and security-blob strings are
+discarded. A selected dialect is an advertisement, not installed-OS proof, patch
+state, signing enforcement on later sessions or a vulnerability, and effective
+session/share policy is untested. No session setup, credential, NTLM, tree
+connect, file/pipe access, write or returned-target operation occurs. Servers
+requiring NetBIOS name resolution, rejecting the fixed list or answering with
+down-level reply layouts remain unassessed.
+
+### IKE version discovery
+
+UDP 500 and 4500 receive one IKEv2 SA-init request followed by one IKEv1 Main
+Mode SA proposal on the same connected selected-peer socket, within the original
+deadline and cancellation policy, with at most two received datagrams and no
+retransmission. The IKEv1 proposal carries a fresh initiator cookie and two
+KEY_IKE transforms (3DES-CBC and AES-128-CBC with the required key-length
+attribute), SHA-1, pre-shared-key authentication, group 2 and a 28800-second
+lifetime. A response is accepted only with the exact initiator cookie, major
+version 1, identity-protection exchange type 2, clear ISAKMP flags, zero message
+ID, a length matching the datagram and a bounded SA payload whose proposals,
+transforms and attributes parse completely; port 4500 additionally requires the
+four-octet non-ESP marker as framing. Version and numeric protocol/encryption
+advertisements are retained; cookies, vendor identifiers and hashes are
+discarded. A Notify or informational reply is a typed rejection, not a version
+claim, and silence stays unknown. This is compatible-response evidence only:
+aggressive mode, other encryption/hash/authentication/group combinations, policy
+strength, pre-shared-key or certificate validity, peer identity, NAT-T
+negotiation, fragmentation, phase 2 and any key derivation remain unassessed.

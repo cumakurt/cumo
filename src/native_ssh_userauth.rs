@@ -89,12 +89,12 @@ fn request(username: &str, public: Option<&[u8]>) -> Vec<u8> {
     bytes
 }
 #[derive(Debug, PartialEq)]
-enum Answer {
-    Methods(Vec<String>, bool),
+enum Step {
+    Methods { methods: Vec<String>, partial: bool },
     Success,
     PublicKeyOk,
 }
-fn answer(bytes: &[u8], public: Option<&[u8]>) -> Result<Answer, Error> {
+fn answer(bytes: &[u8], public: Option<&[u8]>) -> Result<Step, Error> {
     let mut rest = bytes.get(1..).ok_or(Error::InvalidResponse)?;
     match bytes[0] {
         51 => {
@@ -119,9 +119,12 @@ fn answer(bytes: &[u8], public: Option<&[u8]>) -> Result<Answer, Error> {
             {
                 return Err(Error::InvalidResponse);
             }
-            Ok(Answer::Methods(methods, rest[0] != 0))
+            Ok(Step::Methods {
+                methods,
+                partial: rest[0] != 0,
+            })
         }
-        52 if rest.is_empty() => Ok(Answer::Success),
+        52 if rest.is_empty() => Ok(Step::Success),
         60 if public.is_some() => {
             if native_ssh::string(&mut rest)? != b"ssh-ed25519"
                 || native_ssh::string(&mut rest)?.as_slice() != public.unwrap()
@@ -129,12 +132,28 @@ fn answer(bytes: &[u8], public: Option<&[u8]>) -> Result<Answer, Error> {
             {
                 return Err(Error::InvalidResponse);
             }
-            Ok(Answer::PublicKeyOk)
+            Ok(Step::PublicKeyOk)
         }
         _ => Err(Error::InvalidResponse),
     }
 }
-fn next(transport: &mut Protected<'_>, public: Option<&[u8]>) -> Result<Answer, Error> {
+/// Minimal bidirectional payload transport used by the authentication state machine.
+///
+/// The production implementation is the encrypted SSH transport; a deterministic
+/// in-memory transport lets fixtures exercise every reply branch without a daemon.
+trait Transport {
+    fn send(&mut self, payload: &[u8]) -> Result<(), Error>;
+    fn receive(&mut self) -> Result<Vec<u8>, Error>;
+}
+impl Transport for Protected<'_> {
+    fn send(&mut self, payload: &[u8]) -> Result<(), Error> {
+        Protected::send(self, payload)
+    }
+    fn receive(&mut self) -> Result<Vec<u8>, Error> {
+        Protected::receive(self)
+    }
+}
+fn next<T: Transport + ?Sized>(transport: &mut T, public: Option<&[u8]>) -> Result<Step, Error> {
     for _ in 0..12 {
         let bytes = transport.receive()?;
         match bytes.first() {
@@ -210,6 +229,10 @@ pub fn run(
             .ok_or(Error::InvalidResponse)?
             .clone();
         if !hostkey.is_empty() && fingerprint != hostkey {
+            let note = "Host-key pin mismatch: the presented fingerprint did not match the operator-supplied SHA256 pin; no user-authentication request was sent";
+            for row in &mut rows {
+                row.details.insert("Assessment".into(), vec![note.into()]);
+            }
             return Err(Error::InvalidResponse);
         }
         for row in &mut rows {
@@ -230,74 +253,94 @@ pub fn run(
             );
         }
         let mut transport = Protected::activate(exchange)?;
-        let mut service = vec![5];
-        native_ssh::encode_string(b"ssh-userauth", &mut service);
-        transport.send(&service)?;
-        let response = transport.receive()?;
-        let mut rest = response.get(1..).ok_or(Error::InvalidResponse)?;
-        if response[0] != 6 || native_ssh::string(&mut rest)? != b"ssh-userauth" || !rest.is_empty()
-        {
-            return Err(Error::InvalidResponse);
-        }
-        transport.send(&request(username, None))?;
-        match next(&mut transport, None)? {
-            Answer::Methods(methods, partial) => {
-                rows[0].status = "observed".into();
-                rows[0]
-                    .details
-                    .insert("Remaining method advertisements".into(), methods.clone());
-                rows[0].details.insert(
-                    "Partial-success advertisement".into(),
-                    vec![partial.to_string()],
-                );
-                if public.is_none() || partial || !methods.iter().any(|m| m == "publickey") {
-                    if public.is_some() {
-                        rows[1].details.insert("Precheck scheduling".into(),vec!["Not sent: publickey was not advertised or the none-method result reported partial success".into()]);
-                    }
-                    return Ok(());
-                }
-            }
-            Answer::Success => {
-                rows[0].status = "risk_indicator".into();
-                rows[0].severity = "low".into();
-                rows[0].details.insert("None-method outcome".into(),vec!["Server emitted USERAUTH_SUCCESS without credentials; no channel requested; effective access untested".into()]);
-                return Ok(());
-            }
-            Answer::PublicKeyOk => return Err(Error::InvalidResponse),
-        }
-        let public = public.as_deref().ok_or(Error::InvalidResponse)?;
-        transport.send(&request(username, Some(public)))?;
-        rows[1].details.insert(
-            "Public-key fingerprint".into(),
-            vec![format!(
-                "SHA256:{}",
-                crate::digest::base64_encode(&crate::digest::sha256(public)).trim_end_matches('=')
-            )],
-        );
-        match next(&mut transport, Some(public))? {
-            Answer::PublicKeyOk => {
-                rows[1].status = "observed".into();
-                rows[1].details.insert("Unsigned precheck outcome".into(),vec!["Exact algorithm/key echoed in PK_OK; signed authentication and account existence remain unproved".into()]);
-            }
-            Answer::Methods(_, partial) => {
-                rows[1].status = "observed".into();
-                rows[1].details.insert("Unsigned precheck outcome".into(),vec![format!("Failure response; partial-success advertisement {partial}; no key/signature retry or account-existence inference")]);
-            }
-            Answer::Success => {
-                rows[1].status = "risk_indicator".into();
-                rows[1].severity = "low".into();
-                rows[1].details.insert("Unsigned precheck outcome".into(),vec!["Unexpected USERAUTH_SUCCESS for an unsigned precheck; no channel requested; effective access untested".into()]);
-            }
-        }
-        Ok::<(), Error>(())
+        authenticate(&mut transport, username, public.as_deref(), &mut rows)
     })();
     if let Err(error) = outcome {
         for row in rows.iter_mut().filter(|r| r.status == "not_assessed") {
             row.details
-                .insert("Assessment".into(), vec![error.reason().into()]);
+                .entry("Assessment".into())
+                .or_insert_with(|| vec![error.reason().into()]);
         }
     }
     rows
+}
+fn authenticate<T: Transport + ?Sized>(
+    transport: &mut T,
+    username: &str,
+    public: Option<&[u8]>,
+    rows: &mut [ResultRow],
+) -> Result<(), Error> {
+    let mut service = vec![5];
+    native_ssh::encode_string(b"ssh-userauth", &mut service);
+    transport.send(&service)?;
+    let response = transport.receive()?;
+    let mut rest = response.get(1..).ok_or(Error::InvalidResponse)?;
+    if response[0] != 6 || native_ssh::string(&mut rest)? != b"ssh-userauth" || !rest.is_empty() {
+        return Err(Error::InvalidResponse);
+    }
+    transport.send(&request(username, None))?;
+    if !none_outcome(next(transport, None)?, public.is_some(), rows)? {
+        return Ok(());
+    }
+    let public = public.ok_or(Error::InvalidResponse)?;
+    transport.send(&request(username, Some(public)))?;
+    rows[1].details.insert(
+        "Public-key fingerprint".into(),
+        vec![format!(
+            "SHA256:{}",
+            crate::digest::base64_encode(&crate::digest::sha256(public)).trim_end_matches('=')
+        )],
+    );
+    public_outcome(next(transport, Some(public))?, rows);
+    Ok(())
+}
+/// Applies the none-method reply; `true` means an advertised unsigned publickey
+/// precheck may be sent next.
+fn none_outcome(step: Step, public_supplied: bool, rows: &mut [ResultRow]) -> Result<bool, Error> {
+    match step {
+        Step::Methods { methods, partial } => {
+            rows[0].status = "observed".into();
+            rows[0]
+                .details
+                .insert("Remaining method advertisements".into(), methods.clone());
+            rows[0].details.insert(
+                "Partial-success advertisement".into(),
+                vec![partial.to_string()],
+            );
+            if !public_supplied || partial || !methods.iter().any(|m| m == "publickey") {
+                if public_supplied {
+                    rows[1].details.insert("Precheck scheduling".into(),vec!["Not sent: publickey was not advertised or the none-method result reported partial success".into()]);
+                }
+                return Ok(false);
+            }
+            Ok(true)
+        }
+        Step::Success => {
+            rows[0].status = "risk_indicator".into();
+            rows[0].severity = "low".into();
+            rows[0].details.insert("None-method outcome".into(),vec!["Server emitted USERAUTH_SUCCESS without credentials; no channel requested; effective access untested".into()]);
+            Ok(false)
+        }
+        Step::PublicKeyOk => Err(Error::InvalidResponse),
+    }
+}
+/// Applies the unsigned publickey reply to the precheck row.
+fn public_outcome(step: Step, rows: &mut [ResultRow]) {
+    match step {
+        Step::PublicKeyOk => {
+            rows[1].status = "observed".into();
+            rows[1].details.insert("Unsigned precheck outcome".into(),vec!["Exact algorithm/key echoed in PK_OK; signed authentication and account existence remain unproved".into()]);
+        }
+        Step::Methods { partial, .. } => {
+            rows[1].status = "observed".into();
+            rows[1].details.insert("Unsigned precheck outcome".into(),vec![format!("Failure response; partial-success advertisement {partial}; no key/signature retry or account-existence inference")]);
+        }
+        Step::Success => {
+            rows[1].status = "risk_indicator".into();
+            rows[1].severity = "low".into();
+            rows[1].details.insert("Unsigned precheck outcome".into(),vec!["Unexpected USERAUTH_SUCCESS for an unsigned precheck; no channel requested; effective access untested".into()]);
+        }
+    }
 }
 #[cfg(test)]
 #[path = "native_ssh_userauth_tests.rs"]

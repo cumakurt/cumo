@@ -1,756 +1,99 @@
-# Two-hundred-workflow delivery group
-
-## Portable handoff — stopped at operator request
-
-Last updated: 2026-10-25. This file is the canonical continuation ledger for any
-coding tool; the chat history or a particular agent application is not required.
-The operator requested wrap-up and a stop because of the remaining usage budget.
-Four-agent final review completed; no workers or validation jobs were left running.
-No deployment, release promotion or system service change was performed.
-The later operator-requested commit records this stopped checkpoint; it does not
-mean the unfinished delivery group passed runtime validation.
-
-Current state:
-
-- Validated catalog: **213 implemented bounded workflows, 22 partial, 384 pending**
-  out of 619. “Implemented bounded” does not mean full reference parity.
-- Active delivery group: **200 unique candidates: 40 coded, 7 integrating,
-  153 still planned**. The seven are not included in the forty.
-- All 200 candidates still have catalog coverage `pending`. Their new runtime
-  fixtures have not been run. Never report 253/260/413 validated workflows from
-  the current source tree.
-- Later queue outside this group: **184 pending** plus the **22 partial** entries,
-  listed in this file below. Finish/review the current group before selecting the
-  next group. Both IT and OT remain in scope.
-- Build snapshot: the registered source, including the seven integrating entries,
-  passed `cargo clippy --all-targets --target-dir target/ad-validated -- -D warnings`.
-  Formatting was applied. This is compilation/static analysis, not runtime proof.
-
-Start with “Resume checklist and concrete open work” below, then use the numbered
-200-entry ledger. `coded` means source and fixtures prepared, `integration in
-progress` means shared wiring exists but specific review/tests remain, and
-`planned` means no credited implementation in this group. Only the collective
-successful gate permits a validated catalog increment. Preserve these distinctions
-when updating this file.
-
-The workspace initially contained extensive modified and untracked source,
-resources, UI and tests. The operator-requested checkpoint commit containing this
-version includes those application files and this handoff. Check `git status`
-before switching coding tools: any later modified or untracked work also needs a
-backup. Do not run `git clean`, reset or checkout-overwrite on uncommitted work.
-Ignored build outputs, local workspaces and validation logs are not included in
-the commit. Build outputs can be recreated; the last validated logs under
-`target/native-validation-213/` should be copied separately if that local evidence
-is needed. Keep the complete source/resources/tools/fixture tree when resuming.
-
-Operator instruction: subsequent work uses groups of 200 workflows, continuing
-without confirmation between completed groups. This supersedes the incomplete
-fourth twenty-workflow plan; its candidate work is included here.
-
-Validated baseline: 213 implemented bounded workflows, 22 partial and 384 pending
-entries (619 total). Target only after real integration and the combined gate:
-413 implemented bounded workflows, 22 partial and 184 pending entries. Neither
-placeholder code nor metadata-only planning receives coverage credit. Full
-reference-script parity is not asserted. IT and OT remain in scope.
-
-## Execution and verification
-
-Work proceeds by protocol/provider dependency inside this single delivery group.
-The first dependency is fresh authenticated SQL Server metadata. The new shared
-bounded audit I/O helper also removes duplicate MySQL transport-loop code without
-changing query/framing/scope policy. All new workflow fixtures are written with
-their implementations. Compilation checks may catch integration mistakes during
-coding; runtime tests are executed together after the 200 workflows are coded.
-Then the complete ordinary Rust, static/UI/browser, local-service, release and
-API/persistence gates run as one reproducible validation batch. Registered source,
-UI and embedded catalogs remain frozen while each validation/build owns them.
-
-Candidate category labels only prioritize protocol research; they do not establish
-safety or authorize implicit state changes. Every workflow requires original Rust,
-validated protocol facts, actual application reachability and independent bounded
-fixtures before its catalog entry can become implemented. Unsupported candidates
-may be replaced from the pending catalog with a documented reason, without hiding
-the deferred work. Credential-bearing work uses fresh explicit audit context,
-fixed read-only metadata and original cancellation/deadline; it never replays saved
-credentials or dumps passwords/hashes. Session/resource allocation and cleanup are
-explicit. Proxy, file-system, broadcast/multicast and third-party-bearing features
-require explicit supported scope; returned advertisements never silently become
-new targets. OT work excludes process control, writes, restarts and memory actions.
-All development fixtures are private/local or offline; no system service is changed.
-
-## Planned workflows
-
-1. `ms-sql-config` — coded; collective validation pending; categories: discovery, safe.
-2. `ms-sql-hasdbaccess` — coded; collective validation pending; categories: auth, discovery, safe.
-3. `ms-sql-query` — coded; collective validation pending; categories: discovery, safe.
-4. `ms-sql-tables` — coded; collective validation pending; categories: discovery, safe.
-5. `ms-sql-empty-password` — coded; collective validation pending; categories: auth, intrusive.
-6. `rusers` — coded; collective validation pending; categories: discovery, safe.
-7. `rpc-grind` — coded; collective validation pending; categories: version.
-8. `wdb-version` — planned; categories: default, discovery, safe, version, vuln.
-9. `msrpc-enum` — integration in progress; collective validation pending; categories: discovery, safe.
-10. `socks-open-proxy` — coded; collective validation pending; categories: default, discovery, external, safe.
-11. `ssh-auth-methods` — integration in progress; collective validation pending; categories: auth, intrusive.
-12. `tls-nextprotoneg` — coded; collective validation pending; categories: default, discovery, safe.
-13. `ipmi-cipher-zero` — coded; collective validation pending; categories: safe, vuln.
-14. `http-default-accounts` — coded; collective validation pending; categories: auth, discovery, intrusive.
-15. `nfs-statfs` — coded; collective validation pending; categories: discovery, safe.
-16. `nfs-ls` — coded; collective validation pending; categories: discovery, safe.
-17. `ldap-search` — coded; collective validation pending; categories: discovery, safe.
-18. `maxdb-info` — planned; categories: default, safe, version.
-19. `pcworx-info` — planned; categories: discovery.
-20. `iec61850-mms` — integration in progress; collective validation pending; categories: discovery, intrusive, version.
-21. `acarsd-info` — planned; categories: discovery, safe.
-22. `afp-ls` — planned; categories: discovery, safe.
-23. `auth-owners` — coded; collective validation pending; categories: default, safe.
-24. `auth-spoof` — coded; collective validation pending; categories: malware, safe.
-25. `backorifice-info` — planned; categories: default, discovery, safe.
-26. `bittorrent-discovery` — coded; collective validation pending; categories: discovery, safe.
-27. `cccam-version` — planned; categories: version.
-28. `cics-info` — planned; categories: discovery, safe.
-29. `citrix-enum-apps` — planned; categories: discovery, safe.
-30. `citrix-enum-servers` — planned; categories: discovery, safe.
-31. `db2-das-info` — planned; categories: discovery, safe, version.
-32. `dhcp-discover` — planned; categories: discovery, safe.
-33. `dicom-cfind-ls` — planned; categories: discovery, safe.
-34. `dicom-web-enum` — planned; categories: discovery, safe.
-35. `eppc-enum-processes` — planned; categories: discovery, safe.
-36. `firewalk` — planned; categories: discovery, safe.
-37. `flume-master-info` — planned; categories: default, discovery, safe.
-38. `freelancer-info` — planned; categories: default, discovery, safe, version.
-39. `ftp-bounce` — planned; categories: default, safe.
-40. `http-backup-finder` — coded; collective validation pending; categories: discovery, safe.
-41. `http-fetch` — planned; categories: safe.
-42. `http-frontpage-login` — planned; categories: safe, vuln.
-43. `http-malware-host` — planned; categories: malware, safe.
-44. `http-method-tamper` — coded; collective validation pending; categories: auth, vuln.
-45. `http-sap-netweaver-leak` — integration in progress; collective validation pending; categories: discovery, safe.
-46. `http-slowloris-check` — planned; categories: safe, vuln.
-47. `http-traceroute` — planned; categories: discovery, safe.
-48. `http-trane-info` — integration in progress; collective validation pending; categories: discovery, safe, version.
-49. `http-vmware-path-vuln` — planned; categories: safe, vuln.
-50. `http-vuln-cve2010-0738` — planned; categories: auth, safe, vuln.
-51. `http-vuln-cve2011-3192` — planned; categories: safe, vuln.
-52. `http-vuln-cve2015-1635` — planned; categories: safe, vuln.
-53. `http-vuln-cve2017-1001000` — planned; categories: safe, vuln.
-54. `ip-forwarding` — planned; categories: discovery, safe.
-55. `ip-geolocation-map-kml` — planned; categories: safe.
-56. `ipidseq` — planned; categories: discovery, safe.
-57. `ipv6-node-info` — planned; categories: default, discovery, safe.
-58. `irc-botnet-channels` — planned; categories: discovery, safe, vuln.
-59. `ldap-novell-getpass` — planned; categories: discovery, safe.
-60. `lexmark-config` — planned; categories: discovery, safe.
-61. `mikrotik-routeros-version` — planned; categories: default, discovery, safe, version.
-62. `ms-sql-dac` — coded; collective validation pending; categories: discovery, safe.
-63. `ms-sql-dump-hashes` — planned; categories: auth, discovery, safe.
-64. `mysql-dump-hashes` — planned; categories: auth, discovery, safe.
-65. `nat-pmp-mapport` — planned; categories: discovery, safe.
-66. `ncp-enum-users` — planned; categories: auth, safe.
-67. `netbus-auth-bypass` — planned; categories: auth, safe, vuln.
-68. `netbus-info` — planned; categories: default, discovery, safe.
-69. `netbus-version` — planned; categories: version.
-70. `omp2-enum-targets` — planned; categories: discovery, safe.
-71. `ovs-agent-version` — coded; collective validation pending; categories: version.
-72. `p2p-conficker` — planned; categories: default, safe.
-73. `path-mtu` — planned; categories: discovery, safe.
-74. `qscan` — planned; categories: discovery, safe.
-75. `quake3-master-getservers` — coded; collective validation pending; categories: default, discovery, safe.
-76. `skypev2-version` — planned; categories: version.
-77. `smb-double-pulsar-backdoor` — planned; categories: malware, safe, vuln.
-78. `smb-ls` — planned; categories: discovery, safe.
-79. `smb-mbenum` — planned; categories: discovery, safe.
-80. `smb-security-mode` — planned; categories: default, discovery, safe.
-81. `smb-vuln-ms17-010` — planned; categories: safe, vuln.
-82. `smb2-vuln-uptime` — planned; categories: safe, vuln.
-83. `snmp-hh3c-logins` — planned; categories: default, discovery, safe.
-84. `ssl-ccs-injection` — planned; categories: safe, vuln.
-85. `ssl-heartbleed` — planned; categories: safe, vuln.
-86. `ssl-known-key` — planned; categories: default, discovery, safe, vuln.
-87. `ssl-poodle` — planned; categories: safe, vuln.
-88. `targets-traceroute` — coded; collective validation pending; categories: discovery, safe.
-89. `targets-xml` — coded; collective validation pending; categories: safe.
-90. `teamspeak2-version` — planned; categories: version.
-91. `tls-ticketbleed` — planned; categories: safe, vuln.
-92. `tn3270-screen` — coded; collective validation pending; categories: discovery, safe.
-93. `unittest` — planned; categories: safe.
-94. `url-snarf` — planned; categories: safe.
-95. `ventrilo-info` — planned; categories: default, discovery, safe, version.
-96. `versant-info` — planned; categories: discovery, safe.
-97. `vuze-dht-info` — planned; categories: discovery, safe.
-98. `http-aspnet-debug` — planned; categories: discovery, vuln.
-99. `http-vuln-cve2017-5638` — planned; categories: vuln.
-100. `targets-ipv6-eui64` — coded; collective validation pending; categories: discovery.
-101. `targets-ipv6-map4to6` — coded; collective validation pending; categories: discovery.
-102. `targets-ipv6-wordlist` — coded; collective validation pending; categories: discovery.
-103. `domcon-cmd` — planned; categories: auth, intrusive.
-104. `domino-enum-users` — planned; categories: auth, intrusive.
-105. `http-config-backup` — coded; collective validation pending; categories: auth, intrusive.
-106. `http-domino-enum-passwords` — planned; categories: auth, intrusive.
-107. `http-userdir-enum` — coded; collective validation pending; categories: auth, intrusive.
-108. `informix-query` — planned; categories: auth, intrusive.
-109. `informix-tables` — planned; categories: auth, intrusive.
-110. `krb5-enum-users` — planned; categories: auth, intrusive.
-111. `metasploit-info` — planned; categories: intrusive, safe.
-112. `mysql-empty-password` — coded; collective validation pending; categories: auth, intrusive.
-113. `oracle-enum-users` — planned; categories: auth, intrusive.
-114. `sip-enum-users` — planned; categories: auth, intrusive.
-115. `smb-enum-services` — planned; categories: discovery, intrusive, safe.
-116. `smb-enum-users` — planned; categories: auth, intrusive.
-117. `ssh-publickey-acceptance` — integration in progress; collective validation pending; categories: auth, intrusive.
-118. `dicom-cmove` — planned; categories: discovery, intrusive.
-119. `dicom-get` — planned; categories: discovery, intrusive.
-120. `dicom-store-inject` — planned; categories: intrusive, vuln.
-121. `dns-brute` — planned; categories: discovery, intrusive.
-122. `dns-cache-snoop` — planned; categories: discovery, intrusive.
-123. `dns-ip6-arpa-scan` — planned; categories: discovery, intrusive.
-124. `dns-nsec-enum` — coded; collective validation pending; categories: discovery, intrusive.
-125. `dns-nsec3-enum` — coded; collective validation pending; categories: discovery, intrusive.
-126. `dns-update` — planned; categories: intrusive, vuln.
-127. `firewall-bypass` — planned; categories: intrusive, vuln.
-128. `ftp-libopie` — planned; categories: intrusive, vuln.
-129. `ftp-vuln-cve2010-4221` — planned; categories: intrusive, vuln.
-130. `http-chrono` — coded; collective validation pending; categories: discovery, intrusive.
-131. `http-drupal-enum` — integration in progress; collective validation pending; categories: discovery, intrusive.
-132. `http-enum` — coded; collective validation pending; categories: discovery, intrusive, vuln.
-133. `http-exif-spider` — coded; collective validation pending; categories: intrusive.
-134. `http-iis-webdav-vuln` — planned; categories: intrusive, vuln.
-135. `http-open-redirect` — coded; collective validation pending; categories: discovery, intrusive.
-136. `http-passwd` — coded; collective validation pending; categories: intrusive, vuln.
-137. `http-put` — planned; categories: discovery, intrusive.
-138. `http-rfi-spider` — planned; categories: intrusive.
-139. `http-sql-injection` — planned; categories: intrusive, vuln.
-140. `http-unsafe-output-escaping` — coded; collective validation pending; categories: discovery, intrusive.
-141. `http-vhosts` — coded; collective validation pending; categories: discovery, intrusive.
-142. `http-vuln-cve2010-2861` — planned; categories: intrusive, vuln.
-143. `http-vuln-cve2011-3368` — planned; categories: intrusive, vuln.
-144. `http-vuln-cve2015-1427` — planned; categories: intrusive, vuln.
-145. `http-vuln-cve2017-8917` — planned; categories: intrusive, vuln.
-146. `http-vuln-misfortune-cookie` — planned; categories: intrusive, vuln.
-147. `http-waf-detect` — planned; categories: discovery, intrusive.
-148. `mikrotik-routeros-username-brute` — planned; categories: discovery, intrusive.
-149. `mmouse-exec` — planned; categories: intrusive.
-150. `ms-sql-xp-cmdshell` — planned; categories: intrusive.
-151. `mysql-vuln-cve2012-2122` — planned; categories: discovery, intrusive, vuln.
-152. `ntp-monlist` — planned; categories: discovery, intrusive.
-153. `pjl-ready-message` — planned; categories: intrusive.
-154. `profinet-cm-lookup` — planned; categories: discovery, intrusive.
-155. `puppet-naivesigning` — planned; categories: intrusive, vuln.
-156. `rdp-vuln-ms12-020` — planned; categories: intrusive, vuln.
-157. `rmi-vuln-classloader` — planned; categories: intrusive, vuln.
-158. `samba-vuln-cve-2012-1182` — planned; categories: intrusive, vuln.
-159. `sip-call-spoof` — planned; categories: discovery, intrusive.
-160. `smb-enum-domains` — planned; categories: discovery, intrusive.
-161. `smb-enum-groups` — planned; categories: discovery, intrusive.
-162. `smb-enum-processes` — planned; categories: discovery, intrusive.
-163. `smb-enum-sessions` — planned; categories: discovery, intrusive.
-164. `smb-enum-shares` — planned; categories: discovery, intrusive.
-165. `smb-print-text` — planned; categories: intrusive.
-166. `smb-psexec` — planned; categories: intrusive.
-167. `smb-server-stats` — planned; categories: discovery, intrusive.
-168. `smb-system-info` — planned; categories: discovery, intrusive.
-169. `smb-vuln-cve-2017-7494` — planned; categories: intrusive, vuln.
-170. `smb-vuln-ms10-061` — planned; categories: intrusive, vuln.
-171. `smb-vuln-webexec` — planned; categories: intrusive, vuln.
-172. `smtp-vuln-cve2011-1720` — planned; categories: intrusive, vuln.
-173. `smtp-vuln-cve2011-1764` — planned; categories: intrusive, vuln.
-174. `sniffer-detect` — planned; categories: discovery, intrusive.
-175. `snmp-ios-config` — planned; categories: intrusive.
-176. `ssh-run` — planned; categories: intrusive.
-177. `sslv2-drown` — planned; categories: intrusive, vuln.
-178. `stuxnet-detect` — planned; categories: discovery, intrusive.
-179. `tftp-enum` — planned; categories: discovery, intrusive.
-180. `tso-brute` — planned; categories: intrusive.
-181. `vnc-title` — planned; categories: discovery, intrusive.
-182. `broadcast-ataoe-discover` — planned; categories: broadcast, safe.
-183. `broadcast-bjnp-discover` — planned; categories: broadcast, safe.
-184. `broadcast-db2-discover` — planned; categories: broadcast, safe.
-185. `broadcast-dhcp-discover` — planned; categories: broadcast, safe.
-186. `broadcast-dhcp6-discover` — planned; categories: broadcast, safe.
-187. `broadcast-dns-service-discovery` — planned; categories: broadcast, safe.
-188. `broadcast-dropbox-listener` — planned; categories: broadcast, safe.
-189. `broadcast-eigrp-discovery` — planned; categories: broadcast, discovery, safe.
-190. `broadcast-hid-discoveryd` — planned; categories: broadcast, discovery, safe.
-191. `broadcast-igmp-discovery` — planned; categories: broadcast, discovery, safe.
-192. `broadcast-jenkins-discover` — planned; categories: broadcast, discovery, safe.
-193. `broadcast-listener` — planned; categories: broadcast, safe.
-194. `broadcast-ms-sql-discover` — planned; categories: broadcast, safe.
-195. `broadcast-netbios-master-browser` — planned; categories: broadcast, safe.
-196. `broadcast-networker-discover` — planned; categories: broadcast, safe.
-197. `broadcast-novell-locate` — planned; categories: broadcast, safe.
-198. `broadcast-ospf2-discover` — planned; categories: broadcast, discovery, safe.
-199. `broadcast-pc-anywhere` — planned; categories: broadcast, safe.
-200. `broadcast-pc-duo` — planned; categories: broadcast, safe.
-
-## Development checkpoint (not validated coverage)
-
-The four fixed SQL Server metadata queries and the fresh configured empty-secret
-indicator are connected to the existing credential audit and saved protocol-check
-analysis pipeline. Per-audit optional public PEM CA roots preserve certificate and
-DNS/IP identity verification. TDS handshake ownership, partial ciphertext writes,
-complete login token framing and exact Unicode identity handling were corrected.
-Independent row/error/framing/cancellation fixtures and a Python/OpenSSL loopback
-TDS-wrapped TLS fixture are written. Compilation has succeeded during development;
-runtime fixtures remain queued for the combined 200-workflow gate. Catalog coverage
-remains at the validated 213 baseline.
-
-Protocol facts: [Microsoft TDS negotiation](https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-tds/d62e225b-d865-4ccc-8f73-de1ef49e30d4),
-[Microsoft COLMETADATA](https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-tds/58880b9f-381c-43b2-bf8b-0727a98c4f4c).
-
-Fresh configured MySQL empty-secret acceptance is now a separate qualified
-indicator, without an extra attempt. RPC selected-peer NULL identification uses
-six fixed known program profiles, at most two known-version retries and stops on
-the first confirmed program; explicit authentication rejection suppresses further
-requests. Confirmed rusers version 2/3 permits one same-connection NAMES query,
-with complete bounded XDR, discarded remote hostnames/times and first sixteen
-session projections. Selected NFS TCP/2049 reaches this identification directly;
-complete mapper discovery also adds a fresh endpoint-pinned identification.
-Registrations never become new target connections. Generic application requests
-are skipped on selected native TCP/111 and TCP/2049 candidate ports.
-
-Legacy TLS NPN uses a separate completed inventory handshake with maximum TLS 1.2
-and default cipher/security policy. Callback-owned bounded protocol lists survive
-OpenSSL operation lifetimes; no application payload or credentials are sent.
-The existing TLS analysis pipeline includes the resulting row. Parser/callback
-fixtures and a real local OpenSSL NPN fixture are queued for the collective gate.
-
-Protocol facts: [RPC v2](https://datatracker.ietf.org/doc/html/rfc5531),
-[registered RPC programs](https://www.iana.org/assignments/rpc-program-numbers),
-[OpenSSL NPN callbacks](https://docs.openssl.org/master/man3/SSL_select_next_proto/).
-
-Four offline target-preparation modes are connected to the existing scan scope:
-up-host literal addresses from bounded XML, explicit modified EUI-64 candidates,
-low-order IPv4 embedding and explicit hexadecimal IPv6 suffixes with optional
-left alignment. The read-only API applies exclusions and deduplicates without DNS,
-network requests, task creation or saved state mutation. The scan form previews
-results and adds them only through an explicit Apply action; stale responses and
-errors cannot overwrite the scope. No built-in guess dictionary or implicit subnet
-expansion is introduced. Rust/API and fully mocked browser fixtures are queued.
-
-Address construction follows [IPv6 addressing](https://www.rfc-editor.org/info/rfc4291/)
-and the modern scope qualification in [IEEE identifier guidance](https://www.rfc-editor.org/rfc/rfc9542.html).
-Modified EUI-64 construction is compatibility-oriented candidate preparation;
-modern privacy/stable addressing is not predicted by it.
-
-Development checkpoint: 40 workflows coded, seven additional workflows undergoing
-shared integration, and 153 untouched candidates in this 200-workflow group.
-Runtime validation remains pending. Validated catalog coverage remains 213; these 40 additions have no coverage credit yet.
-
-The optional `advanced.ldap_search_base` enables one exact-object anonymous LDAP
-base search after LDAP identification. It requires TCP and extended checks and
-retains twelve selected text attributes only after complete entry/result and exact
-case-insensitive returned-DN validation. Other DN spellings, referrals, partial
-results and denials are unassessed. No directory traversal, bind, password/hash
-attribute, credential replay or returned-host request is performed. The scan form,
-API/import serialization and existing saved analysis receive the field/results;
-request/response/cancellation fixtures are queued.
-
-IPMI v2 capability advertisements now gate bounded same-socket sessionless Get
-Channel Cipher Suites requests (eight pages / 128 bytes maximum, same original
-deadline). Complete packed standard/OEM records, unique suite identities, ordered
-algorithm classes, channel and fresh six-bit sequence correlation are required.
-Standard suite 0 with all three algorithms zero is explicitly a configuration
-risk advertisement; usable sessions, effective privileges and authentication
-bypass remain untested. No Open Session, RAKP, username, key, credential or hardware
-management operation is used. A failed cipher query preserves prior capability
-and device observations. Independent packed/split-record fixtures are queued.
-
-Protocol facts: [IPMI cipher suite enumeration](https://support.hpe.com/hpesc/public/docDisplay?docId=sd00005336en_us&docLocale=en_US&page=GUID-D7147C7F-2016-0901-06CE-00000000054F.html)
-and [Intel IPMI specification](https://www.intel.com/content/dam/www/public/us/en/documents/specification-updates/ipmi-intelligent-platform-mgt-interface-spec-2nd-gen-v2-0-spec-update.pdf).
-
-HTTP chronology now measures existing complete pinned diagnostic requests with a
-monotonic clock. At most sixteen scope/method groups retain count, min/max/mean
-microseconds and HTTP status codes; query variants remain separate, while query
-values/digests are never saved. No repeat requests, crawler, concurrency or load
-is added. The measurement includes connection/TLS/transfer/local scheduling and
-is explicitly not isolated server latency, throughput or benchmark evidence.
-The existing 32 diagnostic-row allowance remains, with one additional bounded
-timing row. Deterministic aggregate and independent two-request wire fixtures are
-queued; there is no runtime validation credit yet.
-
-Selected redirect-input correspondence compares an existing unique absolute
-Location with an explicitly supplied redirect-like query value. Only parameter
-names/status are retained, no input is mutated and no destination is followed.
-Registered/allowlisted redirects may behave identically; arbitrary acceptance and
-exploitability are not claimed. Existing complete HTML also recognizes the exact
-OVSAgentServer document heading as an interface-document advertisement, with no
-release inference or management call.
-
-Fresh live HTTP factory-profile acceptance is projected into the existing native
-analysis rows with public product/profile/protocol names only. It consumes the
-current live audit result, does not replay saved matches or add attempts, and
-retains the existing product-specific supported profile set (currently RabbitMQ
-management and ActiveMQ Classic HTTP Basic profiles), caps and authorization.
-Generic custom/dictionary credentials are not labelled factory profiles.
-
-The inert output-context adapter recognizes only an operator-supplied
-`<cumo-escape-probe>ALPHANUMERIC_NONCE</cumo-escape-probe>` query value actually
-rendered as markup in the existing complete selected HTML. It skips comments,
-quoted attributes and raw-text containers, rejects unsupported template/foreign
-contexts, and saves parameter names only. It generates no payload, request,
-script, crawl or browser execution. Intended rich-text features can produce the
-same observation; executable XSS and arbitrary injection are not asserted.
-Fixtures for positive/negative/redaction/scope behavior are queued for the single
-200-workflow runtime gate. This twenty-workflow development checkpoint does not
-end the two-hundred-workflow delivery group.
-
-Subsequent work continues inside this same group. Explicitly selected JPEG URIs
-now receive one exact pinned GET for complete bounded segment/scan and TIFF IFD0
-metadata. Equipment make/model, image software and orientation only are retained;
-people, GPS, dates, serials, maker notes, subdirectories and thumbnails are ignored.
-No pixels are decoded, image links are not crawled and file ownership/device/OS
-identity is not inferred. Endian, truncation, offset, privacy and exact-wire fixtures
-are queued. Protocol references: [TIFF metadata](https://www.loc.gov/preservation/digital/formats/content/tiff_tags.shtml),
-[CIPA metadata mappings](https://cipa.jp/std/documents/e/DC-X010-2017.pdf).
-
-The configured explicit DNS zone also permits four-step NSEC and four-step NSEC3
-interval advertisement assessments after the existing fixed diagnostics. One
-NSEC3PARAM query selects a single supported parameter set; SHA-1 canonical-name
-hashing is bounded to 250 additional iterations and 32 salt bytes. Next names stay
-inside the explicit zone and hashes remain hashed names. Query/framing/AA flags,
-owner correlation, uncompressed NSEC next names and canonical type bitmaps are
-checked. Partial observations survive later failures with an explicit remainder
-assessment. No signature validation, completeness claim, dictionary cracking,
-address lookups or scan expansion occurs. RFC 5155's independent hash vector,
-malformed fixtures and the combined fifteen-query zone wire fixture are queued.
-References: [NSEC](https://www.rfc-editor.org/rfc/rfc4034.html),
-[NSEC3](https://www.rfc-editor.org/rfc/rfc5155.html).
-
-`advanced.http_metadata_paths` is an empty-by-default list of at most eight
-explicit relative paths, requiring TCP and extended checks. No guess dictionary,
-query, fragment or traversal syntax is accepted. Each path receives HEAD;
-successful explicitly selected config/settings backup, ZIP and passwd-shaped
-resources can receive one bounded GET. HEAD 401/403 may gate a same-path GET
-response-policy comparison with content discarded. General path responses, /~name response
-contexts, configuration-shape counts, ZIP directory metadata and passwd-record
-shape counts are separate native analysis rows. Wildcards, intended public files
-and examples can behave identically; these are qualified metadata observations,
-not account existence, real filesystem origin, usable secrets, arbitrary access or
-CVE confirmation. Config values, credential/hash fields, people, archive member
-names/comments/contents and raw responses are discarded. There is no extraction,
-decompression, cracking, login, write, crawl or redirect follow-up. Scope/parser/
-privacy/cancellation/wire fixtures and API/UI serialization cases are queued.
-
-The aggregate persistence boundary now preserves the existing 64-row / 64-KiB
-saved assessment contract. Risk indicators precede observations and unassessed
-results, stronger duplicate outcomes win, and every omitted/malformed scalar row
-is counted in a dedicated limit record. Oversized detail projections remain fair
-and explicit per row. Live finding evaluation occurs before persistence limits;
-fresh audit evidence is no longer silently skipped just because 64 earlier rows
-filled the array. The same limit projection is idempotent and has queued fixtures.
-This infrastructure correction is not counted as an additional workflow.
-
-
-Ident uses only the actual selected control connection's port pair, then one
-fresh connection for the invalid zero-port pair after a complete valid first
-reply. Returned port pairs must match exactly. Invalid-pair USERID is qualified
-response-policy evidence, never malware or authentication-bypass proof. Synthetic
-identifiers are discarded; only a small ASCII UNIX identifier advertisement from
-the owned connection may be retained. Other encodings and identifier whitespace
-are preserved semantically rather than silently normalized. No unrelated owner
-lookup, finger, mail, login or mutation is sent. Parser, live dispatch, privacy
-and cancellation fixtures are queued. [Protocol](https://www.rfc-editor.org/rfc/rfc1413.html).
-
-Selected UDP DHT discovery uses one BEP 5 ping followed by one BEP 5/32 find_node
-only after a valid reply, with fresh transaction IDs and a stable responder ID.
-The target is the probe's own random node ID. Canonical bounded bencoding and
-compact IPv4/IPv6 contact framing are checked; at most sixteen distinct contact
-advertisements per family are displayed. Returned node IDs and error messages
-are discarded. No bootstrap, file/user lookup, get_peers, announce_peer, token
-use, torrent download or returned peer connection occurs. Ping evidence survives
-later failure. Bencode, wire, malformed and cancellation fixtures are queued.
-References: [BEP 5](https://www.bittorrent.org/beps/bep_0005.html),
-[BEP 32](https://www.bittorrent.org/beps/bep_0032.html).
-
-SQL Browser discovery on selected UDP 1434 validates complete ASCII records,
-lengths, required ordered fields, duplicate instances/transports and optional
-transport arity before preserving instance/version/cluster/port advertisements.
-Server names and transport paths are discarded. The legacy count-only discovery
-also uses this parser without adding DAC queries. Extended checks query at most
-four freshly advertised instance names for DAC metadata on the same selected
-UDP endpoint. Distinct fresh local ports prevent late cross-instance replies;
-DAC's exact six-byte response uses the whole-packet length, unlike ordinary
-resolution framing. No returned TCP port is contacted or added to scope, no
-administrative session or login is opened, and port zero/silence is not treated
-as disabled or secure DAC. Names/ports/versions are unverified advertisements;
-the protocol has no authenticated identity or echoed instance/transaction.
-Enumeration survives individual DAC failures. Parser, six-instance/four-query
-private wire, malformed-response, privacy and cancellation fixtures are queued.
-References: [Resolution responses](https://learn.microsoft.com/en-us/openspecs/windows_protocols/mc-sqlr/2e1560c9-5097-4023-9f5e-72b9ff1ec3b1),
-[DAC request](https://learn.microsoft.com/en-us/openspecs/windows_protocols/mc-sqlr/20ebabbf-4664-4f36-bee0-4e3676a7aecd),
-[DAC response](https://learn.microsoft.com/en-us/openspecs/windows_protocols/mc-sqlr/45b52721-7a48-45cf-9c84-e6db905ad6df).
-
-
-Classic TN3270 initial display negotiation now shares the existing bounded
-Telnet parser, preserving escaped IAC bytes and distinguishing EOR from data.
-The explicit TN3270 protocol profile, or extended Telnet inventory, offers only
-BINARY/EOR/terminal type and IBM-3278-2. A complete first Erase/Write record can
-produce a 24-by-80 display projection with SBA/SF/IC/RA support. Non-display
-fields are suppressed across buffer wrap; national/code-page-dependent bytes
-are replaced rather than silently asserting a code page. Unknown orders,
-extended profiles, partial records or incomplete negotiation remain unassessed.
-No AID, Enter/PF key, terminal input, login, read-buffer reply or structured-field
-query is transmitted. This opens and closes one display connection and does not
-verify host identity or credentials. Parser, wrap/hidden-field/repeat, malformed,
-private live dispatch and cancellation fixtures are queued.
-References: [TN3270 negotiation](https://www.rfc-editor.org/rfc/rfc1576.html),
-[IBM stream overview](https://www.ibm.com/docs/en/personal-communications/15.0.0?topic=support-3270-data-stream),
-[IBM field attributes](https://www.ibm.com/docs/en/zos/2.5.0?topic=points-attribute-types).
-
-
-Selected UDP 27950 now supports one classic protocol-68 Quake3 master query.
-Only the first complete datagram is parsed, using fixed seven-byte endpoint
-records and a terminal short/padded EOT marker, not delimiter splitting inside
-binary addresses. At most 256 records are accepted and first 32 distinct endpoint
-advertisements displayed. No returned server is probed or added to scan scope;
-there is no public bootstrap, protocol sweep, registration, game session or rcon.
-Because the protocol has no nonce, sequence or authenticated identity, a framed
-packet does not prove completeness, freshness or endpoint reachability. Parser,
-private wire and cancellation fixtures are queued. Protocol facts checked against
-[the maintained client](https://github.com/ioquake/ioq3/blob/master/code/client/cl_main.c).
-
-NFSv4.0 capacity and first-page directory workflows use two fixed anonymous
-read-only COMPOUND requests on the selected TCP endpoint. Each has PUTROOTFH
-followed by GETATTR or initial READDIR, a fresh RPC XID and an echoed compound tag.
-Capacity requests six file-slot/byte attributes; missing supported-subset fields
-remain explicit. READDIR requests only type and size, at most 8 KiB, 64 parsed
-entries and sixteen displayed names. Verifiers/cookies are discarded and no
-continuation occurs. The namespace root is the server's export/pseudo-filesystem
-root, not an asserted local filesystem root. Exact result order, numeric statuses,
-attribute subsets, name bounds, XDR padding and whole-record framing are required.
-A later failure preserves earlier capacity evidence. Explicit NFS protocol
-profiles reach these checks directly; a selected TCP 2049 candidate receives them
-after existing RPC identification within that original deadline. No MOUNT,
-client-ID/session creation, OPEN, file-content READ, child LOOKUP, filehandle,
-credential, write, lock or referral/returned-host connection is used. Older NFS
-versions remain outside these bounded new workflows. Parser, private live
-production dispatch, malformed/denied replies and cancellation fixtures are queued.
-Reference: [NFSv4 protocol](https://www.rfc-editor.org/rfc/rfc7530.html).
-
-
-Explicit HTTP metadata paths whose complete HEAD returns 401/403 may now receive
-one unauthenticated same-path GET. A separate response-policy comparison keeps
-only the status pair and complete byte count; content, headers, cookies and
-challenges are discarded. A nonempty GET 200 counterpart is an observed
-method-dependent response candidate, never authorization-bypass/CVE proof.
-Intentional routing, gateways, public errors and catch-all pages can behave the
-same way. No method override, POST, write, path mutation, credential or redirect
-follow-up occurs. Existing resource/user-directory fixtures include the extra
-comparison request; a dedicated private wire/privacy case is queued.
-
-`advanced.http_virtual_hosts` is empty by default and accepts at most eight
-explicit distinct DNS names, requiring TCP and extended checks. The scan form,
-API/import serialization and selected web pipeline carry this scope. One root
-GET baseline and root GET per supplied name use the same pinned IP/port/interface;
-Host and existing HTTPS SNI change together without DNS or transport downgrade.
-Complete bounded responses are compared by status, media type and ephemeral
-SHA-256 body equality; hashes/body/response names/links/cookies are not persisted.
-Different responses do not prove distinct virtual hosts, ownership or a security
-issue; equal responses do not rule them out. There is no hostname dictionary,
-random control domain, redirect following, cookie/credential reuse, new target,
-crawl or write. A failed baseline suppresses hostname requests. Scope, private
-wire production helper, privacy, cancellation and API/UI round-trip fixtures are
-queued. Protocol context: [HTTP semantics](https://www.rfc-editor.org/rfc/rfc9110.html),
-[TLS SNI](https://www.rfc-editor.org/rfc/rfc6066.html).
-
-
-Virtual-host comparisons also apply task exclusions to the selected peer IP,
-original hostname and each explicit virtual name before any request. Excluded
-names are counted; if the peer or all names are excluded no baseline request is
-sent. Exclusion fixtures are queued.
-
-`advanced.socks_echo_target` is empty by default. It enables a fresh no-auth
-SOCKS5 CONNECT assessment only for an identified SOCKS5 endpoint and one explicitly
-configured literal unicast IP/port belonging to an operator-controlled TCP echo
-service. The scan form and API/import preserve this opt-in. Task exclusions apply
-to both peer and destination; DNS, multicast, unspecified addresses, zero ports,
-IPv6 zones and link-local IPv6 are rejected. One complete successful CONNECT reply
-gates one small random nonce line and its exact echo. A success advertisement is
-preserved if echo fails, without claiming actual forwarding. Only an exact echo
-produces a qualified low-risk unauthenticated controlled-path indicator; identity,
-public/unrestricted proxy operation and vulnerability remain unproved. Intentional
-proxy policy and synthetic replies are possible, so correlate echo-service logs.
-No public default destination, credential, BIND, UDP association, HTTP request,
-arbitrary command, retry or returned-endpoint connection is used. Closing the
-socket releases the channel. The existing validated SOCKS method row now refines
-unknown service identity even when its no-auth outcome is a risk indicator, making
-the configured follow-up reachable on discovered SOCKS endpoints. Private real
-proxy-to-echo relay, denial/wrong-nonce, exclusion and scope fixtures are queued.
-Reference: [SOCKS5](https://www.rfc-editor.org/rfc/rfc1928.html).
-
-
-The existing offline target preparation API and explicit Apply UI now accept
-`mode: observed_path` with one native network-path JSON report or an array of up
-to four complete/partial reports. Only literal unicast hop addresses are prepared;
-missing hops, parent target fields, latency, reasons and unrelated metadata add
-no targets. Existing report bounds plus strictly increasing unique hop TTLs are
-required. Exclusions and deduplication apply before preview, with at most 128 hop
-observations; there is no route probe, DNS, task creation or automatic scan.
-Imported reports are untrusted historical observations and establish neither
-current reachability nor authorization, ownership or physical links. The file
-loader accepts XML or native path JSON, preserving stale-preview invalidation
-and explicit Apply. Rust/API privacy/bounds/exclusion cases and the fifth fully
-mocked browser mode are queued for the combined gate.
-
-
-Directed DHT, SQL Browser and Quake3 master profiles reject multicast, broadcast,
-unspecified peers and unsupported TLS before transport. New TCP metadata profiles
-also reject non-unicast peers. Failed DHT/DAC assessments carry explicit profile
-status records. SQL Browser retains up to five old local UDP bindings until the
-sequence ends so the OS cannot reuse a previous instance's local port; late
-responses cannot become the next instance's result. Its legacy count-only helper
-also detects over-limit datagrams rather than silently accepting an 8-KiB prefix.
-DHT's two transaction identifiers remain distinct even if random draws collide.
-These are correctness corrections within the existing workflows, with queued
-scope/parser/private wire fixtures, not additional coverage credit.
-
-
-## Current parallel integration checkpoint
-
-The following seven additional workflows have original modules and queued private
-fixtures. Shared Rust registration and scanner hooks compile under Clippy with
-warnings denied. Final API/UI round-trip and integration review is ongoing;
-these entries are recorded separately from the forty coded workflows and have
-no validated coverage credit:
-
-- `msrpc-enum`: `src/native_msrpc.rs`; endpoint-mapper v3/NDR32 on explicit MSRPC
-  aliases or selected TCP135, four one-entry lookup pages and cursor cleanup.
-  Interface/transport/port advertisements only; no returned endpoint follows.
-- `iec61850-mms`: `src/native_mms.rs`; explicit MMS aliases or optional
-  `advanced.mms_identify` for otherwise unclassified TCP102, with positive S7
-  identification preventing fallback. Bounded COTP/session/presentation/ACSE,
-  one Identify and Conclude/release; no process data/control operations.
-- `http-drupal-enum`: `src/native_drupal_manifest.rs`; explicit selected
-  `.info.yml`/legacy `.info` manifests, selected scalar metadata only, no component
-  dictionary or installed-version inference.
-- `http-trane-info`: `src/native_obix_about.rs`; explicit standard oBIX About
-  resources, vendor/product/version advertisements only; proprietary equipment
-  metadata and full vendor-script parity are not asserted.
-- `http-sap-netweaver-leak`: `src/native_sap_navigation.rs`; explicit no-query KM
-  navigation route, inert same-route link counts only, no repository traversal,
-  labels, returned links or authorization/CVE inference.
-- `ssh-auth-methods`: `src/native_ssh_userauth.rs`; explicit single username,
-  verified X25519/Ed25519 exchange and AES128-CTR/HMAC-SHA256 protected none
-  request, optional trusted fingerprint pin, no password or channel.
-- `ssh-publickey-acceptance`: same module, one explicitly supplied canonical
-  Ed25519 public key and unsigned precheck only when advertised. PK_OK is
-  preliminary server policy, not signed-login or private-key possession proof.
-
-SSH transport/key-schedule changes reuse the existing host-key exchange, preserve
-its stop-before-NEWKEYS behavior for ordinary host-key inventory, and cleanse
-tracked key material. New primitive fixtures include a NIST CTR vector and
-independently constructed protected-packet/KDF vectors; a private real SSH daemon
-case is queued in the existing collective runner. No runtime tests have run for
-this group. Existing validated coverage remains 213 implemented bounded entries,
-22 partial and 384 pending; the catalogs are not regenerated before the full gate.
-
-PCWorx and Citrix UDP candidates remain pending: available examples require
-unexplained engineering/session fields or opaque undocumented packets. No copied
-probe, placeholder implementation or coverage increment was added. MaxDB and
-Flume research was interrupted by worker usage limits before additional modules
-were produced; their candidate entries remain pending.
-
-
-## Resume checklist and concrete open work
-
-1. Read this file and the applicable `AGENTS.md`; inspect working-tree changes
-   before editing. The project root in the current environment is
-   `/depo/cuma/projelerim/cumo`. Paths in this ledger are relative to that root.
-2. Finish the seven integrating entries before treating them as coded. Their
-   modules, parser/private-wire fixtures and current shared hooks already exist.
-   Do not rewrite them from scratch or count them a second time.
-3. In `src/api.rs`, extend
-   `advanced_scope_options_and_progress_round_trip_without_starting_network`
-   with `ssh_userauth_username`, `ssh_userauth_public_key`,
-   `ssh_userauth_hostkey` and `mms_identify`: task creation, export and import
-   assertions, plus rejected invalid scope/private key/noncanonical pin cases.
-   The new settings already have defaults, validation and UI serialization in
-   `src/advanced.rs` and `ui/app.js`; the API round-trip cases are still missing.
-4. Route the MMS and MSRPC positive private-wire cases through
-   `native_inventory::run` in addition to direct codec/module checks. In
-   `src/scanner.rs`, inspect the optional MMS TCP102 fallback: it currently appends
-   the result after the original identity-refinement step. A valid fallback result
-   must leave service name/detection/transport consistent without trusting port
-   hints. Keep positive S7 evidence as a reason not to attempt MMS fallback.
-5. Complete SSH integration fixtures: an actual host-key pin mismatch must stop
-   before username/public-key transmission; cover encrypted PK_OK and none-method
-   SUCCESS outcomes through the production exchange path. The real daemon case
-   currently covers method advertisement and unsigned-key rejection. Crypto
-   primitives/protected-packet vectors are written but not executed. No password,
-   private key, signature, channel or command may be introduced by these checks.
-6. Review the new modules against their primary protocol facts and documented
-   bounds. Protocol success never silently follows returned addresses or becomes
-   installed-product/account/CVE proof. Preserve cancellation, existing TLS,
-   endpoint/interface pinning, explicit scope, privacy and resource cleanup.
-7. Continue the 153 numbered `planned` candidates by protocol dependency. Write
-   real parsers, production reachability and independent bounded fixtures as you
-   code. Do not fabricate successes, duplicate an existing capability to increase
-   counts, or copy opaque captured probes. Transparently defer/replace unsupported
-   candidates and keep their pending record; original category labels are not
-   authorization for control operations, credential dumps or implicit state writes.
-8. User instruction: runtime tests are collected **after all 200 workflows are
-   coded**, rather than executed after each individual flow. Compilation, lint,
-   formatting and JS syntax checks may be used during coding. This stopped
-   checkpoint does not authorize bypassing the 200-workflow collective gate.
-9. After all 200 implementations are concrete, freeze registered Rust, UI,
-   embedded catalogs and fixtures during each build/validation command; never
-   edit them while its compiler/test process owns them. Run the collective gate,
-   fix actual failures, then update validated mappings/counts only for earned
-   coverage. Do not claim full behavioral parity from a bounded replacement.
-
-### Source map for existing prepared work
-
-- Fixed fresh SQL Server metadata: `src/native_mssql_session.rs`,
-  `src/native_mssql_session_tests.rs`, `src/auth_attempt.rs`, `src/tls.rs`,
-  `src/native_audit_io.rs`, `tests/fixtures/native_mssql_peer.py`.
-- Fresh MySQL metadata/empty-secret context: `src/native_mysql_session.rs` and its
-  existing audit adapter. No extra attempt is credited as a separate login.
-- Selected RPC NULL/rusers and NFSv4 root metadata:
-  `src/native_rpc_programs.rs`, `src/native_rpc.rs`, `src/native_nfs4.rs`.
-- NPN, Ident and directed UDP metadata: `src/native_npn.rs`,
-  `src/native_ident.rs`, `src/native_dht.rs`, `src/native_bencode.rs`,
-  `src/native_sql_browser.rs`, `src/native_quake_master.rs`, `src/native_ipmi.rs`.
-- Offline target preparation and explicit apply: `src/native_target_planner.rs`,
-  `ui/app.js`, `tests/native_target_planner_browser.cjs`; includes XML,
-  EUI-64, IPv4 embedding, explicit IPv6 suffixes and imported observed-path JSON.
-- Explicit LDAP/DNS: `src/native_ldap_search.rs`, `src/native_dns_zone.rs`,
-  `src/native_dns_nsec.rs`; selected object/zone scope only.
-- Selected HTTP evidence: `src/native_http_chrono.rs`,
-  `src/native_redirect_query.rs`, `src/native_agent_document.rs`,
-  `src/native_output_context.rs`, `src/native_image_metadata.rs`,
-  `src/native_http_resources.rs`, `src/native_http_vhosts.rs`, `src/observe.rs`.
-  Fresh factory-profile findings also use `src/auth.rs`.
-- Classic initial display and controlled proxy echo:
-  `src/native_tn3270.rs`, `src/native_telnet.rs`, `src/native_socks_echo.rs`.
-- Seven integrating entries and their module paths are individually listed in
-  “Current parallel integration checkpoint”. Each has its `_tests.rs` companion.
-- Shared wiring: `src/main.rs`, `src/advanced.rs`, `src/scanner.rs`,
-  `src/native_inventory.rs`, `src/native_udp.rs`, `src/service_probe.rs`,
-  `src/api.rs`, `ui/app.js`, `tests/ui_contract.cjs`.
-- Saved-analysis/persistence projection: `src/protocol_checks.rs`,
-  `src/native_saved_analysis.rs`, `ui/surface.js`; preserve the 64-row/64-KiB
-  report boundary and explicit omission/partial-assessment evidence. Existing
-  Analysis consumes protocol results; do not create a separate AD navigation item.
-
-### Reproducible checks and validation gate
-
-Use the Rust version declared in `Cargo.toml` (currently 1.94 or compatible),
-Cargo, Python3 and Node. The existing Rust crypto/TLS code links system OpenSSL;
-no Cargo dependency was added by this work. Local real-service fixtures require
-only the binaries selected by the runner flags. They use private temporary peers;
-do not restart or reconfigure installed system services.
-
-Allowed static checks during coding, run from the project root:
-
-```sh
-cargo fmt --all -- --check
-cargo clippy --all-targets --target-dir target/ad-validated -- -D warnings
-node --check ui/app.js
-node --check tests/ui_contract.cjs
-node --check tests/native_target_planner_browser.cjs
-git diff --check
-```
-
-Full collective command for the current machine, **only after all 200 are coded**:
+# Native workflow delivery and continuation ledger
+
+Last reconciled: 2026-10-26. This file is the single current continuation record. Coverage comes from `resources/native-behavior-inventory.json`; mapping
+and scope definitions come from `tools/build-behavior-inventory.py`. Read these
+files together when continuing with a different coding application.
+
+## Current verified state
+
+- Full catalog: **276 implemented bounded, 38 partial, 305 pending**;
+  619 unique behavior identifiers. Full reference parity is not asserted.
+- Active 200-entry group: **63 implemented bounded, 16 partial,
+  121 pending**. The numbered ledger below contains exactly these 200 IDs.
+- Outside this group: 184 pending and 22 partial entries, listed below, plus
+  213 implemented workflows retained in the complete catalog. The 419 entries
+  outside the active group therefore divide into 213 implemented, 184 pending
+  and 22 partial.
+- `implemented` means a tested CUMO workflow within its explicitly recorded
+  limits. It does not mean unrestricted scanning, ground-truth product/version
+  identification, complete reference parity, or a clean target.
+- `partial` means related working functionality exists but a core assessment
+  remains incomplete. `pending` includes both unimplemented work and explicit
+  deferrals. A source file or a not_assessed row is not implementation credit.
+
+The operator's latest priority is to finish missing core behavior in existing
+limited/partial workflows before starting additional workflows. Preserve that
+priority. IT and OT remain in scope; keep four agents at most, with separate file
+ownership and one coordinator for shared wiring and collective verification.
+Do not edit registered source, UI, embedded resources, fixtures or build-watched
+inputs while a compiler or validation process owns them.
+
+## Latest completed integration and gap fixes
+
+The seven previously disconnected real workflows are now registered and routed:
+Lexmark HBN3, Vuze DHT, WDB metadata, explicit HTTP fetch, Flume master metadata,
+NCP User-search counts, and the bounded Heartbleed-class echo assessment.
+Ticketbleed is registered only to explain its explicit not_assessed deferral; it
+has no network trigger and remains pending. It earns no completed-workflow credit.
+
+Three existing partial cores were completed before selecting new work:
+
+- CCcam now requires two independent distinct 16-byte greeting screens under one
+  original deadline. It remains a low-confidence response heuristic and cannot
+  promote service identity.
+- Selected open redirects now receive one pinned GET with a fresh reserved
+  .invalid canary. A risk indicator requires an exact unique 3xx Location match;
+  query/canary/header data is discarded and the destination is never followed.
+- OVS agent fingerprints now cover the existing document and both supported
+  historical access-error profiles. A real root GET 501 gates reuse of one
+  fixed system.listMethods diagnostic. Candidate families remain unverified.
+
+Additional correctness fixes include NCP task-number/flag parsing, one-connection
+CICS projection from the existing TN3270 display, exact BackOrifice reply-ID
+correlation, cleanup reserves for WDB, Lexmark/WDB secret/identifier redaction,
+strict CRLF HTTP headers and singleton Location handling. Heartbeat risk evidence
+requires the full fresh sent prefix, exact declared echo length, selected DNS SNI,
+valid offered cipher/extensions and complete bounded handshake framing. No
+extra memory byte is interpreted or retained. Native source branding was removed.
+
+Citrix UDP enumeration is not the already implemented Citrix XML adapter and is
+still pending. Existing SMB2 time metadata is not a new vulnerability assessment;
+that related entry is partial. Offline target preparation is functional but stays
+partial in this assessment catalog rather than receiving synthetic check IDs.
+
+## Validation and reproducibility
+
+The current collective code gate passed **1305 ordinary Rust tests, 0 failures,
+35 ignored**, and **32 selected private real-service cases**. Clippy with
+warnings denied, formatting, UI/AD/analysis/surface contracts and both mocked
+browser contracts passed. Logs: `target/native-validation-reconciled/`.
+Older checkpoint logs do not validate these later edits.
+
+The 1305-test run preceded the final catalog regeneration and the strengthened
+catalog invariant test. The final 619-entry catalog was validated separately on
+the current tree:
+
+- `check_catalog::tests::inventory_is_complete_unique_and_never_claims_placeholder_execution`
+  passed (1 passed, 0 failed), including unique implemented `native_check_id`
+  values; log: `target/native-validation-reconciled/catalog-test.log`.
+- The release build with the current embedded catalog succeeded
+  (`cargo build --offline --locked --release --bin cumo`); log:
+  `target/native-validation-reconciled/release-build.log`.
+- The release API smoke passed against that binary; log:
+  `target/native-validation-reconciled/release-api.log`. Recorded output:
+  `Native release smoke passed: structured evidence import/reload and
+  invalid-detail rejection, coverage catalog, read-only preview, IPv6 fallback,
+  hop validation and queued options. No scan workers started.`
+- The smoke reports the catalog as metadata-only with **619** total rows,
+  `full_parity == 0`, and implemented + partial + pending equal to 619.
+
+No live lab/DC or external target scan is implied by these private/offline
+fixtures.
+
+The latest operator-approved reconciliation allows collective validation of the
+current completed implementations while the full 200-entry group remains open.
+This supersedes the earlier instruction to wait for all 200 before testing; it
+does not authorize labeling unfinished or deferred entries as complete.
 
 ```sh
 CARGO_TARGET_DIR=target/ad-validated \
@@ -758,261 +101,558 @@ CUMO_PLAYWRIGHT_MODULE=/depo/cuma/Postman/app/resources/app/node_modules/playwri
 CUMO_CHROMIUM=/usr/bin/chromium \
 python3 tools/validate-native.py \
   --tls --ssh --rmi --smb --webdav --ipp --autoindex --snmp --mqtt --mysql \
-  --saved-analysis-browser \
-  --target-dir target/ad-validated \
-  --logs target/native-validation-next
+  --saved-analysis-browser --target-dir target/ad-validated \
+  --logs target/native-validation-reconciled
 ```
 
-When moving machines, replace the Playwright module and Chromium paths with real
-local installations. `CARGO_TARGET_DIR` applies to ordinary compile/test stages;
-the runner's `--target-dir` currently controls the release stage. Keep both
-consistent. Do not run duplicate background builds against the same registered
-inputs. The real-service fixtures must remain one combined invocation with
-`--test-threads=1`; ordinary Rust tests may remain parallel.
+Replace machine-specific browser paths when moving environments. Local daemon
+fixtures use private temporary state and must stay one combined invocation with
+`--test-threads=1`; ordinary Rust tests may run in parallel. Do not reconfigure
+installed services or run duplicate builds against the same registered inputs.
+The SSH selection includes wrong-host-key-pin rejection before username data.
 
-`tools/validate-native.py` already includes
-`native_ssh_userauth::tests::real_ssh_daemon_returns_fresh_methods_and_unsigned_public_key_decline_without_signed_login`
-in its SSH fixture selection. The last **old-baseline** logs at
-`target/native-validation-213/` record 933 ordinary tests passed / 31 ignored,
-28 selected local real-service cases passed, plus release/API and saved-analysis
-mocked-browser success. Those results predate this delivery group and must never
-be presented as testing the new 40+7 workflows. The latest new-source check was
-Clippy compilation of all registered targets; no current-group runtime test,
-new release or live lab result is claimed.
-
-The catalog of all 619 IDs is `resources/native-behavior-inventory.json`.
-`tools/build-behavior-inventory.py` is its mapping/generation source. Do not edit
-generated coverage directly or regenerate before implementations earn coverage.
-After a successful gate, update only verified mappings and regenerate with an
-explicit read-only external reference-script directory:
+After real code, integration and independent fixtures pass the collective gate,
+update only earned mappings and regenerate the catalog from the explicit
+read-only reference metadata directory:
 
 ```sh
 python3 tools/build-behavior-inventory.py --source "$REFERENCE_SCRIPTS_DIR"
 ```
 
-The reference directory is research input, never a runtime executable dependency.
-Use primary protocol documentation and original solutions. Preserve required
-copyright/license notices; do not copy an implementation and merely rename it.
-All technical code/docs are English; conversation summaries may be Turkish.
+The external directory is inert research input, never a runtime executable
+requirement. Preserve protocol sources, licenses and original implementation
+work. The 619 identifiers/categories/digests are inventory facts, not executable
+script bodies. Current regeneration preserves all existing reference metadata.
 
-## Later pending queue outside the active 200
+## Continuation rules and source map
 
-These are the other 184 catalog-pending IDs. They are explicit future work,
-not dropped from scope and not yet assigned a completed delivery group. The
-numbered 200-entry ledger above takes precedence for the current group.
+1. Inspect `git status` and the applicable `AGENTS.md` before editing. Operator
+   changes and untracked modules must be retained when transferring the project;
+   the old checkpoint commit does not contain later work. Never clean/reset or
+   checkout-overwrite those files. Validation logs and build outputs are ignored.
+2. Start with the partial entries below and read their exact limits and actual
+   code. Complete real missing behavior rather than duplicating projections,
+   inventing installed-state proof or marking deferral rows as executed checks.
+3. Keep original timeout, cancellation, pinned peer/interface/TLS and scope
+   exclusions. Returned endpoints are advertisements, not automatic scan targets.
+   Credential-bearing inventories use fresh explicitly configured accepted audit
+   sessions and fixed read-only metadata; no saved credential replay or dumps.
+4. Preserve the 64-row/64-KiB saved protocol-report contract, explicit omissions,
+   privacy limits and existing analysis routing. AD stays in Scan and Analysis;
+   do not add a separate AD assessment navigation item.
+   Native profiles remain scoped read-only assessments. Intrusive operations,
+   broadcast/listener modes and third-party calls require a separate supported
+   execution contract; category labels alone do not enable those operations.
+5. Assign one existing missing flow to each owner. Complete and collectively
+   verify it before selecting that owner's next flow. Do not start a new 200-entry
+   group while existing limited/partial contracts still have unresolved gaps.
 
-- `afp-brute` — catalog pending; categories: brute, intrusive.
-- `afp-path-vuln` — catalog pending; categories: exploit, intrusive, vuln.
-- `ajp-brute` — catalog pending; categories: brute, intrusive.
-- `asn-query` — catalog pending; categories: discovery, external, safe.
-- `backorifice-brute` — catalog pending; categories: brute, intrusive.
-- `broadcast-avahi-dos` — catalog pending; categories: broadcast, dos, intrusive, vuln.
-- `broadcast-pim-discovery` — catalog pending; categories: broadcast, discovery, safe.
-- `broadcast-ping` — catalog pending; categories: broadcast, discovery, safe.
-- `broadcast-pppoe-discover` — catalog pending; categories: broadcast, safe.
-- `broadcast-rip-discover` — catalog pending; categories: broadcast, safe.
-- `broadcast-ripng-discover` — catalog pending; categories: broadcast, safe.
-- `broadcast-sonicwall-discover` — catalog pending; categories: broadcast, safe.
-- `broadcast-sybase-asa-discover` — catalog pending; categories: broadcast, safe.
-- `broadcast-tellstick-discover` — catalog pending; categories: broadcast, safe.
-- `broadcast-upnp-info` — catalog pending; categories: broadcast, safe.
-- `broadcast-versant-locate` — catalog pending; categories: broadcast, safe.
-- `broadcast-wake-on-lan` — catalog pending; categories: broadcast, safe.
-- `broadcast-wpad-discover` — catalog pending; categories: broadcast, safe.
-- `broadcast-wsdd-discover` — catalog pending; categories: broadcast, safe.
-- `broadcast-xdmcp-discover` — catalog pending; categories: broadcast, safe.
-- `cassandra-brute` — catalog pending; categories: brute, intrusive.
-- `cics-enum` — catalog pending; categories: brute, intrusive.
-- `cics-user-brute` — catalog pending; categories: brute, intrusive.
-- `cics-user-enum` — catalog pending; categories: brute, intrusive.
-- `citrix-brute-xml` — catalog pending; categories: brute, intrusive.
-- `clamav-exec` — catalog pending; categories: exploit, vuln.
-- `cvs-brute-repository` — catalog pending; categories: brute, intrusive.
-- `cvs-brute` — catalog pending; categories: brute, intrusive.
-- `deluge-rpc-brute` — catalog pending; categories: brute, intrusive.
-- `dicom-brute` — catalog pending; categories: auth, brute.
-- `dicom-slowloris` — catalog pending; categories: dos, intrusive.
-- `dicom-store-fuzzer` — catalog pending; categories: fuzzer, intrusive.
-- `distcc-cve2004-2687` — catalog pending; categories: exploit, intrusive, vuln.
-- `dns-blacklist` — catalog pending; categories: external, safe.
-- `dns-fuzz` — catalog pending; categories: fuzzer, intrusive.
-- `dns-random-srcport` — catalog pending; categories: external, intrusive.
-- `dns-random-txid` — catalog pending; categories: external, intrusive.
-- `dns-zeustracker` — catalog pending; categories: discovery, external, malware, safe.
-- `domcon-brute` — catalog pending; categories: brute, intrusive.
-- `dpap-brute` — catalog pending; categories: brute, intrusive.
-- `drda-brute` — catalog pending; categories: brute, intrusive.
-- `eap-info` — catalog pending; categories: broadcast, safe.
-- `ftp-brute` — catalog pending; categories: brute, intrusive.
-- `ftp-proftpd-backdoor` — catalog pending; categories: exploit, intrusive, malware, vuln.
-- `ftp-vsftpd-backdoor` — catalog pending; categories: exploit, intrusive, malware, vuln.
-- `hostmap-crtsh` — catalog pending; categories: discovery, external.
-- `hostmap-robtex` — catalog pending; categories: discovery, external, safe.
-- `http-adobe-coldfusion-apsa1301` — catalog pending; categories: exploit, vuln.
-- `http-avaya-ipoffice-users` — catalog pending; categories: exploit, vuln.
-- `http-awstatstotals-exec` — catalog pending; categories: exploit, intrusive, vuln.
-- `http-axis2-dir-traversal` — catalog pending; categories: exploit, intrusive, vuln.
-- `http-barracuda-dir-traversal` — catalog pending; categories: auth, exploit, intrusive.
-- `http-brute` — catalog pending; categories: brute, intrusive.
-- `http-coldfusion-subzero` — catalog pending; categories: exploit.
-- `http-dlink-backdoor` — catalog pending; categories: exploit, vuln.
-- `http-dombased-xss` — catalog pending; categories: exploit, intrusive, vuln.
-- `http-fileupload-exploiter` — catalog pending; categories: exploit, intrusive, vuln.
-- `http-form-brute` — catalog pending; categories: brute, intrusive.
-- `http-form-fuzzer` — catalog pending; categories: fuzzer, intrusive.
-- `http-google-malware` — catalog pending; categories: discovery, external, malware, safe.
-- `http-huawei-hg5xx-vuln` — catalog pending; categories: exploit, vuln.
-- `http-icloud-findmyiphone` — catalog pending; categories: discovery, external, safe.
-- `http-icloud-sendmsg` — catalog pending; categories: discovery, external, safe.
-- `http-iis-short-name-brute` — catalog pending; categories: brute, intrusive.
-- `http-joomla-brute` — catalog pending; categories: brute, intrusive.
-- `http-litespeed-sourcecode-download` — catalog pending; categories: exploit, intrusive, vuln.
-- `http-majordomo2-dir-traversal` — catalog pending; categories: exploit, intrusive, vuln.
-- `http-open-proxy` — catalog pending; categories: default, discovery, external, safe.
-- `http-phpmyadmin-dir-traversal` — catalog pending; categories: exploit, vuln.
-- `http-phpself-xss` — catalog pending; categories: fuzzer, intrusive, vuln.
-- `http-proxy-brute` — catalog pending; categories: brute, external, intrusive.
-- `http-robtex-reverse-ip` — catalog pending; categories: discovery, external, safe.
-- `http-robtex-shared-ns` — catalog pending; categories: discovery, external, safe.
-- `http-shellshock` — catalog pending; categories: exploit, intrusive, vuln.
-- `http-slowloris` — catalog pending; categories: dos, intrusive.
-- `http-stored-xss` — catalog pending; categories: exploit, intrusive, vuln.
-- `http-tplink-dir-traversal` — catalog pending; categories: exploit, vuln.
-- `http-virustotal` — catalog pending; categories: external, malware, safe.
-- `http-vuln-cve2006-3392` — catalog pending; categories: exploit, intrusive, vuln.
-- `http-vuln-cve2009-3960` — catalog pending; categories: exploit, intrusive, vuln.
-- `http-vuln-cve2012-1823` — catalog pending; categories: exploit, intrusive, vuln.
-- `http-vuln-cve2013-0156` — catalog pending; categories: exploit, vuln.
-- `http-vuln-cve2013-6786` — catalog pending; categories: exploit, vuln.
-- `http-vuln-cve2013-7091` — catalog pending; categories: exploit, intrusive, vuln.
-- `http-vuln-cve2014-3704` — catalog pending; categories: exploit, intrusive, vuln.
-- `http-vuln-cve2014-8877` — catalog pending; categories: exploit, intrusive, vuln.
-- `http-vuln-cve2017-5689` — catalog pending; categories: auth, exploit, vuln.
-- `http-vuln-wnr1000-creds` — catalog pending; categories: exploit, intrusive, vuln.
-- `http-wordpress-brute` — catalog pending; categories: brute, intrusive.
-- `http-xssed` — catalog pending; categories: discovery, external, safe.
-- `iax2-brute` — catalog pending; categories: brute, intrusive.
-- `imap-brute` — catalog pending; categories: brute, intrusive.
-- `impress-remote-discover` — catalog pending; categories: brute, intrusive.
-- `informix-brute` — catalog pending; categories: brute, intrusive.
-- `ip-geolocation-geoplugin` — catalog pending; categories: discovery, external, safe.
-- `ip-geolocation-ipinfodb` — catalog pending; categories: discovery, external, safe.
-- `ip-geolocation-map-bing` — catalog pending; categories: external, safe.
-- `ip-geolocation-map-google` — catalog pending; categories: external, safe.
-- `ip-geolocation-maxmind` — catalog pending; categories: discovery, external, safe.
-- `ipmi-brute` — catalog pending; categories: brute, intrusive.
-- `ipv6-multicast-mld-list` — catalog pending; categories: broadcast, discovery.
-- `ipv6-ra-flood` — catalog pending; categories: dos, intrusive.
-- `irc-brute` — catalog pending; categories: brute, intrusive.
-- `irc-sasl-brute` — catalog pending; categories: brute, intrusive.
-- `irc-unrealircd-backdoor` — catalog pending; categories: exploit, intrusive, malware, vuln.
-- `iscsi-brute` — catalog pending; categories: brute, intrusive.
-- `jdwp-exec` — catalog pending; categories: exploit, intrusive.
-- `jdwp-inject` — catalog pending; categories: exploit, intrusive.
-- `ldap-brute` — catalog pending; categories: brute, intrusive.
-- `llmnr-resolve` — catalog pending; categories: broadcast, discovery, safe.
-- `lltd-discovery` — catalog pending; categories: broadcast, discovery, safe.
-- `lu-enum` — catalog pending; categories: brute, intrusive.
-- `membase-brute` — catalog pending; categories: brute, intrusive.
-- `metasploit-msgrpc-brute` — catalog pending; categories: brute, intrusive.
-- `metasploit-xmlrpc-brute` — catalog pending; categories: brute, intrusive.
-- `mikrotik-routeros-brute` — catalog pending; categories: brute, intrusive.
-- `mmouse-brute` — catalog pending; categories: brute, intrusive.
-- `mongodb-brute` — catalog pending; categories: brute, intrusive.
-- `mrinfo` — catalog pending; categories: broadcast, discovery, safe.
-- `ms-sql-brute` — catalog pending; categories: brute, intrusive.
-- `mtrace` — catalog pending; categories: broadcast, discovery, safe.
-- `multicast-profinet-discovery` — catalog pending; categories: broadcast, discovery, info, safe.
-- `mysql-brute` — catalog pending; categories: brute, intrusive.
-- `mysql-enum` — catalog pending; categories: brute, intrusive.
-- `nessus-brute` — catalog pending; categories: brute, intrusive.
-- `nessus-xmlrpc-brute` — catalog pending; categories: brute, intrusive.
-- `netbus-brute` — catalog pending; categories: brute, intrusive.
-- `nexpose-brute` — catalog pending; categories: brute, intrusive.
-- `nje-node-brute` — catalog pending; categories: brute, intrusive.
-- `nje-pass-brute` — catalog pending; categories: brute, intrusive.
-- `nping-brute` — catalog pending; categories: brute, intrusive.
-- `omp2-brute` — catalog pending; categories: brute, intrusive.
-- `openvas-otp-brute` — catalog pending; categories: brute, intrusive.
-- `oracle-brute-stealth` — catalog pending; categories: brute, intrusive.
-- `oracle-brute` — catalog pending; categories: brute, intrusive.
-- `oracle-sid-brute` — catalog pending; categories: brute, intrusive.
-- `pcanywhere-brute` — catalog pending; categories: brute, intrusive.
-- `pgsql-brute` — catalog pending; categories: brute, intrusive.
-- `pop3-brute` — catalog pending; categories: brute, intrusive.
-- `qconn-exec` — catalog pending; categories: exploit, intrusive, vuln.
-- `redis-brute` — catalog pending; categories: brute, intrusive.
-- `rexec-brute` — catalog pending; categories: brute, intrusive.
-- `rlogin-brute` — catalog pending; categories: brute, intrusive.
-- `rpcap-brute` — catalog pending; categories: brute, intrusive.
-- `rsync-brute` — catalog pending; categories: brute, intrusive.
-- `rtsp-url-brute` — catalog pending; categories: brute, intrusive.
-- `shodan-api` — catalog pending; categories: discovery, external, safe.
-- `sip-brute` — catalog pending; categories: brute, intrusive.
-- `smb-brute` — catalog pending; categories: brute, intrusive.
-- `smb-flood` — catalog pending; categories: dos, intrusive.
-- `smb-vuln-conficker` — catalog pending; categories: dos, exploit, intrusive, vuln.
-- `smb-vuln-cve2009-3103` — catalog pending; categories: dos, exploit, intrusive, vuln.
-- `smb-vuln-ms06-025` — catalog pending; categories: dos, exploit, intrusive, vuln.
-- `smb-vuln-ms07-029` — catalog pending; categories: dos, exploit, intrusive, vuln.
-- `smb-vuln-ms08-067` — catalog pending; categories: dos, exploit, intrusive, vuln.
-- `smb-vuln-ms10-054` — catalog pending; categories: dos, intrusive, vuln.
-- `smb-vuln-regsvc-dos` — catalog pending; categories: dos, exploit, intrusive, vuln.
-- `smb-webexec-exploit` — catalog pending; categories: exploit, intrusive.
-- `smtp-brute` — catalog pending; categories: brute, intrusive.
-- `smtp-enum-users` — catalog pending; categories: auth, external, intrusive.
-- `smtp-open-relay` — catalog pending; categories: discovery, external, intrusive.
-- `smtp-vuln-cve2010-4344` — catalog pending; categories: exploit, intrusive, vuln.
-- `snmp-brute` — catalog pending; categories: brute, intrusive.
-- `socks-brute` — catalog pending; categories: brute, intrusive.
-- `ssh-brute` — catalog pending; categories: brute, intrusive.
-- `supermicro-ipmi-conf` — catalog pending; categories: exploit, vuln.
-- `svn-brute` — catalog pending; categories: brute, intrusive.
-- `targets-asn` — catalog pending; categories: discovery, external, safe.
-- `targets-ipv6-multicast-echo` — catalog pending; categories: broadcast, discovery, safe.
-- `targets-ipv6-multicast-invalid-dst` — catalog pending; categories: broadcast, discovery, safe.
-- `targets-ipv6-multicast-mld` — catalog pending; categories: broadcast, discovery, safe.
-- `targets-ipv6-multicast-slaac` — catalog pending; categories: broadcast, discovery.
-- `targets-sniffer` — catalog pending; categories: broadcast, discovery, safe.
-- `telnet-brute` — catalog pending; categories: brute, intrusive.
-- `tor-consensus-checker` — catalog pending; categories: external, safe.
-- `traceroute-geolocation` — catalog pending; categories: discovery, external, safe.
-- `tso-enum` — catalog pending; categories: brute, intrusive.
-- `vmauthd-brute` — catalog pending; categories: brute, intrusive.
-- `vnc-brute` — catalog pending; categories: brute, intrusive.
-- `vtam-enum` — catalog pending; categories: brute, intrusive.
-- `vulners` — catalog pending; categories: external, safe, vuln.
-- `whois-domain` — catalog pending; categories: discovery, external, safe.
-- `whois-ip` — catalog pending; categories: discovery, external, safe.
-- `xmpp-brute` — catalog pending; categories: brute, intrusive.
+Shared registration: `src/main.rs`, `src/scanner.rs`, `src/native_inventory.rs`,
+`src/native_udp.rs`, `src/native_http.rs`. API/options: `src/advanced.rs`,
+`src/api.rs`, `ui/app.js`. Persistence and analysis: `src/protocol_checks.rs`,
+`src/native_saved_analysis.rs`, `ui/surface.js`.
 
+Each catalog adapter names the concrete modules. New integration modules and
+companions are `native_lexmark`, `native_vuze`, `native_wdb`, `native_flume`,
+`native_http_fetch`, `native_ncp_users`, `native_heartbleed`, and the deferral-only
+`native_ticketbleed`. Existing gaps completed here live in `native_cccam`,
+`native_redirect_query`, `native_agent_document`; CICS uses `from_screen` in
+`native_cics`, without extra network I/O. Module companion fixtures are named
+`*_tests.rs`. See `docs/NATIVE-PROTOCOL-CHECKS.md` for detailed protocol bounds.
 
-## Partial coverage still requiring completion review
+## Active 200-entry ledger
 
-These 22 entries have older bounded/partial behavior in the validated catalog.
-Their exact remaining limits are retained below; review the actual source and
-fixtures before upgrading them. They are not silently treated as complete or as
-part of the current 200. The native check/adapter is a navigation hint only.
+1. `ms-sql-config` — implemented bounded; categories: discovery, safe.
+   Native check: `native-mssql-config`; adapters: `native_mssql_session/auth_attempt/auth/scanner`.
+2. `ms-sql-hasdbaccess` — implemented bounded; categories: auth, discovery, safe.
+   Native check: `native-mssql-database-access`; adapters: `native_mssql_session/auth_attempt/auth/scanner`.
+3. `ms-sql-query` — implemented bounded; categories: discovery, safe.
+   Native check: `native-mssql-query`; adapters: `native_mssql_session/auth_attempt/auth/scanner`.
+4. `ms-sql-tables` — implemented bounded; categories: discovery, safe.
+   Native check: `native-mssql-tables`; adapters: `native_mssql_session/auth_attempt/auth/scanner`.
+5. `ms-sql-empty-password` — implemented bounded; categories: auth, intrusive.
+   Native check: `native-mssql-empty-password`; adapters: `native_mssql_session/auth_attempt/auth/scanner`.
+6. `rusers` — implemented bounded; categories: discovery, safe.
+   Native check: `native-rpc-rusers`; adapters: `native_rpc_programs/native_inventory`.
+7. `rpc-grind` — implemented bounded; categories: version.
+   Native check: `native-rpc-program-identification`; adapters: `native_rpc_programs/native_inventory`.
+8. `wdb-version` — implemented bounded; categories: default, discovery, safe, version, vuln.
+   Native check: `native-wdb-version`; adapters: `native_wdb/native_udp`.
+9. `msrpc-enum` — implemented bounded; categories: discovery, safe.
+   Native check: `native-msrpc-endpoint-map`; adapters: `native_msrpc/native_inventory`.
+10. `socks-open-proxy` — implemented bounded; categories: default, discovery, external, safe.
+   Native check: `native-socks-controlled-echo`; adapters: `native_socks_echo/native_inventory/scanner/advanced`.
+11. `ssh-auth-methods` — implemented bounded; categories: auth, intrusive.
+   Native check: `native-ssh-auth-methods`; adapters: `native_ssh_userauth/native_ssh_protected/native_ssh_hostkey/scanner/advanced`.
+12. `tls-nextprotoneg` — implemented bounded; categories: default, discovery, safe.
+   Native check: `native-tls-npn`; adapters: `native_npn/tls/scanner`.
+13. `ipmi-cipher-zero` — partial; categories: safe, vuln.
+   Remaining scope: Sessionless current-channel Get Channel Cipher Suites only after v2-capability advertisement; up to eight bounded 16-byte pages on the same connected selected UDP/623 peer and original deadline, exact reply/channel/sequence/checksum and complete packed-suite framing required. Suite0 advertisement is a configuration risk indicator only. No RMCP+ Open Session, RAKP, negotiated cipher 0 session, authentication-bypass proof, privilege proof, credential, user enumeration, key or power/configuration action. Usable cipher 0 acceptance and authenticated/session behavior remain unassessed; do not promote to fully implemented vulnerability detection
+14. `http-default-accounts` — implemented bounded; categories: auth, discovery, intrusive.
+   Native check: `native-http-default-account`; adapters: `auth/factory_credentials/scanner`.
+15. `nfs-statfs` — implemented bounded; categories: discovery, safe.
+   Native check: `native-nfs4-space`; adapters: `native_nfs4/native_inventory`.
+16. `nfs-ls` — implemented bounded; categories: discovery, safe.
+   Native check: `native-nfs4-root-list`; adapters: `native_nfs4/native_inventory`.
+17. `ldap-search` — implemented bounded; categories: discovery, safe.
+   Native check: `native-ldap-selected-object`; adapters: `native_ldap_search/native_inventory/scanner/advanced`.
+18. `maxdb-info` — implemented bounded; categories: default, safe, version.
+   Native check: `native-maxdb-info`; adapters: `native_maxdb/native_inventory`.
+19. `pcworx-info` — pending; categories: discovery.
+20. `iec61850-mms` — implemented bounded; categories: discovery, intrusive, version.
+   Native check: `native-mms-identify`; adapters: `native_mms/native_inventory/scanner/advanced`.
+21. `acarsd-info` — implemented bounded; categories: discovery, safe.
+   Native check: `native-acarsd-info`; adapters: `native_acarsd/native_inventory`.
+22. `afp-ls` — implemented bounded; categories: discovery, safe.
+   Native check: `native-afp-ls`; adapters: `native_afp_ls/native_afp_volumes/native_afp/scanner/advanced`.
+23. `auth-owners` — implemented bounded; categories: default, safe.
+   Native check: `native-ident-control-owner`; adapters: `native_ident/native_inventory`.
+24. `auth-spoof` — implemented bounded; categories: malware, safe.
+   Native check: `native-ident-invalid-pair-context`; adapters: `native_ident/native_inventory`.
+25. `backorifice-info` — implemented bounded; categories: default, discovery, safe.
+   Native check: `native-backorifice-info`; adapters: `native_backorifice/native_udp`.
+26. `bittorrent-discovery` — implemented bounded; categories: discovery, safe.
+   Native check: `native-dht-discovery`; adapters: `native_dht/native_udp`.
+27. `cccam-version` — implemented bounded; categories: version.
+   Native check: `native-cccam-version`; adapters: `native_cccam/native_inventory`.
+28. `cics-info` — partial; categories: discovery, safe.
+   Remaining scope: Existing successful native TN3270 initial-screen CICS marker advertisements only (native-cics-info), with no additional connection; no CEMT INQUIRE, sign-on, APPLID/version/dataset/library/user/program inventory. Markers do not establish complete CICS inventory.
+29. `citrix-enum-apps` — pending; categories: discovery, safe.
+   Deferral: UDP ICA browser application enumeration remains unimplemented. Existing native-citrix-apps-xml HTTP POST at explicit /scripts/wpnbr.dll is already counted by citrix-enum-apps-xml and must not be reused as a second completed workflow.
+30. `citrix-enum-servers` — pending; categories: discovery, safe.
+   Deferral: UDP ICA browser server enumeration remains unimplemented. Existing native-citrix-servers-xml HTTP POST at explicit /scripts/wpnbr.dll is already counted by citrix-enum-servers-xml and must not be reused as a second completed workflow.
+31. `db2-das-info` — pending; categories: discovery, safe, version.
+32. `dhcp-discover` — implemented bounded; categories: discovery, safe.
+   Native check: `native-dhcp-offer`; adapters: `native_dhcp/native_udp/advanced`.
+33. `dicom-cfind-ls` — implemented bounded; categories: discovery, safe.
+   Native check: `native-dicom-cfind-ls`; adapters: `native_dicom_cfind/native_inventory`.
+34. `dicom-web-enum` — implemented bounded; categories: discovery, safe.
+   Native check: `native-dicom-web-enum`; adapters: `native_dicomweb/scanner`.
+35. `eppc-enum-processes` — pending; categories: discovery, safe.
+36. `firewalk` — pending; categories: discovery, safe.
+37. `flume-master-info` — implemented bounded; categories: default, discovery, safe.
+   Native check: `native-flume-master-info`; adapters: `native_flume/native_http/scanner`.
+38. `freelancer-info` — implemented bounded; categories: default, discovery, safe, version.
+   Native check: `native-freelancer-info`; adapters: `native_freelancer/native_udp`.
+39. `ftp-bounce` — pending; categories: default, safe.
+40. `http-backup-finder` — partial; categories: discovery, safe.
+   Remaining scope: Check native-http-backup-container-metadata validates bounded ZIP central-directory metadata only for explicit .zip paths after HEAD200 and one GET; names/content/comments are discarded, with no decompression or extraction. Missing core backup-finding behavior: no crawl/discovered-source relation, backup filename variants or actual backup ownership. A selected public ZIP is not proof of a discovered backup.
+41. `http-fetch` — implemented bounded; categories: safe.
+   Native check: `native-http-fetch`; adapters: `native_http_fetch/native_http/scanner`.
+42. `http-frontpage-login` — pending; categories: safe, vuln.
+43. `http-malware-host` — pending; categories: malware, safe.
+44. `http-method-tamper` — partial; categories: auth, vuln.
+   Remaining scope: Check native-http-selected-method-policy compares one explicitly selected path whose HEAD returned401/403 with a bounded GET and records statuses/byte count only. Missing protected-GET method-tampering core: no confirmed GET401 baseline followed by HEAD/POST/unknown-method assessment, no protected-content validation or demonstrated authorization bypass. Intended routing/errors can behave identically; no credentials, cookies, overrides, mutation or redirects.
+45. `http-sap-netweaver-leak` — partial; categories: discovery, safe.
+   Remaining scope: Check native-http-sap-km-navigation-context performs HEAD200-gated GET only for an explicit no-query /irj/go/km/navigation path and counts at least two distinct same-route nonroot Uri-shaped link advertisements. Labels/targets/users/LDAP names/raw HTML are discarded; no returned link, script, credential or mutation. Missing core anonymous KM root listing assessment: no Uri=/ request, repository/file/directory disclosure verification or authorization/CVE proof.
+46. `http-slowloris-check` — pending; categories: safe, vuln.
+47. `http-traceroute` — implemented bounded; categories: discovery, safe.
+   Native check: `native-http-trace-hop`; adapters: `native_http_trace/native_wire/scanner`.
+48. `http-trane-info` — partial; categories: discovery, safe, version.
+   Remaining scope: Check native-http-obix-about reads explicitly selected about/about.xml resources with HEAD200-gated GET and strict bounded XML scalar vendor/product/version projection; literal Trane/Tracer SC labels are unverified context. Missing Trane-specific controller inventory: no installedSummary/equipment, proprietary hardware/kernel/serial fields or confirmed controller identity. Generic oBIX About results can exist for unrelated products, so full Trane assessment remains unimplemented.
+49. `http-vmware-path-vuln` — pending; categories: safe, vuln.
+50. `http-vuln-cve2010-0738` — pending; categories: auth, safe, vuln.
+51. `http-vuln-cve2011-3192` — pending; categories: safe, vuln.
+52. `http-vuln-cve2015-1635` — pending; categories: safe, vuln.
+53. `http-vuln-cve2017-1001000` — pending; categories: safe, vuln.
+54. `ip-forwarding` — pending; categories: discovery, safe.
+55. `ip-geolocation-map-kml` — pending; categories: safe.
+56. `ipidseq` — pending; categories: discovery, safe.
+57. `ipv6-node-info` — pending; categories: default, discovery, safe.
+58. `irc-botnet-channels` — pending; categories: discovery, safe, vuln.
+59. `ldap-novell-getpass` — pending; categories: discovery, safe.
+60. `lexmark-config` — implemented bounded; categories: discovery, safe.
+   Native check: `native-lexmark-config`; adapters: `native_lexmark/native_udp`.
+61. `mikrotik-routeros-version` — implemented bounded; categories: default, discovery, safe, version.
+   Native check: `native-mikrotik-routeros-version`; adapters: `native_mikrotik/native_inventory`.
+62. `ms-sql-dac` — implemented bounded; categories: discovery, safe.
+   Native check: `native-mssql-dac`; adapters: `native_sql_browser/native_udp`.
+63. `ms-sql-dump-hashes` — pending; categories: auth, discovery, safe.
+64. `mysql-dump-hashes` — pending; categories: auth, discovery, safe.
+65. `nat-pmp-mapport` — pending; categories: discovery, safe.
+66. `ncp-enum-users` — implemented bounded; categories: auth, safe.
+   Native check: `native-ncp-enum-users`; adapters: `native_ncp_users/native_inventory`.
+67. `netbus-auth-bypass` — pending; categories: auth, safe, vuln.
+68. `netbus-info` — partial; categories: default, discovery, safe.
+   Remaining scope: Only passive native-netbus-info banner projection, duplicated source read with netbus-version; original authenticated GetInfo/GetSetup/GetACL/GetApps/GetVolume host inventory is not performed, no credential or command action
+69. `netbus-version` — implemented bounded; categories: version.
+   Native check: `native-netbus-version`; adapters: `native_netbus/native_inventory`.
+70. `omp2-enum-targets` — pending; categories: discovery, safe.
+71. `ovs-agent-version` — implemented bounded; categories: version.
+   Native check: `native-http-ovs-agent-document`; adapters: `native_agent_document/native_xmlrpc/native_http/observe`.
+72. `p2p-conficker` — pending; categories: default, safe.
+73. `path-mtu` — pending; categories: discovery, safe.
+74. `qscan` — pending; categories: discovery, safe.
+75. `quake3-master-getservers` — implemented bounded; categories: default, discovery, safe.
+   Native check: `native-quake3-master`; adapters: `native_quake_master/native_udp`.
+76. `skypev2-version` — implemented bounded; categories: version.
+   Native check: `native-skypev2-version`; adapters: `native_skype/native_inventory`.
+77. `smb-double-pulsar-backdoor` — implemented bounded; categories: malware, safe, vuln.
+   Native check: `native-smb-double-pulsar-backdoor`; adapters: `native_smb_pulsar/native_smb/native_inventory`.
+78. `smb-ls` — pending; categories: discovery, safe.
+79. `smb-mbenum` — pending; categories: discovery, safe.
+80. `smb-security-mode` — implemented bounded; categories: default, discovery, safe.
+   Native check: `native-smb1-negotiate`; adapters: `native_smb/native_inventory`.
+81. `smb-vuln-ms17-010` — pending; categories: safe, vuln.
+82. `smb2-vuln-uptime` — partial; categories: safe, vuln.
+   Remaining scope: Reuses already cataloged native-smb2-time system/start-time advertisements only; no distinct request/check, patch-age logic/CVE inference or installed patch verification, do not count duplicate baseline row as new implementation
+83. `snmp-hh3c-logins` — pending; categories: default, discovery, safe.
+84. `ssl-ccs-injection` — implemented bounded; categories: safe, vuln.
+   Native check: `native-ccs-injection`; adapters: `native_ccs_injection/native_wire`.
+85. `ssl-heartbleed` — implemented bounded; categories: safe, vuln.
+   Native check: `native-ssl-heartbleed`; adapters: `native_heartbleed/native_wire/scanner`.
+86. `ssl-known-key` — pending; categories: default, discovery, safe, vuln.
+87. `ssl-poodle` — implemented bounded; categories: safe, vuln.
+   Native check: `native-sslv3-cbc`; adapters: `native_sslv3_cbc/native_wire`.
+88. `targets-traceroute` — partial; categories: discovery, safe.
+   Remaining scope: Imports up to4 supplied native historical path JSON reports and max128 validated literal hop observations only; no live trace or automatic new target; real read-only offline prepare API mode observed_path with explicit preview/apply, exclusions/deduplication; no ResultRow or existing native-check identifier, so do not invent synthetic native IDs solely for catalog coverage
+89. `targets-xml` — partial; categories: safe.
+   Remaining scope: Imports bounded up-host literal addresses from supplied XML only; no source-file/network fetch or task creation; real read-only offline prepare API mode xml with explicit preview/apply, exclusions/deduplication; no ResultRow or existing native-check identifier, so do not invent synthetic native IDs solely for catalog coverage
+90. `teamspeak2-version` — pending; categories: version.
+91. `tls-ticketbleed` — pending; categories: safe, vuln.
+   Deferral: Deferred: native-tls-ticketbleed emits an explicit not_assessed row and opens no transport. A genuine server-issued ticket from a completed handshake plus a second resumption trigger is not implemented by the current bounded adapter; no protocol assessment or completion credit.
+92. `tn3270-screen` — implemented bounded; categories: discovery, safe.
+   Native check: `native-tn3270-initial-screen`; adapters: `native_tn3270/native_telnet/native_inventory`.
+93. `unittest` — pending; categories: safe.
+94. `url-snarf` — pending; categories: safe.
+95. `ventrilo-info` — implemented bounded; categories: default, discovery, safe, version.
+   Native check: `native-ventrilo-info`; adapters: `native_ventrilo/native_udp`.
+96. `versant-info` — implemented bounded; categories: discovery, safe.
+   Native check: `native-versant-info`; adapters: `native_versant/native_inventory`.
+97. `vuze-dht-info` — implemented bounded; categories: discovery, safe.
+   Native check: `native-vuze-dht-info`; adapters: `native_vuze/native_udp`.
+98. `http-aspnet-debug` — implemented bounded; categories: discovery, vuln.
+   Native check: `native-http-aspnet-trace`; adapters: `native_aspnet_trace/native_http`.
+99. `http-vuln-cve2017-5638` — pending; categories: vuln.
+100. `targets-ipv6-eui64` — partial; categories: discovery.
+   Remaining scope: Builds explicit modified-EUI64 candidates from supplied MAC values/prefix only; no OUI guessing, modern privacy-address prediction or scan; real read-only offline prepare API mode ipv6_eui64 with explicit preview/apply, exclusions/deduplication; no ResultRow or existing native-check identifier, so do not invent synthetic native IDs solely for catalog coverage
+101. `targets-ipv6-map4to6` — partial; categories: discovery.
+   Remaining scope: Builds low-order IPv4-embedded candidates from supplied IPv4/prefix only; no host discovery or implicit subnet expansion; real read-only offline prepare API mode ipv4_in_ipv6 with explicit preview/apply, exclusions/deduplication; no ResultRow or existing native-check identifier, so do not invent synthetic native IDs solely for catalog coverage
+102. `targets-ipv6-wordlist` — partial; categories: discovery.
+   Remaining scope: Builds supplied hexadecimal IPv6 suffix candidates only, optional left alignment; no built-in dictionary, guessing or scan; real read-only offline prepare API mode ipv6_suffixes with explicit preview/apply, exclusions/deduplication; no ResultRow or existing native-check identifier, so do not invent synthetic native IDs solely for catalog coverage
+103. `domcon-cmd` — pending; categories: auth, intrusive.
+104. `domino-enum-users` — pending; categories: auth, intrusive.
+105. `http-config-backup` — implemented bounded; categories: auth, intrusive.
+   Native check: `native-http-config-backup-metadata`; adapters: `native_http_resources/native_http/scanner`.
+106. `http-domino-enum-passwords` — pending; categories: auth, intrusive.
+107. `http-userdir-enum` — partial; categories: auth, intrusive.
+   Remaining scope: Check native-http-userdir-context records HEAD statuses only for explicit /~name metadata paths. No username candidate enumeration, negative catch-all control or real account/home-directory verification is performed; wildcard/custom errors can match. No login, content retrieval, returned-location follow-up or account-existence conclusion.
+108. `informix-query` — pending; categories: auth, intrusive.
+109. `informix-tables` — pending; categories: auth, intrusive.
+110. `krb5-enum-users` — pending; categories: auth, intrusive.
+111. `metasploit-info` — pending; categories: intrusive, safe.
+112. `mysql-empty-password` — implemented bounded; categories: auth, intrusive.
+   Native check: `native-mysql-empty-password`; adapters: `native_mysql_session/auth_attempt/auth/scanner`.
+113. `oracle-enum-users` — pending; categories: auth, intrusive.
+114. `sip-enum-users` — pending; categories: auth, intrusive.
+115. `smb-enum-services` — pending; categories: discovery, intrusive, safe.
+116. `smb-enum-users` — pending; categories: auth, intrusive.
+117. `ssh-publickey-acceptance` — implemented bounded; categories: auth, intrusive.
+   Native check: `native-ssh-publickey-precheck`; adapters: `native_ssh_userauth/native_ssh_protected/scanner/advanced`.
+118. `dicom-cmove` — pending; categories: discovery, intrusive.
+119. `dicom-get` — pending; categories: discovery, intrusive.
+120. `dicom-store-inject` — pending; categories: intrusive, vuln.
+121. `dns-brute` — pending; categories: discovery, intrusive.
+122. `dns-cache-snoop` — implemented bounded; categories: discovery, intrusive.
+   Native check: `native-dns-cache-snoop`; adapters: `native_dns_cache/native_dns/native_wire`.
+123. `dns-ip6-arpa-scan` — pending; categories: discovery, intrusive.
+124. `dns-nsec-enum` — implemented bounded; categories: discovery, intrusive.
+   Native check: `native-dns-nsec-intervals`; adapters: `native_dns_nsec/native_dns_zone/scanner/advanced`.
+125. `dns-nsec3-enum` — implemented bounded; categories: discovery, intrusive.
+   Native check: `native-dns-nsec3-intervals`; adapters: `native_dns_nsec/native_dns_zone/scanner/advanced`.
+126. `dns-update` — pending; categories: intrusive, vuln.
+127. `firewall-bypass` — pending; categories: intrusive, vuln.
+128. `ftp-libopie` — pending; categories: intrusive, vuln.
+129. `ftp-vuln-cve2010-4221` — pending; categories: intrusive, vuln.
+130. `http-chrono` — implemented bounded; categories: discovery, intrusive.
+   Native check: `native-http-request-timing`; adapters: `native_http_chrono/native_http`.
+131. `http-drupal-enum` — implemented bounded; categories: discovery, intrusive.
+   Native check: `native-http-drupal-manifest`; adapters: `native_drupal_manifest/native_http/scanner`.
+132. `http-enum` — partial; categories: discovery, intrusive, vuln.
+   Remaining scope: Check native-http-selected-paths records complete HEAD response statuses for at most eight explicit relative paths on the pinned endpoint. Missing application-directory enumeration core: no application fingerprint database/content match, generated candidate path, negative random-file/catch-all control, application/version or resource-existence proof. No crawl, path mutation, credentials or redirects.
+133. `http-exif-spider` — implemented bounded; categories: intrusive.
+   Native check: `native-http-selected-image-metadata`; adapters: `native_image_metadata/native_http`.
+134. `http-iis-webdav-vuln` — pending; categories: intrusive, vuln.
+135. `http-open-redirect` — implemented bounded; categories: discovery, intrusive.
+   Native check: `native-http-open-redirect`; adapters: `native_redirect_query/native_http/scanner`.
+136. `http-passwd` — partial; categories: intrusive, vuln.
+   Remaining scope: Check native-http-passwd-record-shape reads only explicit passwd/passwd.txt/.passwd paths after HEAD200 and one bounded GET, requiring multiple complete seven-field records and a UID/GID-zero advertisement; only counts retained, usernames/hash/IDs/paths/body discarded. Missing core directory-traversal assessment: no traversal/encoded/query payloads, boot.ini test or filesystem-origin/unauthorized-content proof. Intended example records can match.
+137. `http-put` — pending; categories: discovery, intrusive.
+138. `http-rfi-spider` — pending; categories: intrusive.
+139. `http-sql-injection` — pending; categories: intrusive, vuln.
+140. `http-unsafe-output-escaping` — implemented bounded; categories: discovery, intrusive.
+   Native check: `native-http-inert-output-context`; adapters: `native_output_context/native_html/observe`.
+141. `http-vhosts` — implemented bounded; categories: discovery, intrusive.
+   Native check: `native-http-explicit-vhosts`; adapters: `native_http_vhosts/native_http/scanner`.
+142. `http-vuln-cve2010-2861` — pending; categories: intrusive, vuln.
+143. `http-vuln-cve2011-3368` — pending; categories: intrusive, vuln.
+144. `http-vuln-cve2015-1427` — pending; categories: intrusive, vuln.
+145. `http-vuln-cve2017-8917` — pending; categories: intrusive, vuln.
+146. `http-vuln-misfortune-cookie` — pending; categories: intrusive, vuln.
+147. `http-waf-detect` — implemented bounded; categories: discovery, intrusive.
+   Native check: `native-http-waf-response-filter`; adapters: `native_http_waf/native_wire/native_http`.
+148. `mikrotik-routeros-username-brute` — pending; categories: discovery, intrusive.
+149. `mmouse-exec` — pending; categories: intrusive.
+150. `ms-sql-xp-cmdshell` — pending; categories: intrusive.
+151. `mysql-vuln-cve2012-2122` — pending; categories: discovery, intrusive, vuln.
+152. `ntp-monlist` — pending; categories: discovery, intrusive.
+153. `pjl-ready-message` — pending; categories: intrusive.
+154. `profinet-cm-lookup` — pending; categories: discovery, intrusive.
+155. `puppet-naivesigning` — pending; categories: intrusive, vuln.
+156. `rdp-vuln-ms12-020` — pending; categories: intrusive, vuln.
+157. `rmi-vuln-classloader` — pending; categories: intrusive, vuln.
+158. `samba-vuln-cve-2012-1182` — pending; categories: intrusive, vuln.
+159. `sip-call-spoof` — pending; categories: discovery, intrusive.
+160. `smb-enum-domains` — pending; categories: discovery, intrusive.
+161. `smb-enum-groups` — pending; categories: discovery, intrusive.
+162. `smb-enum-processes` — pending; categories: discovery, intrusive.
+163. `smb-enum-sessions` — pending; categories: discovery, intrusive.
+164. `smb-enum-shares` — pending; categories: discovery, intrusive.
+165. `smb-print-text` — pending; categories: intrusive.
+166. `smb-psexec` — pending; categories: intrusive.
+167. `smb-server-stats` — pending; categories: discovery, intrusive.
+168. `smb-system-info` — pending; categories: discovery, intrusive.
+169. `smb-vuln-cve-2017-7494` — pending; categories: intrusive, vuln.
+170. `smb-vuln-ms10-061` — pending; categories: intrusive, vuln.
+171. `smb-vuln-webexec` — pending; categories: intrusive, vuln.
+172. `smtp-vuln-cve2011-1720` — pending; categories: intrusive, vuln.
+173. `smtp-vuln-cve2011-1764` — pending; categories: intrusive, vuln.
+174. `sniffer-detect` — pending; categories: discovery, intrusive.
+175. `snmp-ios-config` — pending; categories: intrusive.
+176. `ssh-run` — pending; categories: intrusive.
+177. `sslv2-drown` — pending; categories: intrusive, vuln.
+178. `stuxnet-detect` — pending; categories: discovery, intrusive.
+179. `tftp-enum` — pending; categories: discovery, intrusive.
+180. `tso-brute` — pending; categories: intrusive.
+181. `vnc-title` — pending; categories: discovery, intrusive.
+182. `broadcast-ataoe-discover` — pending; categories: broadcast, safe.
+183. `broadcast-bjnp-discover` — pending; categories: broadcast, safe.
+184. `broadcast-db2-discover` — pending; categories: broadcast, safe.
+185. `broadcast-dhcp-discover` — pending; categories: broadcast, safe.
+186. `broadcast-dhcp6-discover` — pending; categories: broadcast, safe.
+187. `broadcast-dns-service-discovery` — pending; categories: broadcast, safe.
+188. `broadcast-dropbox-listener` — pending; categories: broadcast, safe.
+189. `broadcast-eigrp-discovery` — pending; categories: broadcast, discovery, safe.
+190. `broadcast-hid-discoveryd` — pending; categories: broadcast, discovery, safe.
+191. `broadcast-igmp-discovery` — pending; categories: broadcast, discovery, safe.
+192. `broadcast-jenkins-discover` — pending; categories: broadcast, discovery, safe.
+193. `broadcast-listener` — pending; categories: broadcast, safe.
+194. `broadcast-ms-sql-discover` — pending; categories: broadcast, safe.
+195. `broadcast-netbios-master-browser` — pending; categories: broadcast, safe.
+196. `broadcast-networker-discover` — pending; categories: broadcast, safe.
+197. `broadcast-novell-locate` — pending; categories: broadcast, safe.
+198. `broadcast-ospf2-discover` — pending; categories: broadcast, discovery, safe.
+199. `broadcast-pc-anywhere` — pending; categories: broadcast, safe.
+200. `broadcast-pc-duo` — pending; categories: broadcast, safe.
 
-- `dicom-info` — catalog partial; adapter `native_dicom/native_inventory`; native check `unspecified`. Remaining contract: Bounded selected Verification association implementation/max-length metadata only; complete SOP/transfer-syntax enumeration, actual C-ECHO and further authenticated service assessment remain pending
-- `ftp-anon` — catalog partial; adapter `native_ftp/native_inventory`; native check `unspecified`. Remaining contract: Single anonymous-only control fallback after SYST 503/530, TLS negotiation and typed USER/PASS/QUIT outcomes without supplied secrets or retries; actual directory/file listing, writable-marker interpretation and data-channel authorization remain pending; no PORT/PASV/EPSV, data connection, transfer, write or returned endpoint
-- `http-cookie-flags` — catalog partial; adapter `native_http`; native check `unspecified`. Remaining contract: Flags from bounded scoped responses; cookie values are never retained
-- `http-cors` — catalog partial; adapter `native_http`; native check `unspecified`. Remaining contract: One fixed diagnostic origin; authenticated content is not requested
-- `http-cross-domain-policy` — catalog partial; adapter `native_http`; native check `unspecified`. Remaining contract: Bounded wildcard metadata indicator
-- `http-git` — catalog partial; adapter `native_http`; native check `unspecified`. Remaining contract: HEAD metadata only; no object retrieval
-- `http-methods` — catalog partial; adapter `native_http`; native check `unspecified`. Remaining contract: Advertised methods only; method execution is not attempted
-- `http-security-headers` — catalog partial; adapter `native_http`; native check `unspecified`. Remaining contract: Header presence inventory; policy semantics require separate assessment
-- `http-title` — catalog partial; adapter `web`; native check `unspecified`. Remaining contract: Exact scoped URL title; reference redirect behavior is intentionally not reproduced
-- `ike-version` — catalog partial; adapter `datagram_discovery`; native check `unspecified`. Remaining contract: IKEv2 correlated response only; other versions/transforms remain pending
-- `iscsi-info` — catalog partial; adapter `native_iscsi/native_inventory/service_probe`; native check `unspecified`. Remaining contract: Pinned fresh discovery-only two-stage explicit None/no-digest login, correlated single final SendTargets response and best-effort logout, bounded ASCII target names/portals and partial profile preservation; no normal target login, CHAP/password, SCSI/LUN/data operation or returned target, multi-PDU negotiation/text and effective target authentication remain unassessed
-- `ms-sql-info` — catalog partial; adapter `safe_scan`; native check `unspecified`. Remaining contract: Pre-login metadata; authenticated inventory remains separate
-- `nfs-showmount` — catalog partial; adapter `safe_scan`; native check `unspecified`. Remaining contract: Bounded export metadata; no mount or file access
-- `nrpe-enum` — catalog partial; adapter `native_nrpe/native_inventory/service_probe`; native check `unspecified`. Remaining contract: Only fixed built-in _NRPE_CHECK daemon version query, complete wire v4 or explicit v2 frames and CRC32; default candidate TLS preserved with no downgrade/plaintext/anonymous-cipher fallback. Configured plugin/command enumeration and execution, system/load/process/user checks and effective command authorization remain pending; no plugin name, argument, shell expression, credential or returned target
-- `rdp-enum-encryption` — catalog partial; adapter `safe_scan`; native check `unspecified`. Remaining contract: NLA/TLS negotiation; exhaustive security-layer coverage remains pending
-- `redis-info` — catalog partial; adapter `native_datastore`; native check `unspecified`. Remaining contract: Server section only; keys, configuration and other INFO sections are not read
-- `rmi-dumpregistry` — catalog partial; adapter `native_rmi/native_inventory`; native check `unspecified`. Remaining contract: Pinned JRMP SingleOp Registry.list and strict bounded String-array response only, modified UTF-8, class/handle allowlist, no Java class loading or execution; bindings are advertised metadata, object lookup/interface/classpath/reference enumeration remains pending, no arbitrary call, mutation, DGC, callback or returned endpoint
-- `smb-os-discovery` — catalog partial; adapter `native_smb/native_smb_ntlm/native_spnego/native_ntlm`; native check `unspecified`. Remaining contract: At most one same-socket credential-free Type-1/Type-2 metadata attempt after accepted SMB2/3 negotiation explicitly advertises NTLM; correlated complete setup/SPNEGO framing and challenge redaction, names/version/time remain unverified advertisements; SMB1 NativeOS/NativeLANManager, authenticated inventory and installed-OS proof remain pending, no Type-3/share/file/returned endpoint
-- `smb-protocols` — catalog partial; adapter `safe_scan/native_smb`; native check `unspecified`. Remaining contract: Five direct-TCP SMB2/3 dialect attempts plus separate legacy negotiation; NetBIOS session and complete legacy protocol coverage remain pending
-- `ssl-cert` — catalog partial; adapter `tls`; native check `unspecified`. Remaining contract: Certificate inventory; full reference output parity is not established
-- `ssl-enum-ciphers` — catalog partial; adapter `protocol_checks`; native check `unspecified`. Remaining contract: Selected cipher profiles; exhaustive enumeration remains pending
-- `xdmcp-discover` — catalog partial; adapter `native_xdmcp/native_udp`; native check `unspecified`. Remaining contract: Pinned unicast Query only with complete expected Willing/Unwilling framing and no offered authentication names; session creation, authentication/authorization mechanism enumeration and authorization material remain unassessed; no Request/Manage/session allocation or cookie acquisition
+## Pending queue outside the active group
+
+- `afp-brute` — pending; categories: brute, intrusive.
+- `afp-path-vuln` — pending; categories: exploit, intrusive, vuln.
+- `ajp-brute` — pending; categories: brute, intrusive.
+- `asn-query` — pending; categories: discovery, external, safe.
+- `backorifice-brute` — pending; categories: brute, intrusive.
+- `broadcast-avahi-dos` — pending; categories: broadcast, dos, intrusive, vuln.
+- `broadcast-pim-discovery` — pending; categories: broadcast, discovery, safe.
+- `broadcast-ping` — pending; categories: broadcast, discovery, safe.
+- `broadcast-pppoe-discover` — pending; categories: broadcast, safe.
+- `broadcast-rip-discover` — pending; categories: broadcast, safe.
+- `broadcast-ripng-discover` — pending; categories: broadcast, safe.
+- `broadcast-sonicwall-discover` — pending; categories: broadcast, safe.
+- `broadcast-sybase-asa-discover` — pending; categories: broadcast, safe.
+- `broadcast-tellstick-discover` — pending; categories: broadcast, safe.
+- `broadcast-upnp-info` — pending; categories: broadcast, safe.
+- `broadcast-versant-locate` — pending; categories: broadcast, safe.
+- `broadcast-wake-on-lan` — pending; categories: broadcast, safe.
+- `broadcast-wpad-discover` — pending; categories: broadcast, safe.
+- `broadcast-wsdd-discover` — pending; categories: broadcast, safe.
+- `broadcast-xdmcp-discover` — pending; categories: broadcast, safe.
+- `cassandra-brute` — pending; categories: brute, intrusive.
+- `cics-enum` — pending; categories: brute, intrusive.
+- `cics-user-brute` — pending; categories: brute, intrusive.
+- `cics-user-enum` — pending; categories: brute, intrusive.
+- `citrix-brute-xml` — pending; categories: brute, intrusive.
+- `clamav-exec` — pending; categories: exploit, vuln.
+- `cvs-brute-repository` — pending; categories: brute, intrusive.
+- `cvs-brute` — pending; categories: brute, intrusive.
+- `deluge-rpc-brute` — pending; categories: brute, intrusive.
+- `dicom-brute` — pending; categories: auth, brute.
+- `dicom-slowloris` — pending; categories: dos, intrusive.
+- `dicom-store-fuzzer` — pending; categories: fuzzer, intrusive.
+- `distcc-cve2004-2687` — pending; categories: exploit, intrusive, vuln.
+- `dns-blacklist` — pending; categories: external, safe.
+- `dns-fuzz` — pending; categories: fuzzer, intrusive.
+- `dns-random-srcport` — pending; categories: external, intrusive.
+- `dns-random-txid` — pending; categories: external, intrusive.
+- `dns-zeustracker` — pending; categories: discovery, external, malware, safe.
+- `domcon-brute` — pending; categories: brute, intrusive.
+- `dpap-brute` — pending; categories: brute, intrusive.
+- `drda-brute` — pending; categories: brute, intrusive.
+- `eap-info` — pending; categories: broadcast, safe.
+- `ftp-brute` — pending; categories: brute, intrusive.
+- `ftp-proftpd-backdoor` — pending; categories: exploit, intrusive, malware, vuln.
+- `ftp-vsftpd-backdoor` — pending; categories: exploit, intrusive, malware, vuln.
+- `hostmap-crtsh` — pending; categories: discovery, external.
+- `hostmap-robtex` — pending; categories: discovery, external, safe.
+- `http-adobe-coldfusion-apsa1301` — pending; categories: exploit, vuln.
+- `http-avaya-ipoffice-users` — pending; categories: exploit, vuln.
+- `http-awstatstotals-exec` — pending; categories: exploit, intrusive, vuln.
+- `http-axis2-dir-traversal` — pending; categories: exploit, intrusive, vuln.
+- `http-barracuda-dir-traversal` — pending; categories: auth, exploit, intrusive.
+- `http-brute` — pending; categories: brute, intrusive.
+- `http-coldfusion-subzero` — pending; categories: exploit.
+- `http-dlink-backdoor` — pending; categories: exploit, vuln.
+- `http-dombased-xss` — pending; categories: exploit, intrusive, vuln.
+- `http-fileupload-exploiter` — pending; categories: exploit, intrusive, vuln.
+- `http-form-brute` — pending; categories: brute, intrusive.
+- `http-form-fuzzer` — pending; categories: fuzzer, intrusive.
+- `http-google-malware` — pending; categories: discovery, external, malware, safe.
+- `http-huawei-hg5xx-vuln` — pending; categories: exploit, vuln.
+- `http-icloud-findmyiphone` — pending; categories: discovery, external, safe.
+- `http-icloud-sendmsg` — pending; categories: discovery, external, safe.
+- `http-iis-short-name-brute` — pending; categories: brute, intrusive.
+- `http-joomla-brute` — pending; categories: brute, intrusive.
+- `http-litespeed-sourcecode-download` — pending; categories: exploit, intrusive, vuln.
+- `http-majordomo2-dir-traversal` — pending; categories: exploit, intrusive, vuln.
+- `http-open-proxy` — pending; categories: default, discovery, external, safe.
+- `http-phpmyadmin-dir-traversal` — pending; categories: exploit, vuln.
+- `http-phpself-xss` — pending; categories: fuzzer, intrusive, vuln.
+- `http-proxy-brute` — pending; categories: brute, external, intrusive.
+- `http-robtex-reverse-ip` — pending; categories: discovery, external, safe.
+- `http-robtex-shared-ns` — pending; categories: discovery, external, safe.
+- `http-shellshock` — pending; categories: exploit, intrusive, vuln.
+- `http-slowloris` — pending; categories: dos, intrusive.
+- `http-stored-xss` — pending; categories: exploit, intrusive, vuln.
+- `http-tplink-dir-traversal` — pending; categories: exploit, vuln.
+- `http-virustotal` — pending; categories: external, malware, safe.
+- `http-vuln-cve2006-3392` — pending; categories: exploit, intrusive, vuln.
+- `http-vuln-cve2009-3960` — pending; categories: exploit, intrusive, vuln.
+- `http-vuln-cve2012-1823` — pending; categories: exploit, intrusive, vuln.
+- `http-vuln-cve2013-0156` — pending; categories: exploit, vuln.
+- `http-vuln-cve2013-6786` — pending; categories: exploit, vuln.
+- `http-vuln-cve2013-7091` — pending; categories: exploit, intrusive, vuln.
+- `http-vuln-cve2014-3704` — pending; categories: exploit, intrusive, vuln.
+- `http-vuln-cve2014-8877` — pending; categories: exploit, intrusive, vuln.
+- `http-vuln-cve2017-5689` — pending; categories: auth, exploit, vuln.
+- `http-vuln-wnr1000-creds` — pending; categories: exploit, intrusive, vuln.
+- `http-wordpress-brute` — pending; categories: brute, intrusive.
+- `http-xssed` — pending; categories: discovery, external, safe.
+- `iax2-brute` — pending; categories: brute, intrusive.
+- `imap-brute` — pending; categories: brute, intrusive.
+- `impress-remote-discover` — pending; categories: brute, intrusive.
+- `informix-brute` — pending; categories: brute, intrusive.
+- `ip-geolocation-geoplugin` — pending; categories: discovery, external, safe.
+- `ip-geolocation-ipinfodb` — pending; categories: discovery, external, safe.
+- `ip-geolocation-map-bing` — pending; categories: external, safe.
+- `ip-geolocation-map-google` — pending; categories: external, safe.
+- `ip-geolocation-maxmind` — pending; categories: discovery, external, safe.
+- `ipmi-brute` — pending; categories: brute, intrusive.
+- `ipv6-multicast-mld-list` — pending; categories: broadcast, discovery.
+- `ipv6-ra-flood` — pending; categories: dos, intrusive.
+- `irc-brute` — pending; categories: brute, intrusive.
+- `irc-sasl-brute` — pending; categories: brute, intrusive.
+- `irc-unrealircd-backdoor` — pending; categories: exploit, intrusive, malware, vuln.
+- `iscsi-brute` — pending; categories: brute, intrusive.
+- `jdwp-exec` — pending; categories: exploit, intrusive.
+- `jdwp-inject` — pending; categories: exploit, intrusive.
+- `ldap-brute` — pending; categories: brute, intrusive.
+- `llmnr-resolve` — pending; categories: broadcast, discovery, safe.
+- `lltd-discovery` — pending; categories: broadcast, discovery, safe.
+- `lu-enum` — pending; categories: brute, intrusive.
+- `membase-brute` — pending; categories: brute, intrusive.
+- `metasploit-msgrpc-brute` — pending; categories: brute, intrusive.
+- `metasploit-xmlrpc-brute` — pending; categories: brute, intrusive.
+- `mikrotik-routeros-brute` — pending; categories: brute, intrusive.
+- `mmouse-brute` — pending; categories: brute, intrusive.
+- `mongodb-brute` — pending; categories: brute, intrusive.
+- `mrinfo` — pending; categories: broadcast, discovery, safe.
+- `ms-sql-brute` — pending; categories: brute, intrusive.
+- `mtrace` — pending; categories: broadcast, discovery, safe.
+- `multicast-profinet-discovery` — pending; categories: broadcast, discovery, info, safe.
+- `mysql-brute` — pending; categories: brute, intrusive.
+- `mysql-enum` — pending; categories: brute, intrusive.
+- `nessus-brute` — pending; categories: brute, intrusive.
+- `nessus-xmlrpc-brute` — pending; categories: brute, intrusive.
+- `netbus-brute` — pending; categories: brute, intrusive.
+- `nexpose-brute` — pending; categories: brute, intrusive.
+- `nje-node-brute` — pending; categories: brute, intrusive.
+- `nje-pass-brute` — pending; categories: brute, intrusive.
+- `nping-brute` — pending; categories: brute, intrusive.
+- `omp2-brute` — pending; categories: brute, intrusive.
+- `openvas-otp-brute` — pending; categories: brute, intrusive.
+- `oracle-brute-stealth` — pending; categories: brute, intrusive.
+- `oracle-brute` — pending; categories: brute, intrusive.
+- `oracle-sid-brute` — pending; categories: brute, intrusive.
+- `pcanywhere-brute` — pending; categories: brute, intrusive.
+- `pgsql-brute` — pending; categories: brute, intrusive.
+- `pop3-brute` — pending; categories: brute, intrusive.
+- `qconn-exec` — pending; categories: exploit, intrusive, vuln.
+- `redis-brute` — pending; categories: brute, intrusive.
+- `rexec-brute` — pending; categories: brute, intrusive.
+- `rlogin-brute` — pending; categories: brute, intrusive.
+- `rpcap-brute` — pending; categories: brute, intrusive.
+- `rsync-brute` — pending; categories: brute, intrusive.
+- `rtsp-url-brute` — pending; categories: brute, intrusive.
+- `shodan-api` — pending; categories: discovery, external, safe.
+- `sip-brute` — pending; categories: brute, intrusive.
+- `smb-brute` — pending; categories: brute, intrusive.
+- `smb-flood` — pending; categories: dos, intrusive.
+- `smb-vuln-conficker` — pending; categories: dos, exploit, intrusive, vuln.
+- `smb-vuln-cve2009-3103` — pending; categories: dos, exploit, intrusive, vuln.
+- `smb-vuln-ms06-025` — pending; categories: dos, exploit, intrusive, vuln.
+- `smb-vuln-ms07-029` — pending; categories: dos, exploit, intrusive, vuln.
+- `smb-vuln-ms08-067` — pending; categories: dos, exploit, intrusive, vuln.
+- `smb-vuln-ms10-054` — pending; categories: dos, intrusive, vuln.
+- `smb-vuln-regsvc-dos` — pending; categories: dos, exploit, intrusive, vuln.
+- `smb-webexec-exploit` — pending; categories: exploit, intrusive.
+- `smtp-brute` — pending; categories: brute, intrusive.
+- `smtp-enum-users` — pending; categories: auth, external, intrusive.
+- `smtp-open-relay` — pending; categories: discovery, external, intrusive.
+- `smtp-vuln-cve2010-4344` — pending; categories: exploit, intrusive, vuln.
+- `snmp-brute` — pending; categories: brute, intrusive.
+- `socks-brute` — pending; categories: brute, intrusive.
+- `ssh-brute` — pending; categories: brute, intrusive.
+- `supermicro-ipmi-conf` — pending; categories: exploit, vuln.
+- `svn-brute` — pending; categories: brute, intrusive.
+- `targets-asn` — pending; categories: discovery, external, safe.
+- `targets-ipv6-multicast-echo` — pending; categories: broadcast, discovery, safe.
+- `targets-ipv6-multicast-invalid-dst` — pending; categories: broadcast, discovery, safe.
+- `targets-ipv6-multicast-mld` — pending; categories: broadcast, discovery, safe.
+- `targets-ipv6-multicast-slaac` — pending; categories: broadcast, discovery.
+- `targets-sniffer` — pending; categories: broadcast, discovery, safe.
+- `telnet-brute` — pending; categories: brute, intrusive.
+- `tor-consensus-checker` — pending; categories: external, safe.
+- `traceroute-geolocation` — pending; categories: discovery, external, safe.
+- `tso-enum` — pending; categories: brute, intrusive.
+- `vmauthd-brute` — pending; categories: brute, intrusive.
+- `vnc-brute` — pending; categories: brute, intrusive.
+- `vtam-enum` — pending; categories: brute, intrusive.
+- `vulners` — pending; categories: external, safe, vuln.
+- `whois-domain` — pending; categories: discovery, external, safe.
+- `whois-ip` — pending; categories: discovery, external, safe.
+- `xmpp-brute` — pending; categories: brute, intrusive.
+
+## Partial queue outside the active group
+
+- `dicom-info` — partial; adapters: `native_dicom/native_inventory`. Remaining scope: Bounded selected Verification association implementation/max-length metadata only; complete SOP/transfer-syntax enumeration, actual C-ECHO and further authenticated service assessment remain pending
+- `ftp-anon` — partial; adapters: `native_ftp/native_inventory`. Remaining scope: Single anonymous-only control fallback after SYST 503/530, TLS negotiation and typed USER/PASS/QUIT outcomes without supplied secrets or retries; actual directory/file listing, writable-marker interpretation and data-channel authorization remain pending; no PORT/PASV/EPSV, data connection, transfer, write or returned endpoint
+- `http-cookie-flags` — partial; adapters: `native_http`. Remaining scope: Flags from bounded scoped responses; cookie values are never retained
+- `http-cors` — partial; adapters: `native_http`. Remaining scope: One fixed diagnostic origin; authenticated content is not requested
+- `http-cross-domain-policy` — partial; adapters: `native_http`. Remaining scope: Bounded wildcard metadata indicator
+- `http-git` — partial; adapters: `native_http`. Remaining scope: HEAD metadata only; no object retrieval
+- `http-methods` — partial; adapters: `native_http`. Remaining scope: Advertised methods only; method execution is not attempted
+- `http-security-headers` — partial; adapters: `native_http`. Remaining scope: Header presence inventory; policy semantics require separate assessment
+- `http-title` — partial; adapters: `web`. Remaining scope: Exact scoped URL title; reference redirect behavior is intentionally not reproduced
+- `ike-version` — partial; adapters: `datagram_discovery/native_udp`. Remaining scope: Correlated IKEv1 Main Mode SA offers (3DES-CBC/AES-128-CBC, SHA-1, PSK, group 2) and IKEv2 SA-init observations on the selected connected UDP/500 or 4500 endpoint; exact initiator/responder cookie, exchange, length and bounded SA attribute parsing. Protocol/version/numeric transform advertisements only. Aggressive mode, other encryption/hash/auth/group profiles, policy strength, PSK/certificate validity, identity/vendor/version proof, NAT-T negotiation, fragmentation, phase 2 and key derivation remain unassessed; UDP 4500 marker is framing only
+- `iscsi-info` — partial; adapters: `native_iscsi/native_inventory/service_probe`. Remaining scope: Pinned fresh discovery-only two-stage explicit None/no-digest login, correlated single final SendTargets response and best-effort logout, bounded ASCII target names/portals and partial profile preservation; no normal target login, CHAP/password, SCSI/LUN/data operation or returned target, multi-PDU negotiation/text and effective target authentication remain unassessed
+- `ms-sql-info` — partial; adapters: `safe_scan`. Remaining scope: Pre-login metadata; authenticated inventory remains separate
+- `nfs-showmount` — partial; adapters: `safe_scan`. Remaining scope: Bounded export metadata; no mount or file access
+- `nrpe-enum` — partial; adapters: `native_nrpe/native_inventory/service_probe`. Remaining scope: Only fixed built-in _NRPE_CHECK daemon version query, complete wire v4 or explicit v2 frames and CRC32; default candidate TLS preserved with no downgrade/plaintext/anonymous-cipher fallback. Configured plugin/command enumeration and execution, system/load/process/user checks and effective command authorization remain pending; no plugin name, argument, shell expression, credential or returned target
+- `rdp-enum-encryption` — partial; adapters: `safe_scan`. Remaining scope: NLA/TLS negotiation; exhaustive security-layer coverage remains pending
+- `redis-info` — partial; adapters: `native_datastore`. Remaining scope: Server section only; keys, configuration and other INFO sections are not read
+- `rmi-dumpregistry` — partial; adapters: `native_rmi/native_inventory`. Remaining scope: Pinned JRMP SingleOp Registry.list and strict bounded String-array response only, modified UTF-8, class/handle allowlist, no Java class loading or execution; bindings are advertised metadata, object lookup/interface/classpath/reference enumeration remains pending, no arbitrary call, mutation, DGC, callback or returned endpoint
+- `smb-os-discovery` — partial; adapters: `native_smb/native_smb_ntlm/native_spnego/native_ntlm`. Remaining scope: At most one same-socket credential-free Type-1/Type-2 metadata attempt after accepted SMB2/3 negotiation explicitly advertises NTLM; correlated complete setup/SPNEGO framing and challenge redaction, names/version/time remain unverified advertisements; SMB1 NativeOS/NativeLANManager, authenticated inventory and installed-OS proof remain pending, no Type-3/share/file/returned endpoint
+- `smb-protocols` — partial; adapters: `safe_scan/native_smb`. Remaining scope: Five direct-TCP SMB2/3 dialect attempts plus one NetBIOS-session SMB1 negotiation on TCP/139 with a fixed four-dialect offer, positive session confirmation and bounded NT LM 0.12 reply; selected dialect and security-mode advertisements only, no session setup, credential, tree/file access or enforcement inference. NetBIOS name resolution/called-name, down-level reply layouts and authenticated session policy remain pending
+- `ssl-cert` — partial; adapters: `tls`. Remaining scope: Certificate inventory; full reference output parity is not established
+- `ssl-enum-ciphers` — partial; adapters: `protocol_checks`. Remaining scope: Selected cipher profiles; exhaustive enumeration remains pending
+- `xdmcp-discover` — partial; adapters: `native_xdmcp/native_udp`. Remaining scope: Pinned unicast Query only with complete expected Willing/Unwilling framing and no offered authentication names; session creation, authentication/authorization mechanism enumeration and authorization material remain unassessed; no Request/Manage/session allocation or cookie acquisition

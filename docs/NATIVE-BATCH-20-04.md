@@ -1,5 +1,9 @@
 # Fourth twenty-workflow delivery group
 
+> Historical checkpoint. Superseded before delivery by the single current
+> continuation record in [NATIVE-BATCH-200-01.md](NATIVE-BATCH-200-01.md); the
+> candidate statuses below are not current.
+
 Baseline: 213 implemented bounded workflows, 22 partial, 384 pending (619 total).
 IT and OT remain in scope. The candidates below require protocol review, original
 code, application integration and independent fixtures before coverage changes.

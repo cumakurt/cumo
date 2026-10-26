@@ -123,7 +123,7 @@ fn rusers_xdr_versions_bound_projection_discard_remote_host_and_require_complete
 }
 #[test]
 fn actual_inventory_dispatch_pins_calls_and_retains_names_only_after_null_success() {
-    let rows = crate::native_transport_fixture::run("NFS", |mut socket| {
+    let rows = crate::native_transport_fixture::run("ONC RPC", |mut socket| {
         for (program, version, procedure) in [(100000, 4, 0), (100002, 3, 0), (100002, 3, 2)] {
             let mut marker = [0; 4];
             socket.read_exact(&mut marker).unwrap();

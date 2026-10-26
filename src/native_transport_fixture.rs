@@ -9,8 +9,26 @@ use std::{
 pub fn run(protocol: &str, server: impl FnOnce(TcpStream) + Send + 'static) -> Vec<ResultRow> {
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let address = listener.local_addr().unwrap();
+    let label = protocol.to_owned();
     let server = std::thread::spawn(move || {
-        let (socket, _) = listener.accept().unwrap();
+        // Fail instead of blocking forever when a regression stops the client
+        // from connecting at all; a hanging accept hides the actual defect.
+        listener.set_nonblocking(true).unwrap();
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        let (socket, _) = loop {
+            match listener.accept() {
+                Ok(accepted) => break accepted,
+                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                    assert!(
+                        std::time::Instant::now() < deadline,
+                        "fixture peer never received a connection for protocol {label}"
+                    );
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                Err(error) => panic!("fixture accept failed: {error}"),
+            }
+        };
+        socket.set_nonblocking(false).unwrap();
         socket
             .set_read_timeout(Some(Duration::from_secs(3)))
             .unwrap();

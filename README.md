@@ -270,9 +270,11 @@ local TLS fixtures, release build and release API persistence checks):
 python3 tools/validate-native.py --tls --ssh --target-dir target/ad-validated
 ```
 
-Use `--no-release` for a test-only batch. Per-stage logs are saved under
-`target/native-validation`. The TLS option selects named local fixtures only;
-authorized live-lab and locally supplied archive tests are not enabled by it.
+Use `--no-release` for a test-only batch. Per-stage logs are saved under the
+directory passed with `--logs` (default `target/native-validation`); the current
+reconciled gate logs are under `target/native-validation-reconciled/`. The TLS
+option selects named local fixtures only; authorized live-lab and locally supplied
+archive tests are not enabled by it.
 
 
 ```sh

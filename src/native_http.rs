@@ -201,8 +201,16 @@ fn parse_message(bytes: &[u8], header_only: bool, eof: bool) -> Option<Response>
     if end > 16384 {
         return None;
     }
+    let head = &bytes[..end];
+    if head.iter().enumerate().any(|(index, byte)| match byte {
+        b'\r' => head.get(index + 1) != Some(&b'\n'),
+        b'\n' => index == 0 || head[index - 1] != b'\r',
+        _ => false,
+    }) {
+        return None;
+    }
     let headers = std::str::from_utf8(&bytes[..end]).ok()?;
-    let mut lines = headers.lines();
+    let mut lines = headers.split("\r\n");
     let first = lines.next()?;
     let mut status = first.split_whitespace();
     if !matches!(status.next()?, "HTTP/1.1" | "HTTP/1.0") {
@@ -627,6 +635,7 @@ fn request(
 pub(crate) struct SelectedResource {
     pub status: u16,
     pub mime: Option<String>,
+    pub location: Option<String>,
     pub body: Vec<u8>,
 }
 pub(crate) fn selected_resource(
@@ -672,6 +681,15 @@ pub(crate) fn selected_resource(
         status: response.status,
         mime: (!response.ambiguous_headers.contains("content-type"))
             .then(|| response.headers.get("content-type").cloned())
+            .flatten(),
+        location: (!response.ambiguous_headers.contains("location")
+            && response
+                .raw_headers
+                .iter()
+                .filter(|(name, _)| name == "location")
+                .count()
+                == 1)
+            .then(|| response.headers.get("location").cloned())
             .flatten(),
         body: response.body,
     })
@@ -959,6 +977,7 @@ pub fn run(
     let mut rows = Vec::new();
     let mut timings = crate::native_http_chrono::Timings::default();
     let mut ntlm_attempted = false;
+    let mut ovs_introspection = false;
     let mut plan = std::collections::VecDeque::from([
         (Method::Head, target.path.as_str(), true),
         (Method::Options, target.path.as_str(), false),
@@ -1114,6 +1133,27 @@ pub fn run(
                 continue;
             }
         };
+        // A selected root 501 gates one legacy-agent GET and the existing
+        // read-only introspection plan, without a duplicate metadata POST.
+        if method == Method::Head && path == "/" && response.status == 501 {
+            plan.push_front((Method::Get, "/", false));
+        }
+        if method == Method::Get && path == "/" {
+            if let Some(row) =
+                crate::native_agent_document::assess_get(path, response.status, &response.body)
+            {
+                retain_api(&mut rows, row);
+            }
+            if crate::native_agent_document::needs_introspection(path, response.status) {
+                ovs_introspection = true;
+                if !plan
+                    .iter()
+                    .any(|(queued, selected, _)| *queued == Method::XmlMethods && *selected == "/")
+                {
+                    plan.push_front((Method::XmlMethods, "/", false));
+                }
+            }
+        }
         if target.scheme.is_some()
             && matches!(method, Method::Head | Method::Get)
             && path == target.path
@@ -1579,6 +1619,14 @@ pub fn run(
             retain_api(&mut rows, row);
         }
         if method == Method::XmlMethods {
+            if ovs_introspection && path == "/" {
+                if let Some(row) =
+                    crate::native_agent_document::assess_rpc(path, response.status, &response.body)
+                {
+                    retain_api(&mut rows, row);
+                }
+                ovs_introspection = false;
+            }
             let mut row = crate::native_xmlrpc::assess(path, response.status, &response.body);
             row.details
                 .insert("Request".into(), vec![request_label(method, path)]);
