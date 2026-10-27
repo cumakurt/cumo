@@ -63,6 +63,7 @@ fn legacy_advertisement_requires_complete_crc_and_public_key_fields_and_never_se
             basis: String::new(),
             web_pages: vec![],
             web_probe_error: None,
+            desktop_captures: Vec::new(),
             fingerprint: Default::default(),
             audit: Default::default(),
             exposure_observations: vec![],

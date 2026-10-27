@@ -224,8 +224,37 @@ fn netbios_fixture(reply: impl FnOnce() -> SessionReply + Send + 'static) -> Vec
             .unwrap();
         let mut header = [0; 4];
         socket.read_exact(&mut header).unwrap();
-        assert_eq!(header[0], 0x81);
-        assert_eq!(header[1], 0);
+        assert_eq!(header, [0x81, 0, 0, 68]);
+        let mut names = [0; 68];
+        socket.read_exact(&mut names).unwrap();
+        assert_eq!(names[0], 32);
+        assert_eq!(names[34], 32);
+        for (offset, expected) in [
+            (1, b"*SMBSERVER     \x20".as_slice()),
+            (35, b"CUMO           \x00".as_slice()),
+        ] {
+            let decoded = names[offset..offset + 32]
+                .chunks_exact(2)
+                .map(|pair| (pair[0] - b'A') * 16 + pair[1] - b'A')
+                .collect::<Vec<_>>();
+            assert_eq!(decoded, expected);
+        }
+        assert_eq!(names[33], 0);
+        assert_eq!(names[67], 0);
+        let body = match reply() {
+            SessionReply::Confirm(body) => {
+                socket.write_all(&[0x82, 0, 0, 0]).unwrap();
+                body
+            }
+            SessionReply::Negative => {
+                socket.write_all(&[0x83, 0, 0, 1, 0x82]).unwrap();
+                let _ = socket.shutdown(std::net::Shutdown::Write);
+                let _ = socket.read(&mut [0]);
+                return;
+            }
+        };
+        socket.read_exact(&mut header).unwrap();
+        assert_eq!(&header[..2], &[0, 0]);
         let mut request = vec![0; u16::from_be_bytes([header[2], header[3]]) as usize];
         socket.read_exact(&mut request).unwrap();
         assert_eq!(&request[..4], b"\xffSMB");
@@ -248,15 +277,7 @@ fn netbios_fixture(reply: impl FnOnce() -> SessionReply + Send + 'static) -> Vec
             offset = end + 1;
         }
         assert_eq!(dialects, SMB1_DIALECTS.to_vec());
-        match reply() {
-            SessionReply::Confirm(body) => {
-                let _ = socket.write_all(&[0x82, 0, 0, 0]);
-                let _ = socket.write_all(&body);
-            }
-            SessionReply::Negative => {
-                let _ = socket.write_all(&[0x83, 0, 0, 0]);
-            }
-        }
+        let _ = socket.write_all(&body);
         let _ = socket.shutdown(std::net::Shutdown::Write);
         let _ = socket.read(&mut [0]);
     });
@@ -293,15 +314,11 @@ fn netbios_session_transport_is_selected_only_for_port_139() {
     }
 }
 #[test]
-fn netbios_session_request_encodes_the_seventeen_bit_length_bound() {
-    assert_eq!(
-        netbios_session_request(&vec![0; 0x20000]).unwrap_err(),
-        Error::ByteLimit
-    );
-    let framed = netbios_session_request(&vec![0; 0x1ffff]).unwrap();
-    assert_eq!(&framed[..4], &[0x81, 0x01, 0xff, 0xff]);
-    let framed = netbios_session_request(b"\xffSMB").unwrap();
-    assert_eq!(&framed[..4], &[0x81, 0x00, 0x00, 0x04]);
+fn netbios_session_request_has_only_two_encoded_names() {
+    let request = netbios_session_request();
+    assert_eq!(&request[..4], &[0x81, 0, 0, 68]);
+    assert_eq!(request.len(), 72);
+    assert!(!request.windows(4).any(|bytes| bytes == b"\xffSMB"));
 }
 #[test]
 fn smb1_netbios_session_reports_selected_dialect_and_signing_flags() {
@@ -424,4 +441,241 @@ fn smb1_netbios_session_discards_server_strings_and_identifiers() {
     ] {
         assert!(!serialized.contains(needle), "leaked {needle}");
     }
+}
+
+fn fixture_read_smb(socket: &mut std::net::TcpStream) -> Vec<u8> {
+    let mut header = [0; 4];
+    socket.read_exact(&mut header).unwrap();
+    assert_eq!(&header[..2], &[0, 0]);
+    let length = u16::from_be_bytes([header[2], header[3]]) as usize;
+    assert!((35..=16384).contains(&length));
+    let mut body = vec![0; length];
+    socket.read_exact(&mut body).unwrap();
+    body
+}
+#[test]
+fn modern_smb_over_netbios_establishes_names_before_each_singleton_negotiate() {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    let server = std::thread::spawn(move || {
+        for dialect in [0, 0x0202, 0x0210, 0x0300, 0x0302, 0x0311] {
+            let (mut socket, _) = listener.accept().unwrap();
+            socket
+                .set_read_timeout(Some(Duration::from_secs(3)))
+                .unwrap();
+            let mut names = [0; 72];
+            socket.read_exact(&mut names).unwrap();
+            assert_eq!(&names[..5], &[0x81, 0, 0, 68, 32]);
+            assert_eq!(names[38], 32);
+            assert!(names[5..37].iter().all(|byte| (b'A'..=b'P').contains(byte)));
+            assert!(
+                names[39..71]
+                    .iter()
+                    .all(|byte| (b'A'..=b'P').contains(byte))
+            );
+            socket.write_all(&[0x82, 0, 0, 0]).unwrap();
+            let request = fixture_read_smb(&mut socket);
+            let reply = if dialect == 0 {
+                assert_eq!(&request[..5], b"\xffSMB\x72");
+                smb1_response(0, 3, b"")
+            } else {
+                assert_eq!(&request[..4], b"\xfeSMB");
+                assert_eq!(&request[66..68], &[1, 0]);
+                assert_eq!(u16::from_le_bytes([request[100], request[101]]), dialect);
+                response(dialect)
+            };
+            socket.write_all(&session_message(&reply)).unwrap();
+            crate::native_transport_fixture::finish(socket);
+        }
+    });
+    let rows = run_transport_profile(
+        Endpoint {
+            address,
+            host: "localhost",
+            interface: "",
+            tls: false,
+        },
+        true,
+        true,
+        Duration::from_secs(3),
+        &mut || true,
+    );
+    server.join().unwrap();
+    assert!(rows.iter().all(|row| row.status == "observed"));
+    assert_eq!(
+        rows[0]
+            .details
+            .keys()
+            .filter(|name| name.starts_with("SMB "))
+            .count(),
+        5
+    );
+    assert!(!rows[0].details["Transport assessment"][0].contains("not attempted"));
+}
+#[test]
+fn legacy_singleton_dialects_use_direct_tcp_and_correct_core_lanman_nt_layouts() {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    let server = std::thread::spawn(move || {
+        for (name, words) in [
+            ("NT LM 0.12", 17),
+            ("LANMAN2.1", 13),
+            ("LANMAN1.0", 13),
+            ("PC NETWORK PROGRAM 1.0", 1),
+        ] {
+            let (mut socket, _) = listener.accept().unwrap();
+            socket
+                .set_read_timeout(Some(Duration::from_secs(3)))
+                .unwrap();
+            let request = fixture_read_smb(&mut socket);
+            assert_eq!(&request[..5], b"\xffSMB\x72");
+            let mut expected = vec![2];
+            expected.extend(name.as_bytes());
+            expected.push(0);
+            assert_eq!(&request[35..], &expected);
+            let mut reply = vec![0; 35 + words * 2];
+            reply[..5].copy_from_slice(b"\xffSMB\x72");
+            reply[9] = 0x98;
+            reply[30] = 1;
+            reply[32] = words as u8;
+            if words > 1 {
+                reply[35] = 3;
+            }
+            socket.write_all(&session_message(&reply)).unwrap();
+            crate::native_transport_fixture::finish(socket);
+        }
+    });
+    let row = legacy_protocols(
+        Endpoint {
+            address,
+            host: "localhost",
+            interface: "",
+            tls: false,
+        },
+        Duration::from_secs(3),
+        &mut || true,
+    );
+    server.join().unwrap();
+    assert_eq!(row.status, "observed");
+    assert_eq!(row.details.len(), 4);
+    assert!(
+        row.details
+            .values()
+            .all(|values| values[0].starts_with("Negotiated alone"))
+    );
+}
+#[test]
+fn legacy_os_type2_exchange_decodes_native_strings_without_type3() {
+    use crate::native_der::tlv;
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    let server = std::thread::spawn(move || {
+        let (mut socket, _) = listener.accept().unwrap();
+        socket
+            .set_read_timeout(Some(Duration::from_secs(3)))
+            .unwrap();
+        let request = fixture_read_smb(&mut socket);
+        assert_eq!(&request[..5], b"\xffSMB\x72");
+        let mut mechanism = tlv(6, &[0x2b, 6, 1, 5, 5, 2]);
+        mechanism.extend(tlv(
+            0xa0,
+            &tlv(
+                0x30,
+                &tlv(0xa0, &tlv(0x30, &tlv(6, crate::native_spnego::NTLM_OID))),
+            ),
+        ));
+        let advertisement = tlv(0x60, &mechanism);
+        let mut negotiated = smb1_response(0, 3, b"");
+        negotiated[10..12].copy_from_slice(&0xc801u16.to_le_bytes());
+        negotiated[52..56].copy_from_slice(&0x80000000u32.to_le_bytes());
+        let count = 16 + advertisement.len();
+        negotiated[67..69].copy_from_slice(&(count as u16).to_le_bytes());
+        negotiated.extend([0; 16]);
+        negotiated.extend(advertisement);
+        socket.write_all(&session_message(&negotiated)).unwrap();
+        let setup = fixture_read_smb(&mut socket);
+        assert_eq!(&setup[..5], b"\xffSMB\x73");
+        assert_eq!(&setup[30..33], &[2, 0, 12]);
+        let token_len = u16::from_le_bytes([setup[47], setup[48]]) as usize;
+        let token = crate::native_spnego::response(&setup[59..59 + token_len]);
+        // Client uses an initial mechanism envelope, not a response envelope.
+        assert!(token.is_err());
+        assert!(
+            setup
+                .windows(12)
+                .any(|bytes| bytes == b"NTLMSSP\0\x01\0\0\0")
+        );
+        let challenge = crate::native_ntlm::fixture();
+        let mut reply = vec![0; 43];
+        reply[..5].copy_from_slice(b"\xffSMB\x73");
+        reply[5..9].copy_from_slice(&0xc0000016u32.to_le_bytes());
+        reply[9] = 0x98;
+        reply[10..12].copy_from_slice(&0x8000u16.to_le_bytes());
+        reply[30] = 2;
+        reply[32] = 4;
+        reply[33] = 0xff;
+        reply[39..41].copy_from_slice(&(challenge.len() as u16).to_le_bytes());
+        reply.extend(challenge);
+        if !reply.len().is_multiple_of(2) {
+            reply.push(0);
+        }
+        for name in ["Windows fixture", "LAN Manager fixture", "EXAMPLE"] {
+            for unit in name.encode_utf16().chain([0]) {
+                reply.extend(unit.to_le_bytes());
+            }
+        }
+        let count = reply.len() - 43;
+        reply[41..43].copy_from_slice(&(count as u16).to_le_bytes());
+        socket.write_all(&session_message(&reply)).unwrap();
+        crate::native_transport_fixture::finish(socket);
+    });
+    let row = legacy_os(
+        Endpoint {
+            address,
+            host: "localhost",
+            interface: "",
+            tls: false,
+        },
+        Duration::from_secs(3),
+        &mut || true,
+    );
+    server.join().unwrap();
+    assert_eq!(row.status, "observed");
+    assert_eq!(row.details["Native OS advertisement"], ["Windows fixture"]);
+    assert_eq!(row.details["Native domain advertisement"], ["EXAMPLE"]);
+}
+#[test]
+fn patch_age_comparison_requires_valid_uptime_and_stays_informational() {
+    let make = |start: &str, uptime: bool| {
+        row(
+            "native-smb2-time",
+            "Clock",
+            BTreeMap::from([("SMB 2.1".into(), {
+                let mut values = vec![format!("Server start: {start} (advertised)")];
+                if uptime {
+                    values.push("Advertised uptime seconds: 1000 (no patch/CVE inference)".into());
+                }
+                values
+            })]),
+            true,
+        )
+    };
+    let result = uptime_assessment(&[make("2013-01-01T00:00:00Z", true)]);
+    assert_eq!(result.status, "observed");
+    assert_eq!(result.severity, "info");
+    assert!(
+        result.details["SMB 2.1"]
+            .iter()
+            .all(|value| value.contains("predates publication") && value.contains("unverified"))
+    );
+    assert_eq!(
+        uptime_assessment(&[make("2013-01-01T00:00:00Z", false)]).status,
+        "not_assessed"
+    );
+    let result = uptime_assessment(&[make("2026-01-01T00:00:00Z", true)]);
+    assert!(
+        result.details["SMB 2.1"]
+            .iter()
+            .all(|value| value.contains("patched status is not established"))
+    );
 }

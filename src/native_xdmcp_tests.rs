@@ -35,6 +35,19 @@ fn directed_query_accepts_willing_and_unwilling_without_allocating_any_session()
                 .send_to(&response(8, &[b"PRIVATE-session-cookie"]), peer)
                 .unwrap();
             socket.send_to(&response(opcode, &fields), peer).unwrap();
+            let (size, second_peer) = socket.recv_from(&mut bytes).unwrap();
+            assert_ne!(second_peer, peer);
+            let expected = [0, 1, 0, 2, 0, 23, 1, 0, 20]
+                .into_iter()
+                .chain(b"XDM-AUTHENTICATION-1".iter().copied())
+                .collect::<Vec<_>>();
+            assert_eq!(&bytes[..size], expected);
+            if opcode == 5 {
+                fields[0] = b"XDM-AUTHENTICATION-1";
+            }
+            socket
+                .send_to(&response(opcode, &fields), second_peer)
+                .unwrap();
             socket
                 .set_read_timeout(Some(Duration::from_millis(100)))
                 .unwrap();
@@ -84,6 +97,24 @@ fn complete_expected_arrays_reject_short_wrong_length_and_unoffered_authenticati
         assert!(parse(&bytes).is_err());
     }
     assert!(parse(&response(5, &[b"XDM-AUTHENTICATION-1", b"host", b"status"])).is_err());
+    let advertised = parse_for(
+        &response(5, &[b"XDM-AUTHENTICATION-1", b"host", b"status"]),
+        Some(AUTHENTICATION),
+    )
+    .unwrap();
+    assert!(
+        advertised
+            .iter()
+            .any(|record| record.name == "selected_authentication_name"
+                && record.value == "XDM-AUTHENTICATION-1")
+    );
+    assert!(
+        parse_for(
+            &response(5, &[b"UNADVERTISED", b"host", b"status"]),
+            Some(AUTHENTICATION)
+        )
+        .is_err()
+    );
     assert!(parse(&response(6, &[b"host", b"status", b"extra"])).is_err());
     let records = parse(&response(6, &[&[255, 0], b"status"])).unwrap();
     assert!(records.iter().any(|r| r.name == "hostname_assessment"));

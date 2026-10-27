@@ -12,6 +12,8 @@ pub struct Service {
     #[serde(default)]
     pub web_pages: Vec<WebPage>,
     #[serde(default)]
+    pub desktop_captures: Vec<DesktopCapture>,
+    #[serde(default)]
     pub web_probe_error: Option<String>,
     #[serde(default)]
     pub fingerprint: crate::fingerprint::Fingerprint,
@@ -20,6 +22,63 @@ pub struct Service {
     /// Positive exposure-probe hits. Response bodies are not retained.
     #[serde(default)]
     pub exposure_observations: Vec<ExposureObservation>,
+}
+
+#[derive(Clone, Serialize, Deserialize, Debug, Default)]
+#[serde(default)]
+pub struct DesktopCapture {
+    pub kind: String,
+    pub screenshot: Option<String>,
+    pub screenshot_error: Option<String>,
+    pub captured_at: u64,
+    pub width: Option<u32>,
+    pub height: Option<u32>,
+}
+
+impl DesktopCapture {
+    pub fn valid(&self) -> bool {
+        matches!(self.kind.as_str(), "rdp" | "vnc")
+            && self
+                .screenshot
+                .as_deref()
+                .is_none_or(crate::web::safe_filename)
+            && self
+                .screenshot_error
+                .as_ref()
+                .is_none_or(|message| message.len() <= 1000)
+            && match (self.width, self.height) {
+                (None, None) => self.screenshot.is_none(),
+                (Some(width), Some(height)) => {
+                    width > 0
+                        && height > 0
+                        && width <= 8192
+                        && height <= 8192
+                        && u64::from(width) * u64::from(height) <= 8_388_608
+                }
+                _ => false,
+            }
+    }
+}
+
+impl Service {
+    pub fn screenshot_names(&self) -> impl Iterator<Item = &str> {
+        self.web_pages
+            .iter()
+            .filter_map(|page| page.screenshot.as_deref())
+            .chain(
+                self.desktop_captures
+                    .iter()
+                    .filter_map(|capture| capture.screenshot.as_deref()),
+            )
+    }
+    pub fn valid_desktop_captures(&self) -> bool {
+        let mut kinds = BTreeSet::new();
+        self.desktop_captures.len() <= 2
+            && self
+                .desktop_captures
+                .iter()
+                .all(|capture| capture.valid() && kinds.insert(&capture.kind))
+    }
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -480,6 +539,43 @@ pub fn total_endpoints(request: &NewTask, hosts: &[String], ports: &[u16]) -> us
 }
 
 pub fn task_endpoints(request: &NewTask) -> Result<(Vec<String>, Vec<u16>), String> {
+    validate_inventory_credentials(request)?;
+    preview_task_endpoints(request)
+}
+
+fn validate_inventory_credentials(request: &NewTask) -> Result<(), String> {
+    if (request.advanced.smb_inventory
+        || request.advanced.smb_server_inventory
+        || request.advanced.smb_account_inventory)
+        && (!request.audit.enabled
+            || request.audit.usernames.len() != 1
+            || request.audit.passwords.len() != 1)
+    {
+        return Err("SMB inventory requires credential auditing enabled and exactly one supplied username/password pair".into());
+    }
+    if request.advanced.omp_target_inventory {
+        crate::native_omp_targets::validate_audit(&request.audit)?;
+    }
+    if request.advanced.netbus_inventory
+        && (!request.audit.enabled || request.audit.passwords.len() != 1)
+    {
+        return Err("NetBus inventory requires credential auditing enabled and exactly one supplied password".into());
+    }
+    if request.advanced.cics_inventory
+        && request.audit.enabled
+        && (!request.audit.usernames.is_empty() || !request.audit.passwords.is_empty())
+        && (request.audit.usernames.len() != 1 || request.audit.passwords.len() != 1)
+    {
+        return Err(
+            "CICS sign-on accepts exactly one explicitly supplied username/password pair".into(),
+        );
+    }
+    Ok(())
+}
+
+/// Scope/readiness previews never consume or validate supplied secret values.
+/// Enqueue paths use task_endpoints and retain strict credential requirements.
+pub fn preview_task_endpoints(request: &NewTask) -> Result<(Vec<String>, Vec<u16>), String> {
     crate::advanced::validate(&request.advanced)?;
     let hosts = crate::targets::expand_with_exclusions(&request.targets, &request.exclusions)?;
     if request.advanced.trace_route && hosts.len() > 256 {

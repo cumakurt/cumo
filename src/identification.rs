@@ -414,6 +414,13 @@ fn classify_device(text: &str) -> Option<String> {
 
 pub fn validate_fingerprint(result: &Fingerprint) -> Result<(), String> {
     if result
+        .certificate
+        .as_ref()
+        .is_some_and(|certificate| !certificate.valid_metadata())
+    {
+        return Err("Invalid certificate inventory metadata".into());
+    }
+    if result
         .service_detection
         .as_ref()
         .is_some_and(|value| !crate::service_probe::valid(value))

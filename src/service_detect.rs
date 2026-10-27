@@ -57,6 +57,11 @@ pub fn greeting(bytes: &[u8]) -> Fingerprint {
         && bytes[11] == b'\n'
         && bytes[4..7].iter().all(u8::is_ascii_digit)
         && bytes[8..11].iter().all(u8::is_ascii_digit)
+        && &bytes[4..7] == b"003"
+        && std::str::from_utf8(&bytes[8..11])
+            .ok()
+            .and_then(|minor| minor.parse::<u16>().ok())
+            .is_some_and(|minor| minor >= 3)
     {
         Some("VNC")
     } else if bytes.windows(4).any(|part| part == b"\r\n\r\n")

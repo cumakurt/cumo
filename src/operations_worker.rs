@@ -6,7 +6,7 @@ use std::{
     io::Write,
     process::{Command, Stdio},
     thread,
-    time::Duration,
+    time::{Duration, Instant},
 };
 fn quote(text: &str) -> String {
     text.replace('\\', "\\\\")
@@ -167,6 +167,8 @@ pub fn start(store: SharedStore) {
     thread::spawn(move || {
         let mut last_maintenance = 0;
         let mut last_certificate_hour = None;
+        // This monotonic retry gate survives workspace transaction rollback.
+        let mut next_backup_attempt = None;
         loop {
             if let Ok(db) = store.lock() {
                 if db.is_shutting_down() {
@@ -191,14 +193,16 @@ pub fn start(store: SharedStore) {
                         .verifications
                         .iter()
                         .any(|v| v.status == "running");
-                if stuck {
-                    let _ = db.change(|db| {
+                if stuck
+                    && let Err(error) = db.change(|db| {
                         reclaim_interrupted_ops(
                             &mut db.workspace,
                             "Interrupted before a durable result was saved; retrying if attempts remain",
                         );
                         Ok(())
-                    });
+                    })
+                {
+                    eprintln!("Operations recovery could not be saved: {error}");
                 }
             }
             let time = now();
@@ -406,32 +410,57 @@ pub fn start(store: SharedStore) {
                     Ok(())
                 });
             }
-            if let Ok(mut db) = store.lock() {
-                let policy = db.workspace.operations.backup.clone();
-                if policy.enabled
-                    && time.saturating_sub(policy.last_success) >= policy.interval_seconds
-                    && time.saturating_sub(policy.last_attempt) >= 300
-                {
-                    db.workspace.operations.backup.last_attempt = time;
-                    let result = crate::backup::read_secret(&policy.key_file)
-                        .and_then(|pass| crate::backup::create(&db, &pass))
-                        .and_then(|_| crate::backup::retain(&db, policy.keep));
-                    match result {
-                        Ok(()) => {
-                            db.workspace.operations.backup.last_success = time;
-                            db.workspace.operations.backup.error = None;
-                        }
-                        Err(error) => db.workspace.operations.backup.error = Some(error),
-                    }
-                    if let Err(e) = db.save() {
-                        db.workspace.operations.backup.error = Some(e);
-                    }
-                }
+            if let Ok(mut db) = store.lock()
+                && let Err(error) = scheduled_backup_attempt(
+                    &mut db,
+                    now(),
+                    Instant::now(),
+                    &mut next_backup_attempt,
+                )
+            {
+                eprintln!("Backup attempt state could not be saved: {error}");
             }
             thread::sleep(Duration::from_secs(1));
         }
     });
 }
+/// Scheduled backups share a bounded in-memory retry delay with the durable
+/// policy. Save failure rolls back policy timestamps but must not trigger a new
+/// encrypted snapshot on each one-second worker tick.
+fn scheduled_backup_attempt(
+    db: &mut crate::store::Store,
+    time: u64,
+    tick: Instant,
+    next_attempt: &mut Option<Instant>,
+) -> Result<bool, String> {
+    let policy = db.workspace.operations.backup.clone();
+    if !policy.enabled
+        || time.saturating_sub(policy.last_success) < policy.interval_seconds
+        || time.saturating_sub(policy.last_attempt) < 300
+        || next_attempt.is_some_and(|next| tick < next)
+    {
+        return Ok(false);
+    }
+    // Reserve the delay before any filesystem effect, even if persisting the
+    // result later fails. Monotonic time also handles a wall-clock adjustment.
+    *next_attempt = Some(tick + Duration::from_secs(300));
+    db.change(|db| {
+        db.workspace.operations.backup.last_attempt = time;
+        let result = crate::backup::read_secret(&policy.key_file)
+            .and_then(|pass| crate::backup::create(db, &pass))
+            .and_then(|_| crate::backup::retain(db, policy.keep));
+        match result {
+            Ok(()) => {
+                db.workspace.operations.backup.last_success = time;
+                db.workspace.operations.backup.error = None;
+            }
+            Err(error) => db.workspace.operations.backup.error = Some(error),
+        }
+        Ok(())
+    })?;
+    Ok(true)
+}
+
 fn finish_delivery(d: &mut Delivery, result: Result<u16, String>, time: u64) {
     match result {
         Ok(status) if (200..300).contains(&status) => {
@@ -478,14 +507,21 @@ fn certificate_alerts(w: &mut crate::model::Workspace, time: u64) {
         if w.operations.alerts.iter().any(|a| a.id == id) {
             continue;
         }
+        let summary = if expired {
+            format!(
+                "Recorded certificate for {host}:{port} is past its notAfter date; verify current endpoint state"
+            )
+        } else {
+            format!(
+                "Recorded certificate for {host}:{port}: {days} days remaining; verify current endpoint state"
+            )
+        };
         let event = Alert {
             id: id.clone(),
             timestamp: time,
             kind: "certificate_expiring".into(),
             severity: if expired { "high" } else { "medium" }.into(),
-            summary: format!(
-                "Recorded certificate for {host}:{port}: {days} days remaining; verify current endpoint state"
-            ),
+            summary,
             task_id: row["task_id"].as_str().unwrap_or("").into(),
             host: host.into(),
             acknowledged: false,
@@ -518,6 +554,27 @@ mod tests {
         certificate_alerts(&mut w, time + 3601);
         assert_eq!(w.operations.alerts.len(), 2);
         assert_eq!(w.operations.alerts[0].severity, "high");
+    }
+    #[test]
+    fn expired_certificate_reports_a_negative_remaining_day_count() {
+        let mut w = crate::model::Workspace::default();
+        let fixture: serde_json::Value =
+            serde_json::from_str(include_str!("../examples/sample-tasks.json")).unwrap();
+        w.tasks = serde_json::from_value(fixture["tasks"].clone()).unwrap();
+        let time = 1_800_000_000u64;
+        let sha = "b".repeat(64);
+        w.tasks[0].assets[0].services[0].fingerprint.certificate =
+            Some(crate::tls::CertificateInfo {
+                sha256: sha.clone(),
+                not_after: Some((time - 3600) as i64),
+                ..Default::default()
+            });
+        let rows = crate::operations::certificates_at(&w, time);
+        let row = rows
+            .iter()
+            .find(|row| row["certificate"]["sha256"].as_str() == Some(sha.as_str()))
+            .expect("fixture certificate row");
+        assert_eq!(row["days_remaining"].as_i64(), Some(-1));
     }
     #[test]
     fn reclaim_interrupted_ops_clears_sending_and_running() {
@@ -599,6 +656,59 @@ mod tests {
             hook.url = url.into();
             assert!(delivery_config(&hook, &event).is_err());
         }
+        std::fs::remove_dir_all(directory).unwrap();
+    }
+    #[test]
+    fn scheduled_backup_save_failure_is_throttled_after_transaction_rollback() {
+        let directory = std::env::temp_dir().join(id("cumo-backup-throttle"));
+        let mut db = crate::store::Store::open(&directory).unwrap();
+        let key = directory.join("test-backup.key");
+        std::fs::write(&key, "fixture-scheduled-backup-passphrase").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&key, std::fs::Permissions::from_mode(0o600)).unwrap();
+        }
+        db.workspace.operations.backup.enabled = true;
+        db.workspace.operations.backup.key_file = key.to_string_lossy().into_owned();
+        db.workspace.operations.backup.interval_seconds = 900;
+        db.save().unwrap();
+        // A directory in the temporary snapshot path makes Store::save fail
+        // deterministically while the separate backup directory stays writable.
+        let blocked = directory.join("workspace.json.tmp");
+        std::fs::create_dir(&blocked).unwrap();
+        let tick = Instant::now();
+        let time = 1_800_000_000;
+        let mut retry = None;
+        assert!(scheduled_backup_attempt(&mut db, time, tick, &mut retry).is_err());
+        assert_eq!(db.workspace.operations.backup.last_attempt, 0);
+        assert_eq!(crate::backup::list(&db).unwrap().len(), 1);
+        for seconds in [1, 100, 299] {
+            assert!(
+                !scheduled_backup_attempt(
+                    &mut db,
+                    time + seconds,
+                    tick + Duration::from_secs(seconds),
+                    &mut retry
+                )
+                .unwrap()
+            );
+            assert_eq!(crate::backup::list(&db).unwrap().len(), 1);
+        }
+        std::fs::remove_dir(&blocked).unwrap();
+        assert!(
+            scheduled_backup_attempt(
+                &mut db,
+                time + 300,
+                tick + Duration::from_secs(300),
+                &mut retry
+            )
+            .unwrap()
+        );
+        assert_eq!(db.workspace.operations.backup.last_attempt, time + 300);
+        assert_eq!(db.workspace.operations.backup.last_success, time + 300);
+        assert_eq!(crate::backup::list(&db).unwrap().len(), 2);
+        drop(db);
         std::fs::remove_dir_all(directory).unwrap();
     }
 }

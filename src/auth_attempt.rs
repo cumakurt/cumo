@@ -102,26 +102,34 @@ fn dispatch(
                 .unwrap_or("/"),
             timeout,
         ),
-        "http-form" | "https-form" => http_form(
-            protocol == "https-form",
-            host,
-            port,
-            username,
-            password,
-            request
-                .get("path")
-                .and_then(|value| value.as_str())
-                .unwrap_or("/"),
-            request
-                .get("form_username_field")
-                .and_then(|value| value.as_str())
-                .unwrap_or("username"),
-            request
-                .get("form_password_field")
-                .and_then(|value| value.as_str())
-                .unwrap_or("password"),
-            timeout,
-        ),
+        "http-form" | "https-form" => {
+            let mut always_active = || true;
+            let active: &mut dyn FnMut() -> bool = match inventory {
+                Some(context) => &mut *context.active,
+                None => &mut always_active,
+            };
+            http_form(
+                protocol == "https-form",
+                host,
+                port,
+                username,
+                password,
+                request
+                    .get("path")
+                    .and_then(|value| value.as_str())
+                    .unwrap_or("/"),
+                request
+                    .get("form_username_field")
+                    .and_then(|value| value.as_str())
+                    .unwrap_or("username"),
+                request
+                    .get("form_password_field")
+                    .and_then(|value| value.as_str())
+                    .unwrap_or("password"),
+                timeout,
+                active,
+            )
+        }
         "ssh" => ssh(host, port, username, password),
         "mysql" => mysql(host, port, username, password, timeout, inventory),
         "postgres" => postgres(host, port, username, password, timeout),
@@ -873,6 +881,12 @@ fn validate_form_field(name: &str) -> Result<(), AttemptError> {
     Ok(())
 }
 
+#[cfg(test)]
+fn has_named_input(body: &str, field: &str) -> bool {
+    crate::web::has_named_input(body, field)
+}
+
+#[cfg(test)]
 fn form_encode(value: &str) -> String {
     let mut out = String::with_capacity(value.len());
     for byte in value.bytes() {
@@ -898,202 +912,36 @@ fn http_form(
     username_field: &str,
     password_field: &str,
     timeout: Duration,
+    active: &mut dyn FnMut() -> bool,
 ) -> Result<bool, AttemptError> {
     validate_http_path(path)?;
     validate_form_field(username_field)?;
     validate_form_field(password_field)?;
-    if username_field == password_field {
+    if username_field == password_field || !active() {
         return Err(AttemptError::Message(
-            "HTTP form username and password field names must differ.".into(),
+            "HTTP form field scope is invalid or the attempt was cancelled.".into(),
         ));
     }
-    let (status, body) = http_get_body(tls, host, port, path, timeout)?;
-    if !(200..=399).contains(&status) {
-        return Err(AttemptError::Message(
-            "HTTP form login page did not return a usable status.".into(),
-        ));
-    }
-    let lower = body.to_ascii_lowercase();
-    if !lower.contains("<form")
-        || (!lower.contains(&format!("name=\"{username_field}\""))
-            && !lower.contains(&format!("name='{username_field}'"))
-            && !lower.contains(&format!("name={username_field}")))
-    {
-        return Err(AttemptError::Message(
-            "HTTP form login page did not expose the configured username field.".into(),
-        ));
-    }
-    let body = format!(
-        "{}={}&{}={}",
-        form_encode(username_field),
-        form_encode(username),
-        form_encode(password_field),
-        form_encode(password)
-    );
-    let (status, location) = http_post_form(tls, host, port, path, &body, timeout)?;
-    match status {
-        200..=299 => Ok(true),
-        301 | 302 | 303 | 307 | 308 => {
-            let location = location.to_ascii_lowercase();
-            if location.is_empty() {
-                return Err(AttemptError::Message(
-                    "HTTP form authentication redirected without a Location header.".into(),
-                ));
-            }
-            let path_lower = path.to_ascii_lowercase();
-            if location.contains(&path_lower) {
-                Err(AttemptError::Rejected)
-            } else {
-                Ok(true)
-            }
-        }
-        401 | 403 => Err(AttemptError::Rejected),
-        _ => Err(AttemptError::Message(
-            "HTTP form authentication did not return a conclusive authentication result.".into(),
-        )),
-    }
-}
-
-fn http_get_body(
-    tls: bool,
-    host: &str,
-    port: u16,
-    path: &str,
-    timeout: Duration,
-) -> Result<(u16, String), AttemptError> {
-    let stream = connect(host, port, timeout)?;
-    let mut stream = if tls {
-        Io::Tls(
-            crate::tls::TlsStream::wrap_socket(stream, host, true, &[]).map_err(|error| {
-                tls_map(
-                    error,
-                    "HTTPS certificate is not trusted.",
-                    "HTTPS handshake could not be completed.",
-                )
-            })?,
-        )
-    } else {
-        Io::Tcp(stream)
-    };
-    http_read_response(
-        &mut stream,
-        host,
-        port,
-        &format!(
-            "GET {path} HTTP/1.1\r\nHost: {}:{port}\r\nConnection: close\r\n\r\n",
-            crate::targets::authority(host)
-        ),
-        true,
-    )
-}
-
-fn http_post_form(
-    tls: bool,
-    host: &str,
-    port: u16,
-    path: &str,
-    body: &str,
-    timeout: Duration,
-) -> Result<(u16, String), AttemptError> {
-    let stream = connect(host, port, timeout)?;
-    let mut stream = if tls {
-        Io::Tls(
-            crate::tls::TlsStream::wrap_socket(stream, host, true, &[]).map_err(|error| {
-                tls_map(
-                    error,
-                    "HTTPS certificate is not trusted.",
-                    "HTTPS handshake could not be completed.",
-                )
-            })?,
-        )
-    } else {
-        Io::Tcp(stream)
-    };
-    let authority = format!("{}:{port}", crate::targets::authority(host));
-    let request = format!(
-        "POST {path} HTTP/1.1\r\nHost: {authority}\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-        body.len()
-    );
-    let (status, headers) = http_read_response(&mut stream, host, port, &request, false)?;
-    Ok((status, headers))
-}
-
-fn http_read_response(
-    stream: &mut Io,
-    _host: &str,
-    _port: u16,
-    request: &str,
-    include_body: bool,
-) -> Result<(u16, String), AttemptError> {
-    stream
-        .write_all(request.as_bytes())
-        .map_err(|_| AttemptError::Generic)?;
-    let mut buffer = Vec::new();
-    while !buffer.windows(4).any(|window| window == b"\r\n\r\n") {
-        if buffer.len() >= 65536 {
-            return Err(AttemptError::Generic);
-        }
-        let mut byte = [0];
-        stream
-            .read_exact(&mut byte)
-            .map_err(|_| AttemptError::Generic)?;
-        buffer.push(byte[0]);
-    }
-    let split = buffer
-        .windows(4)
-        .position(|window| window == b"\r\n\r\n")
-        .ok_or(AttemptError::Generic)?;
-    let header_bytes = &buffer[..split];
-    let text = std::str::from_utf8(header_bytes).map_err(|_| AttemptError::Generic)?;
-    let mut lines = text.split("\r\n");
-    let mut status_line = lines
+    // Resolve once for the whole login/control/verification sequence. Redirects
+    // retain this endpoint; supplied secrets never leave through argv or a URL.
+    let address = (host, port)
+        .to_socket_addrs()
+        .map_err(|_| AttemptError::Generic)?
         .next()
-        .ok_or(AttemptError::Generic)?
-        .split_whitespace();
-    if !matches!(status_line.next(), Some("HTTP/1.0" | "HTTP/1.1")) {
-        return Err(AttemptError::Generic);
+        .ok_or(AttemptError::Generic)?;
+    let endpoint = crate::native_wire::Endpoint {
+        address,
+        host,
+        interface: "",
+        tls,
+    };
+    match crate::web::verify_form_authentication(endpoint,path,username,password,username_field,password_field,timeout,active) {
+        Ok(_) => Ok(true),
+        Err(crate::web::FormAuthError::Rejected) => Err(AttemptError::Rejected),
+        Err(crate::web::FormAuthError::Unverified) => Err(AttemptError::Message("HTTP form authentication did not independently verify protected-resource access within the supported bounded session profile.".into())),
     }
-    let code = status_line.next().ok_or(AttemptError::Generic)?;
-    let status = code.parse::<u16>().map_err(|_| AttemptError::Generic)?;
-    if !(200..=599).contains(&status) {
-        return Err(AttemptError::Generic);
-    }
-    let mut location = String::new();
-    let mut content_length = None;
-    for line in lines {
-        if let Some((name, value)) = line.split_once(':') {
-            if name.eq_ignore_ascii_case("location") {
-                location = value.trim().to_owned();
-            }
-            if name.eq_ignore_ascii_case("content-length") {
-                content_length = value.trim().parse::<usize>().ok();
-            }
-        }
-    }
-    if !include_body {
-        return Ok((status, location));
-    }
-    let mut body = buffer[split + 4..].to_vec();
-    let limit = content_length.unwrap_or(65536).min(65536);
-    while body.len() < limit {
-        let mut chunk = [0u8; 1024];
-        match stream.read(&mut chunk) {
-            Ok(0) => break,
-            Ok(n) => {
-                body.extend_from_slice(&chunk[..n]);
-                if body.len() >= limit {
-                    break;
-                }
-            }
-            Err(_) => break,
-        }
-    }
-    if body.len() > limit {
-        body.truncate(limit);
-    }
-    let body = String::from_utf8_lossy(&body).into_owned();
-    Ok((status, body))
 }
+
 fn http_authenticate(
     username: &str,
     password: &str,
@@ -2120,6 +1968,33 @@ fn ntlm_type3(
     challenge: &[u8],
     target_info: &[u8],
 ) -> Result<Vec<u8>, AttemptError> {
+    ntlm_type3_with_key(
+        username,
+        domain,
+        workstation,
+        lm_response,
+        nt_response,
+        session_base,
+        negotiate,
+        challenge,
+        target_info,
+        NTLM_FLAGS,
+    )
+    .map(|(message, _)| message)
+}
+#[allow(clippy::too_many_arguments)]
+fn ntlm_type3_with_key(
+    username: &str,
+    domain: &str,
+    workstation: &str,
+    lm_response: &[u8],
+    nt_response: &[u8],
+    session_base: &[u8],
+    negotiate: &[u8],
+    challenge: &[u8],
+    target_info: &[u8],
+    flags: u32,
+) -> Result<(Vec<u8>, [u8; 16]), AttemptError> {
     let user = username
         .encode_utf16()
         .flat_map(|unit| unit.to_le_bytes())
@@ -2132,8 +2007,15 @@ fn ntlm_type3(
         .encode_utf16()
         .flat_map(|unit| unit.to_le_bytes())
         .collect::<Vec<_>>();
-    let include_mic = ntlm_av(target_info).iter().any(|(kind, _)| *kind == 7);
-    let exported = random_bytes(16)?;
+    let include_mic = ntlm_av(target_info).iter().any(|(kind, value)| {
+        *kind == 7
+            || *kind == 6
+                && value.len() == 4
+                && u32::from_le_bytes(value[..4].try_into().unwrap()) & 2 != 0
+    });
+    let exported: [u8; 16] = random_bytes(16)?
+        .try_into()
+        .map_err(|_| AttemptError::Generic)?;
     let encrypted = rc4(session_base, &exported);
     let header = if include_mic { 88 } else { 72 };
     let fields = [
@@ -2156,7 +2038,7 @@ fn ntlm_type3(
         message[offset..offset + blob.len()].copy_from_slice(blob);
         offset += blob.len();
     }
-    message[60..64].copy_from_slice(&NTLM_FLAGS.to_le_bytes());
+    message[60..64].copy_from_slice(&flags.to_le_bytes());
     message[64..72].copy_from_slice(&NTLM_VERSION);
     if include_mic {
         let mut signed = negotiate.to_vec();
@@ -2164,7 +2046,7 @@ fn ntlm_type3(
         signed.extend_from_slice(&message);
         message[72..88].copy_from_slice(&digest::hmac_md5(&exported, &signed));
     }
-    Ok(message)
+    Ok((message, exported))
 }
 
 fn parse_ntlm_challenge(token: &[u8]) -> Option<(Vec<u8>, Vec<u8>, Vec<u8>)> {
@@ -2188,6 +2070,141 @@ fn parse_ntlm_challenge(token: &[u8]) -> Option<(Vec<u8>, Vec<u8>, Vec<u8>)> {
         }
     }
     Some((message, challenge, info))
+}
+
+/// Fresh GUIDs and NTLM material never enter persisted inventory evidence.
+pub(crate) fn smb_client_guid() -> Result<[u8; 16], crate::native_wire::Error> {
+    random_bytes(16)
+        .map_err(|_| crate::native_wire::Error::Crypto)?
+        .try_into()
+        .map_err(|_| crate::native_wire::Error::Crypto)
+}
+pub(crate) fn smb_ntlm_authenticate(
+    username: &str,
+    password: &str,
+    domain: &str,
+    type1: &[u8],
+    security_token: &[u8],
+) -> Result<(Vec<u8>, [u8; 16]), crate::native_wire::Error> {
+    use crate::native_wire::Error;
+    if username.is_empty()
+        || username.len() > 256
+        || domain.len() > 256
+        || password.len() > 4096
+        || security_token.len() > 16384
+        || type1 != ntlm_type1()
+    {
+        return Err(Error::InvalidResponse);
+    }
+    let (message, challenge, target_info) =
+        parse_ntlm_challenge(security_token).ok_or(Error::InvalidResponse)?;
+    if message.len() < 56 {
+        return Err(Error::InvalidResponse);
+    }
+    let flags = u32::from_le_bytes(
+        message[20..24]
+            .try_into()
+            .map_err(|_| Error::InvalidResponse)?,
+    );
+    // This bounded session supports versioned NTLMv2 with key exchange. Other
+    // profiles are rejected rather than guessing a signing key or server domain.
+    const REQUIRED: u32 = 0x4288_0211;
+    if flags & REQUIRED != REQUIRED || target_info.len() < 4 {
+        return Err(Error::InvalidResponse);
+    }
+    for slot in [12, 40] {
+        let length = u16::from_le_bytes([message[slot], message[slot + 1]]) as usize;
+        let allocated = u16::from_le_bytes([message[slot + 2], message[slot + 3]]) as usize;
+        let offset = u32::from_le_bytes(
+            message[slot + 4..slot + 8]
+                .try_into()
+                .map_err(|_| Error::InvalidResponse)?,
+        ) as usize;
+        if length > allocated
+            || (length > 0
+                && (offset < 56
+                    || offset
+                        .checked_add(length)
+                        .is_none_or(|end| end > message.len())))
+        {
+            return Err(Error::InvalidResponse);
+        }
+    }
+    let mut position = 0usize;
+    let mut timestamp = None;
+    let mut kinds = std::collections::BTreeSet::new();
+    loop {
+        let h = target_info
+            .get(position..position + 4)
+            .ok_or(Error::InvalidResponse)?;
+        let kind = u16::from_le_bytes([h[0], h[1]]);
+        let length = u16::from_le_bytes([h[2], h[3]]) as usize;
+        position += 4;
+        if kind == 0 {
+            if length != 0 || position != target_info.len() {
+                return Err(Error::InvalidResponse);
+            }
+            break;
+        }
+        if !kinds.insert(kind) {
+            return Err(Error::InvalidResponse);
+        }
+        let value = target_info
+            .get(position..position + length)
+            .ok_or(Error::InvalidResponse)?;
+        if kind == 7 {
+            if length != 8 {
+                return Err(Error::InvalidResponse);
+            }
+            timestamp = Some(u64::from_le_bytes(
+                value.try_into().map_err(|_| Error::InvalidResponse)?,
+            ));
+        }
+        if kind == 6 && length != 4 {
+            return Err(Error::InvalidResponse);
+        }
+        position += length;
+    }
+    let time = match timestamp {
+        Some(time) => time,
+        None => {
+            let elapsed = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_err(|_| Error::Crypto)?;
+            elapsed
+                .as_secs()
+                .checked_add(11644473600)
+                .and_then(|seconds| seconds.checked_mul(10000000))
+                .and_then(|ticks| ticks.checked_add(u64::from(elapsed.subsec_nanos() / 100)))
+                .ok_or(Error::Crypto)?
+        }
+    };
+    let client = random_bytes(8).map_err(|_| Error::Crypto)?;
+    let (nt, mut lm, session_base) = ntlmv2_material(
+        username,
+        password,
+        domain,
+        &challenge,
+        &client,
+        time,
+        &target_info,
+    );
+    if timestamp.is_some() {
+        lm.fill(0);
+    }
+    ntlm_type3_with_key(
+        username,
+        domain,
+        "CUMO",
+        &lm,
+        &nt,
+        &session_base,
+        type1,
+        &message,
+        &target_info,
+        NTLM_FLAGS & flags,
+    )
+    .map_err(|_| Error::Crypto)
 }
 
 fn smb2_header(command: u16, message_id: u64, session_id: u64) -> Vec<u8> {
@@ -3145,84 +3162,53 @@ mod tests {
     }
 
     #[test]
-    fn http_form_fixture_accepts_redirect_away_from_login_path() {
-        use std::io::{BufRead, BufReader, Read};
-        use std::net::TcpListener;
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let port = listener.local_addr().unwrap().port();
-        std::thread::spawn(move || {
-            for stream in listener.incoming().take(8) {
-                let Ok(mut stream) = stream else { continue };
-                let mut reader = BufReader::new(stream.try_clone().unwrap());
-                let mut request = String::new();
-                while let Ok(size) = reader.read_line(&mut request) {
-                    if size <= 2 {
-                        break;
-                    }
-                }
-                if request.starts_with("GET /login ") {
-                    let body = r#"<html><form method="post"><input name="username"><input name="password"></form></html>"#;
-                    let _ = stream.write_all(
-                        format!(
-                            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                            body.len()
-                        )
-                        .as_bytes(),
-                    );
-                    continue;
-                }
-                if request.starts_with("POST /login ") {
-                    let mut content_length = 0usize;
-                    for line in request.lines() {
-                        if let Some(value) = line
-                            .strip_prefix("Content-Length:")
-                            .or_else(|| line.strip_prefix("content-length:"))
-                        {
-                            content_length = value.trim().parse().unwrap_or(0);
-                        }
-                    }
-                    let mut body = vec![0u8; content_length];
-                    let _ = reader.read_exact(&mut body);
-                    let body = String::from_utf8_lossy(&body);
-                    let response = if body.contains("username=tester")
-                        && body.contains("password=provided")
-                    {
-                        "HTTP/1.1 302 Found\r\nLocation: /dashboard\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
-                    } else {
-                        "HTTP/1.1 302 Found\r\nLocation: /login\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
-                    };
-                    let _ = stream.write_all(response.as_bytes());
-                    continue;
-                }
-                let _ = stream.write_all(
-                    b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
-                );
-            }
-        });
-        let accepted = serde_json::json!({
-            "protocol":"http-form","host":"127.0.0.1","port":port,
-            "username":"tester","password":"provided","path":"/login"
-        });
+    fn http_form_fixture_accepts_only_a_verified_protected_session() {
+        use crate::web::auth_test_fixture::{Fixture, Mode};
+        let fixture = Fixture::new(Mode::Verified, false);
+        let accepted = serde_json::json!({"protocol":"http-form","host":"127.0.0.1","port":fixture.address.port(),"username":"tester","password":"provided","path":"/login"});
         assert!(perform(&accepted).unwrap());
-        let rejected = serde_json::json!({
-            "protocol":"http-form","host":"127.0.0.1","port":port,
-            "username":"tester","password":"wrong-secret","path":"/login"
-        });
+        let mut rejected = accepted.clone();
+        rejected["password"] = serde_json::json!("wrong-secret");
         assert!(!perform(&rejected).unwrap());
-        let missing_form = serde_json::json!({
-            "protocol":"http-form","host":"127.0.0.1","port":port,
-            "username":"tester","password":"provided","path":"/missing"
-        });
-        let error = perform(&missing_form).unwrap_err();
-        assert!(error.contains("form") || error.contains("usable") || error.contains("status"));
-        assert!(!error.contains("provided"));
-        assert!(!error.contains("wrong-secret"));
         assert_eq!(form_encode("a b"), "a+b");
         assert!(validate_form_field("user_name").is_ok());
         assert!(validate_form_field("").is_err());
+        assert!(has_named_input("<input name = 'password'>", "password"));
+        assert!(!has_named_input("<!--<input name=password>-->", "password"));
+        assert!(!has_named_input(
+            "<div data-name=password></div>",
+            "password"
+        ));
+    }
+
+    #[test]
+    fn http_form_fixture_rejects_200_login_rerender_and_inconclusive_responses() {
+        use crate::web::auth_test_fixture::{Fixture, Mode};
+        for mode in [
+            Mode::AnonymousCookie,
+            Mode::JsonFailure,
+            Mode::PublicRedirect,
+            Mode::Truncated,
+            Mode::Compressed,
+            Mode::DuplicateLength,
+            Mode::Oversize,
+        ] {
+            let fixture = Fixture::new(mode, false);
+            let request = serde_json::json!({"protocol":"http-form","host":"127.0.0.1","port":fixture.address.port(),"username":"tester","password":"provided","path":"/login"});
+            let result = perform(&request);
+            assert_ne!(result.as_ref().ok(), Some(&true));
+            if let Err(error) = result {
+                assert!(!error.contains("provided"));
+                assert!(!error.contains("wrong-secret"));
+            }
+        }
     }
 }
 
 #[cfg(test)]
 #[path = "auth_protocol_tests.rs"]
 mod protocol_tests;
+
+#[cfg(test)]
+#[path = "smb_inventory_ntlm_tests.rs"]
+mod smb_inventory_ntlm_tests;

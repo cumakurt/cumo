@@ -12,6 +12,9 @@ import sys
 
 ROOT = Path(__file__).resolve().parents[1]
 LOCAL_TLS_TESTS = (
+    'native_omp_targets::tests::real_tls_same_session_authentication_gate_inventory_and_secret_redaction',
+    'native_cipher_inventory::tests::real_tls_fixture_enumerates_exact_ciphers_and_exhausts_selected_candidate_universe',
+    'tls::certificate_details::tests::real_certificate_has_serial_public_key_signature_and_every_extension',
     'native_management_real_tests::openssl_npn_advertisements_complete_transport_without_application_data',
     'native_management_real_tests::tds_wrapped_real_tls_preserves_fresh_identity_metadata_and_certificate_verification',
     'native_mqtt::tests::real_mqtt_tls_preserves_secure_transport_and_closes_the_ephemeral_subscription',
@@ -33,11 +36,20 @@ LOCAL_TLS_TESTS = (
     'tls::trust_tests::tls_unexpected_transport_eof_is_an_error_instead_of_a_clean_message_boundary',
     'tls::trust_tests::assessment_ca_verifies_dns_and_ip_without_changing_system_trust',
 )
+LOCAL_DESKTOP_TESTS = (
+    'remote_desktop::rdp::tests::real_private_xrdp_logon_pixels_are_captured_without_credentials_or_input',
+    'remote_desktop::rdp::tests::real_private_xvfb_display_artifacts_are_removed_after_success_cancellation_and_failure',
+    'remote_desktop::rdp::tests::real_private_vnc_framebuffer_pixels_come_from_the_system_server',
+)
 LOCAL_RMI_TESTS = (
     'native_rmi::tests::real_java_registry_returns_names_without_any_object_lookup_or_deserialization',
     'native_jdwp::tests::real_java_debug_endpoint_returns_capabilities_without_application_inspection',
 )
 LOCAL_SMB_TESTS = (
+    'native_smb_accounts::tests::private_signed_samba_account_inventory',
+    'native_smb_server::service_fixture::private_signed_samba_server_inventory',
+    'native_smb_inventory::service_fixture::private_signed_samba_share_and_directory_inventory',
+    'native_smb::real_tests::real_private_samba_validates_smb_matrix_and_legacy_os_over_direct_and_netbios_transports',
     'native_smb_ntlm::tests::real_samba_yields_type2_names_on_the_negotiated_socket_without_credentials_or_tree_requests',
 )
 LOCAL_SSH_TESTS = (
@@ -104,6 +116,7 @@ def interrupted(_signal, _frame):
 def main():
     signal.signal(signal.SIGTERM, interrupted)
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--desktop', action='store_true', help='Include private real RDP/VNC captures; requires xrdp, FreeRDP, Xvfb, Xtightvnc and X11 tools')
     parser.add_argument('--tls', action='store_true', help='Include only the explicit local TLS/DTLS fixture tests; requires OpenSSL and Python')
     parser.add_argument('--ssh', action='store_true', help='Include the explicit local SSH daemon fixture; requires sshd and ssh-keygen')
     parser.add_argument('--rmi', action='store_true', help='Include the explicit local JRMP/JDWP fixtures; requires Java source launcher')
@@ -147,8 +160,10 @@ def main():
         stage(f'{contract}-contract', ['node', f'tests/{contract}_contract.cjs'], timeout=60)
     if args.saved_analysis_browser:
         stage('saved-analysis-browser', ['node', 'tests/native_saved_analysis_browser.cjs'], timeout=120)
+        stage('evidence-browser', ['node', 'tests/evidence_browser.cjs'], timeout=120)
         stage('target-planner-browser', ['node', 'tests/native_target_planner_browser.cjs'], timeout=120)
-    if args.tls or args.ssh or args.rmi or args.smb or args.webdav or args.ipp or args.autoindex or args.snmp or args.mqtt or args.mysql:
+        stage('geolocation-browser', ['node', 'tests/native_geo_export_browser.cjs'], timeout=120)
+    if args.desktop or args.tls or args.ssh or args.rmi or args.smb or args.webdav or args.ipp or args.autoindex or args.snmp or args.mqtt or args.mysql:
         build = stage('local-test-build', ['cargo', 'test', '--offline', '--locked', '--bin', 'cumo', '--no-run', '--message-format=json'])
         executables = set()
         for line in build.splitlines():
@@ -160,7 +175,7 @@ def main():
                 executables.add(artifact['executable'])
         if len(executables) != 1:
             raise SystemExit('Could not identify one compiled local test executable')
-        selected_tests = (LOCAL_TLS_TESTS if args.tls else ()) + (LOCAL_SSH_TESTS if args.ssh else ()) + (LOCAL_RMI_TESTS if args.rmi else ()) + (LOCAL_SMB_TESTS if args.smb else ()) + (LOCAL_WEBDAV_TESTS if args.webdav else ()) + (LOCAL_IPP_TESTS if args.ipp else ()) + (LOCAL_AUTOINDEX_TESTS if args.autoindex else ()) + (LOCAL_SNMP_TESTS if args.snmp else ()) + (LOCAL_MQTT_TESTS if args.mqtt else ()) + (LOCAL_MYSQL_TESTS if args.mysql else ())
+        selected_tests = (LOCAL_DESKTOP_TESTS if args.desktop else ()) + (LOCAL_TLS_TESTS if args.tls else ()) + (LOCAL_SSH_TESTS if args.ssh else ()) + (LOCAL_RMI_TESTS if args.rmi else ()) + (LOCAL_SMB_TESTS if args.smb else ()) + (LOCAL_WEBDAV_TESTS if args.webdav else ()) + (LOCAL_IPP_TESTS if args.ipp else ()) + (LOCAL_AUTOINDEX_TESTS if args.autoindex else ()) + (LOCAL_SNMP_TESTS if args.snmp else ()) + (LOCAL_MQTT_TESTS if args.mqtt else ()) + (LOCAL_MYSQL_TESTS if args.mysql else ())
         # Foreground daemons reserve ephemeral ports before launch. Serialize
         # this one combined fixture batch to avoid port handoff and startup/CPU
         # races; ordinary Rust tests remain parallel.
@@ -176,6 +191,9 @@ def main():
         binary = (target / 'release' / ('cumo.exe' if os.name == 'nt' else 'cumo')).resolve()
         stage('release-api', [sys.executable, 'tests/native_discovery_cli_smoke.py'],
               timeout=60, env={**os.environ, 'CUMO_TEST_BINARY': str(binary)})
+        if args.saved_analysis_browser:
+            stage('operations-browser', ['node', 'tests/operations_browser.cjs'], timeout=120,
+                  env={**os.environ, 'CUMO_TEST_BINARY': str(binary)})
     print(f'Native validation batch passed. Stage logs: {args.logs}', flush=True)
 
 

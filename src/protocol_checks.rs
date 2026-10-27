@@ -369,6 +369,7 @@ mod tests {
             basis: String::new(),
             web_pages: vec![],
             web_probe_error: None,
+            desktop_captures: Vec::new(),
             fingerprint: crate::fingerprint::Fingerprint {
                 protocol_checks: vec![ResultRow {
                     id: "tls10".into(),

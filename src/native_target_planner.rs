@@ -6,7 +6,7 @@ use std::{
     net::{IpAddr, Ipv4Addr, Ipv6Addr},
 };
 const LIMIT: usize = 128;
-#[derive(Debug, Deserialize)]
+#[derive(Clone, Copy, Debug, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Mode {
     Xml,
@@ -15,7 +15,7 @@ pub enum Mode {
     Ipv4InIpv6,
     Ipv6Suffixes,
 }
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Request {
     pub mode: Mode,
@@ -26,7 +26,31 @@ pub struct Request {
     pub exclusions: String,
     #[serde(default)]
     pub align_left: bool,
+    #[serde(default = "default_host_state")]
+    pub host_state: String,
+    #[serde(default = "default_family")]
+    pub address_family: String,
+    #[serde(default)]
+    pub segments: Option<u8>,
 }
+fn default_host_state() -> String {
+    "up".into()
+}
+fn default_family() -> String {
+    "all".into()
+}
+
+pub const WORKFLOWS: [(&str, &str); 5] = [
+    ("targets-xml", "xml"),
+    ("targets-traceroute", "observed_path"),
+    ("targets-ipv6-eui64", "ipv6_eui64"),
+    ("targets-ipv6-map4to6", "ipv4_in_ipv6"),
+    ("targets-ipv6-wordlist", "ipv6_suffixes"),
+];
+
+const SUFFIX_WORDS: &str =
+    "1\n2\n10\n20\n100\n200\ncafe\nbeef\ndead\nface\nfeed\ndead:beef\ncafe:babe\nbead\nf00d\nbabe";
+
 #[derive(Serialize)]
 pub struct Prepared {
     pub targets: Vec<String>,
@@ -92,7 +116,12 @@ fn attribute<'a>(node: &'a crate::native_xml::Element, key: &str) -> Option<&'a 
         .get(&(String::new(), key.into()))
         .map(String::as_str)
 }
-fn xml_hosts(node: &crate::native_xml::Element, out: &mut Vec<IpAddr>) -> Result<(), String> {
+fn xml_hosts(
+    node: &crate::native_xml::Element,
+    out: &mut Vec<IpAddr>,
+    state: &str,
+    family: &str,
+) -> Result<(), String> {
     if !node.uri.is_empty() {
         return Ok(());
     }
@@ -105,7 +134,7 @@ fn xml_hosts(node: &crate::native_xml::Element, out: &mut Vec<IpAddr>) -> Result
         if statuses.len() > 1 {
             return Err("XML host contains ambiguous status records".into());
         }
-        if statuses.first().and_then(|n| attribute(n, "state")) != Some("up") {
+        if statuses.first().and_then(|n| attribute(n, "state")) != Some(state) {
             return Ok(());
         }
         for address in node
@@ -124,6 +153,9 @@ fn xml_hosts(node: &crate::native_xml::Element, out: &mut Vec<IpAddr>) -> Result
             if kind.is_some_and(|k| (k == "ipv6") != value.is_ipv6()) || !unicast(value) {
                 return Err("XML address type or unicast scope is invalid".into());
             }
+            if (family == "ipv4" && value.is_ipv6()) || (family == "ipv6" && value.is_ipv4()) {
+                continue;
+            }
             if out.len() == LIMIT {
                 return Err("XML target preparation exceeds 128 addresses".into());
             }
@@ -132,11 +164,109 @@ fn xml_hosts(node: &crate::native_xml::Element, out: &mut Vec<IpAddr>) -> Result
         return Ok(());
     }
     for child in &node.children {
-        xml_hosts(child, out)?;
+        xml_hosts(child, out, state, family)?;
     }
     Ok(())
 }
 pub fn prepare(request: Request) -> Result<Prepared, String> {
+    if request.prefix.len() > 640 {
+        return Err("Target preparation accepts at most eight IPv6 prefixes".into());
+    }
+    if !["all", "ipv4", "ipv6"].contains(&request.address_family.as_str())
+        || !["up", "down", "unknown"].contains(&request.host_state.as_str())
+        || request.segments.is_some_and(|n| !(1..=7).contains(&n))
+    {
+        return Err("Invalid target preparation family, host state or suffix segment count".into());
+    }
+    if !matches!(request.mode, Mode::Xml)
+        && (request.address_family != "all" || request.host_state != "up")
+    {
+        return Err("Host-state and address-family filters apply only to XML preparation".into());
+    }
+    if !matches!(request.mode, Mode::Ipv6Suffixes) && request.segments.is_some() {
+        return Err("Suffix segment count applies only to IPv6 suffix preparation".into());
+    }
+    if matches!(request.mode, Mode::Xml | Mode::ObservedPath) {
+        return prepare_one(request);
+    }
+    let prefixes: Vec<_> = request
+        .prefix
+        .split(|c: char| c.is_ascii_whitespace() || c == ',')
+        .filter(|s| !s.is_empty())
+        .collect();
+    if prefixes.is_empty() || prefixes.len() > 8 {
+        return Err("Provide one to eight explicit IPv6 network prefixes".into());
+    }
+    let mut result = Prepared {
+        targets: Vec::new(),
+        excluded: 0,
+        duplicates: 0,
+        network_requests: 0,
+        task_created: false,
+        limitations: Vec::new(),
+    };
+    let mut unique = BTreeSet::new();
+    let mut generated = 0;
+    for prefix in prefixes {
+        let mut input = request.clone();
+        input.prefix = prefix.into();
+        let prepared = prepare_one(input)?;
+        generated += prepared.targets.len() + prepared.excluded + prepared.duplicates;
+        if generated > LIMIT {
+            return Err("Combined target preparation exceeds 128 candidates".into());
+        }
+        result.excluded += prepared.excluded;
+        result.duplicates += prepared.duplicates;
+        for target in prepared.targets {
+            if !unique.insert(
+                target
+                    .parse::<IpAddr>()
+                    .map_err(|_| "Prepared target is not a literal IP address")?,
+            ) {
+                result.duplicates += 1;
+            }
+        }
+        if result.limitations.is_empty() {
+            result.limitations = prepared.limitations;
+        }
+    }
+    result.targets = unique.into_iter().map(|ip| ip.to_string()).collect();
+    Ok(result)
+}
+
+fn ipv4_candidates(input: &str) -> Result<Vec<Ipv4Addr>, String> {
+    let mut addresses = Vec::new();
+    for token in tokens(input)? {
+        if let Some((address, bits)) = token.split_once('/') {
+            let address: Ipv4Addr = address
+                .parse()
+                .map_err(|_| "Invalid IPv4 network address")?;
+            let bits: u32 = bits.parse().map_err(|_| "Invalid IPv4 network length")?;
+            if !(25..=32).contains(&bits) {
+                return Err("IPv4 network input is limited to /25 through /32".into());
+            }
+            let count = 1usize << (32 - bits);
+            if addresses.len() + count > LIMIT {
+                return Err("IPv4 input exceeds 128 addresses".into());
+            }
+            let base = u32::from(address);
+            if base & (count as u32 - 1) != 0 {
+                return Err("IPv4 network input requires zero host bits".into());
+            }
+            addresses.extend((0..count).map(|offset| Ipv4Addr::from(base + offset as u32)));
+        } else {
+            if addresses.len() == LIMIT {
+                return Err("IPv4 input exceeds 128 addresses".into());
+            }
+            addresses.push(token.parse().map_err(
+                |_| "IPv4 embedding accepts literal addresses or bounded CIDR networks",
+            )?);
+        }
+    }
+    Ok(addresses)
+}
+
+fn prepare_one(request: Request) -> Result<Prepared, String> {
     if request.values.len() > 32768 || request.prefix.len() > 80 || request.exclusions.len() > 4096
     {
         return Err("Target preparation exceeds bounded input limits".into());
@@ -151,8 +281,13 @@ pub fn prepare(request: Request) -> Result<Prepared, String> {
             let root = crate::native_xml::parse(request.values.as_bytes()).ok_or(
                 "XML must be complete bounded UTF-8 metadata without DTD or external entities",
             )?;
-            xml_hosts(&root, &mut values)?;
-            "Only unqualified host/status[state=up]/address[addr] literal IPv4/IPv6 records are imported. Other XML fields, MAC addresses and remote links are ignored; reports are untrusted advertisements, not current reachability evidence."
+            xml_hosts(
+                &root,
+                &mut values,
+                &request.host_state,
+                &request.address_family,
+            )?;
+            "Only unqualified host/status/address[addr] literal IP records matching the explicitly selected state and address family are imported. Other XML fields, MAC addresses and remote links are ignored; reports are untrusted advertisements, not current reachability evidence."
         }
         Mode::ObservedPath => {
             if !request.prefix.is_empty() || request.align_left {
@@ -227,10 +362,7 @@ pub fn prepare(request: Request) -> Result<Prepared, String> {
             if bits > 96 || request.align_left {
                 return Err("Low-order IPv4 embedding requires a network prefix of at most /96 and no suffix alignment option".into());
             }
-            for value in tokens(&request.values)? {
-                let ip: Ipv4Addr = value
-                    .parse()
-                    .map_err(|_| "IPv4 embedding accepts explicit literal addresses only")?;
+            for ip in ipv4_candidates(&request.values)? {
                 if !unicast(ip.into()) {
                     return Err("IPv4 embedding requires unicast addresses".into());
                 }
@@ -241,7 +373,12 @@ pub fn prepare(request: Request) -> Result<Prepared, String> {
         Mode::Ipv6Suffixes => {
             let (network, bits) = prefix(&request.prefix)?;
             let available = 128 - bits;
-            for value in tokens(&request.values)? {
+            let input = if request.values.trim().is_empty() {
+                SUFFIX_WORDS
+            } else {
+                &request.values
+            };
+            for value in tokens(input)? {
                 let parts: Vec<_> = value.split(':').collect();
                 if parts.is_empty()
                     || parts.len() > 7
@@ -253,6 +390,12 @@ pub fn prepare(request: Request) -> Result<Prepared, String> {
                         "Suffixes require 1–7 explicit hexadecimal hextets without compression"
                             .into(),
                     );
+                }
+                if request
+                    .segments
+                    .is_some_and(|count| usize::from(count) != parts.len())
+                {
+                    continue;
                 }
                 let width = parts.len() as u8 * 16;
                 if request.align_left && width > available {
@@ -274,7 +417,7 @@ pub fn prepare(request: Request) -> Result<Prepared, String> {
                 }
                 values.push(ip);
             }
-            "Only explicit supplied hexadecimal suffixes are combined with the network; left alignment is optional. No built-in guess list, subnet sweep, resolution or reachability claim is made."
+            "Explicit hexadecimal suffixes or the built-in 16-word candidate list are combined with the networks; optional segment filtering and left alignment apply. No subnet sweep, resolution or reachability claim is made."
         }
     };
     let mut unique = BTreeSet::new();
@@ -300,6 +443,9 @@ mod tests {
             values: values.into(),
             exclusions: String::new(),
             align_left: false,
+            host_state: default_host_state(),
+            address_family: default_family(),
+            segments: None,
         }
     }
     #[test]
@@ -480,5 +626,114 @@ mod tests {
             )
             .is_err()
         );
+    }
+}
+
+#[cfg(test)]
+mod completion_tests {
+    use super::*;
+    fn input(mode: &str, prefix: &str, values: &str) -> Request {
+        serde_json::from_value(serde_json::json!({"mode":mode,"prefix":prefix,"values":values}))
+            .unwrap()
+    }
+    #[test]
+    fn multiple_prefixes_keep_modified_eui64_derivation_and_scope_limits() {
+        let mut request = input(
+            "ipv6_eui64",
+            "2001:db8:1::/64,2001:db8:2::/64,2001:db8:1::/64",
+            "00:11:22:33:44:55",
+        );
+        request.exclusions = "2001:db8:2::/64".into();
+        let result = prepare(request).unwrap();
+        assert_eq!(result.targets, ["2001:db8:1:0:211:22ff:fe33:4455"]);
+        assert_eq!(
+            (result.excluded, result.duplicates, result.network_requests),
+            (1, 1, 0)
+        );
+        assert!(!result.task_created);
+        assert!(
+            prepare(input(
+                "ipv6_eui64",
+                &["2001:db8::/64"; 9].join(","),
+                "00:11:22:33:44:55"
+            ))
+            .is_err()
+        );
+    }
+    #[test]
+    fn ipv4_network_embedding_is_bounded_and_uses_every_explicit_network_value() {
+        let result = prepare(input(
+            "ipv4_in_ipv6",
+            "2001:db8::/96",
+            "192.0.2.0/30 198.51.100.9",
+        ))
+        .unwrap();
+        assert_eq!(
+            result.targets,
+            [
+                "2001:db8::c000:200",
+                "2001:db8::c000:201",
+                "2001:db8::c000:202",
+                "2001:db8::c000:203",
+                "2001:db8::c633:6409"
+            ]
+        );
+        for bad in [
+            "192.0.2.0/24",
+            "192.0.2.1/30",
+            "192.0.2.0/25 192.0.2.1",
+            "255.255.255.255/32",
+            "224.0.0.0/30",
+        ] {
+            assert!(
+                prepare(input("ipv4_in_ipv6", "2001:db8::/96", bad)).is_err(),
+                "{bad}"
+            );
+        }
+        assert!(
+            prepare(input(
+                "ipv4_in_ipv6",
+                "2001:db8:1::/96,2001:db8:2::/96",
+                "192.0.2.0/25"
+            ))
+            .is_err()
+        );
+    }
+    #[test]
+    fn built_in_suffix_candidates_allow_segment_filtering_and_alignment_without_scanning() {
+        let mut request = input("ipv6_suffixes", "2001:db8::/64", "");
+        request.segments = Some(2);
+        request.align_left = true;
+        let result = prepare(request).unwrap();
+        assert_eq!(
+            result.targets,
+            ["2001:db8::cafe:babe:0:0", "2001:db8::dead:beef:0:0"]
+        );
+        assert_eq!(result.network_requests, 0);
+        assert!(!result.task_created);
+        assert_eq!(
+            prepare(input("ipv6_suffixes", "2001:db8::/64", ""))
+                .unwrap()
+                .targets
+                .len(),
+            16
+        );
+    }
+    #[test]
+    fn xml_status_and_family_filters_are_explicit_and_never_reachability_claims() {
+        let xml = r#"<scan><host><status state="up"/><address addr="192.0.2.1" addrtype="ipv4"/><address addr="2001:db8::1" addrtype="ipv6"/></host><host><status state="down"/><address addr="2001:db8::2" addrtype="ipv6"/></host></scan>"#;
+        let mut request = input("xml", "", xml);
+        request.host_state = "down".into();
+        request.address_family = "ipv6".into();
+        assert_eq!(prepare(request).unwrap().targets, ["2001:db8::2"]);
+        let mut request = input("xml", "", xml);
+        request.address_family = "ipv4".into();
+        assert_eq!(prepare(request).unwrap().targets, ["192.0.2.1"]);
+        let mut bad = input("observed_path", "", "{}");
+        bad.host_state = "down".into();
+        assert!(prepare(bad).is_err());
+        let mut bad = input("ipv6_eui64", "2001:db8::/64", "00:11:22:33:44:55");
+        bad.segments = Some(2);
+        assert!(prepare(bad).is_err());
     }
 }

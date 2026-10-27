@@ -114,3 +114,119 @@ fn dicom_rejects_duplicate_or_uncorrelated_contexts_and_invalid_uids_but_ignores
     wrong[context_at + 4] = 3;
     assert!(accepted(&wrong).is_err());
 }
+
+#[test]
+fn inventory_negotiates_all_132_sop_syntax_pairs_without_dimse() {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    let server = std::thread::spawn(move || {
+        let mut combinations = std::collections::BTreeSet::new();
+        for expected in [
+            "1.2.840.10008.1.2",
+            "1.2.840.10008.1.2.1",
+            "1.2.840.10008.1.2.2",
+            "1.2.840.10008.1.2.4.50",
+            "1.2.840.10008.1.2.4.70",
+            "1.2.840.10008.1.2.5",
+        ] {
+            let (mut socket, _) = listener.accept().unwrap();
+            socket
+                .set_read_timeout(Some(Duration::from_secs(3)))
+                .unwrap();
+            let header = bytes(&mut socket, 6);
+            assert_eq!(&header[..2], &[1, 0]);
+            let length = u32::from_be_bytes(header[2..].try_into().unwrap()) as usize;
+            let request = bytes(&mut socket, length);
+            let fields = items(&request[68..]).unwrap();
+            let mut reply = request[..68].to_vec();
+            reply.extend(item(0x10, b"1.2.840.10008.3.1.1.1"));
+            let mut ids = std::collections::BTreeSet::new();
+            for (_, context) in fields.iter().filter(|(kind, _)| *kind == 0x20) {
+                assert!(context[0] % 2 == 1 && ids.insert(context[0]));
+                let proposals = items(&context[4..]).unwrap();
+                assert_eq!(proposals.len(), 2);
+                assert_eq!(proposals[0].0, 0x30);
+                assert_eq!(proposals[1], (0x40, expected.as_bytes()));
+                let sop = std::str::from_utf8(proposals[0].1).unwrap();
+                assert!(combinations.insert((sop.to_owned(), expected.to_owned())));
+                let mut accepted = vec![context[0], 0, 0, 0];
+                accepted.extend(item(0x40, expected.as_bytes()));
+                reply.extend(item(0x21, &accepted));
+            }
+            assert_eq!(ids.len(), 22);
+            let mut user = item(0x51, &16384u32.to_be_bytes());
+            user.extend(item(0x52, b"2.25.123456789"));
+            reply.extend(item(0x50, &user));
+            socket.write_all(&pdu(2, &reply)).unwrap();
+            assert_eq!(bytes(&mut socket, 10), [5, 0, 0, 0, 0, 4, 0, 0, 0, 0]);
+            socket.write_all(&[6, 0, 0, 0, 0, 4, 0, 0, 0, 0]).unwrap();
+            finish(socket);
+        }
+        assert_eq!(combinations.len(), 132);
+    });
+    let row = inventory(
+        Endpoint {
+            address,
+            host: "localhost",
+            interface: "",
+            tls: false,
+        },
+        Duration::from_secs(3),
+        &mut || true,
+    )
+    .unwrap();
+    server.join().unwrap();
+    assert_eq!(row.status, "observed");
+    assert_eq!(
+        row.details
+            .keys()
+            .filter(|name| name.starts_with("Transfer syntax "))
+            .count(),
+        6
+    );
+    for (_, outcomes) in row
+        .details
+        .iter()
+        .filter(|(name, _)| name.starts_with("Transfer syntax "))
+    {
+        assert_eq!(outcomes.len(), 22);
+    }
+}
+#[test]
+fn inventory_rejects_duplicate_missing_and_unoffered_selected_contexts() {
+    fn accepted_inventory() -> Vec<u8> {
+        let mut body = response();
+        // Replace the original singleton context with the full inventory.
+        let fields = items(&body[68..])
+            .unwrap()
+            .into_iter()
+            .filter(|(kind, _)| *kind != 0x21)
+            .map(|(kind, value)| item(kind, value))
+            .collect::<Vec<_>>();
+        body.truncate(68);
+        for field in fields {
+            body.extend(field);
+        }
+        for id in (1..44).step_by(2) {
+            let mut context = vec![id, 0, 0, 0];
+            context.extend(item(0x40, b"1.2.840.10008.1.2.1"));
+            body.extend(item(0x21, &context));
+        }
+        body
+    }
+    let valid = accepted_inventory();
+    assert!(inventory_accept(&valid, "1.2.840.10008.1.2.1").is_ok());
+    assert!(inventory_accept(&valid, "1.2.840.10008.1.2").is_err());
+    let mut duplicate = valid.clone();
+    let mut context = vec![1, 0, 0, 0];
+    context.extend(item(0x40, b"1.2.840.10008.1.2.1"));
+    duplicate.extend(item(0x21, &context));
+    assert!(inventory_accept(&duplicate, "1.2.840.10008.1.2.1").is_err());
+    assert!(
+        inventory_accept(
+            &valid[..valid.len() - item(0x21, &context).len()],
+            "1.2.840.10008.1.2.1"
+        )
+        .is_err()
+    );
+}

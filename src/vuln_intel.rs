@@ -1330,6 +1330,7 @@ mod tests {
             basis: "banner".into(),
             web_pages: vec![],
             web_probe_error: None,
+            desktop_captures: Vec::new(),
             fingerprint: Fingerprint::default(),
             audit: Default::default(),
             exposure_observations: vec![],

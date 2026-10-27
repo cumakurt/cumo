@@ -133,3 +133,17 @@ fn no_explicit_route_and_cancelled_queries_do_not_claim_repository_access() {
             .contains_key("Selected navigation response counts")
     );
 }
+
+#[test]
+fn root_listing_requires_actual_label_tags_not_comment_or_script_markers() {
+    assert!(listing_marker(
+        "<span class='urTxtStd other'>private label</span>"
+    ));
+    for html in [
+        "<!--<span class='urTxtStd'>fake</span>-->",
+        "<script>\"<span class='urTxtStd'>fake</span>\"</script>",
+        "<span class='different'>urTxtStd</span>",
+    ] {
+        assert!(!listing_marker(html), "{html}");
+    }
+}

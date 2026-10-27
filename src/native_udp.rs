@@ -37,6 +37,41 @@ pub fn probe_on(
             metadata_probe(profile, endpoint, timeout, active)
         } else {
             match port {
+                1604 => browser_inventory(endpoint, timeout, active),
+                8767 if options.teamspeak2_guest_inventory => rows_observation(
+                    endpoint,
+                    "TeamSpeak2",
+                    vec![
+                        crate::native_teamspeak2::query(endpoint, timeout, &mut *active)
+                            .unwrap_or_else(|error| {
+                                crate::native_wire::failed(
+                                    "native-teamspeak2-version",
+                                    "TeamSpeak2 guest version",
+                                    error,
+                                )
+                            }),
+                    ],
+                ),
+                69 if !options.tftp_filenames.is_empty() => rows_observation(
+                    endpoint,
+                    "TFTP",
+                    vec![
+                        crate::native_tftp_enum::run(
+                            endpoint,
+                            timeout,
+                            &options.tftp_filenames,
+                            &options.tftp_transfer_ports,
+                            &mut *active,
+                        )
+                        .unwrap_or_else(|error| {
+                            crate::native_wire::failed(
+                                "native-tftp-enum",
+                                "TFTP explicit filename inventory",
+                                error,
+                            )
+                        }),
+                    ],
+                ),
                 69 => crate::native_tftp::probe_on(endpoint, timeout, &mut *active),
                 67 => crate::native_dhcp::probe_on(endpoint, timeout, &mut *active),
                 500 | 4500 => crate::datagram_discovery::probe_on(endpoint, timeout, &mut *active),
@@ -101,6 +136,26 @@ pub fn probe_on(
     } else {
         basic()
     };
+    if options.extended_checks && matches!(port, 500 | 4500 | 177) {
+        let workflow = if port == 177 {
+            "native-xdmcp-discover"
+        } else {
+            "native-ike-version"
+        };
+        observation.records.insert(
+            0,
+            crate::advanced::Record {
+                kind: "Native discovery workflow".into(),
+                name: format!("{workflow}/status"),
+                value: if observation.status == "responded" {
+                    "observed"
+                } else {
+                    "not_assessed"
+                }
+                .into(),
+            },
+        );
+    }
     if options.extended_checks {
         // Keep the existing DNS-SD exchange on this shared port. The printer
         // metadata query is additional, directed and excluded by printer policy.
@@ -285,6 +340,82 @@ fn bound_records(observation: &mut UdpObservation) {
         observation.evidence.push_str(" Additional metadata exceeded the 64-record report limit; the omitted count is retained and this inventory is incomplete.");
     }
 }
+
+fn browser_inventory(
+    endpoint: Endpoint<'_>,
+    timeout: Duration,
+    active: &mut dyn FnMut() -> bool,
+) -> UdpObservation {
+    let deadline = crate::native_wire::deadline(timeout);
+    let mut rows = Vec::new();
+    for apps in [true, false] {
+        if !active() {
+            break;
+        }
+        let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+        let id = if apps {
+            "native-citrix-enum-apps"
+        } else {
+            "native-citrix-enum-servers"
+        };
+        rows.push(
+            crate::native_ica_browser::query(endpoint, apps, remaining / 4, &mut *active)
+                .unwrap_or_else(|error| {
+                    crate::native_wire::failed(id, "ICA Browser inventory", error)
+                }),
+        );
+    }
+    rows_observation(endpoint, "ICA Browser", rows)
+}
+fn rows_observation(
+    endpoint: Endpoint<'_>,
+    protocol: &str,
+    mut rows: Vec<crate::protocol_checks::ResultRow>,
+) -> UdpObservation {
+    crate::protocol_checks::bound(&mut rows);
+    let mut observation = UdpObservation {
+        port: endpoint.address.port(),
+        protocol: protocol.into(),
+        status: if rows.iter().any(|row| row.status == "observed") {
+            "responded"
+        } else {
+            "unknown"
+        }
+        .into(),
+        evidence:
+            "Bounded pinned UDP workflow outcomes; silence or incomplete exchanges remain unknown"
+                .into(),
+        records: Vec::new(),
+    };
+    for row in &rows {
+        observation.records.push(crate::advanced::Record {
+            kind: row.id.clone(),
+            name: format!("{}/status", row.id),
+            value: row.status.clone(),
+        });
+    }
+    for row in &rows {
+        observation.records.push(crate::advanced::Record {
+            kind: row.id.clone(),
+            name: format!("{}/scope", row.id),
+            value: row.evidence.clone(),
+        });
+    }
+    for row in rows {
+        for (name, values) in row.details {
+            for value in values {
+                observation.records.push(crate::advanced::Record {
+                    kind: row.id.clone(),
+                    name: name.clone(),
+                    value,
+                });
+            }
+        }
+    }
+    bound_records(&mut observation);
+    observation
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -155,3 +155,66 @@ fn nrpe_cancelled_or_multicast_does_not_connect() {
     ));
     assert!(socket.accept().is_err());
 }
+
+#[test]
+fn configured_nrpe_checks_send_exact_name_without_arguments_and_decode_crc_framed_result() {
+    use std::io::Read;
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    let server = std::thread::spawn(move || {
+        let (mut socket, _) = listener.accept().unwrap();
+        socket
+            .set_read_timeout(Some(Duration::from_secs(2)))
+            .unwrap();
+        let mut header = [0; 16];
+        socket.read_exact(&mut header).unwrap();
+        assert_eq!(&header[..4], &[0, 4, 0, 1]);
+        let length = u32::from_be_bytes(header[12..16].try_into().unwrap()) as usize;
+        assert_eq!(length, 11);
+        assert_eq!(bytes(&mut socket, length), b"check_load\0");
+        // Independently construct the wire response; known CRC32 primitive
+        // is also checked against the public 123456789 vector above.
+        let output = b"OK - load 0.02\0";
+        let mut response = vec![0, 4, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0];
+        response.extend((output.len() as u32).to_be_bytes());
+        response.extend(output);
+        socket.write_all(&signed(response)).unwrap();
+        finish(socket);
+    });
+    let row = configured(
+        Endpoint {
+            address,
+            host: "localhost",
+            interface: "",
+            tls: false,
+        },
+        Version::V4,
+        &["check_load".into()],
+        Duration::from_secs(2),
+        &mut || true,
+    )
+    .unwrap();
+    server.join().unwrap();
+    assert_eq!(
+        row.details["check_load"],
+        ["plugin result 0: OK - load 0.02"]
+    );
+    assert!(crate::protocol_checks::validate(&[row]));
+    for name in ["check_load!1", "x;y", "$(id)", "check load", ""] {
+        assert!(
+            configured(
+                Endpoint {
+                    address,
+                    host: "localhost",
+                    interface: "",
+                    tls: false
+                },
+                Version::V4,
+                &[name.into()],
+                Duration::from_secs(1),
+                &mut || true
+            )
+            .is_err()
+        );
+    }
+}

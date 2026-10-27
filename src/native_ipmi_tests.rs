@@ -199,8 +199,7 @@ fn cipher_suite_records_require_complete_packed_unique_typed_algorithm_lists() {
     assert!(!cipher_suites(&[0xc0, 17, 3, 0x44, 0x81]).unwrap().1);
 }
 #[test]
-fn cipher_zero_advertisement_uses_same_sessionless_socket_and_handles_split_records_without_open_session()
- {
+fn cipher_zero_advertisement_handles_split_records_but_rejected_session_is_not_activation() {
     let socket = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
     let address = socket.local_addr().unwrap();
     socket
@@ -240,6 +239,22 @@ fn cipher_zero_advertisement_uses_same_sessionless_socket_and_handles_split_reco
             };
             socket.send_to(&response(query, 0, &data), peer).unwrap();
         }
+        let mut bytes = [0; 128];
+        let (size, peer) = socket.recv_from(&mut bytes).unwrap();
+        assert_eq!(Some(peer), previous);
+        assert_eq!(size, 48);
+        assert_eq!(&bytes[..6], &[6, 0, 255, 7, 6, 0x10]);
+        assert_eq!(&bytes[17..20], &[1, 0, 0]);
+        // Independent RMCP+ Open Session denial: insufficient resources/status 1.
+        let mut rejection = vec![6, 0, 255, 7, 6, 0x11];
+        rejection.extend([0; 8]);
+        rejection.extend([8, 0, bytes[16], 1, 0, 0]);
+        rejection.extend(&bytes[20..24]);
+        socket.send_to(&rejection, peer).unwrap();
+        socket
+            .set_read_timeout(Some(Duration::from_millis(50)))
+            .unwrap();
+        assert!(socket.recv_from(&mut bytes).is_err());
     });
     let observation = probe_on(
         Endpoint {
@@ -274,6 +289,16 @@ fn cipher_zero_advertisement_uses_same_sessionless_socket_and_handles_split_reco
             .any(|r| r.name == "cipher_suite_assessment"
                 && r.value.contains("not proof of authentication bypass"))
     );
+    assert!(observation.records.iter().any(|record| record.name
+        == "native-ipmi-cipher-zero/status"
+        && record.value == "observed"));
+    assert!(
+        !observation
+            .records
+            .iter()
+            .any(|record| record.name == "native-ipmi-cipher-zero/status"
+                && record.value == "risk_indicator")
+    );
     assert!(
         crate::advanced::validate_report(&crate::advanced::Report {
             udp: vec![observation],
@@ -281,4 +306,21 @@ fn cipher_zero_advertisement_uses_same_sessionless_socket_and_handles_split_reco
         })
         .is_ok()
     );
+}
+
+#[test]
+fn non_unicast_ipmi_is_rejected_before_transport_or_cancellation_callback() {
+    for address in ["239.1.2.3:623", "255.255.255.255:623", "[::]:623"] {
+        let observation = probe_on(
+            Endpoint {
+                address: address.parse().unwrap(),
+                host: "unused",
+                interface: "",
+                tls: false,
+            },
+            Duration::from_secs(1),
+            &mut || panic!("non-unicast transport"),
+        );
+        assert_eq!(observation.status, "unknown");
+    }
 }

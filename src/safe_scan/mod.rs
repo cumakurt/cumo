@@ -174,6 +174,7 @@ pub fn service(address: SocketAddr, host: &str, config: &Config, interface: &str
         fingerprint: fp,
         web_pages: vec![],
         web_probe_error: None,
+        desktop_captures: Vec::new(),
         audit: Default::default(),
         exposure_observations: vec![],
     }

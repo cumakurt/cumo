@@ -54,6 +54,32 @@ pub struct Options {
     pub mms_identify: bool,
     /// Opt in to advertised No User Authent AFP guest volume-name metadata only.
     pub afp_guest_inventory: bool,
+    /// Explicit NRPE monitoring checks, without arguments or shell syntax.
+    pub nrpe_checks: Vec<String>,
+    /// Same-peer FTP passive data ports explicitly allowed for anonymous LIST.
+    pub ftp_data_ports: Vec<u16>,
+    /// Opt in to fixed read-only CICS CEMT inventory.
+    pub cics_inventory: bool,
+    /// Opt in to single-credential read-only NetBus inventory.
+    pub netbus_inventory: bool,
+    /// Two fixed empty/single-space authentication diagnostics, independently opted in.
+    pub netbus_anonymous_check: bool,
+    /// Exact operator-provided certificate/SPKI digests; no remote database fetch.
+    pub known_tls_fingerprints: Vec<String>,
+    pub dns_candidates: Vec<String>,
+    pub dns_ipv6_scope: String,
+    pub irc_guest_inventory: bool,
+    pub irc_channels: Vec<String>,
+    pub tftp_filenames: Vec<String>,
+    pub tftp_transfer_ports: Vec<u16>,
+    pub smb_inventory: bool,
+    pub smb_server_inventory: bool,
+    pub smb_account_inventory: bool,
+    pub omp_target_inventory: bool,
+    pub smb_share: String,
+    pub smb_directory: String,
+    /// Read-only TeamSpeak2 guest version session on selected UDP endpoints.
+    pub teamspeak2_guest_inventory: bool,
     pub fid: bool,
     pub cdn_waf: bool,
     /// Skip common printer ports and deep assessment of printer-class devices.
@@ -98,6 +124,25 @@ impl Default for Options {
             ssh_userauth_hostkey: String::new(),
             mms_identify: false,
             afp_guest_inventory: false,
+            nrpe_checks: Vec::new(),
+            ftp_data_ports: Vec::new(),
+            cics_inventory: false,
+            netbus_inventory: false,
+            netbus_anonymous_check: false,
+            known_tls_fingerprints: Vec::new(),
+            dns_candidates: Vec::new(),
+            dns_ipv6_scope: String::new(),
+            irc_guest_inventory: false,
+            irc_channels: Vec::new(),
+            tftp_filenames: Vec::new(),
+            tftp_transfer_ports: Vec::new(),
+            smb_inventory: false,
+            smb_server_inventory: false,
+            smb_account_inventory: false,
+            omp_target_inventory: false,
+            smb_share: String::new(),
+            smb_directory: String::new(),
+            teamspeak2_guest_inventory: false,
             fid: true,
             cdn_waf: true,
             exclude_printers: false,
@@ -128,6 +173,92 @@ pub fn ports(options: &Options) -> Result<Vec<u16>, String> {
     Ok(ports.into_iter().collect())
 }
 pub fn validate(options: &Options) -> Result<(), String> {
+    crate::native_known_keys::validate(&options.known_tls_fingerprints)?;
+    crate::native_dns_candidates::validate_candidates(&options.dns_zone, &options.dns_candidates)?;
+    crate::native_dns_candidates::validate_ipv6_scope(&options.dns_ipv6_scope)?;
+    crate::native_irc_channels::validate(&options.irc_channels)?;
+    crate::native_tftp_enum::validate(&options.tftp_filenames, &options.tftp_transfer_ports)?;
+    if (!options.dns_candidates.is_empty()
+        || !options.dns_ipv6_scope.is_empty()
+        || options.irc_guest_inventory
+        || !options.irc_channels.is_empty()
+        || options.smb_inventory
+        || options.smb_server_inventory
+        || options.smb_account_inventory
+        || options.omp_target_inventory)
+        && (!options.tcp || !options.extended_checks)
+    {
+        return Err(
+            "Configured DNS, IRC and SMB inventories require TCP and extended checks".into(),
+        );
+    }
+    if !options.irc_channels.is_empty() && !options.irc_guest_inventory {
+        return Err("IRC channel inventory requires explicit guest-session opt-in".into());
+    }
+    if !options.tftp_filenames.is_empty() && (!options.udp || !options.extended_checks) {
+        return Err("TFTP filename inventory requires UDP and extended checks".into());
+    }
+    if !options.tftp_transfer_ports.is_empty() && options.tftp_filenames.is_empty() {
+        return Err("TFTP transfer ports require explicit filename inventory".into());
+    }
+    if options.exclude_printers
+        && options
+            .tftp_transfer_ports
+            .iter()
+            .any(|port| crate::net_policy::is_printer_port(*port))
+    {
+        return Err("TFTP transfer ports include an excluded printer port".into());
+    }
+    if (!options.smb_share.is_empty() || !options.smb_directory.is_empty())
+        && (!options.smb_inventory
+            || !crate::native_smb_inventory::valid_scope(
+                &options.smb_share,
+                &options.smb_directory,
+            ))
+    {
+        return Err("SMB directory inventory requires opt-in and one explicit share with a relative directory path".into());
+    }
+    if options.nrpe_checks.len() > 16
+        || options.nrpe_checks.iter().any(|name| {
+            name.is_empty()
+                || name.len() > 64
+                || !name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+        })
+    {
+        return Err("NRPE checks require at most 16 explicit alphanumeric/underscore names without arguments".into());
+    }
+    if options.ftp_data_ports.len() > 64
+        || options.ftp_data_ports.contains(&0)
+        || options
+            .ftp_data_ports
+            .iter()
+            .copied()
+            .collect::<BTreeSet<_>>()
+            .len()
+            != options.ftp_data_ports.len()
+    {
+        return Err("FTP data ports require at most 64 distinct nonzero ports".into());
+    }
+    if options.exclude_printers
+        && options
+            .ftp_data_ports
+            .iter()
+            .any(|port| crate::net_policy::is_printer_port(*port))
+    {
+        return Err("FTP data ports include an excluded printer port".into());
+    }
+    if (!options.nrpe_checks.is_empty()
+        || !options.ftp_data_ports.is_empty()
+        || options.cics_inventory
+        || options.netbus_inventory
+        || options.netbus_anonymous_check)
+        && (!options.extended_checks || !options.tcp)
+    {
+        return Err("Configured protocol inventory requires TCP and extended checks".into());
+    }
+    if options.teamspeak2_guest_inventory && (!options.extended_checks || !options.udp) {
+        return Err("TeamSpeak2 guest inventory requires UDP and extended checks".into());
+    }
     crate::native_coap::validate_resource(&options.coap_resource)?;
     if options.afp_guest_inventory && (!options.extended_checks || !options.tcp) {
         return Err("AFP guest inventory requires extended checks and TCP discovery".into());
@@ -1495,5 +1626,112 @@ mod tests {
             classify(3478, &request, &unrelated).protocol,
             "UDP (unverified)"
         );
+    }
+}
+
+#[cfg(test)]
+mod configured_inventory_tests {
+    use super::*;
+    #[test]
+    fn configured_inventory_requires_tcp_extended_checks_and_bounded_explicit_inputs() {
+        let mut options = Options {
+            nrpe_checks: vec!["check_load".into()],
+            ftp_data_ports: vec![50000],
+            cics_inventory: true,
+            netbus_inventory: true,
+            extended_checks: true,
+            ..Default::default()
+        };
+        assert!(validate(&options).is_ok());
+        options.extended_checks = false;
+        assert!(validate(&options).is_err());
+        options.extended_checks = true;
+        for name in [
+            "check_load -w 5",
+            "check_load!1",
+            "check_load;id",
+            "",
+            "../check",
+        ] {
+            options.nrpe_checks = vec![name.into()];
+            assert!(validate(&options).is_err());
+        }
+        options.nrpe_checks = vec!["check_load".into()];
+        options.ftp_data_ports = vec![0];
+        assert!(validate(&options).is_err());
+        options.ftp_data_ports = vec![50000, 50000];
+        assert!(validate(&options).is_err());
+        options.ftp_data_ports = vec![631];
+        options.exclude_printers = true;
+        assert!(validate(&options).is_err());
+    }
+}
+
+#[cfg(test)]
+mod guest_inventory_option_tests {
+    use super::*;
+    #[test]
+    fn session_creating_diagnostics_require_explicit_transport_and_extended_opt_in() {
+        let mut o = Options {
+            netbus_anonymous_check: true,
+            ..Default::default()
+        };
+        assert!(validate(&o).is_err());
+        o.extended_checks = true;
+        assert!(validate(&o).is_ok());
+        o.tcp = false;
+        assert!(validate(&o).is_err());
+        let mut o = Options {
+            teamspeak2_guest_inventory: true,
+            extended_checks: true,
+            ..Default::default()
+        };
+        assert!(validate(&o).is_err());
+        o.udp = true;
+        assert!(validate(&o).is_ok());
+        let legacy: Options = serde_json::from_str("{}").unwrap();
+        assert!(!legacy.netbus_anonymous_check && !legacy.teamspeak2_guest_inventory);
+    }
+}
+
+#[cfg(test)]
+mod explicit_pending_inventory_tests {
+    use super::*;
+    #[test]
+    fn selected_dns_irc_tftp_smb_scopes_validate_before_network_work() {
+        let mut options = Options {
+            extended_checks: true,
+            dns_zone: "example.test".into(),
+            dns_candidates: vec!["www".into()],
+            dns_ipv6_scope: "2001:db8::10/124".into(),
+            ..Default::default()
+        };
+        assert!(validate(&options).is_ok());
+        options.tcp = false;
+        assert!(validate(&options).is_err());
+        options.tcp = true;
+        options.irc_channels = vec!["#ops".into()];
+        assert!(validate(&options).is_err());
+        options.irc_guest_inventory = true;
+        assert!(validate(&options).is_ok());
+        options.smb_share = "Public".into();
+        assert!(validate(&options).is_err());
+        options.smb_inventory = true;
+        assert!(validate(&options).is_ok());
+        options.smb_directory = "..\\escape".into();
+        assert!(validate(&options).is_err());
+        options.smb_directory.clear();
+        options.tftp_filenames = vec!["public.txt".into()];
+        assert!(validate(&options).is_err());
+        options.udp = true;
+        assert!(validate(&options).is_ok());
+        options.tftp_transfer_ports = vec![50000, 50000];
+        assert!(validate(&options).is_err());
+        options.tftp_transfer_ports = vec![631];
+        options.exclude_printers = true;
+        assert!(validate(&options).is_err());
+        let legacy: Options = serde_json::from_str("{}").unwrap();
+        assert!(!legacy.smb_inventory && !legacy.irc_guest_inventory);
+        assert!(legacy.known_tls_fingerprints.is_empty() && legacy.dns_candidates.is_empty());
     }
 }

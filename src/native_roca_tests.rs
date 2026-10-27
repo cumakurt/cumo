@@ -87,6 +87,7 @@ fn roca_negative_der_integer_is_unassessed_and_positive_findings_remain_key_risk
         basis: String::new(),
         web_pages: vec![],
         web_probe_error: None,
+        desktop_captures: Vec::new(),
         fingerprint: Default::default(),
         audit: Default::default(),
         exposure_observations: vec![],

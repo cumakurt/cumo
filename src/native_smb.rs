@@ -25,9 +25,6 @@ const NETBIOS_SESSION_REQUEST: u8 = 0x81;
 const NETBIOS_SESSION_CONFIRM: u8 = 0x82;
 const NETBIOS_SESSION_NEGATIVE: u8 = 0x83;
 const NETBIOS_SESSION_MESSAGE: u8 = 0x00;
-/// NetBIOS session-service length is 17 bits: bit 0 of the flags byte is the
-/// high bit and the next two bytes are big-endian.
-const NETBIOS_SESSION_MAX: usize = 0x1ffff;
 const SMB1_PAYLOAD_LIMIT: usize = 16384;
 fn word(bytes: &[u8], at: usize) -> Result<u16, Error> {
     Ok(u16::from_le_bytes(
@@ -286,54 +283,81 @@ fn smb1_payload() -> Vec<u8> {
     packet.extend(offered);
     packet
 }
-fn netbios_session_request(payload: &[u8]) -> Result<Vec<u8>, Error> {
-    if payload.len() > NETBIOS_SESSION_MAX {
-        return Err(Error::ByteLimit);
+/// RFC 1002 session establishment contains two first-level encoded NetBIOS
+/// names. SMB packets follow only after the positive session response.
+fn netbios_session_request() -> Vec<u8> {
+    let mut framed = vec![NETBIOS_SESSION_REQUEST, 0, 0, 68];
+    for (name, suffix) in [(b"*SMBSERVER".as_slice(), 0x20), (b"CUMO".as_slice(), 0x00)] {
+        let mut raw = [b' '; 16];
+        raw[..name.len()].copy_from_slice(name);
+        raw[15] = suffix;
+        framed.push(32);
+        for byte in raw {
+            framed.push(b'A' + (byte >> 4));
+            framed.push(b'A' + (byte & 15));
+        }
+        framed.push(0); // Empty NetBIOS scope.
     }
-    let mut framed = vec![
-        NETBIOS_SESSION_REQUEST,
-        ((payload.len() >> 16) as u8) & 0x01,
-        (payload.len() >> 8) as u8,
-        payload.len() as u8,
-    ];
-    framed.extend_from_slice(payload);
-    Ok(framed)
+    framed
 }
+/// Session-service length is 17 bits: bit zero of the flags byte is the high bit.
 fn netbios_length(header: &[u8]) -> usize {
     usize::from(header[1] & 0x01) << 16 | usize::from(header[2]) << 8 | usize::from(header[3])
 }
 fn parse_smb1(packet: &[u8], offered: &[&'static str]) -> Result<Smb1Reply, Error> {
-    if packet.len() < 69
+    if packet.len() < 35
         || packet.len() > SMB1_PAYLOAD_LIMIT
         || packet.get(..4) != Some(b"\xffSMB")
         || packet[4] != 0x72
-        || packet[5..9] != [0, 0, 0, 0]
+        || packet[5..9] != [0; 4]
         || packet[9] & 0x80 == 0
-        || packet[32] != 17
+        || word(packet, 30)? != 1
     {
         return Err(Error::InvalidResponse);
     }
     let index = usize::from(word(packet, 33)?);
-    let mode = packet[35];
-    if index >= offered.len() || mode & !0x0f != 0 || (mode & 0x08 != 0 && mode & 0x04 == 0) {
+    if index == 0xffff {
+        if packet[32] != 1 || packet.len() != 37 || word(packet, 35)? != 0 {
+            return Err(Error::InvalidResponse);
+        }
+        return Ok(Smb1Reply::Rejected("No offered dialect supported"));
+    }
+    if index >= offered.len() {
         return Err(Error::InvalidResponse);
     }
-    let size = usize::from(word(packet, 67)?);
-    if 69 + size != packet.len() {
+    let words = packet[32] as usize;
+    let expected = match offered[index] {
+        "NT LM 0.12" => 17,
+        "LANMAN2.1" | "LANMAN1.0" => 13,
+        "PC NETWORK PROGRAM 1.0" => 1,
+        _ => return Err(Error::InvalidResponse),
+    };
+    if words != expected {
         return Err(Error::InvalidResponse);
     }
-    // Challenge, security blob and server strings in the byte-count area are
-    // deliberately discarded; only the offered dialect and flags are retained.
+    let count_at = 33 + words * 2;
+    let size = usize::from(word(packet, count_at)?);
+    if count_at + 2 + size != packet.len() {
+        return Err(Error::InvalidResponse);
+    }
+    let mode = if words == 1 { 0 } else { packet[35] };
+    if mode & !0x0f != 0 || (mode & 0x08 != 0 && mode & 0x04 == 0) {
+        return Err(Error::InvalidResponse);
+    }
     Ok(Smb1Reply::Accepted(Smb1Negotiated {
         dialect: offered[index],
         index,
         mode,
-        time: clock(qword(packet, 56)?),
+        time: if words == 17 {
+            clock(qword(packet, 56)?)
+        } else {
+            None
+        },
     }))
 }
 fn smb1_negotiate(session: &mut Session<'_>) -> Result<Smb1Reply, Error> {
     let payload = smb1_payload();
-    session.send(&netbios_session_request(&payload)?)?;
+    session.send(&netbios_session_request())?;
     let header = session.exact(4)?;
     match header[0] {
         NETBIOS_SESSION_CONFIRM => {
@@ -342,21 +366,28 @@ fn smb1_negotiate(session: &mut Session<'_>) -> Result<Smb1Reply, Error> {
             }
         }
         NETBIOS_SESSION_NEGATIVE => {
+            if header[1] != 0
+                || netbios_length(&header) != 1
+                || !matches!(session.exact(1)?[0], 0x80 | 0x81 | 0x82 | 0x83 | 0x8f)
+            {
+                return Err(Error::InvalidResponse);
+            }
             return Ok(Smb1Reply::Rejected(
                 "Negative NetBIOS session response (0x83); the session request was not accepted and SMB1 negotiation remains unassessed",
             ));
         }
         _ => return Err(Error::InvalidResponse),
     }
+    session.send(&frame(payload))?;
     let header = session.exact(4)?;
-    if header[0] != NETBIOS_SESSION_MESSAGE {
+    if header[0] != NETBIOS_SESSION_MESSAGE || header[1] & !1 != 0 {
         return Err(Error::InvalidResponse);
     }
     let size = netbios_length(&header);
     if size > SMB1_PAYLOAD_LIMIT {
         return Err(Error::ByteLimit);
     }
-    if size < 69 {
+    if size < 35 {
         return Err(Error::InvalidResponse);
     }
     parse_smb1(&session.exact(size)?, &SMB1_DIALECTS)
@@ -395,7 +426,7 @@ fn smb1_row(details: BTreeMap<String, Vec<String>>, observed: bool) -> ResultRow
 }
 fn row(id: &str, title: &str, details: BTreeMap<String, Vec<String>>, observed: bool) -> ResultRow {
     ResultRow { id: id.into(), title: title.into(), status: if observed { "observed" } else { "not_assessed" }.into(), severity: "info".into(), details,
-        evidence: "Five independent endpoint-pinned direct-TCP NEGOTIATE attempts, one offered SMB2/3 dialect per connection, sharing one bounded cancellable deadline. Responses require correlated complete headers, selected dialect, security-buffer bounds and offered SMB 3.1.1 context validation. Failures remain explicit per dialect; they do not prove a dialect is disabled. Capabilities and clocks are server advertisements. A separately reported advertised NTLM metadata attempt may follow once on an accepted socket. No Type-3, credentials, completed authentication, tree connect, share/file access, writes or returned-target connection is attempted".into(),
+        evidence: "Five independent endpoint-pinned NEGOTIATE attempts over direct TCP or established NetBIOS sessions, one offered SMB2/3 dialect per connection, sharing one bounded cancellable deadline. Responses require correlated complete headers, selected dialect, security-buffer bounds and offered SMB 3.1.1 context validation. Failures remain explicit per dialect; they do not prove a dialect is disabled. Capabilities and clocks are server advertisements. A separately reported advertised NTLM metadata attempt may follow once on an accepted socket. No Type-3, credentials, completed authentication, tree connect, share/file access, writes or returned-target connection is attempted".into(),
         recommendation: "Review per-dialect signing and capabilities; independently validate clocks and effective session/share policy. Uptime does not prove patch state or a vulnerability".into() }
 }
 fn capabilities(bits: u32) -> String {
@@ -448,6 +479,15 @@ fn run_transport(
     timeout: Duration,
     active: &mut dyn FnMut() -> bool,
 ) -> Vec<ResultRow> {
+    run_transport_profile(endpoint, netbios_session, false, timeout, active)
+}
+fn run_transport_profile(
+    endpoint: Endpoint<'_>,
+    netbios_session: bool,
+    modern_netbios: bool,
+    timeout: Duration,
+    active: &mut dyn FnMut() -> bool,
+) -> Vec<ResultRow> {
     let deadline = crate::native_wire::deadline(timeout);
     let mut outcomes = Vec::new();
     let mut caps = BTreeMap::new();
@@ -460,9 +500,11 @@ fn run_transport(
     let mut smb1_details = BTreeMap::new();
     let mut smb1_observed = false;
     if netbios_session {
-        outcomes.push(
-            "NetBIOS session service on pinned TCP/139; SMB2/3 direct-TCP negotiation was not attempted and remains unassessed".into(),
-        );
+        outcomes.push(if modern_netbios {
+            "NetBIOS session service on pinned TCP/139; SMB2/3 singleton negotiations follow independent called/calling-name session establishment".into()
+        } else {
+            "NetBIOS session service on pinned TCP/139; SMB2/3 negotiation was not attempted and remains unassessed".into()
+        });
         let result = (|| {
             let mut session = Session::connect(endpoint, deadline, &mut *active)?;
             smb1_negotiate(&mut session)
@@ -506,11 +548,19 @@ fn run_transport(
                 smb1_details.insert("NetBIOS session response".into(), vec![reason.into()]);
             }
         }
-    } else {
+    }
+    if !netbios_session || modern_netbios {
         for (dialect, name) in DIALECTS {
             let result = (|| {
                 let request = request(dialect)?;
                 let mut session = Session::connect(endpoint, deadline, &mut *active)?;
+                if netbios_session {
+                    session.send(&netbios_session_request())?;
+                    let header = session.exact(4)?;
+                    if header[0] != 0x82 || netbios_length(&header) != 0 {
+                        return Err(Error::InvalidResponse);
+                    }
+                }
                 session.send(&request)?;
                 let header = session.exact(4)?;
                 if header[0] != 0 {
@@ -621,6 +671,337 @@ fn run_transport(
     }
     rows
 }
+/// Full protocol matrix on the selected transport, including modern SMB over
+/// NetBIOS sessions and legacy SMB over direct TCP.
+pub fn complete(
+    endpoint: Endpoint<'_>,
+    timeout: Duration,
+    active: &mut dyn FnMut() -> bool,
+) -> Vec<ResultRow> {
+    complete_transport_profile(endpoint, is_netbios_session(endpoint), timeout, active)
+}
+// Explicit transport selection lets private real-server fixtures use an
+// ephemeral NetBIOS port while production still selects it only for TCP/139.
+fn complete_transport_profile(
+    endpoint: Endpoint<'_>,
+    netbios_session: bool,
+    timeout: Duration,
+    active: &mut dyn FnMut() -> bool,
+) -> Vec<ResultRow> {
+    let mut rows = run_transport_profile(endpoint, netbios_session, true, timeout, &mut *active);
+    if netbios_session == is_netbios_session(endpoint) {
+        rows.push(legacy_protocols(endpoint, timeout, &mut *active));
+        rows.push(legacy_os(endpoint, timeout, &mut *active));
+    } else {
+        rows.push(legacy_protocols_profile(
+            endpoint,
+            netbios_session,
+            timeout,
+            &mut *active,
+        ));
+        rows.push(legacy_os_profile(
+            endpoint,
+            netbios_session,
+            timeout,
+            &mut *active,
+        ));
+    }
+    rows.push(uptime_assessment(&rows));
+    rows
+}
+
+/// Each SMB1 dialect is offered alone; accepting a preferred dialect does not
+/// hide support for a lower one. Never advance past NEGOTIATE here.
+pub fn legacy_protocols(
+    endpoint: Endpoint<'_>,
+    timeout: Duration,
+    active: &mut dyn FnMut() -> bool,
+) -> ResultRow {
+    legacy_protocols_profile(endpoint, is_netbios_session(endpoint), timeout, active)
+}
+fn legacy_protocols_profile(
+    endpoint: Endpoint<'_>,
+    netbios_session: bool,
+    timeout: Duration,
+    active: &mut dyn FnMut() -> bool,
+) -> ResultRow {
+    let deadline = crate::native_wire::deadline(timeout);
+    let mut details = BTreeMap::new();
+    let mut observed = false;
+    for dialect in SMB1_DIALECTS {
+        let exchange = (|| {
+            let mut session = Session::connect(endpoint, deadline, &mut *active)?;
+            if netbios_session {
+                session.send(&netbios_session_request())?;
+                let header = session.exact(4)?;
+                if header[0] != 0x82 || netbios_length(&header) != 0 {
+                    return Err(Error::InvalidResponse);
+                }
+            }
+            let mut packet = vec![0; 32];
+            packet[..4].copy_from_slice(b"\xffSMB");
+            packet[4] = 0x72;
+            packet[9] = 0x18;
+            packet[10..12].copy_from_slice(&0x2801u16.to_le_bytes());
+            packet[30] = 1;
+            let mut offer = vec![2];
+            offer.extend(dialect.as_bytes());
+            offer.push(0);
+            packet.push(0);
+            packet.extend((offer.len() as u16).to_le_bytes());
+            packet.extend(offer);
+            session.send(&frame(packet))?;
+            let header = session.exact(4)?;
+            if header[0] != 0 || header[1] & !1 != 0 {
+                return Err(Error::InvalidResponse);
+            }
+            let length = netbios_length(&header);
+            if !(35..=16384).contains(&length) {
+                return Err(Error::ByteLimit);
+            }
+            parse_smb1(&session.exact(length)?, &[dialect])
+        })();
+        let outcome = match exchange {
+            Ok(Smb1Reply::Accepted(value)) => {
+                observed = true;
+                format!("Negotiated alone; {}", smb1_security_mode(value.mode))
+            }
+            Ok(Smb1Reply::Rejected(reason)) => reason.into(),
+            Err(error) => format!("Not assessed: {}", error.reason()),
+        };
+        details.insert(dialect.into(), vec![outcome]);
+    }
+    ResultRow {id:"native-smb1-protocol-matrix".into(),title:"SMB1 individual dialect negotiation".into(),
+        status:if observed {"observed"}else{"not_assessed"}.into(),severity:"info".into(),details,
+        evidence:"Four singleton dialect offers on pinned direct TCP or selected NetBIOS session transport under one deadline. Core, LANMAN 1/2 and NT negotiate layouts are validated against the offered dialect. A timeout/rejection does not prove a dialect is disabled. No session setup, credential, tree/file access or returned peer".into(),
+        recommendation:"Retire unsupported legacy SMB dialects and review effective session signing policy".into()}
+}
+fn legacy_read(session: &mut Session<'_>) -> Result<Vec<u8>, Error> {
+    let header = session.exact(4)?;
+    if header[0] != 0 || header[1] & !1 != 0 {
+        return Err(Error::InvalidResponse);
+    }
+    let size = netbios_length(&header);
+    if !(35..=16384).contains(&size) {
+        return Err(Error::ByteLimit);
+    }
+    session.exact(size)
+}
+fn legacy_strings(bytes: &[u8], unicode: bool) -> Result<Vec<String>, Error> {
+    let mut values = Vec::new();
+    let mut at = 0;
+    while at < bytes.len() && values.len() < 3 {
+        let mut units = Vec::new();
+        let mut value = Vec::new();
+        if unicode {
+            loop {
+                let pair = bytes.get(at..at + 2).ok_or(Error::InvalidResponse)?;
+                at += 2;
+                let unit = u16::from_le_bytes([pair[0], pair[1]]);
+                if unit == 0 {
+                    break;
+                }
+                if units.len() >= 200 {
+                    return Err(Error::ByteLimit);
+                }
+                units.push(unit);
+            }
+            values.push(String::from_utf16(&units).map_err(|_| Error::InvalidResponse)?);
+        } else {
+            loop {
+                let byte = *bytes.get(at).ok_or(Error::InvalidResponse)?;
+                at += 1;
+                if byte == 0 {
+                    break;
+                }
+                if value.len() >= 400 {
+                    return Err(Error::ByteLimit);
+                }
+                value.push(byte);
+            }
+            values.push(String::from_utf8(value).map_err(|_| Error::InvalidResponse)?);
+        }
+    }
+    if at != bytes.len()
+        || values.len() < 2
+        || values
+            .iter()
+            .any(|value| value.chars().any(char::is_control))
+    {
+        return Err(Error::InvalidResponse);
+    }
+    Ok(values)
+}
+/// SMB1 extended-security Type-1/Type-2 plus native OS/LAN Manager strings.
+/// No Type-3 or completed account/anonymous session is attempted.
+pub fn legacy_os(
+    endpoint: Endpoint<'_>,
+    timeout: Duration,
+    active: &mut dyn FnMut() -> bool,
+) -> ResultRow {
+    legacy_os_profile(endpoint, is_netbios_session(endpoint), timeout, active)
+}
+fn legacy_os_profile(
+    endpoint: Endpoint<'_>,
+    netbios_session: bool,
+    timeout: Duration,
+    active: &mut dyn FnMut() -> bool,
+) -> ResultRow {
+    let mut details = BTreeMap::new();
+    let mut observed = false;
+    let exchange = (|| {
+        let mut session =
+            Session::connect(endpoint, crate::native_wire::deadline(timeout), active)?;
+        if netbios_session {
+            session.send(&netbios_session_request())?;
+            let header = session.exact(4)?;
+            if header[0] != 0x82 || netbios_length(&header) != 0 {
+                return Err(Error::InvalidResponse);
+            }
+        }
+        let mut negotiate = smb1_payload();
+        negotiate[10..12].copy_from_slice(&0xc801u16.to_le_bytes());
+        session.send(&frame(negotiate))?;
+        let negotiated = legacy_read(&mut session)?;
+        match parse_smb1(&negotiated, &SMB1_DIALECTS)? {
+            Smb1Reply::Accepted(value) if value.dialect == "NT LM 0.12" => (),
+            _ => return Err(Error::InvalidResponse),
+        }
+        if dword(&negotiated, 52)? & 0x80000000 == 0
+            || word(&negotiated, 10)? & 0x0800 == 0
+            || negotiated.len() < 85
+            || !crate::native_spnego::advertises_ntlm(&negotiated[85..])?
+        {
+            return Err(Error::InvalidResponse);
+        }
+        let token = crate::native_spnego::initial_ntlm();
+        let mut packet = vec![0; 59];
+        packet[..4].copy_from_slice(b"\xffSMB");
+        packet[4] = 0x73;
+        packet[9] = 0x18;
+        packet[10..12].copy_from_slice(&0xc801u16.to_le_bytes());
+        packet[30] = 2;
+        packet[32] = 12;
+        packet[33] = 0xff;
+        packet[37..39].copy_from_slice(&16384u16.to_le_bytes());
+        packet[39..41].copy_from_slice(&1u16.to_le_bytes());
+        packet[41..43].copy_from_slice(&1u16.to_le_bytes());
+        packet[43..47].copy_from_slice(&negotiated[48..52]);
+        packet[47..49].copy_from_slice(&(token.len() as u16).to_le_bytes());
+        packet[53..57].copy_from_slice(&0x80000014u32.to_le_bytes());
+        packet.extend(token);
+        if !packet.len().is_multiple_of(2) {
+            packet.push(0);
+        }
+        for value in ["Unix", "CUMO"] {
+            for unit in value.encode_utf16().chain([0]) {
+                packet.extend(unit.to_le_bytes());
+            }
+        }
+        let byte_count = (packet.len() - 59) as u16;
+        packet[57..59].copy_from_slice(&byte_count.to_le_bytes());
+        session.send(&frame(packet))?;
+        let response = legacy_read(&mut session)?;
+        if response.get(..4) != Some(b"\xffSMB")
+            || response[4] != 0x73
+            || dword(&response, 5)? != 0xc0000016
+            || response[9] & 0x80 == 0
+            || word(&response, 30)? != 2
+            || word(&response, 24)? != 0
+            || response[32] != 4
+            || response[33] != 0xff
+            || word(&response, 35)? != 0
+        {
+            return Err(Error::InvalidResponse);
+        }
+        let blob_len = usize::from(word(&response, 39)?);
+        let count = usize::from(word(&response, 41)?);
+        if 43 + count != response.len() || blob_len > count {
+            return Err(Error::InvalidResponse);
+        }
+        let blob = crate::native_spnego::response(&response[43..43 + blob_len])?;
+        details.extend(crate::native_ntlm::parse(blob)?);
+        let unicode = word(&response, 10)? & 0x8000 != 0;
+        let mut start = 43 + blob_len;
+        if unicode && start % 2 != 0 {
+            if response.get(start) != Some(&0) {
+                return Err(Error::InvalidResponse);
+            }
+            start += 1;
+        }
+        let names = legacy_strings(&response[start..], unicode)?;
+        details.insert("Native OS advertisement".into(), vec![names[0].clone()]);
+        details.insert(
+            "Native LAN Manager advertisement".into(),
+            vec![names[1].clone()],
+        );
+        if let Some(domain) = names.get(2) {
+            details.insert("Native domain advertisement".into(), vec![domain.clone()]);
+        }
+        observed = true;
+        Ok::<(), Error>(())
+    })();
+    if let Err(error) = exchange {
+        details.insert(
+            "Assessment".into(),
+            vec![format!(
+                "Not assessed: {}; no legacy credential fallback",
+                error.reason()
+            )],
+        );
+    }
+    ResultRow{id:"native-smb1-os-info".into(),title:"SMB1 pre-authentication native OS advertisements".into(),status:if observed {"observed"}else{"not_assessed"}.into(),severity:"info".into(),details,
+        evidence:"Pinned SMB1 NT LM 0.12 negotiation with advertised extended-security NTLM only, followed by one correlated SPNEGO Type-1/Type-2 session-setup exchange. Complete native OS/LAN Manager/domain strings and target metadata are decoded without retaining challenge/session IDs. No Type-3, password, completed session, tree/share/file operation or returned endpoint. Strings are server advertisements, not installed OS or patch proof".into(),
+        recommendation:"Review intended SMB OS/domain disclosure and verify installed inventory with authorized access".into()}
+}
+
+/// Distinct patch-age comparison; reboot dates do not prove installed patches.
+pub fn uptime_assessment(rows: &[ResultRow]) -> ResultRow {
+    let mut details = BTreeMap::new();
+    let mut assessed = false;
+    if let Some(row) = rows
+        .iter()
+        .find(|row| row.id == "native-smb2-time" && row.status == "observed")
+    {
+        for (dialect, values) in &row.details {
+            if !dialect.starts_with("SMB ") {
+                continue;
+            }
+            let start = values.iter().find_map(|value| {
+                value
+                    .strip_prefix("Server start: ")
+                    .and_then(|s| s.split_once(" (advertised)"))
+                    .map(|(time, _)| time)
+            });
+            let uptime = values
+                .iter()
+                .any(|value| value.starts_with("Advertised uptime seconds:"));
+            let Some(start) = start.filter(|_| uptime) else {
+                continue;
+            };
+            // Fixed-width UTC timestamps sort chronologically. Dates identify
+            // patch-age heuristics only; no affected product is inferred.
+            let mut outcomes = Vec::new();
+            for (date, bulletin, cve) in [
+                ("2017-03-14", "MS17-010", "CVE-2017-0147"),
+                ("2014-11-18", "MS14-068", "CVE-2014-6324"),
+            ] {
+                outcomes.push(format!("{bulletin} / {cve}: {}. Product applicability and installed patch state unverified",if start<date {"advertised boot predates publication; investigate possible missing reboot/patch"}else{"advertised boot does not predate publication; patched status is not established"}));
+            }
+            details.insert(dialect.clone(), outcomes);
+            assessed = true;
+        }
+    }
+    ResultRow {id:"native-smb2-uptime-assessment".into(),title:"SMB advertised boot date and patch-age comparison".into(),
+        status:if assessed {"observed"}else{"not_assessed"}.into(),severity:"info".into(),details,
+        evidence:"Independent comparison of correlated SMB2 server start/system-time advertisements with MS17-010 (2017-03-14) and MS14-068 (2014-11-18) publication dates. Only ordered valid clocks with computed nonnegative uptime qualify. No extra vulnerability packet or CVE-positive finding is emitted: clocks may be spoofed, reboots may not imply patching, and hotpatches/product applicability are not verified".into(),
+        recommendation:"Verify affected Windows roles, installed updates and reboot requirements using authorized patch inventory".into()}
+}
+
 #[cfg(test)]
 #[path = "native_smb_tests.rs"]
 mod tests;
+
+#[cfg(all(test, target_os = "linux"))]
+#[path = "native_smb_real_tests.rs"]
+mod real_tests;

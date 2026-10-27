@@ -96,6 +96,7 @@ fn vnc_unoffered_none_acceptance_is_an_indicator_and_never_initializes_the_deskt
         basis: String::new(),
         web_pages: vec![],
         web_probe_error: None,
+        desktop_captures: Vec::new(),
         fingerprint: Default::default(),
         audit: Default::default(),
         exposure_observations: vec![],

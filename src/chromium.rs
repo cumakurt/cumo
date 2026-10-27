@@ -40,6 +40,28 @@ pub fn render_pdf(html: &str) -> Result<Vec<u8>, String> {
     }
 }
 
+/// Removes the throwaway browser profile if launch fails before `Browser` is
+/// constructed. `Browser::drop` owns cleanup once the guard is disarmed.
+struct ProfileCleanup(Option<std::path::PathBuf>);
+
+impl ProfileCleanup {
+    fn new(path: &std::path::Path) -> Self {
+        Self(Some(path.to_path_buf()))
+    }
+
+    fn disarm(&mut self) {
+        self.0 = None;
+    }
+}
+
+impl Drop for ProfileCleanup {
+    fn drop(&mut self) {
+        if let Some(path) = self.0.take() {
+            let _ = fs::remove_dir_all(path);
+        }
+    }
+}
+
 impl Browser {
     pub fn launch() -> Result<Self, String> {
         let executable = chromium_executable().ok_or_else(|| {
@@ -54,6 +76,7 @@ impl Browser {
                 .unwrap_or(0)
         ));
         fs::create_dir_all(&profile).map_err(|error| format!("Create browser profile: {error}"))?;
+        let mut profile_cleanup = ProfileCleanup::new(&profile);
         let account = unprivileged_account();
         if let Some((uid, gid)) = account {
             let path = std::ffi::CString::new(profile.to_string_lossy().as_bytes())
@@ -122,6 +145,7 @@ impl Browser {
         drop(browser_read);
         drop(browser_write);
         set_nonblocking(our_read.as_raw_fd());
+        profile_cleanup.disarm();
         let mut browser = Self {
             child,
             reader: our_read,

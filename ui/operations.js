@@ -117,14 +117,21 @@ document.addEventListener('submit',async event=>{
   if(kind==='backup-policy')value={enabled:fields.has('enabled'),key_file:value.key_file,keep:Number(value.keep),interval_seconds:Number(value.interval_minutes)*60};
   if(kind==='backup-create')route='backups/create';
   if(kind==='backup-preview'){
-   const passphrase=value.passphrase;form.querySelector('[name=passphrase]').value='';const preview=await api('/api/operations/backups/preview',{id:form.dataset.id,passphrase},120000);
+   const passphrase=value.passphrase;const preview=await api('/api/operations/backups/preview',{id:form.dataset.id,passphrase},120000);
    opsForm('backup-restore','Restore authenticated backup',`<p>${tr('Integrity verified. Review the replacement before continuing.')}</p><dl class="analysis-signals"><div><dt>${tr('Scans in backup / current')}</dt><dd>${preview.tasks} / ${preview.current_tasks}</dd></div><div><dt>${tr('Screenshots')}</dt><dd>${preview.screenshots}</dd></div><div><dt>${tr('Work items / asset profiles')}</dt><dd>${preview.cases} / ${preview.profiles}</dd></div></dl><p>${tr('An encrypted recovery checkpoint is created first. Restored recurring scans, webhooks and scheduled backups are disabled.')}</p><p>${tr('The current central scan policy is preserved. Restored SLA escalation and expected-state alerts are disabled.')}</p>${opsInput('confirmation','Type RESTORE to replace this workspace','','text','required pattern="RESTORE" autocomplete="off"')}`,`data-id="${attr(preview.id)}" data-sha256="${attr(preview.sha256)}"`);
    const restoreForm=document.getElementById('ops-form');restoreForm.__passphrase=passphrase;return;
   }
-  if(kind==='backup-restore'){route='backups/restore';value={id:form.dataset.id,sha256:form.dataset.sha256,passphrase:form.__passphrase||'',confirmation:value.confirmation};form.__passphrase='';}
+  if(kind==='backup-restore'){
+   value={id:form.dataset.id,sha256:form.dataset.sha256,passphrase:form.__passphrase||'',confirmation:value.confirmation};
+   // Keep the reviewed secret only on this form while a refused request is retryable.
+   // Once the restore commits, close it before refreshing the replaced workspace.
+   await api('/api/operations/backups/restore',value,120000);form.__passphrase='';dialog.close();
+   await refreshOperations(true);await refresh();toast('Operations saved');return;
+  }
+  await opsMutation(route,value);
   const password=form.querySelector('[name=passphrase]');if(password)password.value='';
-  await opsMutation(route,value);dialog.close();toast('Operations saved');
- }catch(error){const output=document.getElementById('ops-form-error');if(output)output.textContent=error.message;}finally{if(submit.isConnected)submit.disabled=false;}
+  dialog.close();toast('Operations saved');
+ }catch(error){const output=document.getElementById('ops-form-error');if(output&&dialog.open)output.textContent=error.message;else toast(error.message);}finally{if(submit.isConnected)submit.disabled=false;}
 });
 document.addEventListener('change',async event=>{if(event.target.id==='ops-case-filter'){opsCaseState=event.target.value;opsCasePage=0;render();return;}if(event.target.id!=='ops-backup-file')return;const file=event.target.files?.[0];if(!file)return;try{if(file.size>64*1024*1024+52)throw new Error(tr('Encrypted backup exceeds 64 MiB'));const bytes=new Uint8Array(await file.arrayBuffer());const chunks=[];for(let i=0;i<bytes.length;i+=32768)chunks.push(String.fromCharCode(...bytes.subarray(i,i+32768)));await opsMutation('backups/upload',{data:btoa(chunks.join(''))});toast('Encrypted backup uploaded');}catch(error){toast(error.message);}finally{event.target.value='';}});
 document.addEventListener('keydown',event=>{if(!event.target.matches?.('.ops-tabs [role=tab]')||!['ArrowLeft','ArrowRight','Home','End'].includes(event.key))return;const tabs=Array.from(document.querySelectorAll('.ops-tabs [role=tab]'));let index=tabs.indexOf(event.target);index=event.key==='Home'?0:event.key==='End'?tabs.length-1:(index+(event.key==='ArrowRight'?1:-1)+tabs.length)%tabs.length;event.preventDefault();opsTab=tabs[index].dataset.tab;render();document.getElementById('ops-tab-'+opsTab)?.focus();});

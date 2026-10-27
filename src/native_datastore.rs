@@ -36,9 +36,9 @@ fn interpret(bytes: &[u8]) -> Option<ResultRow> {
     let first = &text[..end];
     if first.starts_with('-') && end + 2 == bytes.len() {
         let reason = if first.starts_with("-NOAUTH ") {
-            "The endpoint required authentication for INFO server"
+            "The endpoint required authentication for INFO default"
         } else if first.starts_with("-NOPERM ") {
-            "The endpoint denied permission for INFO server"
+            "The endpoint denied permission for INFO default"
         } else if first.starts_with("-DENIED ") {
             "The endpoint denied the diagnostic request under its access policy"
         } else {
@@ -61,12 +61,90 @@ fn interpret(bytes: &[u8]) -> Option<ResultRow> {
     if lines.next().is_some() || !body.lines().any(|line| line == "# Server") {
         return None;
     }
-    Some(row(
+    let mut result = row(
         "risk_indicator",
         format!(
-            "INFO server returned Redis version {server_version} without supplied credentials; key/value access, writes and CVE applicability were not tested. Other server fields were discarded"
+            "INFO default returned Redis version {server_version} without supplied credentials; server/operational statistics are advertisements. Key/value access, configuration, writes and CVE applicability were not tested"
         ),
-    ))
+    );
+    let mut seen = std::collections::BTreeSet::new();
+    // Keep operational inventory; omit run IDs, executable/config paths, client
+    // addresses, replica peers, modules and arbitrary extension sections.
+    const FIELDS: &[&str] = &[
+        "redis_version",
+        "redis_mode",
+        "os",
+        "arch_bits",
+        "multiplexing_api",
+        "gcc_version",
+        "process_id",
+        "tcp_port",
+        "uptime_in_seconds",
+        "uptime_in_days",
+        "hz",
+        "configured_hz",
+        "lru_clock",
+        "connected_clients",
+        "blocked_clients",
+        "maxclients",
+        "used_memory",
+        "used_memory_human",
+        "used_memory_rss",
+        "used_memory_peak",
+        "maxmemory",
+        "maxmemory_policy",
+        "mem_fragmentation_ratio",
+        "loading",
+        "rdb_changes_since_last_save",
+        "rdb_last_save_time",
+        "rdb_last_bgsave_status",
+        "aof_enabled",
+        "aof_last_bgrewrite_status",
+        "total_connections_received",
+        "total_commands_processed",
+        "instantaneous_ops_per_sec",
+        "rejected_connections",
+        "expired_keys",
+        "evicted_keys",
+        "keyspace_hits",
+        "keyspace_misses",
+        "role",
+        "connected_slaves",
+        "master_link_status",
+        "master_sync_in_progress",
+        "used_cpu_sys",
+        "used_cpu_user",
+        "cluster_enabled",
+    ];
+    for line in body.lines() {
+        let Some((key, value)) = line.split_once(':') else {
+            continue;
+        };
+        let keyspace = key.strip_prefix("db").is_some_and(|index| {
+            !index.is_empty() && index.len() <= 5 && index.bytes().all(|byte| byte.is_ascii_digit())
+        }) && value.split(',').all(|field| {
+            field.split_once('=').is_some_and(|(name, number)| {
+                matches!(name, "keys" | "expires" | "avg_ttl" | "subexpiry")
+                    && number.parse::<u64>().is_ok()
+            })
+        });
+        if !FIELDS.contains(&key) && !keyspace {
+            continue;
+        }
+        if !seen.insert(key)
+            || value.is_empty()
+            || value.len() > 200
+            || value.chars().any(char::is_control)
+        {
+            return None;
+        }
+        result
+            .details
+            .entry("Server and operational inventory".into())
+            .or_default()
+            .push(format!("{key}: {value}"));
+    }
+    Some(result)
 }
 
 pub fn run(
@@ -152,9 +230,7 @@ fn exchange(
         } else {
             Box::new(stream)
         };
-        stream
-            .write_all(b"*2\r\n$4\r\nINFO\r\n$6\r\nserver\r\n")
-            .ok()?;
+        stream.write_all(b"*1\r\n$4\r\nINFO\r\n").ok()?;
         let mut bytes = Vec::new();
         let mut block = [0u8; 2048];
         while bytes.len() < 32768 && Instant::now() < deadline && active() {
@@ -187,7 +263,7 @@ fn exchange(
 mod tests {
     use super::*;
     #[test]
-    fn redis_requires_complete_frame_and_discards_other_fields() {
+    fn redis_requires_complete_frame_and_discards_sensitive_fields() {
         let body = "# Server\r\nredis_version:7.4.1\r\nrun_id:session-secret\r\nconfig_file:/private/file\r\n";
         let response = format!("${}\r\n{body}\r\n", body.len());
         let result = interpret(response.as_bytes()).unwrap();
@@ -238,7 +314,7 @@ mod tests {
             stream
                 .set_read_timeout(Some(Duration::from_secs(2)))
                 .unwrap();
-            let expected = b"*2\r\n$4\r\nINFO\r\n$6\r\nserver\r\n";
+            let expected = b"*1\r\n$4\r\nINFO\r\n";
             let mut request = vec![0; expected.len()];
             stream.read_exact(&mut request).unwrap();
             assert_eq!(request, expected);
@@ -256,5 +332,30 @@ mod tests {
         server.join().unwrap();
         assert_eq!(rows[0].status, "observed");
         assert!(crate::protocol_checks::validate(&rows));
+    }
+    #[test]
+    fn redis_info_projects_operational_fields_and_counts_but_no_peers_or_paths() {
+        let body = "# Server\r\nredis_version:7.4.1\r\nos:Linux fixture\r\n# Clients\r\nconnected_clients:3\r\n# Memory\r\nused_memory:1024\r\n# Persistence\r\naof_enabled:1\r\n# Stats\r\ntotal_commands_processed:200\r\n# Replication\r\nrole:master\r\nmaster_host:private-peer\r\n# CPU\r\nused_cpu_sys:1.25\r\n# Keyspace\r\ndb0:keys=10,expires=2,avg_ttl=300\r\nconfig_file:/private/redis.conf\r\n";
+        let packet = format!("${}\r\n{body}\r\n", body.len());
+        let row = interpret(packet.as_bytes()).unwrap();
+        let json = serde_json::to_string(&row).unwrap();
+        for expected in [
+            "connected_clients: 3",
+            "used_memory: 1024",
+            "aof_enabled: 1",
+            "total_commands_processed: 200",
+            "role: master",
+            "used_cpu_sys: 1.25",
+            "db0: keys=10",
+        ] {
+            assert!(json.contains(expected));
+        }
+        assert!(!json.contains("private-peer"));
+        assert!(!json.contains("redis.conf"));
+        let duplicate = body.replace(
+            "connected_clients:3",
+            "connected_clients:3\r\nconnected_clients:5",
+        );
+        assert!(interpret(format!("${}\r\n{duplicate}\r\n", duplicate.len()).as_bytes()).is_none());
     }
 }

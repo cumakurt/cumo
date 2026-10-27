@@ -200,6 +200,25 @@ impl<'a> Session<'a> {
         deadline: Instant,
         active: &'a mut dyn FnMut() -> bool,
     ) -> Result<Self, Error> {
+        Self::connect_with_trust(endpoint, None, deadline, active)
+    }
+    pub fn connect_verified(
+        endpoint: Endpoint<'_>,
+        ca_pem: &str,
+        deadline: Instant,
+        active: &'a mut dyn FnMut() -> bool,
+    ) -> Result<Self, Error> {
+        if !endpoint.tls {
+            return Err(Error::InvalidResponse);
+        }
+        Self::connect_with_trust(endpoint, Some(ca_pem), deadline, active)
+    }
+    fn connect_with_trust(
+        endpoint: Endpoint<'_>,
+        trust: Option<&str>,
+        deadline: Instant,
+        active: &'a mut dyn FnMut() -> bool,
+    ) -> Result<Self, Error> {
         if !active() {
             return Err(Error::Cancelled);
         }
@@ -215,12 +234,21 @@ impl<'a> Session<'a> {
         let control = stream.try_clone().map_err(|_| Error::Connection)?;
         let io: Box<dyn Io> = if endpoint.tls {
             Box::new(
-                crate::tls::TlsStream::wrap_socket_cancellable(
-                    stream,
-                    endpoint.host,
-                    deadline,
-                    &mut *active,
-                )
+                match trust {
+                    Some(ca) => crate::tls::TlsStream::wrap_socket_with_ca_cancellable(
+                        stream,
+                        endpoint.host,
+                        ca,
+                        deadline,
+                        &mut *active,
+                    ),
+                    None => crate::tls::TlsStream::wrap_socket_cancellable(
+                        stream,
+                        endpoint.host,
+                        deadline,
+                        &mut *active,
+                    ),
+                }
                 .map_err(|_| Error::Connection)?,
             )
         } else {

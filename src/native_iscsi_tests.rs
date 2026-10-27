@@ -175,19 +175,25 @@ fn discovery_login_text_and_logout_use_one_socket_without_scsi_or_normal_target_
                 reply[16] ^= 1;
             }
             if mode == 6 {
-                reply[1] = 0x40;
+                reply[1] = 0xc0;
             }
             stream.write_all(&reply).unwrap();
             let (logout, body) = request(
                 &mut stream,
                 0x46,
                 Some(tag.wrapping_add(2)),
-                if mode == 4 { 102 } else { 103 },
+                if mode == 4 || mode == 6 { 102 } else { 103 },
             );
             assert_eq!(logout[1], 0x80);
             assert_eq!(&logout[8..16], &[0; 8]);
             assert!(body.is_empty());
-            let mut reply = frame(0x26, 0x80, tag.wrapping_add(2), 103, &[]);
+            let mut reply = frame(
+                0x26,
+                0x80,
+                tag.wrapping_add(2),
+                if mode == 6 { 102 } else { 103 },
+                &[],
+            );
             reply[40..42].copy_from_slice(&2u16.to_be_bytes());
             if mode == 7 {
                 reply[16] ^= 1;
@@ -304,4 +310,110 @@ fn oversized_or_unexpected_pdus_and_cancellation_never_request_data_or_infer_an_
         Err(Error::Cancelled)
     ));
     assert!(listener.accept().is_err());
+}
+
+#[test]
+fn login_and_sendtargets_continuations_assemble_partial_keys_before_interpreting_them() {
+    for partial in [false, true] {
+        let rows = crate::native_transport_fixture::run("iSCSI", move |mut stream| {
+            let (first, _) = request(&mut stream, 0x43, None, 0);
+            let tag = word(&first, 16).unwrap();
+            // Security text is split in the middle of a value; C=1 carries no transition.
+            stream
+                .write_all(&login_response(&first, 0x40, 10, 0, b"AuthMethod=No"))
+                .unwrap();
+            let (ack, body) = request(&mut stream, 0x43, Some(tag), 11);
+            assert_eq!(ack[1], 0);
+            assert!(body.is_empty());
+            stream
+                .write_all(&login_response(&first, 0, 11, 0, b"ne\0"))
+                .unwrap();
+            let (transition, body) = request(&mut stream, 0x43, Some(tag), 12);
+            assert_eq!(transition[1], 0x81);
+            assert!(body.is_empty());
+            stream
+                .write_all(&login_response(&first, 0x81, 12, 0, &[]))
+                .unwrap();
+            let (operational, body) = request(&mut stream, 0x43, Some(tag), 13);
+            assert_eq!(operational[1], 0x87);
+            assert_eq!(parameters(&body).unwrap()["HeaderDigest"], "None");
+            stream
+                .write_all(&login_response(
+                    &first,
+                    0x44,
+                    13,
+                    0,
+                    b"HeaderDigest=None\0DataDig",
+                ))
+                .unwrap();
+            let (ack, body) = request(&mut stream, 0x43, Some(tag), 14);
+            assert_eq!(ack[1], 4);
+            assert!(body.is_empty());
+            stream
+                .write_all(&login_response(&first, 0x87, 14, 7, b"est=None\0"))
+                .unwrap();
+            let (_, body) = request(&mut stream, 0x44, Some(tag + 1), 15);
+            assert_eq!(body, b"SendTargets=All\0");
+            let split = if partial {
+                13
+            } else {
+                TARGETS.iter().position(|b| *b == 0).unwrap() + 1
+            };
+            let mut reply = frame(
+                0x24,
+                if partial { 0x40 } else { 0 },
+                tag + 1,
+                15,
+                &TARGETS[..split],
+            );
+            reply[20..24].copy_from_slice(&17u32.to_be_bytes());
+            stream.write_all(&reply).unwrap();
+            let (ack, body) = request(&mut stream, 0x44, Some(tag + 1), 16);
+            assert_eq!(ack[1], 0x80);
+            assert_eq!(word(&ack, 20).unwrap(), 17);
+            assert!(body.is_empty());
+            let mut reply = frame(0x24, 0x80, tag + 1, 16, &TARGETS[split..]);
+            reply[20..24].fill(255);
+            stream.write_all(&reply).unwrap();
+            let (_, body) = request(&mut stream, 0x46, Some(tag + 2), 17);
+            assert!(body.is_empty());
+            stream
+                .write_all(&frame(0x26, 0x80, tag + 2, 17, &[]))
+                .unwrap();
+            crate::native_transport_fixture::finish(stream);
+        });
+        assert_eq!(rows[0].status, "observed");
+        assert_eq!(rows[0].details["Advertised target count"], ["2"]);
+        assert!(rows[0].details["Cleanup"][0].contains("acknowledged"));
+    }
+}
+
+#[test]
+fn login_continuation_bounds_and_illegal_flag_transitions_do_not_advance_to_discovery() {
+    for mode in 0..4 {
+        let rows = crate::native_transport_fixture::run("iSCSI", move |mut stream| {
+            let (first, _) = request(&mut stream, 0x43, None, 0);
+            let tag = word(&first, 16).unwrap();
+            if mode < 3 {
+                let flags = [0xc1, 0x44, 0x82][mode];
+                stream
+                    .write_all(&login_response(&first, flags, 0, 0, b"AuthMethod=None\0"))
+                    .unwrap();
+            } else {
+                for index in 0..8 {
+                    stream
+                        .write_all(&login_response(&first, 0x40, index, 0, b"x"))
+                        .unwrap();
+                    if index < 7 {
+                        let (ack, body) = request(&mut stream, 0x43, Some(tag), index + 1);
+                        assert_eq!(ack[1], 0);
+                        assert!(body.is_empty());
+                    }
+                }
+            }
+            crate::native_transport_fixture::finish(stream);
+        });
+        assert_eq!(rows[0].status, "not_assessed");
+        assert!(!rows[0].details.contains_key("Discovery login"));
+    }
 }

@@ -329,33 +329,65 @@ pub fn nfs(p: Protocol, port: u16, w: &Wire, o: &mut Observation) -> Result<(), 
             *data = &data[4..];
             Ok(n)
         }
-        fn skip_string(data: &mut &[u8]) -> Result<bool, String> {
+        fn list_flag(data: &mut &[u8]) -> Result<bool, String> {
+            match word(data)? {
+                0 => Ok(false),
+                1 => Ok(true),
+                _ => Err("Invalid XDR list boolean".into()),
+            }
+        }
+        fn export_string(data: &mut &[u8]) -> Result<String, String> {
             let n = word(data)? as usize;
             if n > 1024 || data.len() < ((n + 3) & !3) {
                 return Err("XDR string exceeds bound".into());
             }
-            let wildcard = &data[..n] == b"*";
+            let value = std::str::from_utf8(&data[..n]).map_err(|_| "Invalid XDR export text")?;
+            if value.is_empty() || value.chars().any(char::is_control) {
+                return Err("Invalid XDR export text".into());
+            }
+            let value = value.to_owned();
             *data = &data[(n + 3) & !3..];
-            Ok(wildcard)
+            Ok(value)
         }
-        while word(&mut data)? != 0 {
+        let mut exports = Vec::new();
+        while list_flag(&mut data)? {
             total += 1;
             if total > 100 {
                 return Err("Export list exceeds 100 entries".into());
             }
-            skip_string(&mut data)?;
+            let path = export_string(&mut data)?;
+            let mut policies = Vec::new();
             let mut clients = 0;
             let mut wildcard = false;
-            while word(&mut data)? != 0 {
+            while list_flag(&mut data)? {
                 clients += 1;
                 if clients > 100 {
                     return Err("Export client list exceeds bound".into());
                 }
-                wildcard |= skip_string(&mut data)?;
+                let client = export_string(&mut data)?;
+                wildcard |= client == "*";
+                policies.push(client);
             }
             if clients == 0 || wildcard {
                 world += 1;
             }
+            if exports.len() < 16 {
+                exports.push(format!(
+                    "{path}: {}",
+                    if policies.is_empty() {
+                        "(everyone)".into()
+                    } else {
+                        policies.join(", ")
+                    }
+                ));
+            }
+        }
+        if !data.is_empty() {
+            return Err("Trailing XDR export data".into());
+        }
+        let mut shown = exports.join("; ");
+        while shown.len() > 3000 {
+            shown.pop();
         }
         check(
             o,
@@ -368,7 +400,7 @@ pub fn nfs(p: Protocol, port: u16, w: &Wire, o: &mut Observation) -> Result<(), 
             },
             if world > 0 { "medium" } else { "info" },
             &format!(
-                "Mount EXPORT returned {total} export(s), {world} without client restrictions in the export list. Paths/client names were discarded; no share was mounted and no file was read"
+                "Mount EXPORT returned {total} export(s), {world} without client restrictions in the export list. Export paths/client policies (at most first 16, bounded display): {shown}. These are advertisements, not effective authorization proof; no share was mounted and no file was read"
             ),
         );
     } else {
@@ -645,10 +677,11 @@ pub fn mssql(w: &Wire, o: &mut Observation) -> Result<(), String> {
         }
         if kind == 0 && length == 6 {
             version = Some(format!(
-                "{}.{}.{}",
+                "{}.{}.{}.{}",
                 value[0],
                 value[1],
-                u16::from_be_bytes([value[2], value[3]])
+                u16::from_be_bytes([value[2], value[3]]),
+                u16::from_be_bytes([value[4], value[5]])
             ));
         }
         at += 5;
@@ -660,6 +693,19 @@ pub fn mssql(w: &Wire, o: &mut Observation) -> Result<(), String> {
         return Err("Pre-login termination/encryption invalid".into());
     }
     verified(o, "MSSQL");
+    if let Some(version) = &version {
+        check(
+            o,
+            "mssql_release",
+            "SQL Server advertised release",
+            "observed",
+            "info",
+            &format!(
+                "TDS version {version}: {}. Mapping is from version advertisement only; installed update and patch verification require authorized inventory",
+                crate::native_sql_browser::release(version)
+            ),
+        );
+    }
     o.version = version;
     let mode = encryption.unwrap();
     check(
@@ -787,7 +833,7 @@ mod tests {
         );
     }
     #[test]
-    fn nfs_wildcard_export_is_minimal_evidence_without_paths() {
+    fn nfs_wildcard_export_displays_path_and_client_policy() {
         fn word(b: &mut Vec<u8>, n: u32) {
             b.extend(n.to_be_bytes());
         }
@@ -822,7 +868,7 @@ mod tests {
         .unwrap();
         assert_eq!(o.checks[0].status, "risk_indicator");
         assert!(
-            !serde_json::to_string(&o)
+            serde_json::to_string(&o)
                 .unwrap()
                 .contains("private-fixture")
         );
@@ -887,5 +933,60 @@ mod tests {
         )
         .unwrap();
         assert_eq!(observation.protocol, "RDP");
+    }
+    #[test]
+    fn nfs_export_requires_strict_xdr_booleans_and_complete_client_policy() {
+        let header = [0x43554d4fu32, 1, 0, 0, 0, 0]
+            .into_iter()
+            .flat_map(u32::to_be_bytes)
+            .collect::<Vec<_>>();
+        for suffix in [
+            2u32.to_be_bytes().to_vec(),
+            vec![0, 0, 0, 1, 0, 0, 0, 12, b'/', b'x'],
+            vec![0, 0, 0, 0, 0, 0, 0, 0],
+        ] {
+            let mut first = header.clone();
+            first.extend(suffix);
+            assert!(
+                nfs(
+                    Protocol::NfsMount,
+                    20048,
+                    &Wire {
+                        first,
+                        ..Default::default()
+                    },
+                    &mut Observation::default()
+                )
+                .is_err()
+            );
+        }
+    }
+    #[test]
+    fn tds_prelogin_retains_full_version_revision_and_release_family() {
+        // Two option descriptors, terminator, six-byte VERSION and ENCRYPTION.
+        let body = [
+            0, 0, 11, 0, 6, 1, 0, 17, 0, 1, 255, 13, 0, 0x18, 0x9c, 0, 2, 1,
+        ];
+        let mut first = vec![4, 1, 0, 26, 0, 0, 1, 0];
+        first.extend(body);
+        let mut observation = Observation::default();
+        mssql(
+            &Wire {
+                first,
+                ..Default::default()
+            },
+            &mut observation,
+        )
+        .unwrap();
+        assert_eq!(observation.version.as_deref(), Some("13.0.6300.2"));
+        let release = observation
+            .checks
+            .iter()
+            .find(|check| check.id == "mssql_release")
+            .unwrap();
+        assert!(
+            release.evidence.contains("SQL Server 2016")
+                && release.evidence.contains("SP3 base build")
+        );
     }
 }

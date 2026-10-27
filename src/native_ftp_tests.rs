@@ -279,3 +279,117 @@ except socket.timeout: pass
     }
     assert!(running.0.wait().unwrap().success());
 }
+
+#[test]
+fn anonymous_listing_pins_epsv_data_and_projects_modes_without_file_operations() {
+    use std::net::TcpListener;
+    let data = TcpListener::bind("127.0.0.1:0").unwrap();
+    let data_port = data.local_addr().unwrap().port();
+    let control = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = control.local_addr().unwrap();
+    let server = std::thread::spawn(move || {
+        let (mut socket, _) = control.accept().unwrap();
+        socket
+            .set_read_timeout(Some(Duration::from_secs(2)))
+            .unwrap();
+        socket.write_all(b"220 Test\r\n").unwrap();
+        let mut reader = BufReader::new(socket.try_clone().unwrap());
+        for (expected, response) in [
+            ("AUTH TLS\r\n", "502 Unsupported\r\n".into()),
+            ("USER anonymous\r\n", "230 Accepted\r\n".into()),
+            (
+                "EPSV\r\n",
+                format!("229 Extended passive (|||{data_port}|)\r\n"),
+            ),
+            ("LIST\r\n", "150 Opening data\r\n".into()),
+        ] {
+            let mut line = String::new();
+            reader.read_line(&mut line).unwrap();
+            assert_eq!(line, expected);
+            socket.write_all(response.as_bytes()).unwrap();
+        }
+        let (mut transfer, peer) = data.accept().unwrap();
+        assert_eq!(peer.ip(), address.ip());
+        transfer.write_all(b"-rw-rw-r-- 1 ftp ftp 12 Jan 01 2026 public.txt\r\ndr-xr-xr-x 2 ftp ftp 0 Jan 01 2026 archive\r\n").unwrap();
+        drop(transfer);
+        socket.write_all(b"226 Listing finished\r\n").unwrap();
+        let mut line = String::new();
+        reader.read_line(&mut line).unwrap();
+        assert_eq!(line, "QUIT\r\n");
+        socket.write_all(b"221 Goodbye\r\n").unwrap();
+        drop(reader);
+        crate::native_transport_fixture::finish(socket);
+    });
+    let row = anonymous_listing(
+        Endpoint {
+            address,
+            host: "localhost",
+            interface: "",
+            tls: false,
+        },
+        &[data_port],
+        Duration::from_secs(2),
+        &mut || true,
+    )
+    .unwrap();
+    server.join().unwrap();
+    assert_eq!(row.status, "observed");
+    assert_eq!(row.details["Directory listing"].len(), 2);
+    assert_eq!(row.details["Advertised writable modes"].len(), 1);
+    assert!(
+        row.details["Advertised writable modes"][0]
+            .contains("effective anonymous write not tested")
+    );
+}
+#[test]
+fn anonymous_listing_rejects_out_of_scope_epsv_before_connect_or_list() {
+    let data = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = data.local_addr().unwrap().port();
+    data.set_nonblocking(true).unwrap();
+    let control = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = control.local_addr().unwrap();
+    let server = std::thread::spawn(move || {
+        let (mut socket, _) = control.accept().unwrap();
+        socket
+            .set_read_timeout(Some(Duration::from_secs(2)))
+            .unwrap();
+        socket.write_all(b"220 Test\r\n").unwrap();
+        let mut reader = BufReader::new(socket.try_clone().unwrap());
+        for (expected, response) in [
+            ("AUTH TLS\r\n", "502 Unsupported\r\n".into()),
+            ("USER anonymous\r\n", "230 Accepted\r\n".into()),
+            ("EPSV\r\n", format!("229 Passive (|||{port}|)\r\n")),
+            ("QUIT\r\n", "221 Goodbye\r\n".into()),
+        ] {
+            let mut line = String::new();
+            reader.read_line(&mut line).unwrap();
+            assert_eq!(line, expected);
+            socket.write_all(response.as_bytes()).unwrap();
+        }
+    });
+    let allowed = if port == 65535 { port - 1 } else { port + 1 };
+    let row = anonymous_listing(
+        Endpoint {
+            address,
+            host: "localhost",
+            interface: "",
+            tls: false,
+        },
+        &[allowed],
+        Duration::from_secs(2),
+        &mut || true,
+    )
+    .unwrap();
+    server.join().unwrap();
+    assert_eq!(row.status, "not_assessed");
+    assert!(row.details["Data scope"][0].contains("outside explicitly selected"));
+    assert!(data.accept().is_err());
+    for invalid in [
+        "229 Passive (127.0.0.1,1234)",
+        "229 Passive (|||0|)",
+        "229 Passive (|||65536|)",
+        "229 Passive (||127.0.0.1|1234|)",
+    ] {
+        assert!(passive_port(&[invalid.into()]).is_err());
+    }
+}

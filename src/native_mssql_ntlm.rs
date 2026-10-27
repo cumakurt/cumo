@@ -6,15 +6,15 @@ use crate::{
 };
 use std::{collections::BTreeMap, time::Duration};
 type Details = BTreeMap<String, Vec<String>>;
-const PRELOGIN: &[u8] = &[0, 0, 11, 0, 6, 1, 0, 17, 0, 1, 255, 1, 0, 0, 0, 0, 0, 2];
-fn frame(kind: u8, body: &[u8]) -> Vec<u8> {
+pub(crate) const PRELOGIN: &[u8] = &[0, 0, 11, 0, 6, 1, 0, 17, 0, 1, 255, 1, 0, 0, 0, 0, 0, 2];
+pub(crate) fn frame(kind: u8, body: &[u8]) -> Vec<u8> {
     let mut bytes = vec![kind, 1];
     bytes.extend(((body.len() + 8) as u16).to_be_bytes());
     bytes.extend([0, 0, 1, 0]);
     bytes.extend(body);
     bytes
 }
-fn read(session: &mut Session<'_>) -> Result<Vec<u8>, Error> {
+pub(crate) fn read(session: &mut Session<'_>) -> Result<Vec<u8>, Error> {
     let mut body = Vec::new();
     let mut spid = None;
     for _ in 0..8 {
@@ -39,7 +39,7 @@ fn read(session: &mut Session<'_>) -> Result<Vec<u8>, Error> {
     }
     Err(Error::ByteLimit)
 }
-fn prelogin(body: &[u8]) -> Result<(Details, bool), Error> {
+pub(crate) fn prelogin(body: &[u8]) -> Result<(Details, bool), Error> {
     let mut cursor = 0;
     let mut fields = BTreeMap::new();
     loop {

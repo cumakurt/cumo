@@ -358,6 +358,28 @@ impl TlsStream {
         Self::wrap_fd(stream.into_raw_fd(), host, true, ca_pem)
     }
 
+    /// Verified credential transport with bounded handshake and scoped public roots.
+    pub fn wrap_socket_with_ca_cancellable(
+        stream: TcpStream,
+        host: &str,
+        ca_pem: &str,
+        deadline: std::time::Instant,
+        mut active: impl FnMut() -> bool,
+    ) -> Result<Self, TlsError> {
+        stream.set_nonblocking(true).map_err(TlsError::Io)?;
+        let control = stream.try_clone().map_err(TlsError::Io)?;
+        let result = Self::wrap_fd_profile(
+            stream.into_raw_fd(),
+            host,
+            true,
+            ca_pem,
+            None,
+            Some((deadline, &mut active)),
+            Negotiation::None,
+        );
+        control.set_nonblocking(false).map_err(TlsError::Io)?;
+        result
+    }
     pub fn wrap_socket_profile(
         stream: TcpStream,
         host: &str,
@@ -374,6 +396,28 @@ impl TlsStream {
             "",
             Some((version, cipher)),
             None,
+            Negotiation::None,
+        )
+    }
+    pub fn wrap_socket_profile_cancellable(
+        stream: TcpStream,
+        host: &str,
+        version: u16,
+        cipher: &str,
+        deadline: std::time::Instant,
+        mut active: impl FnMut() -> bool,
+    ) -> Result<Self, TlsError> {
+        if !(0x0301..=0x0304).contains(&version) {
+            return Err(TlsError::Handshake);
+        }
+        stream.set_nonblocking(true).map_err(TlsError::Io)?;
+        Self::wrap_fd_profile(
+            stream.into_raw_fd(),
+            host,
+            false,
+            "",
+            Some((version, Some(cipher))),
+            Some((deadline, &mut active)),
             Negotiation::None,
         )
     }
@@ -746,13 +790,16 @@ impl TlsStream {
         }
         let der = unsafe {
             let length = i2d_X509(cert, std::ptr::null_mut());
-            if length <= 0 {
+            if length <= 0 || length > 65536 {
                 X509_free(cert);
                 return None;
             }
             let mut bytes = vec![0u8; length as usize];
             let mut pointer = bytes.as_mut_ptr();
-            i2d_X509(cert, &mut pointer);
+            if i2d_X509(cert, &mut pointer) != length {
+                X509_free(cert);
+                return None;
+            }
             bytes
         };
         let subject = unsafe { name_oneline(X509_get_subject_name(cert)) };
@@ -785,12 +832,105 @@ impl TlsStream {
 #[serde(default)]
 pub struct CertificateInfo {
     pub sha256: String,
+    /// Legacy certificate fingerprint for explicit operator-list compatibility.
+    pub sha1: String,
+    /// SHA-256 of the full DER SubjectPublicKeyInfo, independent of certificate renewal.
+    pub public_key_sha256: String,
     pub subject: String,
     pub issuer: String,
     pub not_before: Option<i64>,
     pub not_after: Option<i64>,
     pub name_match: Option<bool>,
+    pub serial_number_hex: String,
+    pub signature_algorithm: String,
+    pub public_key_algorithm: String,
+    pub public_key_bits: Option<u32>,
+    pub extensions: Vec<CertificateExtension>,
+    pub metadata_complete: bool,
 }
+#[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct CertificateExtension {
+    pub oid: String,
+    pub critical: bool,
+    pub value: String,
+    /// Complete public extnValue octets, including unknown extension formats.
+    pub der_hex: String,
+}
+impl CertificateInfo {
+    pub fn valid_metadata(&self) -> bool {
+        let display = |value: &str, limit: usize| {
+            value.len() <= limit && !value.chars().any(char::is_control)
+        };
+        let hex = |value: &str| {
+            value.len().is_multiple_of(2) && value.bytes().all(|byte| byte.is_ascii_hexdigit())
+        };
+        let digest = self.sha256.is_empty()
+            || self.sha256.len() == 64 && hex(&self.sha256)
+            || self.sha256.len() == 95
+                && self.sha256.split(':').count() == 32
+                && self
+                    .sha256
+                    .split(':')
+                    .all(|part| part.len() == 2 && hex(part));
+        let mut encoded = self.sha256.len()
+            + self.sha1.len()
+            + self.public_key_sha256.len()
+            + self.subject.len()
+            + self.issuer.len()
+            + self.serial_number_hex.len()
+            + self.signature_algorithm.len()
+            + self.public_key_algorithm.len();
+        let mut extension_octets = 0usize;
+        let mut rendered = 0usize;
+        digest
+            && (self.sha1.is_empty() || self.sha1.len() == 40 && hex(&self.sha1))
+            && (self.public_key_sha256.is_empty()
+                || self.public_key_sha256.len() == 64 && hex(&self.public_key_sha256))
+            && display(&self.subject, 8192)
+            && display(&self.issuer, 8192)
+            && self.serial_number_hex.len() <= 256
+            && hex(&self.serial_number_hex)
+            && display(&self.signature_algorithm, 256)
+            && display(&self.public_key_algorithm, 256)
+            && self
+                .public_key_bits
+                .is_none_or(|bits| (1..=131072).contains(&bits))
+            && self.extensions.len() <= 128
+            && self.extensions.iter().all(|extension| {
+                encoded += extension.oid.len() + extension.value.len() + extension.der_hex.len();
+                extension_octets += extension.der_hex.len();
+                rendered += extension.value.len();
+                !extension.oid.is_empty()
+                    && extension.oid.len() <= 255
+                    && extension.oid.contains('.')
+                    && extension.oid.split('.').all(|part| {
+                        !part.is_empty()
+                            && part.len() <= 20
+                            && part.bytes().all(|byte| byte.is_ascii_digit())
+                    })
+                    && extension.value.len() <= 65536
+                    && !extension.value.chars().any(|character| {
+                        character.is_control() && character != '\n' && character != '\t'
+                    })
+                    && extension.der_hex.len() <= 131072
+                    && hex(&extension.der_hex)
+            })
+            && encoded <= 262144
+            && extension_octets <= 131072
+            && rendered <= 65536
+            && (!self.metadata_complete
+                || !self.serial_number_hex.is_empty()
+                    && !self.signature_algorithm.is_empty()
+                    && !self.public_key_algorithm.is_empty()
+                    && self.public_key_bits.is_some())
+    }
+}
+#[path = "tls_certificate_details.rs"]
+mod certificate_details;
+#[path = "tls_cipher_catalog.rs"]
+mod cipher_catalog;
+pub use cipher_catalog::{CipherProfile, cipher_profiles};
 fn asn1_timestamp(value: *const ()) -> Option<i64> {
     if value.is_null() {
         return None;
@@ -816,7 +956,11 @@ pub struct PeerCertificate {
 }
 impl PeerCertificate {
     pub fn inventory(&self) -> CertificateInfo {
-        CertificateInfo {
+        let mut info = CertificateInfo {
+            sha1: crate::digest::sha1(&self.der)
+                .iter()
+                .map(|byte| format!("{byte:02x}"))
+                .collect(),
             sha256: crate::digest::sha256(&self.der)
                 .iter()
                 .map(|byte| format!("{byte:02x}"))
@@ -826,7 +970,10 @@ impl PeerCertificate {
             not_before: self.not_before,
             not_after: self.not_after,
             name_match: self.name_match,
-        }
+            ..Default::default()
+        };
+        certificate_details::fill(&self.der, &mut info);
+        info
     }
 }
 

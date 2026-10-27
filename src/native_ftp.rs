@@ -153,6 +153,173 @@ pub fn run(
     }
     rows
 }
+fn passive_port(lines: &[String]) -> Result<u16, Error> {
+    if lines.len() != 1 {
+        return Err(Error::InvalidResponse);
+    }
+    let text = lines[0]
+        .split_once('(')
+        .and_then(|(_, s)| s.split_once(')'))
+        .map(|(s, _)| s)
+        .ok_or(Error::InvalidResponse)?;
+    let delimiter = *text.as_bytes().first().ok_or(Error::InvalidResponse)?;
+    if !(33..=126).contains(&delimiter) {
+        return Err(Error::InvalidResponse);
+    }
+    let fields = text.split(char::from(delimiter)).collect::<Vec<_>>();
+    if fields.len() != 5
+        || !fields[0].is_empty()
+        || !fields[1].is_empty()
+        || !fields[2].is_empty()
+        || !fields[4].is_empty()
+        || !fields[3].bytes().all(|b| b.is_ascii_digit())
+    {
+        return Err(Error::InvalidResponse);
+    }
+    fields[3]
+        .parse::<u16>()
+        .ok()
+        .filter(|port| *port != 0)
+        .ok_or(Error::InvalidResponse)
+}
+/// List only the anonymous session's current directory. Every data port must
+/// be explicitly selected by the operator; returned hosts are never accepted.
+pub fn anonymous_listing(
+    endpoint: Endpoint<'_>,
+    allowed_data_ports: &[u16],
+    timeout: Duration,
+    active: &mut dyn FnMut() -> bool,
+) -> Result<ResultRow, Error> {
+    if !endpoint.is_unicast()
+        || allowed_data_ports.is_empty()
+        || allowed_data_ports.len() > 64
+        || allowed_data_ports.contains(&0)
+    {
+        return Err(Error::InvalidResponse);
+    }
+    let deadline = crate::native_wire::deadline(timeout);
+    let callback = std::cell::RefCell::new(active);
+    let mut control_active = || (**callback.borrow_mut())();
+    let mut data_active = || (**callback.borrow_mut())();
+    let mut control = Session::connect(endpoint, deadline, &mut control_active)?;
+    if reply(&mut control)?.0 != 220 {
+        return Err(Error::InvalidResponse);
+    }
+    let mut secure = endpoint.tls;
+    if !secure {
+        match command(&mut control, b"AUTH TLS\r\n")?.0 {
+            234 => {
+                control.start_tls(endpoint.host)?;
+                secure = true;
+            }
+            500 | 502 | 504 => (),
+            _ => return Err(Error::InvalidResponse),
+        }
+    }
+    let code = command(&mut control, b"USER anonymous\r\n")?.0;
+    let code = if code == 331 {
+        command(&mut control, b"PASS cumo@cumo.invalid\r\n")?.0
+    } else {
+        code
+    };
+    let mut details = Details::new();
+    let mut observed = false;
+    let exchange = (|| {
+        if code != 230 {
+            details.insert(
+                "Anonymous login".into(),
+                vec![format!("Not accepted: status {code}; no data connection")],
+            );
+            return Ok(());
+        }
+        details.insert(
+            "Anonymous login".into(),
+            vec!["Accepted for the explicit anonymous identity".into()],
+        );
+        if secure
+            && (command(&mut control, b"PBSZ 0\r\n")?.0 != 200
+                || command(&mut control, b"PROT P\r\n")?.0 != 200)
+        {
+            return Err(Error::InvalidResponse);
+        }
+        let (code, lines) = command(&mut control, b"EPSV\r\n")?;
+        if code != 229 {
+            return Err(Error::InvalidResponse);
+        }
+        let port = passive_port(&lines)?;
+        if !allowed_data_ports.contains(&port) {
+            details.insert("Data scope".into(),vec!["Returned data port was outside explicitly selected ports; no connection or LIST sent".into()]);
+            return Ok(());
+        }
+        let mut address = endpoint.address;
+        address.set_port(port);
+        let mut data = Session::connect(
+            Endpoint {
+                address,
+                tls: false,
+                ..endpoint
+            },
+            deadline,
+            &mut data_active,
+        )?;
+        control.send(b"LIST\r\n")?;
+        let (code, _) = crate::native_inventory::codes(&mut control, false)?;
+        if !matches!(code, 125 | 150) {
+            return Err(Error::InvalidResponse);
+        }
+        if secure {
+            data.start_tls(endpoint.host)?;
+        }
+        let bytes = data.until_eof(32768)?;
+        drop(data);
+        if !matches!(reply(&mut control)?.0, 226 | 250) {
+            return Err(Error::InvalidResponse);
+        }
+        let text = std::str::from_utf8(&bytes).map_err(|_| Error::InvalidResponse)?;
+        let mut entries: Vec<String> = Vec::new();
+        let mut writable = Vec::new();
+        for line in text
+            .lines()
+            .filter(|line| !line.is_empty() && !line.starts_with("total "))
+        {
+            if line.len() > 400 || line.chars().any(char::is_control) {
+                return Err(Error::InvalidResponse);
+            }
+            if entries.len() < 64 {
+                entries.push(line.into());
+                let mode = line.as_bytes().get(..10).unwrap_or_default();
+                if mode.len() == 10
+                    && matches!(mode[0], b'-' | b'd' | b'l')
+                    && [2, 5, 8].iter().any(|at| mode[*at] == b'w')
+                {
+                    writable.push(format!(
+                        "{} (advertised write mode; effective anonymous write not tested)",
+                        line
+                    ));
+                }
+            }
+        }
+        details.insert("Directory listing".into(), entries);
+        details.insert("Advertised writable modes".into(), writable);
+        details.insert("Listing scope".into(),vec!["Current directory only; first 64 entries displayed, 32 KiB transfer bound; permission strings are advertisements".into()]);
+        observed = true;
+        Ok::<(), Error>(())
+    })();
+    if let Err(error) = exchange {
+        details.insert(
+            "Remaining assessment".into(),
+            vec![format!(
+                "Not assessed: {}; transport closes",
+                error.reason()
+            )],
+        );
+    }
+    let _ = command(&mut control, b"QUIT\r\n");
+    Ok(ResultRow {id:"native-ftp-anonymous-listing".into(), title:"FTP anonymous directory listing and permissions".into(),status:if observed {"observed"}else{"not_assessed"}.into(),severity:"info".into(),details,
+        evidence:"Explicit scoped anonymous-only LIST: same pinned IP/interface, EPSV port must be explicitly selected. TLS upgrades retain PROT P data protection without plaintext downgrade after an accepted upgrade. Complete preliminary/data/final replies are required. Only current-directory entries and advertised Unix write modes are projected; no file read, CWD, upload, delete, permission test or returned-host connection".into(),
+        recommendation:"Review intended anonymous directory visibility and effective file/write authorization independently".into()})
+}
+
 #[cfg(test)]
 #[path = "native_ftp_tests.rs"]
 mod tests;

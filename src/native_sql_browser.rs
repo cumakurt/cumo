@@ -15,6 +15,8 @@ struct Instance {
     version: String,
     clustered: bool,
     port: Option<u16>,
+    server: String,
+    pipe: Option<String>,
 }
 fn instances(packet: &[u8]) -> Result<Vec<Instance>, Error> {
     if packet.len() < 3
@@ -47,7 +49,11 @@ fn instances(packet: &[u8]) -> Result<Vec<Instance>, Error> {
             || fields[3].trim() != fields[3]
             || !seen.insert(fields[3].to_ascii_lowercase())
             || !matches!(fields[5], "Yes" | "No")
-            || fields[7].len() > 16
+            || !(3..=4).contains(&fields[7].split('.').count())
+            || fields[7]
+                .split('.')
+                .any(|part| part.is_empty() || part.parse::<u16>().is_err())
+            || fields[7].len() > 23
             || fields[7].is_empty()
             || !fields[7].bytes().all(|b| b.is_ascii_digit() || b == b'.')
         {
@@ -56,6 +62,7 @@ fn instances(packet: &[u8]) -> Result<Vec<Instance>, Error> {
         let mut at = 8;
         let mut protocols = BTreeSet::new();
         let mut port = None;
+        let mut pipe = None;
         while at < fields.len() {
             let key = fields[at];
             let count = match key {
@@ -70,6 +77,12 @@ fn instances(packet: &[u8]) -> Result<Vec<Instance>, Error> {
                     .any(|value| value.is_empty())
             {
                 return Err(Error::InvalidResponse);
+            }
+            if key == "np" {
+                if fields[at + 1].len() > 255 {
+                    return Err(Error::ByteLimit);
+                }
+                pipe = Some(fields[at + 1].into());
             }
             if key == "tcp" {
                 let value = fields[at + 1];
@@ -91,9 +104,37 @@ fn instances(packet: &[u8]) -> Result<Vec<Instance>, Error> {
             version: fields[7].into(),
             clustered: fields[5] == "Yes",
             port,
+            server: fields[1].into(),
+            pipe,
         });
     }
     Ok(result)
+}
+/// Version advertisements are mapped only to product families and explicitly
+/// known base service-pack builds; unknown update levels are never guessed.
+pub(crate) fn release(version: &str) -> String {
+    let components = version.split('.').collect::<Vec<_>>();
+    let family = match components.first().copied().unwrap_or("") {
+        "17" => "SQL Server 2025",
+        "16" => "SQL Server 2022",
+        "15" => "SQL Server 2019",
+        "14" => "SQL Server 2017",
+        "13" => "SQL Server 2016",
+        "12" => "SQL Server 2014",
+        "11" => "SQL Server 2012",
+        "10" if components.get(1) == Some(&"50") => "SQL Server 2008 R2",
+        "10" => "SQL Server 2008",
+        "9" => "SQL Server 2005",
+        "8" => "SQL Server 2000",
+        _ => return "Unmapped advertised release; installed identity unverified".into(),
+    };
+    let level = match version {
+        "13.0.6300.2" => "SP3 base build",
+        "13.0.5026.0" => "SP2 base build",
+        "13.0.4001.0" => "SP1 base build",
+        _ => "update/service-pack level not established",
+    };
+    format!("{family}; {level}")
 }
 pub(crate) fn instance_count(packet: &[u8]) -> Result<usize, Error> {
     instances(packet).map(|records| records.len())
@@ -158,13 +199,16 @@ pub fn probe_on(
             records.push(record(
                 &format!("instance_{}_advertisement", index + 1),
                 format!(
-                    "{}; version {}; clustered {}; TCP port {}; unverified advertisement",
+                    "{} / {}; version {} ({}); clustered {}; TCP port {}; named pipe {}; unverified advertisement",
+                    instance.server,
                     instance.name,
                     instance.version,
+                    release(&instance.version),
                     instance.clustered,
                     instance
                         .port
-                        .map_or_else(|| "not advertised".into(), |p| p.to_string())
+                        .map_or_else(|| "not advertised".into(), |p| p.to_string()),
+                    instance.pipe.as_deref().unwrap_or("not advertised")
                 ),
             ));
             if index >= 4 {
@@ -218,7 +262,7 @@ pub fn probe_on(
     if let Err(error) = outcome {
         records.push(record("remaining_assessment", error.reason().into()));
     }
-    UdpObservation { port:endpoint.address.port(), status:if confirmed {"responded"} else {"unknown"}.into(), protocol:if confirmed {"SQL Browser"} else {"SQL Browser (unverified)"}.into(), records, evidence:"One directed SQL Browser instance query and at most four DAC port queries to the selected endpoint, within one cancellation/deadline budget. Complete bounded ASCII instance records and exact DAC version/length are required. Distinct fresh local UDP ports separate DAC replies; this protocol has no authenticated identity or echoed instance/nonce. Unsupported encodings, oversized records and failed queries remain unassessed. Server names and optional transport paths are discarded. Returned names, versions and ports are advertisements only; no TCP connection to advertised ports, login, SQL execution, administrative session, endpoint expansion, multicast or state change occurs. Port zero and silence do not establish disabled or secure DAC".into() }
+    UdpObservation { port:endpoint.address.port(), status:if confirmed {"responded"} else {"unknown"}.into(), protocol:if confirmed {"SQL Browser"} else {"SQL Browser (unverified)"}.into(), records, evidence:"One directed SQL Browser instance query and at most four DAC port queries to the selected endpoint, within one cancellation/deadline budget. Complete bounded ASCII instance records and exact DAC version/length are required. Distinct fresh local UDP ports separate DAC replies; this protocol has no authenticated identity or echoed instance/nonce. Unsupported encodings, oversized records and failed queries remain unassessed. Server names and optional transport paths are retained as metadata without following them. Returned names, versions and ports are advertisements only; no TCP connection to advertised ports, login, SQL execution, administrative session, endpoint expansion, multicast or state change occurs. Port zero and silence do not establish disabled or secure DAC".into() }
 }
 #[cfg(test)]
 #[path = "native_sql_browser_tests.rs"]

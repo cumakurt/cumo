@@ -157,6 +157,15 @@ with tempfile.TemporaryDirectory(prefix='cumo-native-cli-') as directory:
                                             'value': '_http._tcp.local'},
                                            {'kind': 'DNS-SD advertisement', 'name': 'instance_assessment',
                                             'value': 'Not assessed: malformed response; type advertisement preserved'}]})
+        for check in ['native-dns-brute','native-dns-ip6-arpa-scan','native-irc-botnet-channels',
+                      'native-tftp-enum','native-ssl-known-key','native-smb-enum-shares','native-smb-ls']:
+            protocol_rows.append({'id':check,'title':'Explicit bounded workflow persistence fixture',
+                                  'status':'observed','severity':'info',
+                                  'evidence':'Synthetic persistence fixture only; not a live assessment',
+                                  'recommendation':'Review explicit scope',
+                                  'details':{'Coverage':['Earlier validated replies retained; remaining scope unassessed']}})
+        service['fingerprint']['certificate']={'sha256':'ab'*32,'sha1':'cd'*20,
+                                                'public_key_sha256':'ef'*32}
         service['fingerprint']['protocol_checks'].extend(protocol_rows)
         request('POST', '/api/import', fixture)
         before = request('GET', '/api/export')
@@ -164,6 +173,8 @@ with tempfile.TemporaryDirectory(prefix='cumo-native-cli-') as directory:
         assert imported['assets'][0]['services'][0]['fingerprint']['protocol_checks'][0]['details'] == details
         assert imported['assets'][0]['services'][0]['fingerprint']['protocol_checks'][1:] == protocol_rows
         assert imported['assets'][0]['discovery']['udp'] == discovery_rows
+        saved_cert=imported['assets'][0]['services'][0]['fingerprint']['certificate']
+        assert saved_cert['sha1']=='cd'*20 and saved_cert['public_key_sha256']=='ef'*32
         saved_selector = {'task_id': imported['id'], 'host': imported['assets'][0]['host'],
                           'port': imported['assets'][0]['services'][0]['port'], 'transport': 'TCP'}
         saved_analysis = request('POST', '/api/native/saved-analysis', {'endpoints': [saved_selector]})
@@ -222,12 +233,87 @@ with tempfile.TemporaryDirectory(prefix='cumo-native-cli-') as directory:
             row = next(row for row in catalog['behaviors'] if row['id'] == behavior)
             assert row['coverage'] == 'implemented' and row['native_check_id'] == check
         assert len({row['id'] for row in catalog['behaviors']}) == 619
-        assert next(row for row in catalog['behaviors'] if row['id'] == 'xdmcp-discover')['coverage'] == 'partial'
-        assert next(row for row in catalog['behaviors'] if row['id'] == 'rmi-dumpregistry')['coverage'] == 'partial'
-        assert next(row for row in catalog['behaviors'] if row['id'] == 'smb-os-discovery')['coverage'] == 'partial'
-        assert next(row for row in catalog['behaviors'] if row['id'] == 'iscsi-info')['coverage'] == 'partial'
-        assert next(row for row in catalog['behaviors'] if row['id'] == 'nrpe-enum')['coverage'] == 'partial'
-        assert next(row for row in catalog['behaviors'] if row['id'] == 'ftp-anon')['coverage'] == 'partial'
+        completed_workset = {
+            'cics-info', 'dicom-info', 'ftp-anon', 'http-backup-finder', 'http-cookie-flags',
+            'http-cors', 'http-cross-domain-policy', 'http-enum', 'http-git', 'http-method-tamper',
+            'http-methods', 'http-passwd', 'http-sap-netweaver-leak', 'http-security-headers',
+            'http-title', 'http-trane-info', 'http-userdir-enum', 'ike-version', 'ipmi-cipher-zero',
+            'iscsi-info', 'ms-sql-info', 'netbus-info', 'nfs-showmount', 'nrpe-enum',
+            'rdp-enum-encryption', 'redis-info', 'rmi-dumpregistry', 'smb-os-discovery',
+            'smb-protocols', 'smb2-vuln-uptime', 'ssl-cert', 'ssl-enum-ciphers',
+            'targets-ipv6-eui64', 'targets-ipv6-map4to6', 'targets-ipv6-wordlist',
+            'targets-traceroute', 'targets-xml', 'xdmcp-discover',
+        }
+        assert len(completed_workset) == 38
+        assert catalog['native_complete'] >= 314 and catalog['partial'] == 0
+        assert catalog['offline_complete'] == 6
+        assert catalog['target_preparation_complete'] == 5 and catalog['offline_export_complete'] == 1
+        offline_modes = {'targets-xml': 'xml', 'targets-traceroute': 'observed_path',
+                         'targets-ipv6-eui64': 'ipv6_eui64', 'targets-ipv6-map4to6': 'ipv4_in_ipv6',
+                         'targets-ipv6-wordlist': 'ipv6_suffixes'}
+        workset_rows = [row for row in catalog['behaviors'] if row['id'] in completed_workset]
+        assert len(workset_rows) == 38
+        protocol_ids = set()
+        for row in workset_rows:
+            assert row['coverage'] == 'implemented' and row['adapter'] and row['limits']
+            if row['id'] in offline_modes:
+                assert row['workflow_kind'] == 'target_preparation'
+                assert row['entrypoint'] == 'POST /api/native/prepare-targets'
+                assert row['preparation_mode'] == offline_modes[row['id']]
+                assert row['native_check_id'] == ''  # No invented protocol row for an offline API.
+            else:
+                assert row['native_check_id'].startswith('native-')
+                assert row['native_check_id'] not in protocol_ids
+                protocol_ids.add(row['native_check_id'])
+        assert len(protocol_ids) == 33
+        pending_batch = {
+            'pcworx-info': 'native-pcworx-info',
+            'citrix-enum-apps': 'native-citrix-enum-apps',
+            'citrix-enum-servers': 'native-citrix-enum-servers',
+            'teamspeak2-version': 'native-teamspeak2-version',
+            'http-frontpage-login': 'native-http-frontpage-login',
+            'http-vmware-path-vuln': 'native-http-vmware-path-vuln',
+            'http-vuln-cve2010-0738': 'native-http-vuln-cve2010-0738',
+            'vnc-title': 'native-vnc-title',
+            'netbus-auth-bypass': 'native-netbus-anonymous-access',
+        }
+        pending_batch.update({'dns-brute':'native-dns-brute','dns-ip6-arpa-scan':'native-dns-ip6-arpa-scan',
+                              'irc-botnet-channels':'native-irc-botnet-channels','tftp-enum':'native-tftp-enum',
+                              'ssl-known-key':'native-ssl-known-key','smb-enum-shares':'native-smb-enum-shares',
+                              'smb-ls':'native-smb-ls'})
+        pending_batch.update({'smb-enum-sessions':'native-smb-enum-sessions',
+                              'smb-enum-domains':'native-smb-enum-domains',
+                              'smb-enum-users':'native-smb-enum-users','smb-enum-groups':'native-smb-enum-groups',
+                              'omp2-enum-targets':'native-omp2-enum-targets'})
+        assert catalog['native_complete'] >= 336
+        for behavior, check in pending_batch.items():
+            entry = next(row for row in catalog['behaviors'] if row['id'] == behavior)
+            assert entry['coverage'] == 'implemented' and entry['native_check_id'] == check
+        for selected, transport in [('netbus_anonymous_check', 'tcp'),
+                                    ('teamspeak2_guest_inventory', 'udp')]:
+            advanced = {selected: True, transport: True, 'extended_checks': True}
+            scope = {'name': 'Explicit session diagnostic preview', 'targets': '2001:db8::1',
+                     'ports': '12345', 'nuclei': False, 'advanced': advanced}
+            preview = request('POST', '/api/scan/preview', scope)
+            assert preview['queued'] is False and preview['resolved'] is False
+            advanced['extended_checks'] = False
+            assert request('POST', '/api/scan/preview', scope, success=False)
+        assert request('GET', '/api/export') == before
+        export_row=next(row for row in catalog['behaviors'] if row['id']=='ip-geolocation-map-kml')
+        assert export_row['coverage']=='implemented' and export_row['workflow_kind']=='offline_export'
+        assert export_row['entrypoint']=='POST /api/native/geolocation-kml' and export_row['native_check_id']==''
+        assert next(row for row in catalog['behaviors'] if row['id']=='smb-server-stats')['coverage']=='pending'
+        location=request('POST','/api/native/geolocation-kml',{'values':'192.0.2.5,41,29,Office & lab'})
+        assert location['points']==1 and location['network_requests']==0 and location['task_created'] is False
+        assert '<coordinates>29,41,0</coordinates>' in location['kml'] and 'Office &amp; lab' in location['kml']
+        assert request('POST','/api/native/geolocation-kml',{'values':'192.0.2.5,NaN,0'},success=False)
+        for flag in ['smb_server_inventory','smb_account_inventory','omp_target_inventory']:
+            scope={'name':'New native inventory readiness','targets':'192.0.2.10','ports':'445,9390','nuclei':False,
+                   'audit':{'enabled':True},'advanced':{'tcp':True,'extended_checks':True,flag:True}}
+            preview=request('POST','/api/scan/preview',scope)
+            assert preview['credentials_verified'] is False and preview['queued'] is False
+            assert request('POST','/api/tasks',scope,success=False)
+        assert request('GET','/api/export')==before
         printer_scope = {'name': 'Printer exclusion preview', 'targets': '2001:db8::1', 'nuclei': False,
                          'advanced': {'tcp': False, 'udp': True, 'udp_ports': '177,8611,8612',
                                       'host_liveness': False, 'extended_checks': True,
@@ -239,7 +325,12 @@ with tempfile.TemporaryDirectory(prefix='cumo-native-cli-') as directory:
         assert 'excluded by printer policy' in request('POST', '/api/scan/preview', printer_scope, success=False)
         assert request('GET', '/api/export') == before
         options = {'trace_route': True, 'trace_port': 33434, 'trace_hops': 4, 'coap_resource': '/inventory?public=1',
-                   'local_neighbor': True, 'extended_checks': True}
+                   'local_neighbor': True, 'extended_checks': True,
+                   'dns_zone':'example.test','dns_candidates':['www','mail.dev'],
+                   'dns_ipv6_scope':'2001:db8::10/124','irc_guest_inventory':True,
+                   'irc_channels':['#ops'],'udp':True,'udp_ports':'69',
+                   'tftp_filenames':['public.txt'],'tftp_transfer_ports':[50000],
+                   'known_tls_fingerprints':['spki-sha256:'+'ab'*32]}
         body = {'name': 'Native options fixture', 'targets': '2001:db8::1',
                 'ports': '443', 'nuclei': False, 'advanced': options}
         preview = request('POST', '/api/scan/preview', body)
@@ -252,6 +343,12 @@ with tempfile.TemporaryDirectory(prefix='cumo-native-cli-') as directory:
         invalid = {**body, 'advanced': {**options, 'coap_resource': 'coap://198.51.100.99/resource'}}
         assert request('POST', '/api/scan/preview', invalid, success=False)
         assert request('GET', '/api/export') == before
+        smb={'name':'Signed SMB readiness','targets':'192.0.2.10','ports':'445','nuclei':False,
+             'audit':{'enabled':True},'advanced':{'tcp':True,'extended_checks':True,'smb_inventory':True,
+                                                'smb_share':'Public','smb_directory':'reports'}}
+        assert request('POST','/api/scan/preview',smb)['credentials_verified'] is False
+        assert 'exactly one supplied' in request('POST','/api/tasks',smb,success=False)
+        assert request('GET','/api/export')==before
         task = request('POST', '/api/tasks', body)
         exported = request('GET', '/api/export')
         saved = next(t for t in exported['tasks'] if t['id'] == task['id'])

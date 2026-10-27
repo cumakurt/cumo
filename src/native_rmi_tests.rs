@@ -213,3 +213,209 @@ fn array_limits_block_boundaries_and_codebase_annotations_cannot_expand_the_deco
     code.extend(&bytes[annotation + 1..]);
     assert!(matches!(names(&code), Err(Error::InvalidResponse)));
 }
+
+fn metadata_fixture(proxy: bool) -> Vec<u8> {
+    // Captured from the independent ObjectOutputStream fixture in
+    // tests/fixtures/RmiMetadataFixture.java, including real superclass UIDs.
+    let text = if proxy {
+        include_str!("native_rmi_metadata_proxy.hex")
+    } else {
+        include_str!("native_rmi_metadata_static.hex")
+    }
+    .trim();
+    (0..text.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(&text[i..i + 2], 16).unwrap())
+        .collect()
+}
+
+#[test]
+fn independent_java_static_and_dynamic_stubs_supply_inert_class_interface_codebase_and_reference_metadata()
+ {
+    for proxy in [false, true] {
+        let bytes = metadata_fixture(proxy);
+        let value = metadata::parse(&bytes).unwrap().unwrap();
+        assert!(
+            value
+                .classes
+                .contains(&"java.rmi.server.RemoteObject".into())
+        );
+        assert_eq!(value.codebases, ["https://example.invalid/classes/"]);
+        assert!(
+            value
+                .reference
+                .contains("UnicastRef2 advertised host=192.0.2.44")
+        );
+        assert_eq!(
+            value.interfaces,
+            if proxy {
+                vec!["RmiMetadataFixture$Sample"]
+            } else {
+                vec![]
+            }
+        );
+        for length in 0..bytes.len() {
+            assert!(metadata::parse(&bytes[..length]).is_err());
+        }
+        let mut trailing = bytes.clone();
+        trailing.push(0x70);
+        assert!(metadata::parse(&trailing).is_err());
+        // Unsupported factory/class/custom-data graphs cannot become generic deserialization.
+        let at = bytes.windows(11).position(|w| w == b"UnicastRef2").unwrap() + 11;
+        let mut factory = bytes.clone();
+        factory[at] = 1;
+        assert!(metadata::parse(&factory).is_err());
+        let at = bytes
+            .windows(28)
+            .position(|w| w == b"java.rmi.server.RemoteObject")
+            .unwrap();
+        let mut uid = bytes.clone();
+        uid[at + 28] ^= 1;
+        assert!(metadata::parse(&uid).is_err());
+        let mut exception = bytes;
+        exception[7] = 2;
+        assert!(metadata::parse(&exception).unwrap().is_none());
+    }
+    let call = lookup_call("unicode/🚀").unwrap();
+    assert_eq!(&call[..36], &CALL[..36]);
+    assert_eq!(&call[36..40], &2i32.to_be_bytes());
+    assert_eq!(&call[40..48], &CALL[40..]);
+    assert_eq!(call[48], 0x74);
+    assert_eq!(modified(&call[51..]).unwrap(), "unicode/🚀");
+}
+
+#[test]
+fn bounded_dump_looks_up_only_selected_registry_bindings_and_retains_prior_metadata_on_failure() {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    let server = std::thread::spawn(move || {
+        for index in 0..3 {
+            let (mut stream, _) = listener.accept().unwrap();
+            stream
+                .set_read_timeout(Some(Duration::from_secs(3)))
+                .unwrap();
+            let mut call = vec![0; 48];
+            stream.read_exact(&mut call).unwrap();
+            if index == 0 {
+                assert_eq!(call, CALL);
+                stream.write_all(&fixture()).unwrap();
+            } else {
+                assert_eq!(&call[..36], &CALL[..36]);
+                assert_eq!(&call[36..40], &2i32.to_be_bytes());
+                assert_eq!(&call[40..], &CALL[40..]);
+                let mut header = [0; 3];
+                stream.read_exact(&mut header).unwrap();
+                assert_eq!(header[0], 0x74);
+                let mut name = vec![0; u16::from_be_bytes([header[1], header[2]]) as usize];
+                stream.read_exact(&mut name).unwrap();
+                assert_eq!(
+                    modified(&name).unwrap(),
+                    if index == 1 {
+                        "service/main"
+                    } else {
+                        "unicode/🚀"
+                    }
+                );
+                let mut bytes = metadata_fixture(index == 1);
+                if index == 2 {
+                    bytes.pop();
+                }
+                stream.write_all(&bytes).unwrap();
+            }
+            crate::native_transport_fixture::finish(stream);
+        }
+        listener.set_nonblocking(true).unwrap();
+        assert!(listener.accept().is_err());
+    });
+    let row = run_dumpregistry(
+        Endpoint {
+            address,
+            host: "selected.invalid",
+            interface: "",
+            tls: false,
+        },
+        Duration::from_secs(2),
+        &mut || true,
+    )
+    .unwrap();
+    server.join().unwrap();
+    assert_eq!(row.id, "native-rmi-registry-dump");
+    assert_eq!(row.status, "observed");
+    assert_eq!(row.details["Advertised binding count"], ["4"]);
+    assert_eq!(
+        row.details["Advertised binding names"],
+        ["service/main", "unicode/🚀"]
+    );
+    assert!(
+        row.details["Binding #1 metadata"].contains(&"Interface: RmiMetadataFixture$Sample".into())
+    );
+    assert!(row.details["Binding #2 lookup"][0].starts_with("Not assessed:"));
+    assert!(crate::protocol_checks::validate(&[row]));
+}
+
+#[test]
+fn eight_successful_binding_metadata_lookups_stay_within_result_schema_bounds() {
+    let base = fixture();
+    let first = base
+        .windows(15)
+        .position(|w| w == b"\x74\x00\x0cservice/main")
+        .unwrap();
+    let mut list = base[..first - 4].to_vec();
+    list.extend(8u32.to_be_bytes());
+    for index in 0..8 {
+        let name = format!("service/{index}");
+        list.push(0x74);
+        list.extend((name.len() as u16).to_be_bytes());
+        list.extend(name.as_bytes());
+    }
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    let server = std::thread::spawn(move || {
+        for index in 0..=8 {
+            let (mut stream, _) = listener.accept().unwrap();
+            stream
+                .set_read_timeout(Some(Duration::from_secs(3)))
+                .unwrap();
+            let mut call = vec![0; 48];
+            stream.read_exact(&mut call).unwrap();
+            if index == 0 {
+                assert_eq!(call, CALL);
+                stream.write_all(&list).unwrap();
+            } else {
+                assert_eq!(&call[36..40], &2i32.to_be_bytes());
+                let mut header = [0; 3];
+                stream.read_exact(&mut header).unwrap();
+                let mut name = vec![0; u16::from_be_bytes([header[1], header[2]]) as usize];
+                stream.read_exact(&mut name).unwrap();
+                assert_eq!(modified(&name).unwrap(), format!("service/{}", index - 1));
+                stream.write_all(&metadata_fixture(index % 2 == 0)).unwrap();
+            }
+            crate::native_transport_fixture::finish(stream);
+        }
+        listener.set_nonblocking(true).unwrap();
+        assert!(listener.accept().is_err());
+    });
+    let row = run_dumpregistry(
+        Endpoint {
+            address,
+            host: "selected.invalid",
+            interface: "",
+            tls: false,
+        },
+        Duration::from_secs(3),
+        &mut || true,
+    )
+    .unwrap();
+    server.join().unwrap();
+    assert_eq!(row.details.len(), 11);
+    for index in 1..=8 {
+        let values = &row.details[&format!("Binding #{index} metadata")];
+        assert!(
+            values
+                .iter()
+                .any(|v| v.starts_with("Reference advertisement: UnicastRef2"))
+        );
+        assert!(values.len() <= 128 && values.iter().all(|v| v.len() <= 512));
+    }
+    assert!(crate::protocol_checks::validate(&[row]));
+}

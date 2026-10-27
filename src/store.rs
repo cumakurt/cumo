@@ -131,6 +131,9 @@ impl Store {
                 crate::advanced::validate_report(&asset.discovery)?;
                 for service in &asset.services {
                     crate::identification::validate_fingerprint(&service.fingerprint)?;
+                    if !service.valid_desktop_captures() {
+                        return Err("Invalid remote desktop capture metadata".into());
+                    }
                 }
             }
             crate::rules::validate(&task.custom_rule_snapshot).map_err(|e| {
@@ -316,8 +319,8 @@ impl Store {
                 .iter()
                 .flat_map(|t| &t.assets)
                 .flat_map(|a| &a.services)
-                .flat_map(|s| &s.web_pages)
-                .any(|page| page.screenshot.as_deref() == Some(name))
+                .flat_map(|service| service.screenshot_names())
+                .any(|stored| stored == name)
             {
                 continue;
             }
@@ -337,8 +340,8 @@ impl Store {
                 .iter()
                 .flat_map(|t| &t.assets)
                 .flat_map(|a| &a.services)
-                .flat_map(|s| &s.web_pages)
-                .any(|p| p.screenshot.as_deref() == Some(name))
+                .flat_map(|service| service.screenshot_names())
+                .any(|stored| stored == name)
         {
             return Err("Screenshot is not referenced by this workspace".into());
         }

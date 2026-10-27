@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-//! Fixed JRMP Registry.list only; restricted String[] wire decoding, never Java deserialization.
+//! Fixed JRMP Registry.list/lookup; restricted String[] wire decoding, never Java deserialization.
 use crate::{
     native_wire::{Endpoint, Error, Session},
     protocol_checks::ResultRow,
@@ -206,3 +206,131 @@ pub fn run(
 #[cfg(test)]
 #[path = "native_rmi_tests.rs"]
 mod tests;
+
+#[path = "native_rmi_metadata.rs"]
+mod metadata;
+
+fn lookup_call(name: &str) -> Result<Vec<u8>, Error> {
+    // Encode Java modified UTF-8 directly; no Java runtime or serializer is used.
+    let mut encoded = Vec::new();
+    for unit in name.encode_utf16() {
+        match unit {
+            1..=0x7f => encoded.push(unit as u8),
+            0..=0x7ff => {
+                encoded.push(0xc0 | (unit >> 6) as u8);
+                encoded.push(0x80 | (unit & 63) as u8);
+            }
+            _ => {
+                encoded.push(0xe0 | (unit >> 12) as u8);
+                encoded.push(0x80 | ((unit >> 6) & 63) as u8);
+                encoded.push(0x80 | (unit & 63) as u8);
+            }
+        }
+    }
+    if encoded.len() > 1536 {
+        return Err(Error::ByteLimit);
+    }
+    let mut call = CALL.to_vec();
+    call[36..40].copy_from_slice(&2i32.to_be_bytes()); // Registry skeleton lookup operation
+    call.push(0x74);
+    call.extend((encoded.len() as u16).to_be_bytes());
+    call.extend(encoded);
+    Ok(call)
+}
+/// Complete bounded binding inventory: fixed list followed by at most eight unique
+/// fixed lookup calls against the selected registry only. Returned references stay inert.
+pub fn run_dumpregistry(
+    endpoint: Endpoint<'_>,
+    timeout: Duration,
+    active: &mut dyn FnMut() -> bool,
+) -> Result<ResultRow, Error> {
+    let deadline = crate::native_wire::deadline(timeout);
+    let values = {
+        let mut session = Session::connect(endpoint, deadline, &mut *active)?;
+        session.send(CALL)?;
+        names(&session.until_eof(32768)?)?
+    };
+    let mut details = BTreeMap::new();
+    let observed = values.is_some();
+    if let Some(values) = values {
+        details.insert(
+            "Advertised binding count".into(),
+            vec![values.len().to_string()],
+        );
+        let mut unique = std::collections::BTreeSet::new();
+        let selected: Vec<_> = values
+            .into_iter()
+            .filter(|name| {
+                !name.is_empty()
+                    && !name.chars().any(char::is_control)
+                    && !name.contains("://")
+                    && !name.contains('@')
+                    && unique.insert(name.clone())
+            })
+            .take(8)
+            .collect();
+        details.insert("Advertised binding names".into(), selected.clone());
+        for (index, name) in selected.iter().enumerate() {
+            let result = (|| {
+                let mut session = Session::connect(endpoint, deadline, &mut *active)?;
+                session.send(&lookup_call(name)?)?;
+                metadata::parse(&session.until_eof(32768)?)
+            })();
+            let prefix = format!("Binding #{}", index + 1);
+            match result {
+                Ok(Some(value)) => {
+                    let entries = value
+                        .classes
+                        .into_iter()
+                        .map(|v| ("Class", v))
+                        .chain(value.interfaces.into_iter().map(|v| ("Interface", v)))
+                        .chain(
+                            value
+                                .codebases
+                                .into_iter()
+                                .map(|v| ("Codebase advertisement", v)),
+                        )
+                        .chain(std::iter::once((
+                            "Reference advertisement",
+                            value.reference,
+                        )))
+                        .take(128)
+                        .map(|(label, v)| {
+                            let entry = format!("{label}: {v}");
+                            if entry.len() <= 512 {
+                                entry
+                            } else {
+                                format!(
+                                    "{label}: omitted because the display value exceeds 512 bytes"
+                                )
+                            }
+                        })
+                        .collect();
+                    details.insert(format!("{prefix} metadata"), entries);
+                }
+                Ok(None) => {
+                    details.insert(format!("{prefix} lookup"), vec!["Exceptional return discarded; binding may have changed or lookup may be restricted".into()]);
+                }
+                Err(error) => {
+                    details.insert(
+                        format!("{prefix} lookup"),
+                        vec![format!("Not assessed: {}", error.reason())],
+                    );
+                    if matches!(error, Error::Cancelled | Error::Deadline) {
+                        break;
+                    }
+                }
+            }
+        }
+    } else {
+        details.insert(
+            "Return assessment".into(),
+            vec!["Exceptional list return discarded; no lookup attempted".into()],
+        );
+    }
+    details.insert("Coverage bounds".into(), vec!["Complete list up to 128 names; first eight unique display-safe names looked up. Supported fieldless static stub or dynamic proxy/RemoteObjectInvocationHandler schemas and UnicastRef/Ref2 without socket factories only; unsupported object graphs rejected. At most 128 metadata values per binding/512 bytes each; larger values omitted. Codebase URLs are advertisements, never loaded or fetched".into()]);
+    Ok(ResultRow { id: "native-rmi-registry-dump".into(), title: "RMI registry binding metadata".into(),
+        status: if observed { "observed" } else { "not_assessed" }.into(), severity: "info".into(), details,
+        evidence: "Pinned deadline-bound JRMP v2 SingleOp Registry.list and bounded Registry.lookup calls with native allowlisted wire parsing. Classes, interfaces, codebase locations and reference endpoints remain unauthenticated advertisements. Prior list/lookup observations survive later lookup failure. No Java execution, class loading, generic deserialization, remote object method, DGC, callback, mutation, credential attempt or returned endpoint request occurs".into(),
+        recommendation: "Restrict registry exposure and independently validate application authorization and advertised reference identity".into() })
+}

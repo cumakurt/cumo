@@ -19,10 +19,10 @@ document.addEventListener('submit',async event=>{
  const form=event.target,workspace=detectionContext();
  const lines=s=>s.split(/\r?\n/).map(s=>s.trim()).filter(Boolean);
  let body;try{body={authorized:form.elements.authorized.checked,domains:lines(form.elements.domains.value),controllers:lines(form.elements.controllers.value).map(line=>{const parts=line.split(/\s+/);if(parts.length>2)throw new Error('Use IP and optional certificate hostname');return {address:parts[0],hostname:parts[1]||''};}),allowed_networks:form.elements.scope.value,dns_server:form.elements.dns.value.trim()||null,username:form.elements.username.value,password:form.elements.password.value,ca_certificate:form.elements.ca_certificate.value};}catch(error){adMessage=error.message;form.querySelector('[role="status"]').textContent=adMessage;return;}
- form.elements.password.value='';form.elements.username.value='';adBusy=true;adMessage=adText('Assessment running; maximum 90 seconds.','Denetim çalışıyor; en fazla 90 saniye.');form.querySelector('[role="status"]').textContent=adMessage;form.querySelector('button[type="submit"]').disabled=true;
+ adBusy=true;adMessage=adText('Assessment running; maximum 90 seconds.','Denetim çalışıyor; en fazla 90 saniye.');form.querySelector('[role="status"]').textContent=adMessage;form.querySelector('button[type="submit"]').disabled=true;
  try{await api('/api/ad/assess',body,120000);if(workspace===detectionContext()){await refreshAd(true);adMessage=adText('Read-only assessment completed.','Salt okunur denetim tamamlandı.');}}
  catch(error){if(workspace===detectionContext())adMessage=error.message;}
- finally{body.password='';body.username='';adBusy=false;if(page==='tasks'){document.activeElement?.blur();render();}}
+ finally{body.password='';body.username='';if(form.elements.password)form.elements.password.value='';if(form.elements.username)form.elements.username.value='';adBusy=false;if(page==='tasks'){document.activeElement?.blur();render();}}
 });
 document.addEventListener('click',event=>{const el=event.target.closest('[data-ad-export]');if(!el?.dataset?.adExport)return;const report=adData?.reports.find(r=>r.id===el.dataset.adExport);if(!report)return;const url=URL.createObjectURL(new Blob([JSON.stringify(report,null,2)],{type:'application/json'}));const a=document.createElement('a');a.href=url;a.download=`cumo-ad-${report.id}.json`;a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);});
 

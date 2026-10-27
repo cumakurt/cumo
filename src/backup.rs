@@ -162,8 +162,7 @@ pub fn create(db: &Store, pass: &str) -> Result<String, String> {
         .iter()
         .flat_map(|t| &t.assets)
         .flat_map(|a| &a.services)
-        .flat_map(|s| &s.web_pages)
-        .filter_map(|p| p.screenshot.as_deref())
+        .flat_map(|service| service.screenshot_names())
         .collect::<std::collections::BTreeSet<_>>();
     let mut total = serde_json::to_vec(&workspace)
         .map_err(|e| e.to_string())?
@@ -246,6 +245,9 @@ fn decode(db: &Store, id: &str, pass: &str) -> Result<(Snapshot, Vec<u8>), Strin
             for s in &a.services {
                 crate::identification::validate_fingerprint(&s.fingerprint)?;
                 crate::auth::validate_report(&s.audit)?;
+                if !s.valid_desktop_captures() {
+                    return Err("Invalid backup remote desktop capture".into());
+                }
                 if s.port == 0 {
                     return Err("Invalid backup service port".into());
                 }
@@ -258,6 +260,11 @@ fn decode(db: &Store, id: &str, pass: &str) -> Result<(Snapshot, Vec<u8>), Strin
                     {
                         return Err("Backup is missing a referenced screenshot".into());
                     }
+                }
+                if s.screenshot_names()
+                    .any(|name| !snapshot.screenshots.contains_key(name))
+                {
+                    return Err("Backup is missing a referenced screenshot".into());
                 }
             }
         }

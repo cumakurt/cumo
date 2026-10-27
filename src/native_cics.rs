@@ -90,6 +90,16 @@ pub fn from_screen(screen: &ResultRow) -> Option<ResultRow> {
     (!markers.is_empty()).then(|| observed(markers))
 }
 
+/// Explicit opt-in session inventory; credentials are single supplied values.
+pub fn configured(
+    endpoint: crate::native_wire::Endpoint<'_>,
+    credentials: Option<(&str, &str)>,
+    timeout: std::time::Duration,
+    active: &mut dyn FnMut() -> bool,
+) -> Result<ResultRow, crate::native_wire::Error> {
+    crate::native_tn3270::cics_inventory(endpoint, credentials, timeout, active)
+}
+
 #[cfg(test)]
 #[path = "native_cics_tests.rs"]
 mod tests;

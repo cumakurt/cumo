@@ -43,12 +43,27 @@ fn implicit_tls(identified: &str, port: u16) -> bool {
             | "NRPE-V2-TLS"
             | "MQTTS"
             | "MQTT-TLS"
+            | "IRCS"
+            | "IRC-TLS"
             | "FINGERS"
             | "FINGER-TLS"
     ) || (identified.is_empty()
         && matches!(
             port,
-            322 | 465 | 8883 | 990 | 992 | 993 | 995 | 636 | 3269 | 5061 | 5666 | 5671 | 563 | 5223
+            322 | 465
+                | 8883
+                | 990
+                | 992
+                | 993
+                | 995
+                | 636
+                | 3269
+                | 5061
+                | 5666
+                | 5671
+                | 563
+                | 5223
+                | 6697
         ))
 }
 pub(crate) fn codes(session: &mut Session<'_>, strict: bool) -> Result<(u16, Vec<String>), Error> {
@@ -341,10 +356,21 @@ pub fn confirmed_protocol(rows: &[ResultRow]) -> Option<&'static str> {
         })
         .find_map(|row| match row.id.as_str() {
             "native-ajp-headers" | "native-ajp-methods" => Some("AJP/1.3"),
-            "native-rdp-ntlm-info" => Some("RDP"),
+            "native-rdp-ntlm-info" | "native-rdp-enum-encryption" => Some("RDP"),
             "native-vnc-info" => Some("VNC"),
             "native-socks-authentication" => Some("SOCKS5"),
-            "native-netbus-info" | "native-netbus-version" => Some("NetBus"),
+            "native-smb-enum-domains"
+            | "native-smb-enum-users"
+            | "native-smb-enum-groups"
+            | "native-smb-enum-sessions" => Some("SMB"),
+            "native-dns-brute" | "native-dns-ip6-arpa-scan" => Some("DNS"),
+            "native-omp2-enum-targets" => Some("GMP"),
+            "native-pcworx-info" => Some("PC Worx"),
+            "native-vnc-title" => Some("VNC"),
+            "native-netbus-info"
+            | "native-netbus-version"
+            | "native-netbus-authenticated-inventory"
+            | "native-netbus-anonymous-access" => Some("NetBus"),
             "native-acarsd-info" => Some("acarsd"),
             "native-versant-info" => Some("Versant"),
             "native-maxdb-info" => Some("MaxDB"),
@@ -371,7 +397,7 @@ pub fn confirmed_protocol(rows: &[ResultRow]) -> Option<&'static str> {
             "native-openflow-info" => Some("OpenFlow"),
             "native-mqtt-system-version" => Some("MQTT"),
             "native-jdwp-version" => Some("JDWP"),
-            "native-irc-info" => Some("IRC"),
+            "native-irc-info" | "native-irc-botnet-channels" => Some("IRC"),
             "native-dicom-ping" => Some("DICOM"),
             "native-ganglia-info" => Some("Ganglia"),
             "native-fins-controller-info" => Some("FINS/TCP"),
@@ -382,12 +408,17 @@ pub fn confirmed_protocol(rows: &[ResultRow]) -> Option<&'static str> {
             "native-xmpp-info" => Some("XMPP"),
             "native-bitcoin-info" | "native-bitcoin-getaddr" => Some("Bitcoin"),
             "native-openlookup-info" => Some("OpenLookup"),
-            "native-rmi-registry-list" => Some("RMI registry"),
+            "native-rmi-registry-list" | "native-rmi-registry-dump" => Some("RMI registry"),
             "native-giop-naming-list" => Some("GIOP"),
-            "native-nrpe-version" => Some("NRPE"),
+            "native-nrpe-version" | "native-nrpe-configured-checks" => Some("NRPE"),
             "native-finger-users" => Some("Finger"),
             "native-ident-control-owner" => Some("IDENT"),
             "native-tn3270-initial-screen" => Some("TN3270"),
+            "native-cics-inventory" => Some("CICS"),
+            "native-dicom-info" => Some("DICOM"),
+            "native-nfs-showmount" => Some("NFS mount"),
+            "native-mssql-instance-inventory" => Some("MSSQL"),
+            "native-ftp-anonymous-listing" => Some("FTP"),
             "native-nfs4-space" | "native-nfs4-root-list" => Some("NFSv4"),
             "native-ftp-system"
                 if row
@@ -1048,5 +1079,291 @@ pub fn run(
     {
         rows.push(row);
     }
+    rows
+}
+
+/// Explicitly configured metadata inventories share the normal selected endpoint,
+/// cancellation and task lifecycle. Supplied secrets never enter result rows.
+pub fn run_configured(
+    endpoint: Endpoint<'_>,
+    identified: &str,
+    options: &crate::advanced::Options,
+    allowed_ports: &[u16],
+    audit: &crate::auth::AuditConfig,
+    timeout: Duration,
+    mut active: impl FnMut() -> bool,
+) -> Vec<ResultRow> {
+    let name = identified.to_ascii_uppercase();
+    let selected = |names: &[&str], ports: &[u16]| {
+        names.contains(&name.as_str())
+            || (name.is_empty() && ports.contains(&endpoint.address.port()))
+    };
+    let smb = selected(
+        &["SMB", "SMB2", "SMB3", "MICROSOFT-DS", "NETBIOS-SSN"],
+        &[139, 445],
+    );
+    let mut rows = if smb {
+        crate::native_smb::complete(endpoint, timeout, &mut active)
+    } else if selected(
+        &["RMI", "RMI REGISTRY", "RMI-REGISTRY", "JRMP", "RMI-TLS"],
+        &[1099],
+    ) {
+        vec![
+            crate::native_rmi::run_dumpregistry(
+                Endpoint {
+                    tls: endpoint.tls || implicit_tls(identified, endpoint.address.port()),
+                    ..endpoint
+                },
+                timeout,
+                &mut active,
+            )
+            .unwrap_or_else(|error| {
+                crate::native_wire::failed(
+                    "native-rmi-registry-dump",
+                    "RMI registry binding metadata",
+                    error,
+                )
+            }),
+        ]
+    } else {
+        run(endpoint, identified, timeout, &mut active)
+    };
+    let protected = Endpoint {
+        tls: endpoint.tls
+            || implicit_tls(identified, endpoint.address.port())
+            || name == "DICOM-TLS"
+            || name == "DICOMS"
+            || (name.is_empty() && endpoint.address.port() == 2762),
+        ..endpoint
+    };
+    if selected(
+        &["NFS", "MOUNTD", "NFS-MOUNT", "NFS MOUNT", "RPC MAPPER"],
+        &[111, 20048],
+    ) && active()
+    {
+        rows.push(crate::native_nfs_mount::run(
+            protected,
+            allowed_ports,
+            timeout,
+            &mut active,
+        ));
+    }
+    if selected(&["MSSQL", "MSSQL-TLS", "TDS", "TDS-TLS"], &[1433]) && active() {
+        rows.push(crate::native_mssql_info::run(
+            protected,
+            timeout,
+            &mut active,
+        ));
+    }
+    if options.smb_inventory && smb && active() {
+        let ids = if options.smb_share.is_empty() {
+            vec!["native-smb-enum-shares"]
+        } else {
+            vec!["native-smb-enum-shares", "native-smb-ls"]
+        };
+        rows.extend(crate::native_smb_inventory::run(
+            protected,
+            audit,
+            &options.smb_share,
+            &options.smb_directory,
+            &ids,
+            timeout,
+            &mut active,
+        ));
+    }
+    if options.smb_server_inventory && smb && active() {
+        rows.extend(crate::native_smb_server::run(
+            protected,
+            audit,
+            &["native-smb-enum-sessions"],
+            timeout,
+            &mut active,
+        ));
+    }
+    if options.smb_account_inventory && smb && active() {
+        rows.extend(crate::native_smb_accounts::run(
+            protected,
+            audit,
+            &[
+                "native-smb-enum-domains",
+                "native-smb-enum-users",
+                "native-smb-enum-groups",
+            ],
+            timeout,
+            &mut active,
+        ));
+    }
+    if options.omp_target_inventory
+        && crate::native_omp_targets::selected(endpoint.address.port(), identified)
+        && active()
+    {
+        rows.extend(crate::native_omp_targets::run(
+            Endpoint {
+                tls: true,
+                ..endpoint
+            },
+            audit,
+            timeout,
+            &mut active,
+        ));
+    }
+    if (!options.dns_candidates.is_empty() || !options.dns_ipv6_scope.is_empty())
+        && selected(&["DNS", "DOMAIN"], &[53])
+        && active()
+    {
+        rows.extend(crate::native_dns_candidates::run(
+            protected,
+            &options.dns_zone,
+            &options.dns_candidates,
+            &options.dns_ipv6_scope,
+            timeout,
+            &mut active,
+        ));
+    }
+    let mut append = |result: Result<ResultRow, Error>, id: &str, title: &str| {
+        rows.push(result.unwrap_or_else(|error| crate::native_wire::failed(id, title, error)));
+    };
+    if selected(
+        &["DICOM", "DICOM-TLS", "DICOMS"],
+        &[104, 2345, 2761, 2762, 4242, 11112],
+    ) && active()
+    {
+        append(
+            crate::native_dicom::inventory(protected, timeout, &mut active),
+            "native-dicom-info",
+            "DICOM SOP and transfer-syntax inventory",
+        );
+    }
+    if !options.ftp_data_ports.is_empty() && selected(&["FTP", "FTPS"], &[21, 990]) && active() {
+        append(
+            crate::native_ftp::anonymous_listing(
+                protected,
+                &options.ftp_data_ports,
+                timeout,
+                &mut active,
+            ),
+            "native-ftp-anonymous-listing",
+            "Anonymous FTP directory inventory",
+        );
+    }
+    if !options.nrpe_checks.is_empty()
+        && selected(
+            &[
+                "NRPE",
+                "NRPES",
+                "NRPE-TLS",
+                "NRPE-TCP",
+                "NRPE-V2-TLS",
+                "NRPE-V2-TCP",
+            ],
+            &[5666],
+        )
+        && active()
+    {
+        let version = if name.starts_with("NRPE-V2-") {
+            crate::native_nrpe::Version::V2
+        } else {
+            crate::native_nrpe::Version::V4
+        };
+        append(
+            crate::native_nrpe::configured(
+                protected,
+                version,
+                &options.nrpe_checks,
+                timeout,
+                &mut active,
+            ),
+            "native-nrpe-configured-checks",
+            "Configured NRPE monitoring checks",
+        );
+    }
+    if options.cics_inventory
+        && selected(
+            &["CICS", "TN3270", "TN3270E", "TELNET", "TELNETS"],
+            &[23, 992, 1023],
+        )
+        && active()
+    {
+        let credential =
+            if audit.enabled && audit.usernames.len() == 1 && audit.passwords.len() == 1 {
+                Some((audit.usernames[0].as_str(), audit.passwords[0].as_str()))
+            } else {
+                None
+            };
+        append(
+            crate::native_cics::configured(protected, credential, timeout, &mut active),
+            "native-cics-inventory",
+            "CICS read-only system and resource inventory",
+        );
+    }
+    if options.netbus_inventory && selected(&["NETBUS", "NETBUS-SERVER"], &[12345]) && active() {
+        if audit.enabled && audit.passwords.len() == 1 {
+            append(
+                crate::native_netbus::configured(
+                    protected,
+                    &audit.passwords[0],
+                    timeout,
+                    &mut active,
+                ),
+                "native-netbus-authenticated-inventory",
+                "NetBus single-credential host inventory",
+            );
+        } else {
+            append(
+                Err(Error::InvalidResponse),
+                "native-netbus-authenticated-inventory",
+                "NetBus inventory requires one explicitly supplied password",
+            );
+        }
+    }
+    if options.netbus_anonymous_check
+        && selected(&["NETBUS", "NETBUS-SERVER"], &[12345])
+        && active()
+    {
+        append(
+            crate::native_netbus::anonymous_access(protected, timeout, &mut active),
+            "native-netbus-anonymous-access",
+            "NetBus unauthenticated super-login assessment",
+        );
+    }
+    if selected(&["PCWORX", "PC WORX"], &[1962]) && active() {
+        append(
+            crate::native_pcworx::query(protected, timeout, &mut active),
+            "native-pcworx-info",
+            "PC Worx device identification",
+        );
+    }
+    if options.irc_guest_inventory
+        && !options.irc_channels.is_empty()
+        && selected(&["IRC", "IRCS", "IRC-TLS"], &[194, 6667, 6697])
+        && active()
+    {
+        append(
+            crate::native_irc_channels::run(
+                protected,
+                timeout,
+                &options.irc_channels,
+                true,
+                &mut active,
+            ),
+            "native-irc-botnet-channels",
+            "IRC selected channel inventory",
+        );
+    }
+    if selected(&["RDP", "MS-WBT-SERVER"], &[3389]) && active() {
+        rows.extend(crate::native_rdp_encryption::probe_on(
+            endpoint,
+            timeout,
+            &mut active,
+        ));
+    }
+    if selected(&["VNC", "RFB"], &[5900, 5901, 5902]) && active() {
+        rows.extend(crate::native_vnc_title::run(
+            protected,
+            timeout,
+            &mut active,
+        ));
+    }
+    crate::protocol_checks::bound(&mut rows);
     rows
 }

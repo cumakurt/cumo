@@ -293,6 +293,15 @@ pub fn dispatch(
     if path == "/api/detection" || path.starts_with("/api/detection/") {
         return crate::detection_api::dispatch(store, method, path, body);
     }
+    if method == "POST" && path == "/api/native/geolocation-kml" {
+        if body.len() > 262144 {
+            return Err("Location map request exceeds 256 KiB".into());
+        }
+        let request = serde_json::from_slice::<crate::native_geo_export::Request>(body)
+            .map_err(|_| "Invalid location map request")?;
+        return serde_json::to_value(crate::native_geo_export::render(request)?)
+            .map_err(|_| "Location map encoding failed".into());
+    }
     if method == "POST" && path == "/api/native/prepare-targets" {
         if body.len() > 65536 {
             return Err("Target preparation request exceeds 64 KiB".into());
@@ -330,7 +339,7 @@ pub fn dispatch(
     }
     if method == "POST" && path == "/api/scan/preview" {
         let request: NewTask = decode(body)?;
-        let (hosts, ports) = task_endpoints(&request)?;
+        let (hosts, ports) = crate::model::preview_task_endpoints(&request)?;
         crate::scan_policy::check(
             &db.workspace.assurance.policy,
             &hosts,
@@ -347,7 +356,7 @@ pub fn dispatch(
                 .is_ok_and(|target| target.host.parse::<std::net::Ipv6Addr>().is_ok())
         });
         return Ok(
-            json!({"preflight":crate::scan_runtime::preflight(&db.workspace.settings,ipv6),"targets":hosts.len(),"progress_units":total_endpoints(&request,&hosts,&ports),"retry_limit":1,"trace_route":request.advanced.trace_route,"trace_port":request.advanced.trace_port,"local_neighbor":request.advanced.local_neighbor,"extended_checks":request.advanced.extended_checks,"resolved":false,"queued":false}),
+            json!({"preflight":crate::scan_runtime::preflight(&db.workspace.settings,ipv6),"targets":hosts.len(),"progress_units":total_endpoints(&request,&hosts,&ports),"retry_limit":1,"trace_route":request.advanced.trace_route,"trace_port":request.advanced.trace_port,"local_neighbor":request.advanced.local_neighbor,"extended_checks":request.advanced.extended_checks,"resolved":false,"queued":false,"credentials_verified":false}),
         );
     }
     if method == "GET" && path == "/api/scan/preflight" {
@@ -758,8 +767,7 @@ pub fn dispatch(
             .into_iter()
             .flat_map(|task| &task.assets)
             .flat_map(|asset| &asset.services)
-            .flat_map(|service| &service.web_pages)
-            .filter_map(|page| page.screenshot.clone())
+            .flat_map(|service| service.screenshot_names().map(str::to_owned))
             .collect::<Vec<_>>()
     } else {
         Vec::new()
@@ -817,7 +825,11 @@ pub fn dispatch(
         },
         "/api/tasks"=> {
             let request:NewTask=decode(body)?;
-            crate::auth::validate(&request.audit)?;
+            if request.advanced.netbus_inventory {
+                crate::auth::validate_netbus_inventory(&request.audit)?;
+            } else {
+                crate::auth::validate(&request.audit)?;
+            }
             if let Some(config)=&request.safe_discovery {crate::surface_api::validate_new(&request,config)?;}
             if request.ad_discovery {crate::ad_discovery::validate_new(&request)?;if db.workspace.ad_discoveries.len()>=10{return Err("Remove an old AD discovery task before creating more than 10 jobs".into());}}
             // The assessment switch is task-scoped; individual rule selection remains disabled.
@@ -958,6 +970,13 @@ pub fn dispatch(
                     for service in &mut asset.services {
                         crate::identification::validate_fingerprint(&service.fingerprint)?;
                         crate::auth::validate_report(&service.audit)?;
+                        if !service.valid_desktop_captures() {return Err("Invalid imported remote desktop capture".into());}
+                        for capture in &mut service.desktop_captures {
+                            if capture.screenshot.take().is_some() {
+                                capture.screenshot_error=Some("Screenshot files are not included in JSON backups; run a new port analysis to capture again".into());
+                                capture.width=None; capture.height=None;
+                            }
+                        }
                         if service.web_pages.len()>2 {return Err("A service can contain at most two web endpoints".into());}
                         for page in &mut service.web_pages {
                             if !crate::web::valid_page(page, &asset.host, service.port) {return Err("Invalid imported web endpoint".into());}
@@ -1425,6 +1444,152 @@ mod tests {
     }
 
     #[test]
+    fn configured_inventory_readiness_needs_no_secret_but_enqueue_still_requires_one() {
+        let (directory, store) = rule_test_store();
+        let before = dispatch(&store, "GET", "/api/export", b"").unwrap();
+        let request = json!({"name":"Configured inventory preview","targets":"192.0.2.10","ports":"12345","audit":{"enabled":true},"nuclei":false,"advanced":{"tcp":true,"extended_checks":true,"netbus_inventory":true}});
+        let response = dispatch(
+            &store,
+            "POST",
+            "/api/scan/preview",
+            &serde_json::to_vec(&request).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(response["credentials_verified"], false);
+        assert_eq!(response["resolved"], false);
+        assert_eq!(response["queued"], false);
+        assert!(
+            dispatch(
+                &store,
+                "POST",
+                "/api/tasks",
+                &serde_json::to_vec(&request).unwrap()
+            )
+            .unwrap_err()
+            .contains("exactly one supplied password")
+        );
+        assert_eq!(dispatch(&store, "GET", "/api/export", b"").unwrap(), before);
+        let mut configured = request;
+        configured["audit"]["passwords"] = json!(["isolated-fixture-password"]);
+        let parsed: NewTask = serde_json::from_value(configured).unwrap();
+        assert!(crate::model::task_endpoints(&parsed).is_ok());
+        let accepted=dispatch(&store,"POST","/api/tasks",&serde_json::to_vec(&serde_json::json!({"name":"Password-only inventory","targets":"192.0.2.10","ports":"12345","audit":{"enabled":true,"passwords":["isolated-fixture-password"]},"nuclei":false,"advanced":{"tcp":true,"extended_checks":true,"netbus_inventory":true}})).unwrap()).unwrap();
+        assert!(accepted["id"].as_str().is_some());
+        assert!(
+            !dispatch(&store, "GET", "/api/export", b"")
+                .unwrap()
+                .to_string()
+                .contains("isolated-fixture-password")
+        );
+        assert!(
+            store.lock().unwrap().workspace.tasks.iter().any(|task| task
+                .audit
+                .usernames
+                .is_empty()
+                && task.advanced.netbus_inventory)
+        );
+        drop(store);
+        fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn smb_preview_does_not_need_secrets_and_enqueue_enforces_one_explicit_pair() {
+        let (directory, store) = rule_test_store();
+        let before = dispatch(&store, "GET", "/api/export", b"").unwrap();
+        let mut request = json!({"name":"Signed SMB inventory","targets":"192.0.2.10","ports":"445","nuclei":false,
+            "audit":{"enabled":true},"advanced":{"tcp":true,"extended_checks":true,"smb_inventory":true,"smb_share":"Public","smb_directory":"reports"}});
+        let preview = dispatch(
+            &store,
+            "POST",
+            "/api/scan/preview",
+            &serde_json::to_vec(&request).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(preview["credentials_verified"], false);
+        assert_eq!(preview["queued"], false);
+        assert!(
+            dispatch(
+                &store,
+                "POST",
+                "/api/tasks",
+                &serde_json::to_vec(&request).unwrap()
+            )
+            .unwrap_err()
+            .contains("exactly one supplied")
+        );
+        assert_eq!(dispatch(&store, "GET", "/api/export", b"").unwrap(), before);
+        request["audit"]["usernames"] = json!(["fixture-user"]);
+        request["audit"]["passwords"] = json!(["placeholder-only"]);
+        dispatch(
+            &store,
+            "POST",
+            "/api/tasks",
+            &serde_json::to_vec(&request).unwrap(),
+        )
+        .unwrap();
+        let exported = dispatch(&store, "GET", "/api/export", b"").unwrap();
+        assert!(!exported.to_string().contains("placeholder-only"));
+        assert!(
+            exported["tasks"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|task| task["advanced"]["smb_share"] == "Public")
+        );
+        drop(store);
+        fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn location_export_and_configured_inventory_previews_never_mutate_or_launch_tasks() {
+        let (directory, store) = rule_test_store();
+        let before = dispatch(&store, "GET", "/api/export", b"").unwrap();
+        let body = serde_json::to_vec(&json!({"values":"192.0.2.5,41,29,Office & lab"})).unwrap();
+        let result = dispatch(&store, "POST", "/api/native/geolocation-kml", &body).unwrap();
+        assert_eq!(result["points"], 1);
+        assert_eq!(result["network_requests"], 0);
+        assert_eq!(result["task_created"], false);
+        assert!(result["kml"].as_str().unwrap().contains("29,41,0"));
+        assert!(
+            dispatch(
+                &store,
+                "POST",
+                "/api/native/geolocation-kml",
+                br#"{"values":"192.0.2.1,NaN,0"}"#
+            )
+            .is_err()
+        );
+        for flag in [
+            "smb_server_inventory",
+            "smb_account_inventory",
+            "omp_target_inventory",
+        ] {
+            let req = json!({"name":"Inventory readiness","targets":"192.0.2.10","ports":"445,9390","nuclei":false,"audit":{"enabled":true},"advanced":{"tcp":true,"extended_checks":true,(flag):true}});
+            let preview = dispatch(
+                &store,
+                "POST",
+                "/api/scan/preview",
+                &serde_json::to_vec(&req).unwrap(),
+            )
+            .unwrap();
+            assert_eq!(preview["credentials_verified"], false);
+            assert_eq!(preview["queued"], false);
+            assert!(
+                dispatch(
+                    &store,
+                    "POST",
+                    "/api/tasks",
+                    &serde_json::to_vec(&req).unwrap()
+                )
+                .is_err()
+            );
+        }
+        assert_eq!(dispatch(&store, "GET", "/api/export", b"").unwrap(), before);
+        drop(store);
+        fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
     fn offline_target_preparation_never_creates_a_task_or_mutates_the_workspace() {
         let (directory, store) = rule_test_store();
         let before = dispatch(&store, "GET", "/api/export", b"").unwrap();
@@ -1468,6 +1633,31 @@ mod tests {
             )
             .is_err()
         );
+        for (request, count) in [
+            (
+                json!({"mode":"xml","host_state":"down","address_family":"ipv6","values":"<scan><host><status state='down'/><address addr='2001:db8::1' addrtype='ipv6'/></host></scan>"}),
+                1,
+            ),
+            (
+                json!({"mode":"ipv4_in_ipv6","prefix":"2001:db8::/96","values":"192.0.2.0/30"}),
+                4,
+            ),
+            (
+                json!({"mode":"ipv6_suffixes","prefix":"2001:db8::/64","values":"","segments":2}),
+                2,
+            ),
+        ] {
+            let response = dispatch(
+                &store,
+                "POST",
+                "/api/native/prepare-targets",
+                &serde_json::to_vec(&request).unwrap(),
+            )
+            .unwrap();
+            assert_eq!(response["targets"].as_array().unwrap().len(), count);
+            assert_eq!(response["network_requests"], 0);
+            assert_eq!(response["task_created"], false);
+        }
         assert_eq!(dispatch(&store, "GET", "/api/export", b"").unwrap(), before);
         drop(store);
         fs::remove_dir_all(directory).unwrap();

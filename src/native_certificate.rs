@@ -362,3 +362,63 @@ pub(crate) fn rsa_key(bytes: &[u8]) -> Result<Option<(&[u8], u64)>, Error> {
 #[cfg(test)]
 #[path = "native_certificate_tests.rs"]
 mod tests;
+
+/// Present the full typed certificate already collected by the TLS transport.
+/// Public certificate contents are advertisements, not trust or patch evidence.
+pub fn metadata(certificate: &crate::tls::CertificateInfo) -> ResultRow {
+    let mut details = std::collections::BTreeMap::new();
+    let mut add = |key: &str, value: &str| {
+        if !value.is_empty() {
+            let mut bounded: String = value.chars().take(512).collect();
+            while bounded.len() > 512 {
+                bounded.pop();
+            }
+            details.insert(key.into(), vec![bounded]);
+        }
+    };
+    add("Subject", &certificate.subject);
+    add("Issuer", &certificate.issuer);
+    add("SHA-256", &certificate.sha256);
+    add("Certificate SHA-1 (legacy)", &certificate.sha1);
+    add("Public key SHA-256 (SPKI)", &certificate.public_key_sha256);
+    add("Serial number", &certificate.serial_number_hex);
+    add("Signature algorithm", &certificate.signature_algorithm);
+    add("Public key algorithm", &certificate.public_key_algorithm);
+    if let Some(bits) = certificate.public_key_bits {
+        add("Public key bits", &bits.to_string());
+    }
+    details.insert("Extension inventory".into(), vec![format!("{} typed public certificate extensions; complete values and encoded metadata are retained in the certificate inventory", certificate.extensions.len())]);
+    details.insert(
+        "Metadata coverage".into(),
+        vec![
+            if certificate.metadata_complete {
+                "Complete bounded certificate metadata decoded"
+            } else {
+                "Legacy or incomplete certificate metadata; unavailable fields are not inferred"
+            }
+            .into(),
+        ],
+    );
+    ResultRow { id:"native-certificate-inventory".into(), title:"TLS certificate inventory".into(),status:if certificate.metadata_complete {"observed"}else{"not_assessed"}.into(),severity:"info".into(),details,evidence:"Typed metadata from the already-observed peer certificate: subject, issuer, validity/name-match state, serial, signature/public-key algorithms and public extensions. Full bounded extension values are preserved separately from the compact result. No additional handshake, AIA/CRL fetch, DNS or returned-target access. Inventory does not establish certificate trust, endpoint ownership or vulnerability".into(),recommendation:"Inspect the stored public certificate fields; validate trusted identity and application access policy separately".into() }
+}
+
+#[cfg(test)]
+mod metadata_tests {
+    #[test]
+    fn typed_certificate_inventory_is_display_bounded_without_changing_public_metadata() {
+        let certificate = crate::tls::CertificateInfo {
+            subject: "İ".repeat(1000),
+            serial_number_hex: "01".into(),
+            signature_algorithm: "sha256WithRSAEncryption".into(),
+            public_key_algorithm: "RSA".into(),
+            public_key_bits: Some(2048),
+            metadata_complete: true,
+            ..Default::default()
+        };
+        let row = super::metadata(&certificate);
+        assert_eq!(row.id, "native-certificate-inventory");
+        assert_eq!(row.status, "observed");
+        assert!(crate::protocol_checks::validate(&[row]));
+        assert_eq!(certificate.subject.len(), 2000);
+    }
+}

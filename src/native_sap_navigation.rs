@@ -136,3 +136,95 @@ pub fn run(
 #[cfg(test)]
 #[path = "native_sap_navigation_tests.rs"]
 mod tests;
+
+/// Assess the anonymous KM root listing, without following any listed object.
+pub fn complete(
+    endpoint: Endpoint<'_>,
+    deadline: Instant,
+    active: &mut dyn FnMut() -> bool,
+) -> Vec<ResultRow> {
+    let mut row=ResultRow{id:"native-http-sap-km-root-listing".into(),title:"Anonymous SAP KM root directory listing".into(),status:"not_assessed".into(),severity:"info".into(),evidence:"One unauthenticated GET requests /irj/go/km/navigation?Uri=/ on the selected pinned endpoint. Strict inert HTML must contain at least two distinct nonroot navigation Uri targets and a KM listing-label marker. Counts are retained; file/folder/user labels, LDAP identities, targets and HTML are discarded. This establishes an anonymously returned listing-shaped response, not filesystem ownership, private-object access or a specific CVE. No listed link, login, script, redirect or write is followed".into(),recommendation:"Review anonymous KM root visibility and repository permissions; verify sensitivity using an authorized inventory".into(),..Default::default()};
+    let result = (|| {
+        let response = crate::native_http::selected_resource(
+            endpoint,
+            "/irj/go/km/navigation?Uri=/",
+            true,
+            deadline,
+            active,
+        )?;
+        if response.status != 200 {
+            return Ok(format!(
+                "Root listing HTTP {}; no successful listing observed",
+                response.status
+            ));
+        }
+        if !response.mime.as_deref().is_some_and(|m| {
+            m.split(';')
+                .next()
+                .is_some_and(|m| m.trim().eq_ignore_ascii_case("text/html"))
+        }) {
+            return Err(Error::InvalidResponse);
+        }
+        let counts = parse(&response.body)?;
+        let html = std::str::from_utf8(&response.body).map_err(|_| Error::InvalidResponse)?;
+        if !listing_marker(html) {
+            return Err(Error::InvalidResponse);
+        }
+        row.status = "risk_indicator".into();
+        row.severity = "low".into();
+        Ok(format!(
+            "Anonymous KM root listing: {} distinct nonroot entries; {} navigation anchors; label/target values discarded",
+            counts.distinct, counts.matched
+        ))
+    })();
+    row.details.insert(
+        "Root listing assessment".into(),
+        vec![result.unwrap_or_else(|e| format!("Not assessed: {}", e.reason()))],
+    );
+    vec![row]
+}
+fn listing_marker(html: &str) -> bool {
+    // Parse attributes of actual tags rather than matching comments or script text.
+    let lower = html.to_ascii_lowercase();
+    let mut at = 0;
+    while let Some(n) = lower[at..].find('<') {
+        at += n;
+        if lower[at..].starts_with("<!--") {
+            let Some(n) = lower[at + 4..].find("-->") else {
+                return false;
+            };
+            at += n + 7;
+            continue;
+        }
+        let Some(end) = crate::native_html::end_tag(&html[at + 1..]).map(|n| at + 1 + n) else {
+            return false;
+        };
+        let tag = &html[at + 1..end];
+        let size = tag.bytes().take_while(u8::is_ascii_alphanumeric).count();
+        if size > 0
+            && matches!(
+                &lower[at + 1..at + 1 + size],
+                "script" | "style" | "template"
+            )
+        {
+            let marker = format!("</{}>", &lower[at + 1..at + 1 + size]);
+            at = end + 1;
+            let Some(n) = lower[at..].find(&marker) else {
+                return false;
+            };
+            at += n + marker.len();
+            continue;
+        }
+        if size > 0
+            && let Some(attrs) = crate::native_html::attributes(&tag[size..])
+            && attrs.get("class").is_some_and(|v| {
+                v.split_ascii_whitespace()
+                    .any(|c| c.eq_ignore_ascii_case("urTxtStd"))
+            })
+        {
+            return true;
+        }
+        at = end + 1;
+    }
+    false
+}

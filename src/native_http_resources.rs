@@ -544,3 +544,7 @@ pub fn run(
 #[cfg(test)]
 #[path = "native_http_resources_tests.rs"]
 mod tests;
+
+#[path = "native_http_workflows.rs"]
+mod workflows;
+pub use workflows::complete;

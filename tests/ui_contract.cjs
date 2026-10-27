@@ -71,9 +71,21 @@ assert.equal(nativeOptIn.mms_identify,true);
 assert.equal(nativeOptIn.ssh_userauth_username,'selected-user');
 assert.equal(nativeOptIn.ssh_userauth_public_key,'ssh-ed25519 PUBLIC_SCOPE');
 assert.equal(nativeOptIn.ssh_userauth_hostkey,'SHA256:PUBLIC_PIN');
-checks+=21;
+assert.deepEqual(nativeDefaults.nrpe_checks,[]);
+assert.deepEqual(nativeDefaults.ftp_data_ports,[]);
+assert.equal(nativeDefaults.cics_inventory,false);
+assert.equal(nativeDefaults.netbus_inventory,false);
+const configured = JSON.parse(JSON.stringify(run("nativeScanOptions(new Map([['advanced_tcp','on'],['advanced_extended_checks','on'],['advanced_cics_inventory','on'],['advanced_netbus_inventory','on'],['advanced_nrpe_checks','check_load,check_users'],['advanced_ftp_data_ports','50000 50001']]))")));
+assert.deepEqual(configured.nrpe_checks,['check_load','check_users']);
+assert.deepEqual(configured.ftp_data_ports,[50000,50001]);
+assert.equal(configured.cics_inventory,true);
+assert.equal(configured.netbus_inventory,true);
+const certHtml=run(`certificateInventoryPanel({metadata_complete:true,serial_number_hex:'12ab',public_key_algorithm:'RSA',public_key_bits:2048,signature_algorithm:'sha256WithRSAEncryption',extensions:[{oid:'1.2.3',critical:true,value:'<script>window.unsafe=true</script>',der_hex:'abcd'}],subject:'<img src=x onerror=window.unsafe=true>'})`);
+assert(certHtml.includes('12ab')&&certHtml.includes('2048')&&certHtml.includes('1.2.3'));
+assert(!certHtml.includes('<script>')&&!certHtml.includes('<img src=x'));
+checks+=31;
 
-for(const view of ['assuranceView','operationsView','analysisView','iconCatalogView','overviewView','assetsView','findingsView','nvdView','accountsView','tasksView','networkView','webView','rulesView','reportsView','activityView','settingsView','capabilitiesView','connectedServicesView','aboutView']) {
+for(const view of ['assuranceView','operationsView','analysisView','iconCatalogView','overviewView','assetsView','findingsView','nvdView','accountsView','tasksView','networkView','webView','screenshotsView','rulesView','reportsView','activityView','settingsView','capabilitiesView','connectedServicesView','aboutView']) {
   const html=run(`${view}()`);assert.ok(html.includes('<h1>'),view);assert.ok(!html.includes('undefined'),view);checks++;
 }
 // The operations view uses scoped, observed records and actionable priority order.
@@ -120,7 +132,7 @@ fixture.tasks[0].assets[0].notes='</textarea><script>alert(1)</script>';
 fixture.tasks[0].assets[0].tags='=HYPERLINK("bad")';
 sandbox.fixture=fixture;
 run('state.tasks=fixture.tasks;state.events=[{timestamp:1,message:"<script>bad</script>"}];');
-for(const view of ['assuranceView','operationsView','analysisView','iconCatalogView','overviewView','assetsView','findingsView','tasksView','networkView','webView','activityView']) {
+for(const view of ['assuranceView','operationsView','analysisView','iconCatalogView','overviewView','assetsView','findingsView','tasksView','networkView','webView','screenshotsView','activityView']) {
   const html=run(`${view}()`);assert.ok(!html.includes('<img src=x'),view);assert.ok(!html.includes('<script>'),view);assert.ok(!html.includes('undefined'),view);checks++;
 }
 {
@@ -612,6 +624,32 @@ assert.equal(run("buildAdOverview(adOverviewFixtures,{severity:'critical'}).prio
 assert.equal(run("buildAdOverview(adOverviewFixtures,{status:'risk_indicator'}).priorities.length"),0);
 assert.equal(run('buildAdOverview(adOverviewFixtures.slice().reverse()).controllers[0].reportId'),'new');
 assert.ok(!run("adOverviewHtml([{id:'<img src=x>',created_at:1,controllers:[{address:'<script>bad</script>',hostname:'<img src=x>',services:{}}],findings:[]}])").includes('<img src=x>'));
+// Desktop captures share recorded evidence, workspace-scoped images and a
+// protocol-specific history; legacy services without the field remain valid.
+sandbox.screenshotFixtures=[structuredClone(fixture.tasks[0]),structuredClone(fixture.tasks[0])];
+for(const [index,task] of sandbox.screenshotFixtures.entries()){
+ task.id=index?'capture-baseline':'capture-current';task.name=index?'Baseline desktop':'Current desktop';task.created_at=index?100:200;task.finished_at=task.created_at+10;
+ const service=task.assets[0].services[0];service.desktop_captures=[
+  {kind:'rdp',screenshot:index?'baseline-rdp.png':'current-rdp.png',captured_at:task.finished_at+1,width:1280,height:720},
+  {kind:'vnc',screenshot:null,screenshot_error:'<img src=x onerror=unsafe()> desktop failure',captured_at:task.finished_at+2,width:null,height:null}
+ ];
+}
+run('state.tasks=screenshotFixtures;state.settings.language="en";taskFilter="all";query="";screenshotKind="rdp";screenshotFilter="all";screenshotPage=0;inspectionContext=null;captureReturn=null');
+const rdpGallery=run('screenshotsView()');
+assert.ok(rdpGallery.includes('current-rdp.png'));assert.ok(rdpGallery.includes('baseline-rdp.png'));
+assert.ok(rdpGallery.includes('data-kind="rdp"'));assert.ok(rdpGallery.includes('id="screenshots-tab-vnc"'));assert.ok(rdpGallery.includes('1280 × 720'));
+assert.ok(run('renderNavigation()').includes('href="#screenshots"'));
+assert.equal(run('captureRecords(state.tasks[0].assets[0].host,state.tasks[0].assets[0].services[0].port,"","rdp").length'),2);
+run('screenshotKind="vnc";screenshotFilter="error"');
+assert.ok(run('screenshotsView()').includes('&lt;img src=x'));assert.ok(!run('screenshotsView()').includes('<img src=x'));
+run('screenshotFilter="ok"');assert.ok(run('screenshotsView()').includes('No matching screenshots'));
+run('screenshotKind="rdp";screenshotFilter="all";taskFilter=state.tasks[0].id');assert.ok(!run('screenshotsView()').includes('baseline-rdp.png'));
+run('taskFilter="all";query="not-a-capture"');assert.ok(run('screenshotsView()').includes('No matching screenshots'));
+run('query="";openCapture(state.tasks[0].id,state.tasks[0].assets[0].host,state.tasks[0].assets[0].services[0].port,"","rdp")');
+assert.ok(node('dialog-content').innerHTML.includes('current-rdp.png'));assert.ok(node('dialog-content').innerHTML.includes('baseline-rdp.png'));
+assert.ok(node('dialog-content').innerHTML.includes('remote desktop protocol'));assert.ok(!node('dialog-content').innerHTML.includes('HTTP undefined'));
+run('state.settings.language="tr"');assert.equal(run('tr("Screenshots")'),'Ekran Görüntüleri');
+run('state.settings.language="en";captureViewer=null');checks+=12;
 const postcss=require('postcss');postcss.parse(fs.readFileSync(path.join(root,'ui/style.css'),'utf8'));
 console.log(`UI contracts passed: ${checks} empty/populated views, reference wrapper/paging/filters, custom editor/offline validation, XSS escaping, CSV/report flow and CSS syntax.`);
 })().catch(error=>{console.error(error);process.exitCode=1;});

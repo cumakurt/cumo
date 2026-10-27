@@ -1,0 +1,573 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+//! Bounded SMB 2.0.2/2.1 metadata transport. Every consumed result is signed.
+use crate::{
+    auth::AuditConfig,
+    native_wire::{Endpoint, Error, Session},
+};
+use std::time::Instant;
+
+pub struct Smb<'a> {
+    wire: Session<'a>,
+    next: u64,
+    session: u64,
+    tree: u32,
+    key: Option<[u8; 16]>,
+    healthy: bool,
+}
+fn u16at(p: &[u8], n: usize) -> Result<u16, Error> {
+    Ok(u16::from_le_bytes(
+        p.get(n..n + 2)
+            .ok_or(Error::InvalidResponse)?
+            .try_into()
+            .unwrap(),
+    ))
+}
+fn u32at(p: &[u8], n: usize) -> Result<u32, Error> {
+    Ok(u32::from_le_bytes(
+        p.get(n..n + 4)
+            .ok_or(Error::InvalidResponse)?
+            .try_into()
+            .unwrap(),
+    ))
+}
+fn u64at(p: &[u8], n: usize) -> Result<u64, Error> {
+    Ok(u64::from_le_bytes(
+        p.get(n..n + 8)
+            .ok_or(Error::InvalidResponse)?
+            .try_into()
+            .unwrap(),
+    ))
+}
+pub fn utf16(value: &str) -> Vec<u8> {
+    value.encode_utf16().flat_map(u16::to_le_bytes).collect()
+}
+fn sign(packet: &mut [u8], key: &[u8; 16]) {
+    packet[16] |= 8;
+    packet[48..64].fill(0);
+    let signature = crate::digest::hmac_sha256(key, packet);
+    packet[48..64].copy_from_slice(&signature[..16]);
+}
+fn validate(
+    packet: &[u8],
+    command: u16,
+    id: u64,
+    session: Option<u64>,
+    tree: Option<u32>,
+    key: Option<&[u8; 16]>,
+) -> Result<u32, Error> {
+    if packet.len() < 64
+        || &packet[..4] != b"\xfeSMB"
+        || u16at(packet, 4)? != 64
+        || u16at(packet, 12)? != command
+        || u64at(packet, 24)? != id
+        || u32at(packet, 16)? & !0x0000_000b != 0
+        || packet[16] & 1 == 0
+        || u32at(packet, 20)? != 0
+        || session.is_some_and(|s| u64at(packet, 40).ok() != Some(s))
+        || packet[16] & 2 == 0 && tree.is_some_and(|t| u32at(packet, 36).ok() != Some(t))
+    {
+        return Err(Error::InvalidResponse);
+    }
+    if let Some(key) = key {
+        if packet[16] & 8 == 0 {
+            return Err(Error::Crypto);
+        }
+        let mut copy = packet.to_vec();
+        sign(&mut copy, key);
+        let difference = copy[48..64]
+            .iter()
+            .zip(&packet[48..64])
+            .fold(0u8, |n, (a, b)| n | (a ^ b));
+        if difference != 0 {
+            return Err(Error::Crypto);
+        }
+    }
+    u32at(packet, 8)
+}
+// MS-SMB2 3.3.4.2 permits an unsigned interim STATUS_PENDING. It never
+// contributes evidence: only the correlated signed final reply is consumed.
+fn pending(
+    packet: &[u8],
+    command: u16,
+    id: u64,
+    session: u64,
+    key: Option<&[u8; 16]>,
+) -> Result<u64, Error> {
+    let signed = packet.get(16).is_some_and(|f| f & 8 != 0);
+    if validate(
+        packet,
+        command,
+        id,
+        Some(session),
+        None,
+        if signed { key } else { None },
+    )? != 0x103
+        || packet[16] & 2 == 0
+        || packet.len() != 73
+        || u16at(packet, 64)? != 9
+        || packet[66..68] != [0, 0]
+        || u32at(packet, 68)? != 0
+    {
+        return Err(Error::InvalidResponse);
+    }
+    let asynchronous = u64at(packet, 32)?;
+    if asynchronous == 0 {
+        return Err(Error::InvalidResponse);
+    }
+    Ok(asynchronous)
+}
+fn completion_id(packet: &[u8], asynchronous: Option<u64>) -> Result<(), Error> {
+    let flags = u32at(packet, 16)?;
+    if flags & 2 != 0 {
+        if asynchronous != Some(u64at(packet, 32)?) {
+            return Err(Error::InvalidResponse);
+        }
+    } else if asynchronous.is_some() {
+        return Err(Error::InvalidResponse);
+    }
+    if u32at(packet, 8)? == 0x103 {
+        return Err(Error::InvalidResponse);
+    }
+    Ok(())
+}
+fn setup(token: &[u8]) -> Vec<u8> {
+    let mut b = vec![0; 24];
+    b[..2].copy_from_slice(&25u16.to_le_bytes());
+    b[3] = 2;
+    b[12..14].copy_from_slice(&88u16.to_le_bytes());
+    b[14..16].copy_from_slice(&(token.len() as u16).to_le_bytes());
+    b.extend(token);
+    b
+}
+impl<'a> Smb<'a> {
+    pub fn connect(
+        endpoint: Endpoint<'_>,
+        audit: &AuditConfig,
+        deadline: Instant,
+        active: &'a mut dyn FnMut() -> bool,
+    ) -> Result<Self, Error> {
+        if endpoint.host.is_empty()
+            || endpoint.host.len() > 253
+            || endpoint
+                .host
+                .chars()
+                .any(|c| c.is_control() || matches!(c, '\\' | '/'))
+            || endpoint.tls
+            || !endpoint.is_unicast()
+            || audit.usernames.len() != 1
+            || audit.passwords.len() != 1
+            || audit.usernames[0].is_empty()
+        {
+            return Err(Error::InvalidResponse);
+        }
+        let wire = Session::connect(endpoint, deadline, active)?;
+        let mut smb = Self {
+            wire,
+            next: 0,
+            session: 0,
+            tree: 0,
+            key: None,
+            healthy: true,
+        };
+        if endpoint.address.port() == 139 {
+            let mut request = vec![0x81, 0, 0, 68];
+            for (name, suffix) in [("*SMBSERVER", 0x20), ("CUMO", 0)] {
+                let mut name = name.as_bytes().to_vec();
+                name.resize(15, b' ');
+                name.push(suffix);
+                request.push(32);
+                for b in name {
+                    request.extend([0x41 + (b >> 4), 0x41 + (b & 15)]);
+                }
+                request.push(0);
+            }
+            smb.wire.send(&request)?;
+            if smb.wire.exact(4)? != [0x82, 0, 0, 0] {
+                return Err(Error::InvalidResponse);
+            }
+        }
+        let mut negotiate = vec![0; 36];
+        negotiate[..2].copy_from_slice(&36u16.to_le_bytes());
+        negotiate[2..4].copy_from_slice(&2u16.to_le_bytes());
+        negotiate[4..6].copy_from_slice(&3u16.to_le_bytes());
+        negotiate[12..28].copy_from_slice(&crate::auth_attempt::smb_client_guid()?);
+        negotiate.extend([2, 2, 0x10, 2]);
+        let response = smb.exchange(0, &negotiate)?;
+        if response.len() < 128
+            || u32at(&response, 8)? != 0
+            || u16at(&response, 64)? != 65
+            || ![0x202, 0x210].contains(&u16at(&response, 68)?)
+            || u16at(&response, 66)? & 1 == 0
+            || u32at(&response, 92)? < 8192
+        {
+            return Err(Error::InvalidResponse);
+        }
+        let type1 = crate::auth_attempt::ntlm_type1();
+        let challenge = smb.exchange(1, &setup(&type1))?;
+        if u32at(&challenge, 8)? != 0xc0000016 || u16at(&challenge, 64)? != 9 {
+            return Err(Error::InvalidResponse);
+        }
+        smb.session = u64at(&challenge, 40)?;
+        if smb.session == 0 {
+            return Err(Error::InvalidResponse);
+        }
+        let offset = u16at(&challenge, 68)? as usize;
+        let count = u16at(&challenge, 70)? as usize;
+        if offset < 72 || count > 8192 {
+            return Err(Error::InvalidResponse);
+        }
+        let token = challenge
+            .get(offset..offset + count)
+            .ok_or(Error::InvalidResponse)?;
+        let (type3, key) = crate::auth_attempt::smb_ntlm_authenticate(
+            &audit.usernames[0],
+            &audit.passwords[0],
+            &audit.domain,
+            &type1,
+            token,
+        )?;
+        // The successful setup response is the first message protected by the exported session key.
+        let response = smb.exchange(1, &setup(&type3))?;
+        validate(&response, 1, 2, Some(smb.session), None, Some(&key))?;
+        if u32at(&response, 8)? != 0 || u16at(&response, 64)? != 9 || u16at(&response, 66)? & 7 != 0
+        {
+            return Err(Error::InvalidResponse);
+        }
+        smb.key = Some(key);
+        Ok(smb)
+    }
+    pub fn exchange(&mut self, command: u16, body: &[u8]) -> Result<Vec<u8>, Error> {
+        if !self.healthy {
+            return Err(Error::InvalidResponse);
+        }
+        let id = self.next;
+        self.next += 1;
+        let mut packet = vec![0; 64];
+        packet[..4].copy_from_slice(b"\xfeSMB");
+        packet[4..6].copy_from_slice(&64u16.to_le_bytes());
+        packet[12..14].copy_from_slice(&command.to_le_bytes());
+        packet[14..16].copy_from_slice(&1u16.to_le_bytes());
+        packet[24..32].copy_from_slice(&id.to_le_bytes());
+        packet[36..40].copy_from_slice(&self.tree.to_le_bytes());
+        packet[40..48].copy_from_slice(&self.session.to_le_bytes());
+        packet.extend(body);
+        if let Some(key) = self.key {
+            sign(&mut packet, &key)
+        }
+        let result = (|| {
+            let mut frame = (packet.len() as u32).to_be_bytes().to_vec();
+            frame.extend(packet);
+            self.wire.send(&frame)?;
+            let mut response = self.receive()?;
+            let asynchronous = if u32at(&response, 8)? == 0x103 {
+                if ![8, 11].contains(&command) || self.key.is_none() {
+                    return Err(Error::InvalidResponse);
+                }
+                let value = pending(&response, command, id, self.session, self.key.as_ref())?;
+                response = self.receive()?;
+                Some(value)
+            } else {
+                None
+            };
+            completion_id(&response, asynchronous)?;
+            validate(
+                &response,
+                command,
+                id,
+                (self.session != 0).then_some(self.session),
+                (self.tree != 0).then_some(self.tree),
+                self.key.as_ref(),
+            )?;
+            Ok(response)
+        })();
+        if result.is_err() {
+            self.healthy = false
+        }
+        result
+    }
+    fn receive(&mut self) -> Result<Vec<u8>, Error> {
+        let frame = self.wire.exact(4)?;
+        let length = u32::from_be_bytes(frame.try_into().unwrap()) as usize;
+        if !(64..=16384).contains(&length) {
+            return Err(Error::ByteLimit);
+        }
+        self.wire.exact(length)
+    }
+    pub fn tree_connect(&mut self, host: &str, share: &str) -> Result<(), Error> {
+        let path = utf16(&format!("\\\\{host}\\{share}"));
+        let mut body = vec![9, 0, 0, 0, 72, 0];
+        body.extend_from_slice(&(path.len() as u16).to_le_bytes());
+        body.extend(path);
+        let response = self.exchange(3, &body)?;
+        if u32at(&response, 8)? != 0
+            || u16at(&response, 64)? != 16
+            || u32at(&response, 68)? & 0x8000 != 0
+        {
+            return Err(Error::InvalidResponse);
+        }
+        self.tree = u32at(&response, 36)?;
+        if self.tree == 0 {
+            return Err(Error::InvalidResponse);
+        }
+        Ok(())
+    }
+    pub fn open(&mut self, path: &str, directory: bool) -> Result<[u8; 16], Error> {
+        let name = utf16(path);
+        let mut body = vec![0; 56];
+        body[..2].copy_from_slice(&57u16.to_le_bytes());
+        body[4..8].copy_from_slice(&2u32.to_le_bytes());
+        body[24..28]
+            .copy_from_slice(&(if directory { 0x81u32 } else { 0x0012_0083u32 }).to_le_bytes());
+        body[32..36].copy_from_slice(&7u32.to_le_bytes());
+        body[36..40].copy_from_slice(&1u32.to_le_bytes());
+        body[40..44]
+            .copy_from_slice(&(if directory { 0x0020_0001u32 } else { 0x0040u32 }).to_le_bytes());
+        body[44..46].copy_from_slice(&120u16.to_le_bytes());
+        body[46..48].copy_from_slice(&(name.len() as u16).to_le_bytes());
+        body.extend(name);
+        if body.len() == 56 {
+            body.push(0)
+        }
+        let response = self.exchange(5, &body)?;
+        if u32at(&response, 8)? != 0 || u16at(&response, 64)? != 89 {
+            return Err(Error::InvalidResponse);
+        }
+        Ok(response
+            .get(128..144)
+            .ok_or(Error::InvalidResponse)?
+            .try_into()
+            .unwrap())
+    }
+    pub fn close(&mut self, file: [u8; 16]) {
+        let mut body = vec![24, 0, 0, 0, 0, 0, 0, 0];
+        body.extend(file);
+        let _ = self.exchange(6, &body);
+    }
+    pub fn disconnect(&mut self) {
+        if self.tree != 0 {
+            let _ = self.exchange(4, &[4, 0, 0, 0]);
+            self.tree = 0;
+        }
+    }
+    pub fn logout(&mut self) {
+        self.disconnect();
+        if self.key.is_some() {
+            let _ = self.exchange(2, &[4, 0, 0, 0]);
+            if let Some(key) = &mut self.key {
+                key.fill(0);
+            }
+            self.key = None;
+        }
+    }
+    pub fn list(&mut self, file: [u8; 16]) -> Result<Vec<String>, Error> {
+        let mut body = vec![33, 0, 1, 1, 0, 0, 0, 0];
+        body.extend(file);
+        body.extend([96, 0, 2, 0]);
+        body.extend(8192u32.to_le_bytes());
+        body.extend([b'*', 0]);
+        let response = self.exchange(14, &body)?;
+        let status = u32at(&response, 8)?;
+        if status == 0x80000006 {
+            return Ok(vec![]);
+        }
+        if status != 0 || u16at(&response, 64)? != 9 {
+            return Err(Error::InvalidResponse);
+        }
+        let offset = u16at(&response, 66)? as usize;
+        let size = u32at(&response, 68)? as usize;
+        if offset < 72 || size > 8192 {
+            return Err(Error::InvalidResponse);
+        }
+        directory_entries(
+            response
+                .get(offset..offset + size)
+                .ok_or(Error::InvalidResponse)?,
+        )
+    }
+    pub fn pipe_transceive(&mut self, file: [u8; 16], request: &[u8]) -> Result<Vec<u8>, Error> {
+        let mut b = vec![0; 56];
+        b[..2].copy_from_slice(&57u16.to_le_bytes());
+        b[4..8].copy_from_slice(&0x0011_c017u32.to_le_bytes());
+        b[8..24].copy_from_slice(&file);
+        b[24..28].copy_from_slice(&120u32.to_le_bytes());
+        b[28..32].copy_from_slice(&(request.len() as u32).to_le_bytes());
+        b[44..48].copy_from_slice(&8192u32.to_le_bytes());
+        b[48..52].copy_from_slice(&1u32.to_le_bytes());
+        b.extend(request);
+        let response = self.exchange(11, &b)?;
+        if ![0, 0x8000_0005].contains(&u32at(&response, 8)?)
+            || u16at(&response, 64)? != 49
+            || u32at(&response, 68)? != 0x0011c017
+            || response.get(72..88) != Some(file.as_slice())
+        {
+            return Err(Error::InvalidResponse);
+        }
+        let offset = u32at(&response, 96)? as usize;
+        let size = u32at(&response, 100)? as usize;
+        if offset < 112 || size > 8192 {
+            return Err(Error::InvalidResponse);
+        }
+        Ok(response
+            .get(offset..offset + size)
+            .ok_or(Error::InvalidResponse)?
+            .to_vec())
+    }
+    /// Continue a canonical named-pipe response within the existing session budget.
+    pub fn pipe_read(&mut self, file: [u8; 16], maximum: usize) -> Result<Vec<u8>, Error> {
+        if maximum == 0 || maximum > 8192 {
+            return Err(Error::ByteLimit);
+        }
+        let mut body = vec![0; 49];
+        body[..2].copy_from_slice(&49u16.to_le_bytes());
+        body[4..8].copy_from_slice(&(maximum as u32).to_le_bytes());
+        body[16..32].copy_from_slice(&file);
+        let response = self.exchange(8, &body)?;
+        if ![0, 0x8000_0005].contains(&u32at(&response, 8)?)
+            || u16at(&response, 64)? != 17
+            || response.get(67) != Some(&0)
+        {
+            return Err(Error::InvalidResponse);
+        }
+        let offset = *response.get(66).ok_or(Error::InvalidResponse)? as usize;
+        let size = u32at(&response, 68)? as usize;
+        if offset < 80 || size == 0 || size > maximum {
+            return Err(Error::InvalidResponse);
+        }
+        Ok(response
+            .get(offset..offset + size)
+            .ok_or(Error::InvalidResponse)?
+            .to_vec())
+    }
+}
+impl Drop for Smb<'_> {
+    fn drop(&mut self) {
+        self.logout();
+        if let Some(key) = &mut self.key {
+            key.fill(0)
+        }
+    }
+}
+pub fn directory_entries(mut bytes: &[u8]) -> Result<Vec<String>, Error> {
+    let mut result = vec![];
+    for _ in 0..64 {
+        if bytes.len() < 64 {
+            return Err(Error::InvalidResponse);
+        }
+        let next = u32at(bytes, 0)? as usize;
+        let length = u32at(bytes, 60)? as usize;
+        if length > 1024
+            || !length.is_multiple_of(2)
+            || next != 0 && (next < 64 + length || !next.is_multiple_of(8))
+        {
+            return Err(Error::InvalidResponse);
+        }
+        let name = decode_utf16(bytes.get(64..64 + length).ok_or(Error::InvalidResponse)?)?;
+        if name != "." && name != ".." {
+            result.push(format!(
+                "{} | bytes={} | attributes=0x{:08x}",
+                name,
+                u64at(bytes, 40)?,
+                u32at(bytes, 56)?
+            ));
+        }
+        if next == 0 {
+            return Ok(result);
+        }
+        bytes = bytes.get(next..).ok_or(Error::InvalidResponse)?;
+    }
+    Err(Error::ByteLimit)
+}
+pub fn decode_utf16(bytes: &[u8]) -> Result<String, Error> {
+    if !bytes.len().is_multiple_of(2) {
+        return Err(Error::InvalidResponse);
+    }
+    let value = String::from_utf16(
+        &bytes
+            .chunks_exact(2)
+            .map(|p| u16::from_le_bytes([p[0], p[1]]))
+            .collect::<Vec<_>>(),
+    )
+    .map_err(|_| Error::InvalidResponse)?;
+    if value.chars().any(char::is_control) || value.len() > 400 {
+        return Err(Error::InvalidResponse);
+    }
+    Ok(value)
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn signed_reply_requires_valid_signature_and_correlation() {
+        let mut p = vec![0; 64];
+        p[..4].copy_from_slice(b"\xfeSMB");
+        p[4..6].copy_from_slice(&64u16.to_le_bytes());
+        p[12..14].copy_from_slice(&14u16.to_le_bytes());
+        p[16] = 1;
+        p[24..32].copy_from_slice(&5u64.to_le_bytes());
+        p[40..48].copy_from_slice(&7u64.to_le_bytes());
+        let key = [0x23; 16];
+        // Independently computed with Python hmac/hashlib, not this signer.
+        p[16] = 9;
+        p[48..64].copy_from_slice(&[
+            0x84, 0x1b, 0xec, 0x3e, 0xd2, 0x57, 0x38, 0x5d, 0x89, 0xb8, 0x22, 0x3e, 0x6e, 0xac,
+            0x7d, 0x04,
+        ]);
+        assert_eq!(validate(&p, 14, 5, Some(7), None, Some(&key)), Ok(0));
+        assert!(validate(&p, 14, 6, Some(7), None, Some(&key)).is_err());
+        assert!(validate(&p, 14, 5, Some(8), None, Some(&key)).is_err());
+        assert!(validate(&p, 14, 5, Some(7), Some(2), Some(&key)).is_err());
+        let mut denied = p.clone();
+        denied[8..12].copy_from_slice(&0xc0000022u32.to_le_bytes());
+        sign(&mut denied, &key);
+        assert_eq!(
+            validate(&denied, 14, 5, Some(7), None, Some(&key)),
+            Ok(0xc0000022)
+        );
+        p[8] = 1;
+        assert_eq!(
+            validate(&p, 14, 5, Some(7), None, Some(&key)),
+            Err(Error::Crypto)
+        );
+    }
+    #[test]
+    fn asynchronous_interim_is_not_evidence_and_final_requires_correlation_and_signing() {
+        let mut packet = vec![0; 73];
+        packet[..4].copy_from_slice(b"\xfeSMB");
+        packet[4..6].copy_from_slice(&64u16.to_le_bytes());
+        packet[8..12].copy_from_slice(&0x103u32.to_le_bytes());
+        packet[12..14].copy_from_slice(&11u16.to_le_bytes());
+        packet[16] = 3;
+        packet[24..32].copy_from_slice(&5u64.to_le_bytes());
+        packet[32..40].copy_from_slice(&99u64.to_le_bytes());
+        packet[40..48].copy_from_slice(&7u64.to_le_bytes());
+        packet[48..64].fill(0xa5);
+        packet[64] = 9;
+        // Samba retains request signature bytes with the interim SIGNED flag clear.
+        assert_eq!(pending(&packet, 11, 5, 7, Some(&[0x23; 16])), Ok(99));
+        assert!(completion_id(&packet, Some(99)).is_err());
+        assert!(pending(&packet, 11, 6, 7, Some(&[0x23; 16])).is_err());
+        assert!(pending(&packet, 11, 5, 8, Some(&[0x23; 16])).is_err());
+        packet[8..12].fill(0);
+        assert!(completion_id(&packet, None).is_err());
+        assert!(completion_id(&packet, Some(98)).is_err());
+        assert_eq!(completion_id(&packet, Some(99)), Ok(()));
+        assert_eq!(
+            validate(&packet, 11, 5, Some(7), Some(1), Some(&[0x23; 16])),
+            Err(Error::Crypto)
+        );
+        sign(&mut packet, &[0x23; 16]);
+        assert_eq!(
+            validate(&packet, 11, 5, Some(7), Some(1), Some(&[0x23; 16])),
+            Ok(0)
+        );
+    }
+    #[test]
+    fn malformed_directory_offsets_and_unicode_fail() {
+        assert!(directory_entries(&[0; 63]).is_err());
+        let mut p = vec![0; 66];
+        p[60] = 2;
+        p[64] = 0;
+        p[65] = 0xd8;
+        assert!(directory_entries(&p).is_err());
+    }
+}

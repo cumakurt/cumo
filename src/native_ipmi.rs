@@ -1,10 +1,12 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-//! Sessionless RMCP/IPMI capability and device-identity queries; no session, credentials or management operations.
+//! RMCP/IPMI metadata and minimal cipher-zero RAKP acceptance; no privileged operations.
 use crate::{
     advanced::{Record, UdpObservation},
     native_wire::{Datagram, Endpoint, Error},
 };
 use std::{io::Read, time::Duration};
+#[path = "native_ipmi_zero.rs"]
+mod zero;
 #[derive(Clone, Copy)]
 enum Query {
     Capabilities(bool),
@@ -316,7 +318,7 @@ fn collect(
     timeout: Duration,
     active: &mut dyn FnMut() -> bool,
 ) -> Result<Vec<Record>, Error> {
-    if endpoint.tls {
+    if endpoint.tls || !endpoint.is_unicast() {
         return Err(Error::InvalidResponse);
     }
     let mut session = Datagram::connect(endpoint, crate::native_wire::deadline(timeout), active)?;
@@ -385,6 +387,22 @@ fn collect(
                 records.push(record("cipher_suite_assessment",format!("Cipher suite metadata unavailable: {}; completed capability/device advertisements retained",error.reason())));
             }
         }
+        match zero::assess(&mut session) {
+            Ok(values) => records.extend(values),
+            Err(error) => {
+                records.push(record(
+                    "native-ipmi-cipher-zero/status",
+                    "not_assessed".into(),
+                ));
+                records.push(record("cipher_zero_session_assessment", format!("Minimal cipher-zero session flow inconclusive: {}; suite advertisement alone is not proof of usable cipher zero", error.reason())));
+            }
+        }
+    } else {
+        records.push(record(
+            "native-ipmi-cipher-zero/status",
+            "not_assessed".into(),
+        ));
+        records.push(record("cipher_zero_session_assessment", "The correlated capability response did not advertise IPMI 2.0 sessions; no Open Session or RAKP flow was sent, and no cipher-zero authentication-policy conclusion is established".into()));
     }
     Ok(records)
 }
@@ -394,7 +412,7 @@ pub fn probe_on(
     active: &mut dyn FnMut() -> bool,
 ) -> UdpObservation {
     match collect(endpoint,timeout,active){
-        Ok(mut records)=>{records.push(record("assessment_scope","Selected current-channel capabilities for requested administrator privilege profile only; this does not grant that privilege. Legacy authentication/user-status/version bits and device identifiers are unverified advertisements, not successful login, default/empty credentials, cipher-zero usability, key contents, installed OS, vendor/product or CVE proof. No users are enumerated".into()));UdpObservation{port:endpoint.address.port(),status:"responded".into(),protocol:"IPMI".into(),records,evidence:"Pinned sessionless RMCP/IPMI queries with exact supported session/address/netfn/command/length/checksum and fresh six-bit request-sequence validation. At most eleven requests share one cancellable deadline: extended channel capabilities, optional single legacy retry after explicit C1/CC rejection, device ID after capability success, and at most eight cipher-suite pages only after v2 support advertisement. All returned record contents remain advertisements. No open-session/RAKP, credential, user listing, session cipher negotiation, chassis/power, sensor/FRU/SEL contents, configuration write, broadcast or returned-target request was sent. Legacy sequence correlation is not authenticated identity".into()}},
+        Ok(mut records)=>{records.push(record("assessment_scope","Capability/device/suite records remain advertisements. Only a separately completed exact cipher-zero Open Session and RAKP 1/2/3/4 establishes credential-free callback-profile session activation. Higher privilege and command authorization remain unassessed. No password, user enumeration, chassis/power, sensor/FRU/SEL or configuration action is sent".into()));UdpObservation{port:endpoint.address.port(),status:"responded".into(),protocol:"IPMI".into(),records,evidence:"Pinned RMCP/IPMI queries validate framing, checksums and fresh sequence. One cancellable deadline covers capability/device metadata, up to eight cipher-suite pages and, after v2 advertisement, one minimal cipher-zero Open Session with empty-name callback-role RAKP. Exact session/tag/algorithm/length correlation and absent authentication-code bytes are required through RAKP4. Best-effort abort or Close Session addresses only this newly opened session. No privileged command, guessed credential or returned-target request is sent; unauthenticated peer replies are not cryptographic identity".into()}},
         Err(error)=>UdpObservation{port:endpoint.address.port(),status:"unknown".into(),protocol:"IPMI (unverified)".into(),records:vec![record("assessment",error.reason().into())],evidence:"No complete correlated supported sessionless capability reply; malformed data, silence, unsupported framing or denial do not establish port state, an empty inventory or authentication policy".into()},
     }
 }

@@ -322,7 +322,7 @@ document.addEventListener('click',async event=>{
   if(action==='onboarding-dismiss'){prefSet('cumo.onboardingDone','true');render();return;}
   if(action==='go-findings'){location.hash='findings';return;}
   if(action==='go-operations'){location.hash='operations';return;}
-  if(action==='bulk-triage'){await bulkTriage(el.dataset.status);return;}
+  if(action==='bulk-triage'){try{await bulkTriage(el.dataset.status);}catch(error){toast(error.message);}return;}
   if(action==='findings-group-toggle'){findingGroupByRule=!findingGroupByRule;render();return;}
   if(action==='web-filter'){webGalleryFilter=el.dataset.filter;render();return;}
   if(action==='cert-filter-expiring'){certExpiringOnly=!certExpiringOnly;render();return;}
@@ -341,7 +341,7 @@ document.addEventListener('click',async event=>{
   }
   if(action==='ops-cert-verify'){
     const certificateCase=certificateFindingCase(el.dataset.host,el.dataset.port);
-    if(certificateCase){await opsMutation('verify',{key:certificateCase.key});toast(tr('Targeted verification queued'));}
+    if(certificateCase){try{await opsMutation('verify',{key:certificateCase.key});toast(tr('Targeted verification queued'));}catch(error){toast(error.message);}}
     else toast(tr('No finding case is linked to this certificate endpoint yet'));
     return;
   }
@@ -373,7 +373,7 @@ document.addEventListener('keydown',event=>{
     event.preventDefault();
     const status={o:'open',r:'reviewed',a:'accepted'}[event.key];
     const box=focused.querySelector('.finding-select');if(box)box.checked=true;
-    bulkTriage(status);
+    bulkTriage(status).catch(error=>toast(error.message));
   }
 },true);
 

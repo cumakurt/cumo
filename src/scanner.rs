@@ -153,6 +153,7 @@ fn probe(
         basis: "Port convention; protocol not verified".into(),
         web_pages: Vec::new(),
         web_probe_error: None,
+        desktop_captures: Vec::new(),
         fingerprint: Default::default(),
         audit: Default::default(),
         exposure_observations: Vec::new(),
@@ -197,6 +198,7 @@ fn probe(
     // Release the passive connection before TLS probes; some appliances serialize handshakes.
     drop(stream);
     crate::web::discover(&mut service, address, host, timeout, proxy);
+    service.fingerprint.resolved_address = Some(address.ip().to_string());
     Ok(Some(service))
 }
 
@@ -1151,6 +1153,16 @@ fn analyze_open(
                                 service.basis = "Validated native protocol identification".into();
                             }
                         }
+                        if !task.advanced.extended_checks && target.scheme.is_none()
+                            && service.web_pages.is_empty()
+                            && !(task.advanced.exclude_printers && crate::net_policy::is_printer_port(service.port)) {
+                            let detected=crate::service_probe::desktop(address,&target.host,&task.network_interface,Duration::from_millis(settings.timeout_ms),&service.fingerprint,&mut ||wait_until_runnable(store,id));
+                            let confirmed = detected.service_detection.as_ref().is_some_and(|d| d.status == "confirmed" && matches!(d.protocol.as_str(), "RDP" | "VNC"));
+                            crate::service_detect::merge(&mut service.fingerprint,detected);
+                            if confirmed && let Some(name)=&service.fingerprint.service_name {
+                                service.name=name.clone();service.basis="Validated remote desktop protocol response".into();
+                            }
+                        }
                         let greeting = service.fingerprint.clone();
                         service.fingerprint = crate::fingerprint::enrich_on(
                             &endpoint.host,
@@ -1159,6 +1171,18 @@ fn analyze_open(
                             &task.network_interface,
                         );
                         crate::service_detect::merge(&mut service.fingerprint, greeting);
+                        service.fingerprint.resolved_address=Some(address.ip().to_string());
+                        if let Some(certificate) = &service.fingerprint.certificate {
+                            let row = crate::native_certificate::metadata(certificate);
+                            service.fingerprint.protocol_checks.retain(|prior| prior.id != row.id);
+                            service.fingerprint.protocol_checks.push(row);
+                            if !task.advanced.known_tls_fingerprints.is_empty() {
+                                let row = crate::native_known_keys::assess(certificate,&task.advanced.known_tls_fingerprints);
+                                service.fingerprint.protocol_checks.retain(|prior|prior.id!=row.id);
+                                service.fingerprint.protocol_checks.push(row);
+                            }
+                        }
+
                         if task.advanced.extended_checks
                             && let Some(row) = crate::native_address::assess(address.ip())
                         {
@@ -1221,6 +1245,7 @@ fn analyze_open(
                                 service.fingerprint.safe_observation = Some(observation);
                             }
                             if task.advanced.extended_checks
+                                && task.http_proxy.is_empty()
                                 && (service.web_pages.iter().any(|page| page.scheme == "https")
                                     || service.fingerprint.certificate.is_some()
                                     || service
@@ -1237,6 +1262,10 @@ fn analyze_open(
                                     || wait_until_runnable(store, id),
                                 );
                                 service.fingerprint.protocol_checks.extend(tls_rows);
+                                service.fingerprint.protocol_checks.extend(crate::native_cipher_inventory::probe_on(
+                                    crate::native_wire::Endpoint { address, host:&target.host,interface:&task.network_interface,tls:true },
+                                    Duration::from_millis(settings.timeout_ms),&mut ||wait_until_runnable(store,id),
+                                ));
                                 service
                                     .fingerprint
                                     .protocol_checks
@@ -1361,6 +1390,14 @@ fn analyze_open(
                                     !task.advanced.exclude_printers,
                                     || wait_until_runnable(store, id),
                                 );
+                                rows.extend(crate::native_http_legacy::run(
+                                    crate::native_wire::Endpoint { address, host: &target.host, interface: &task.network_interface, tls: scheme == "https" },
+                                    &task.advanced.http_metadata_paths, Duration::from_millis(settings.timeout_ms), &mut ||wait_until_runnable(store,id),
+                                ));
+                                rows.extend(crate::native_http_resources::complete(
+                                    crate::native_wire::Endpoint { address, host: &target.host, interface: &task.network_interface, tls: scheme == "https" },
+                                    &task.advanced.http_metadata_paths, Duration::from_millis(settings.timeout_ms), &mut ||wait_until_runnable(store,id),
+                                ));
                                 rows.extend(crate::native_http_resources::run(
                                     crate::native_wire::Endpoint { address, host: &target.host, interface: &task.network_interface, tls: scheme == "https" },
                                     &task.advanced.http_metadata_paths, Duration::from_millis(settings.timeout_ms), &mut ||wait_until_runnable(store,id),
@@ -1479,7 +1516,7 @@ fn analyze_open(
                                     .service_detection
                                     .as_ref()
                                     .is_some_and(|value| value.transport == "tls");
-                                let mut inventory_rows = crate::native_inventory::run(
+                                let mut inventory_rows = crate::native_inventory::run_configured(
                                     crate::native_wire::Endpoint {
                                         address,
                                         host: &target.host,
@@ -1487,6 +1524,7 @@ fn analyze_open(
                                         tls: secure,
                                     },
                                     service.fingerprint.service_name.as_deref().unwrap_or(""),
+                                    &task.advanced, &crate::model::parse_ports(&task.ports).unwrap_or_default(), &task.audit,
                                     Duration::from_millis(settings.timeout_ms),
                                     || wait_until_runnable(store, id),
                                 );
@@ -1792,12 +1830,19 @@ fn analyze_open(
                             .iter_mut()
                             .find(|asset| asset.host == endpoint.host)
                         {
+                            merge_service_discovery_metadata(&mut service, &asset.discovery);
                             if let Some(existing) =
                                 asset.services.iter_mut().find(|entry| entry.port == port)
                             {
                                 let prior_pages = existing.web_pages.clone();
+                                let prior_captures = existing.desktop_captures.clone();
                                 *existing = service;
                                 merge_web_page_screenshots(&mut existing.web_pages, &prior_pages);
+                                for capture in prior_captures {
+                                    if !existing.desktop_captures.iter().any(|current| current.kind == capture.kind) {
+                                        existing.desktop_captures.push(capture);
+                                    }
+                                }
                             } else {
                                 asset.services.push(service);
                             }
@@ -1831,7 +1876,66 @@ fn analyze_open(
     if task.audit.enabled {
         audit_discovered_services(store, id, &task.audit)?;
     }
+    if settings.deep_analysis && wait_until_runnable(store, id) {
+        let endpoints = open
+            .iter()
+            .map(|endpoint| {
+                (
+                    (endpoint.host.clone(), endpoint.port),
+                    SocketAddr::new(endpoint.ip, endpoint.port),
+                )
+            })
+            .collect();
+        crate::desktop_capture::capture_services(
+            store,
+            id,
+            &endpoints,
+            Duration::from_secs(12),
+            &mut || wait_until_runnable(store, id),
+        )?;
+    }
     Ok(())
+}
+
+fn merge_service_discovery_metadata(service: &mut Service, discovery: &crate::advanced::Report) {
+    let Some(row) = service
+        .fingerprint
+        .protocol_checks
+        .iter_mut()
+        .find(|row| row.id == "native-mssql-instance-inventory")
+    else {
+        return;
+    };
+    let values: Vec<_> = discovery
+        .udp
+        .iter()
+        .filter(|observation| {
+            observation.port == 1434
+                && observation.status == "responded"
+                && observation.protocol.contains("SQL")
+        })
+        .flat_map(|observation| &observation.records)
+        .filter(|record| {
+            record.name.starts_with("instance_") && record.name.ends_with("_advertisement")
+        })
+        .take(16)
+        .map(|record| {
+            if record.value.len() > 480 {
+                format!(
+                    "{} (full value in asset discovery)",
+                    record.value.chars().take(450).collect::<String>()
+                )
+            } else {
+                record.value.clone()
+            }
+        })
+        .collect();
+    if !values.is_empty() {
+        row.details.insert(
+            "Selected-peer SQL Browser advertisements (unverified)".into(),
+            values,
+        );
+    }
 }
 
 fn upsert_service(
@@ -1850,11 +1954,22 @@ fn upsert_service(
     }
     let port = service.port;
     if let Some(asset) = task.assets.iter_mut().find(|asset| asset.host == host) {
+        merge_service_discovery_metadata(&mut service, &asset.discovery);
         if let Some(existing) = asset.services.iter_mut().find(|entry| entry.port == port) {
             // Keep screenshots already written by a concurrent capture.
             let prior_pages = existing.web_pages.clone();
+            let prior_captures = existing.desktop_captures.clone();
             *existing = service;
             merge_web_page_screenshots(&mut existing.web_pages, &prior_pages);
+            for capture in prior_captures {
+                if !existing
+                    .desktop_captures
+                    .iter()
+                    .any(|current| current.kind == capture.kind)
+                {
+                    existing.desktop_captures.push(capture);
+                }
+            }
         } else {
             asset.services.push(service);
             asset.services.sort_by_key(|entry| entry.port);
@@ -1952,7 +2067,18 @@ fn audit_discovered_services(
     id: &str,
     config: &crate::auth::AuditConfig,
 ) -> Result<(), String> {
-    let (assets, dictionaries) = {
+    // A password-only NetBus task already authenticated its explicitly scoped
+    // inventory. Do not turn that password into unrelated generic/factory audits.
+    if crate::auth::password_only_netbus(config)
+        && lock_store(store)?
+            .workspace
+            .tasks
+            .iter()
+            .any(|task| task.id == id && task.advanced.netbus_inventory)
+    {
+        return Ok(());
+    }
+    let (assets, dictionaries, interface) = {
         let db = lock_store(store)?;
         let task = db
             .workspace
@@ -1963,6 +2089,7 @@ fn audit_discovered_services(
         (
             task.assets.clone(),
             db.workspace.dictionary_overrides.clone(),
+            task.network_interface.clone(),
         )
     };
     lock_store(store)?.event(format!("Task {id}: credential auditing started"));
@@ -2027,10 +2154,26 @@ fn audit_discovered_services(
                     "http"
                 };
                 let path = config.http_path.as_str();
-                let (pages, cookie_names) = crate::web::authenticated_followup(
-                    &asset.host,
-                    service.port,
-                    scheme,
+                let Some(address) = service
+                    .fingerprint
+                    .resolved_address
+                    .as_deref()
+                    .and_then(|value| value.parse::<IpAddr>().ok())
+                else {
+                    report.errors.push(
+                        "Authenticated follow-up skipped: no pinned discovery address was retained"
+                            .into(),
+                    );
+                    continue;
+                };
+                let target = crate::targets::Target::parse(&asset.host)?;
+                let (pages, cookie_names) = crate::web::authenticated_followup_cancellable(
+                    crate::native_wire::Endpoint {
+                        address: SocketAddr::new(address, service.port),
+                        host: &target.host,
+                        interface: &interface,
+                        tls: scheme == "https",
+                    },
                     path,
                     &matched.username,
                     &password,
@@ -2038,6 +2181,7 @@ fn audit_discovered_services(
                     &config.form_username_field,
                     &config.form_password_field,
                     Duration::from_secs(5),
+                    &mut || wait_until_runnable(store, id),
                 );
                 matched.cookie_names = cookie_names;
                 if pages.is_empty() {
@@ -2888,7 +3032,15 @@ fn run_task(store: SharedStore, id: String, resolver: &Resolver) {
         }
     };
     // active_tasks is cleared by ActiveTaskGuard::drop after this function returns.
-    if let Some(task) = db.workspace.tasks.iter_mut().find(|t| t.id == id) {
+    // Finalize inside `change` so a failed snapshot write rolls back coverage and the
+    // operations ingest side effects together with the task status. Otherwise a failed
+    // save would leave `processed`/queued deliveries holding a "completed" signature
+    // while disk recorded "failed", and the next operations tick would ingest the scan
+    // a second time.
+    let finalize = db.change(|db| {
+        let Some(task) = db.workspace.tasks.iter_mut().find(|t| t.id == id) else {
+            return Ok(());
+        };
         if task.status != "stopped" && task.status != "failed" {
             task.status = if result.is_ok() {
                 "completed"
@@ -2913,8 +3065,13 @@ fn run_task(store: SharedStore, id: String, resolver: &Resolver) {
         db.event(format!("Scan {status}: {id}"));
         crate::coverage::finish(&mut db.workspace, &id);
         crate::operations::completed(&mut db.workspace, &id);
-        if let Err(error) = db.save() {
-            eprintln!("Save scan results: {error}");
+        Ok(())
+    });
+    if let Err(error) = finalize {
+        eprintln!("Save scan results: {error}");
+        // `change` already restored the pre-finalize snapshot. Record the failure with a
+        // second atomic attempt so disk does not retain a prior completed/running snapshot.
+        let fallback = db.change(|db| {
             if let Some(task) = db.workspace.tasks.iter_mut().find(|t| t.id == id) {
                 task.status = "failed".into();
                 task.audit.passwords.clear();
@@ -2925,10 +3082,10 @@ fn run_task(store: SharedStore, id: String, resolver: &Resolver) {
                     "Results are in memory but could not be saved: {error}"
                 ));
             }
-            // Second attempt so disk does not retain a prior completed/running snapshot.
-            if let Err(retry) = db.save() {
-                eprintln!("Could not persist failed scan {id} after save error: {retry}");
-            }
+            Ok(())
+        });
+        if let Err(retry) = fallback {
+            eprintln!("Could not persist failed scan {id} after save error: {retry}");
         }
     }
 }
@@ -3288,6 +3445,7 @@ mod tests {
             basis: "Port convention".into(),
             web_pages: vec![],
             web_probe_error: None,
+            desktop_captures: Vec::new(),
             fingerprint: Default::default(),
             audit: Default::default(),
             exposure_observations: vec![],
@@ -3321,6 +3479,7 @@ mod tests {
             basis: "Port convention".into(),
             web_pages: Vec::new(),
             web_probe_error: None,
+            desktop_captures: Vec::new(),
             fingerprint: Default::default(),
             audit: Default::default(),
             exposure_observations: Vec::new(),
@@ -3610,6 +3769,7 @@ mod tests {
                     basis: "fixture".into(),
                     web_pages: Vec::new(),
                     web_probe_error: None,
+                    desktop_captures: Vec::new(),
                     fingerprint: Default::default(),
                     audit: Default::default(),
                     exposure_observations: Vec::new(),
@@ -3622,6 +3782,7 @@ mod tests {
                     basis: "fixture".into(),
                     web_pages: Vec::new(),
                     web_probe_error: None,
+                    desktop_captures: Vec::new(),
                     fingerprint: Default::default(),
                     audit: Default::default(),
                     exposure_observations: Vec::new(),

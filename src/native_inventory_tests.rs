@@ -332,3 +332,89 @@ fn smtp_alternate_port_context_follows_only_a_successful_selected_exchange() {
         );
     }
 }
+
+#[test]
+fn configured_rdp_inventory_preserves_outer_tls_and_never_sends_plaintext_fallback() {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let rows = run_configured(
+        Endpoint {
+            address: listener.local_addr().unwrap(),
+            host: "selected.invalid",
+            interface: "",
+            tls: true,
+        },
+        "RDP",
+        &crate::advanced::Options::default(),
+        &[],
+        &crate::auth::AuditConfig::default(),
+        Duration::from_millis(100),
+        || true,
+    );
+    assert!(
+        rows.iter()
+            .any(|row| row.id == "native-rdp-enum-encryption" && row.status == "not_assessed")
+    );
+    assert!(listener.accept().is_err());
+    assert!(crate::protocol_checks::validate(&rows));
+}
+
+#[test]
+fn configured_ircs_channel_inventory_never_downgrades_to_plaintext() {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let address = listener.local_addr().unwrap();
+    let server = std::thread::spawn(move || {
+        for _ in 0..2 {
+            let until = std::time::Instant::now() + Duration::from_secs(3);
+            let mut socket = loop {
+                match listener.accept() {
+                    Ok((socket, _)) => break socket,
+                    Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                        assert!(
+                            std::time::Instant::now() < until,
+                            "expected both TLS requests"
+                        );
+                        std::thread::sleep(Duration::from_millis(2));
+                    }
+                    Err(error) => panic!("{error}"),
+                }
+            };
+            socket
+                .set_read_timeout(Some(Duration::from_secs(1)))
+                .unwrap();
+            let mut prefix = [0];
+            socket.read_exact(&mut prefix).unwrap();
+            assert_eq!(
+                prefix,
+                [0x16],
+                "TLS service aliases must never transmit plaintext IRC registration"
+            );
+        }
+    });
+    let options = crate::advanced::Options {
+        extended_checks: true,
+        irc_guest_inventory: true,
+        irc_channels: vec!["#ops".into()],
+        ..Default::default()
+    };
+    let rows = run_configured(
+        Endpoint {
+            address,
+            host: "selected.invalid",
+            interface: "",
+            tls: false,
+        },
+        "IRCS",
+        &options,
+        &[address.port()],
+        &crate::auth::AuditConfig::default(),
+        Duration::from_millis(300),
+        || true,
+    );
+    server.join().unwrap();
+    assert!(
+        rows.iter()
+            .any(|row| row.id == "native-irc-botnet-channels" && row.status == "not_assessed")
+    );
+}

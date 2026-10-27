@@ -153,3 +153,76 @@ fn cancelled_or_unsupported_scope_never_claims_an_installed_controller() {
             .contains_key("Standard metadata advertisements")
     );
 }
+
+#[test]
+fn controller_inventory_requires_trane_pair_and_filters_hardware_identifiers() {
+    let about = document(MODERN).replace(
+        "</obj>",
+        "<str name='hardwareType' val='HW12'/><str name='kernelVersion' val='2.6'/></obj>",
+    );
+    let (profile, metadata, identifiers) = controller(about.as_bytes()).unwrap();
+    assert!(profile.trane_pair);
+    assert_eq!(metadata["hardwareType"], "HW12");
+    assert_eq!(identifiers, 2);
+    assert!(!format!("{metadata:?}").contains("PRIVATE"));
+    assert!(controller(about.replace("Trane", "Other vendor").as_bytes()).is_none());
+}
+#[test]
+fn equipment_inventory_has_coherent_typed_records_without_retaining_names_or_returned_uris() {
+    let good=b"<list><obj><uri name='equipmentUri' val='/equipment/PRIVATE_PATH'/><str name='equipmentFamily' val='AirHandler'/><str name='displayName' val='PRIVATE_NAME'/><bool name='isOffline' val='true'/></obj></list>";
+    let result = equipment(good).unwrap();
+    assert_eq!(result.0, 1);
+    assert_eq!(result.1, 1);
+    assert_eq!(result.2["AirHandler"], 1);
+    assert!(!format!("{result:?}").contains("PRIVATE"));
+    let text = std::str::from_utf8(good).unwrap();
+    for bad in [
+        text.replace("val='true'", "val='unknown'"),
+        text.replace(
+            "/equipment/PRIVATE_PATH",
+            "http://other.invalid/equipment/1",
+        ),
+        text.replace(
+            "<bool name='isOffline' val='true'/>",
+            "<bool name='isOffline' val='true'/><bool name='isOffline' val='false'/>",
+        ),
+        text.replace(
+            "<str name='equipmentFamily'",
+            "<str xmlns='urn:foreign' name='equipmentFamily'",
+        ),
+    ] {
+        assert!(equipment(bad.as_bytes()).is_none(), "{bad}");
+    }
+    for cut in 0..good.len() {
+        assert!(equipment(&good[..cut]).is_none(), "cut {cut}");
+    }
+}
+
+#[test]
+fn equipment_empty_inventory_requires_an_explicit_coherent_list_not_an_error_object() {
+    for valid in [
+        b"<list/>".as_slice(),
+        b"<obj><list name='installedEquipment'/></obj>",
+    ] {
+        let result = equipment(valid).unwrap();
+        assert_eq!(result.0, 0);
+        assert_eq!(result.1, 0);
+        assert!(result.2.is_empty());
+    }
+    for invalid in [
+        b"<obj/>".as_slice(),
+        b"<obj><str name='error' val='Denied'/></obj>",
+        b"<list><str name='error' val='Denied'/></list>",
+        b"<obj><str name='error' val='Denied'/><list/></obj>",
+        b"<obj><list/><list/></obj>",
+        b"<obj><list xmlns='urn:foreign'/></obj>",
+        b"<list null='true'/>",
+        b"<list>error</list>",
+    ] {
+        assert!(
+            equipment(invalid).is_none(),
+            "{:?}",
+            std::str::from_utf8(invalid)
+        );
+    }
+}

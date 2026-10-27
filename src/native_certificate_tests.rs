@@ -179,6 +179,7 @@ except socket.timeout: pass
         basis: String::new(),
         web_pages: vec![],
         web_probe_error: None,
+        desktop_captures: Vec::new(),
         fingerprint: Default::default(),
         audit: Default::default(),
         exposure_observations: vec![],

@@ -28,9 +28,13 @@ try{
  fixture.tasks[0].assets[0].services[0].fingerprint={certificate:{sha256:'a'.repeat(64),subject:'/CN=fixture.example',issuer:'/CN=Fixture CA',not_before:Math.floor(Date.now()/1000)-86400,not_after:Math.floor(Date.now()/1000)+864000,name_match:false}};
  await api('POST','/api/import',fixture);
  browser=await chromium.launch({executablePath:process.env.CUMO_CHROMIUM||'/usr/bin/chromium',headless:true,chromiumSandbox:true});
- const page=await browser.newPage({viewport:{width:1440,height:1050}}),errors=[];page.on('pageerror',error=>errors.push(error.message));
+ const page=await browser.newPage({viewport:{width:1440,height:1050}}),errors=[];let rejectRestoreOnce=true;page.on('pageerror',error=>errors.push(error.message));
  await page.route('**/*',async route=>{
   const target=new URL(route.request().url());
+  if(target.pathname==='/api/operations/backups/restore'&&rejectRestoreOnce){
+   rejectRestoreOnce=false;const body=JSON.parse(route.request().postData()||'{}');assert.equal(body.passphrase,'fixture-backup-passphrase');
+   return route.fulfill({status:400,json:{error:'Fixture worker is still stopping; retry the reviewed restore'}});
+  }
   if(target.pathname.startsWith('/api/')){
    const request=route.request();const reply=await call(request.method(),target.pathname+target.search,request.method()==='POST'?JSON.parse(request.postData()||'{}'):null);
    return route.fulfill({status:reply.ok?200:400,json:reply.ok?reply.result:{error:reply.error}});
@@ -100,7 +104,12 @@ try{
  await page.getByText('Encrypted backup uploaded',{exact:true}).waitFor();
  await page.getByRole('button',{name:'Verify / restore',exact:true}).first().click();await page.locator('#ops-passphrase').fill('incorrect-fixture-passphrase');await page.locator('#ops-form [type=submit]').click();await page.locator('#ops-form-error').filter({hasText:/integrity/}).waitFor();
  await page.locator('#ops-passphrase').fill('fixture-backup-passphrase');await page.locator('#ops-form [type=submit]').click();await page.getByRole('button',{name:'Restore workspace',exact:true}).waitFor();
- await page.locator('#ops-confirmation').fill('RESTORE');await page.locator('#ops-form [type=submit]').click();await page.locator('dialog').waitFor({state:'hidden'});
+ await page.locator('#ops-confirmation').fill('RESTORE');await page.locator('#ops-form [type=submit]').click();
+ await page.locator('#ops-form-error').filter({hasText:'Fixture worker is still stopping'}).waitFor();
+ assert.equal(await page.locator('#ops-form').evaluate(form=>form.__passphrase),'fixture-backup-passphrase');
+ assert.equal(await page.locator('#ops-form [name=passphrase]').count(),0);
+ await page.locator('#ops-form [type=submit]').click();await page.locator('dialog').waitFor({state:'hidden'});
+ assert.equal(await page.locator('#ops-form').evaluate(form=>form.__passphrase),'');
  data=await api('GET','/api/operations');assert(data.operations.monitors.every(m=>!m.enabled));assert.equal(data.operations.backup.enabled,false);assert(data.operations.verifications.every(v=>v.status!=='queued'));assert(data.backups.length>=3);
  const names=['Monitoring','Work queue','Asset profiles','Certificates','Recovery','Event integrations'];
  for(const width of [1440,700,390]){await page.setViewportSize({width,height:1050});for(const name of names){await chooseTab(page,name);assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),`${name} overflows at ${width}`);if(width===1440)await page.screenshot({path:path.join(output,'operations-'+name.toLowerCase().replaceAll(' ','-')+'.png'),fullPage:true});}await chooseTab(page,'Monitoring');await page.screenshot({path:path.join(output,`operations-${width}.png`),fullPage:true});}

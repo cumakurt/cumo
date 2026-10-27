@@ -53,6 +53,8 @@ pub struct AuditConfig {
     pub http_path: String,
     /// Additional public CA roots scoped to SQL Server audit TLS verification.
     pub mssql_ca_certificates: String,
+    /// Additional public roots for explicit OMP/GMP inventory TLS verification.
+    pub omp_ca_certificates: String,
     #[serde(default = "default_form_username_field")]
     pub form_username_field: String,
     #[serde(default = "default_form_password_field")]
@@ -98,6 +100,7 @@ impl Default for AuditConfig {
             domain: String::new(),
             http_path: "/".into(),
             mssql_ca_certificates: String::new(),
+            omp_ca_certificates: String::new(),
             form_username_field: default_form_username_field(),
             form_password_field: default_form_password_field(),
             max_attempts: 3,
@@ -247,6 +250,27 @@ pub fn matched_password(
 }
 
 pub fn validate(config: &AuditConfig) -> Result<(), String> {
+    validate_config(config, false)
+}
+
+/// Only the explicitly opted-in NetBus inventory uses a password-only envelope.
+/// Normal credential auditors still require both input lists.
+pub fn validate_netbus_inventory(config: &AuditConfig) -> Result<(), String> {
+    validate_config(config, password_only_netbus(config))
+}
+pub fn password_only_netbus(config: &AuditConfig) -> bool {
+    config.enabled && config.usernames.is_empty() && config.passwords.len() == 1
+}
+fn validate_config(config: &AuditConfig, password_only: bool) -> Result<(), String> {
+    if config.omp_ca_certificates.len() > 65536
+        || (!config.omp_ca_certificates.is_empty()
+            && crate::tls::validate_ca_certificates(&config.omp_ca_certificates).is_err())
+    {
+        return Err(
+            "Management TLS trust requires at most eight public PEM CA certificates within 64 KiB"
+                .into(),
+        );
+    }
     if config.mssql_ca_certificates.len() > 65536
         || (!config.mssql_ca_certificates.is_empty()
             && crate::tls::validate_ca_certificates(&config.mssql_ca_certificates).is_err())
@@ -295,7 +319,7 @@ pub fn validate(config: &AuditConfig) -> Result<(), String> {
         }
     };
     if !uses_bundled_dictionary(config)
-        && (config.usernames.is_empty() || config.passwords.is_empty())
+        && ((config.usernames.is_empty() && !password_only) || config.passwords.is_empty())
     {
         return Err(
             "Credential auditing requires explicitly supplied usernames and passwords.".into(),
@@ -1211,5 +1235,26 @@ mod http_factory_analysis_tests {
         forged.matches[0].factory_profile = Some("unknown-profile".into());
         assert!(http_factory_finding(&forged).is_none());
         assert!(http_factory_finding(&AuditReport::default()).is_none());
+    }
+}
+
+#[cfg(test)]
+mod password_inventory_tests {
+    #[test]
+    fn password_only_inventory_does_not_relax_ordinary_credential_auditing() {
+        let mut config = super::AuditConfig {
+            enabled: true,
+            passwords: vec!["isolated-fixture-password".into()],
+            ..Default::default()
+        };
+        assert!(super::validate(&config).is_err());
+        assert!(super::validate_netbus_inventory(&config).is_ok());
+        config
+            .passwords
+            .push("second-isolated-fixture-password".into());
+        assert!(super::validate_netbus_inventory(&config).is_err());
+        config.passwords.truncate(1);
+        config.passwords[0] = "invalid\nvalue".into();
+        assert!(super::validate_netbus_inventory(&config).is_err());
     }
 }

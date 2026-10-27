@@ -253,3 +253,155 @@ fn version_projection_rules_are_strict_and_bounded() {
     assert_eq!(version_token("NetBus 1a"), None);
     assert_eq!(version_token("Netbus 1.70"), None);
 }
+
+#[test]
+fn configured_netbus_inventory_uses_one_credential_and_fixed_read_commands_redacting_setup_secret()
+{
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    let server = std::thread::spawn(move || {
+        let (mut socket, _) = listener.accept().unwrap();
+        socket
+            .set_read_timeout(Some(Duration::from_secs(2)))
+            .unwrap();
+        socket.write_all(b"NetBus 1.70\r").unwrap();
+        for (request, response) in [
+            ("Password;1;selected-secret\r", "Access;1\r"),
+            (
+                "GetInfo\r",
+                "Info;Program path: C:\\Patch.exe|Clients: 1|\r",
+            ),
+            (
+                "GetSetup\r",
+                "Setup;12345;1;returned-secret;to@example.invalid;from@example.invalid;smtp.invalid\r",
+            ),
+            ("GetACL\r", "ACLList;127.0.0.1|\r"),
+            ("GetApps\r", "AppNames;Example application|\r"),
+            ("GetVolume\r", "Volume;0;10;20\r"),
+        ] {
+            let mut wire = vec![0; request.len()];
+            socket.read_exact(&mut wire).unwrap();
+            assert_eq!(wire, request.as_bytes());
+            socket.write_all(response.as_bytes()).unwrap();
+        }
+        crate::native_transport_fixture::finish(socket);
+    });
+    let row = configured(
+        endpoint(address),
+        "selected-secret",
+        Duration::from_secs(2),
+        &mut || true,
+    )
+    .unwrap();
+    server.join().unwrap();
+    assert_eq!(row.status, "observed");
+    let json = serde_json::to_string(&row).unwrap();
+    assert!(json.contains("Example application") && json.contains("127.0.0.1"));
+    for secret in [
+        "selected-secret",
+        "returned-secret",
+        "to@example.invalid",
+        "smtp.invalid",
+    ] {
+        assert!(!json.contains(secret));
+    }
+    assert!(crate::protocol_checks::validate(&[row]));
+}
+
+fn access_fixture(outcomes: [&'static [u8]; 2]) -> Result<ResultRow, Error> {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    let server = std::thread::spawn(move || {
+        for (index, outcome) in outcomes.into_iter().enumerate() {
+            let (mut socket, _) = listener.accept().unwrap();
+            socket
+                .set_read_timeout(Some(Duration::from_secs(2)))
+                .unwrap();
+            socket.write_all(b"NetBus 1.70\r").unwrap();
+            let mut request = Vec::new();
+            loop {
+                let mut b = [0];
+                socket.read_exact(&mut b).unwrap();
+                request.push(b[0]);
+                if b[0] == b'\r' {
+                    break;
+                }
+            }
+            assert_eq!(
+                request,
+                if index == 0 {
+                    b"Password;1;\r".as_slice()
+                } else {
+                    b"Password;1; \r".as_slice()
+                }
+            );
+            socket.write_all(outcome).unwrap();
+            let mut extra = [0];
+            assert_eq!(socket.read(&mut extra).unwrap(), 0);
+        }
+    });
+    let result = anonymous_access(endpoint(address), Duration::from_secs(2), &mut || true);
+    server.join().unwrap();
+    result
+}
+#[test]
+fn independent_access_sessions_distinguish_bypass_empty_and_denied() {
+    for (outcomes, status, text) in [
+        (
+            [b"Access;1\r".as_slice(), b"Access;1\r".as_slice()],
+            "risk_indicator",
+            "Two distinct",
+        ),
+        (
+            [b"Access;1\r".as_slice(), b"Access;0\r".as_slice()],
+            "risk_indicator",
+            "Empty credential",
+        ),
+        (
+            [b"Access;0\r".as_slice(), b"Access;1\r".as_slice()],
+            "risk_indicator",
+            "Single-space",
+        ),
+        (
+            [b"Access;0\r".as_slice(), b"Access;0\r".as_slice()],
+            "observed",
+            "Both fixed",
+        ),
+    ] {
+        let row = access_fixture(outcomes).unwrap();
+        assert_eq!(row.status, status);
+        assert!(row.details["Authentication outcomes"][0].contains(text));
+        assert!(crate::protocol_checks::validate(&[row]));
+    }
+}
+#[test]
+fn access_cancel_and_unsupported_tls_never_connect() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let ep = endpoint(listener.local_addr().unwrap());
+    assert!(matches!(
+        anonymous_access(ep, Duration::from_secs(1), &mut || false),
+        Err(Error::Cancelled)
+    ));
+    assert!(
+        anonymous_access(
+            Endpoint { tls: true, ..ep },
+            Duration::from_secs(1),
+            &mut || true
+        )
+        .is_err()
+    );
+    assert!(listener.accept().is_err());
+}
+#[test]
+fn access_ambiguous_acceptance_is_not_success() {
+    assert!(access_fixture([b"Access;0\r", b"Access;1;extra\r"]).is_err());
+}
+
+#[test]
+fn demonstrated_empty_access_survives_incomplete_second_probe() {
+    let row = access_fixture([b"Access;1\r", b"Access;1;extra\r"]).unwrap();
+    assert_eq!(row.status, "risk_indicator");
+    assert!(row.details["Authentication outcomes"][0].contains("bypass not established"));
+    assert!(row.details.contains_key("Second probe"));
+}

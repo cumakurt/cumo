@@ -177,6 +177,89 @@ pub fn run(
         evidence:"One pinned cancellable fixed _NRPE_CHECK built-in query, with no argument or configured plugin name. Default wire v4 has a bounded complete length; explicit v2 uses its fixed 1036-byte frame. Version/type, complete frame and CRC32 must validate before the result code and narrow numeric version advertisement are retained. Output, padding and non-version contents are discarded. TLS is preserved with no plaintext, legacy-profile or anonymous-cipher fallback. This is partial NRPE inventory: plugin/command enumeration, system/load/user/process checks and effective command authorization remain unassessed. No configured monitoring plugin, arbitrary command, argument, shell expression, credential or returned target is used; version text is not installed-product/OS, certificate-trust or vulnerability proof".into(),
         recommendation:"Restrict monitoring-agent reachability and independently review daemon maintenance, TLS trust and configured plugin/argument authorization".into() })
 }
+/// Explicit monitoring inventory only: configured command names, never arguments.
+/// Callers must gate this on the operator's configured read-only check opt-in.
+pub fn configured(
+    endpoint: Endpoint<'_>,
+    version: Version,
+    checks: &[String],
+    timeout: Duration,
+    active: &mut dyn FnMut() -> bool,
+) -> Result<ResultRow, Error> {
+    if !endpoint.is_unicast()
+        || checks.is_empty()
+        || checks.len() > 16
+        || checks.iter().any(|name| {
+            name.is_empty()
+                || name.len() > 64
+                || !name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+        })
+    {
+        return Err(Error::InvalidResponse);
+    }
+    let deadline = crate::native_wire::deadline(timeout);
+    let mut details = BTreeMap::new();
+    let mut observed = false;
+    for name in checks {
+        let outcome = (|| {
+            let mut session = Session::connect(endpoint, deadline, &mut *active)?;
+            let mut packet = request(version);
+            match version {
+                Version::V2 => {
+                    packet[10..].fill(0);
+                    packet[10..10 + name.len()].copy_from_slice(name.as_bytes());
+                }
+                Version::V4 => {
+                    packet.truncate(16);
+                    packet[12..16].copy_from_slice(&((name.len() + 1) as u32).to_be_bytes());
+                    packet.extend(name.as_bytes());
+                    packet.push(0);
+                }
+            }
+            session.send(&signed(packet))?;
+            let bytes = response(&mut session, version)?;
+            let (code, _) = metadata(&bytes, version)?;
+            let start = if matches!(version, Version::V2) {
+                10
+            } else {
+                16
+            };
+            let body = &bytes[start..];
+            let end = body
+                .iter()
+                .position(|b| *b == 0)
+                .ok_or(Error::InvalidResponse)?;
+            let output = std::str::from_utf8(&body[..end]).map_err(|_| Error::InvalidResponse)?;
+            if output
+                .chars()
+                .any(|c| c.is_control() && c != '\n' && c != '\r' && c != '\t')
+            {
+                return Err(Error::InvalidResponse);
+            }
+            let mut output = output.split_whitespace().collect::<Vec<_>>().join(" ");
+            while output.len() > 400 {
+                output.pop();
+            }
+            Ok(format!("plugin result {code}: {output}"))
+        })();
+        details.insert(
+            name.clone(),
+            vec![match outcome {
+                Ok(value) => {
+                    observed = true;
+                    value
+                }
+                Err(error) => format!("Not assessed: {}", error.reason()),
+            }],
+        );
+    }
+    Ok(ResultRow { id: "native-nrpe-configured-checks".into(),
+        title: "Configured NRPE read-only monitoring checks".into(), status: if observed { "observed" } else { "not_assessed" }.into(),
+        severity: "info".into(), details,
+        evidence: "Explicitly configured read-only NRPE check names only, one bounded request each under one deadline. No arguments, shell text, command guessing, profile downgrade or returned peers. CRC/type/version framing is validated before projecting bounded plugin results; plugin output is an unverified monitoring report and failures do not establish access or secure configuration".into(),
+        recommendation: "Review the selected checks and NRPE command/argument authorization".into() })
+}
+
 #[cfg(test)]
 #[path = "native_nrpe_tests.rs"]
 mod tests;

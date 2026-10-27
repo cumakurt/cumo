@@ -28,7 +28,7 @@ fn word(bytes: &[u8], at: usize) -> Result<u32, Error> {
     ))
 }
 fn kv(bytes: &[u8]) -> Result<Vec<(&str, &str)>, Error> {
-    if bytes.len() > 8192 {
+    if bytes.len() > 32768 {
         return Err(Error::ByteLimit);
     }
     if bytes.is_empty() {
@@ -162,6 +162,56 @@ impl State {
         Ok(0)
     }
 }
+// Login continuation text can split a key or value at any byte. Keep it opaque until
+// the target clears C, and permit only bounded empty acknowledgements/transition retries.
+fn login_stage(
+    session: &mut Session<'_>,
+    state: &mut State,
+    transition: u8,
+    initial: &[u8],
+    final_stage: bool,
+) -> Result<(u16, Vec<u8>), Error> {
+    session.send(&state.login(transition, initial))?;
+    let stage = transition & 0x0c;
+    let mut text = Vec::new();
+    for part in 0..8 {
+        let response = read(session, 0x23)?;
+        let flags = response.header[1];
+        let status = short(&response.header, 36)?;
+        let transit = flags & 0x80 != 0;
+        let continuation = flags & 0x40 != 0;
+        if status == 0
+            && (flags & 0x30 != 0
+                || flags & 0x0c != stage
+                || (transit && continuation)
+                || (transit && flags != transition)
+                || (!transit && flags & 3 != 0))
+        {
+            return Err(Error::InvalidResponse);
+        }
+        let status = state.login_reply(&response, flags, final_stage && transit)?;
+        if status != 0 {
+            return Ok((status, Vec::new()));
+        }
+        if text.len() + response.body.len() > 32768 {
+            return Err(Error::ByteLimit);
+        }
+        text.extend(response.body);
+        if !continuation {
+            // Only syntax is checked before transition; values are checked by the
+            // stage caller before any next-stage or discovery request is sent.
+            parameters(&text)?;
+            if transit {
+                return Ok((0, text));
+            }
+        }
+        if part == 7 {
+            return Err(Error::ByteLimit);
+        }
+        session.send(&state.login(if continuation { stage } else { transition }, &[]))?;
+    }
+    Err(Error::ByteLimit)
+}
 pub(crate) fn valid_name(value: &str) -> bool {
     if value.len() > 223
         || !value.is_ascii()
@@ -280,7 +330,7 @@ fn targets(bytes: &[u8]) -> Result<BTreeMap<String, Vec<String>>, Error> {
             }
         }
     }
-    Ok(BTreeMap::from([("Advertised target count".into(),vec![records.len().to_string()]),("Advertised target names".into(),names),("Advertised target addresses".into(),addresses),("Discovery coverage".into(),vec!["One complete final SendTargets response, at most 32 targets/8 addresses each/128 addresses, first 16 targets displayed; discovery may be ACL-filtered, normal target login/authentication and all LUN access remain unassessed; returned endpoints are never contacted".into()])]))
+    Ok(BTreeMap::from([("Advertised target count".into(),vec![records.len().to_string()]),("Advertised target names".into(),names),("Advertised target addresses".into(),addresses),("Discovery coverage".into(),vec!["Complete bounded SendTargets exchange (up to eight response PDUs/32 KiB), at most 32 targets/8 addresses each/128 addresses, first 16 targets displayed; discovery may be ACL-filtered, normal target login/authentication and all LUN access remain unassessed; returned endpoints are never contacted".into()])]))
 }
 fn logout(session: &mut Session<'_>, state: &mut State) -> Result<(), Error> {
     let mut request = pdu(
@@ -310,7 +360,7 @@ fn logout(session: &mut Session<'_>, state: &mut State) -> Result<(), Error> {
     state.sequence(h)
 }
 fn row(details: BTreeMap<String, Vec<String>>, observed: bool) -> ResultRow {
-    ResultRow{id:"native-iscsi-discovery".into(),title:"iSCSI discovery-session target advertisements".into(),status:if observed{"observed"}else{"not_assessed"}.into(),severity:"info".into(),details,evidence:"One pinned cancellable discovery-only session with fresh diagnostic initiator/ISID/task tags, explicit AuthMethod=None security selection and no-digest operational transition. Complete supported version/stage, echo/tag/sequence/window/length/padding framing is required. Only one final bounded SendTargets=All response is interpreted, followed by best-effort discovery-session logout. Target names/portals remain unverified advertisements and are never contacted; discovery may be ACL-filtered. Partial profile/login observations survive later failure. Redirects, aliases, handles, private negotiation values and unknown data are discarded. No normal target login, CHAP/password, SCSI/LUN/disk, read/write, reservation, task management, data transfer, credential fallback or returned-target operation is sent. Multi-PDU negotiation/text, digests, normal-session authorization, installed OS and vulnerability exposure remain unassessed".into(),recommendation:"Restrict discovery exposure and independently validate target identity, portal reachability, normal-session authentication and LUN authorization".into()}
+    ResultRow{id:"native-iscsi-discovery".into(),title:"iSCSI discovery-session target advertisements".into(),status:if observed{"observed"}else{"not_assessed"}.into(),severity:"info".into(),details,evidence:"One pinned cancellable discovery-only session uses fresh initiator/ISID/task tags, explicit AuthMethod=None and no digests. At most eight login PDUs per stage and eight SendTargets PDUs assemble partial keys within 32 KiB per exchange. Version/stage, echoed identifiers, sequence/window, lengths, padding and same-task transfer tags are checked. Best-effort discovery logout follows login. Earlier profile observations survive later failure. Names/portals are unverified, possibly ACL-filtered advertisements; returned endpoints are never contacted. Redirects, aliases, handles, private negotiation values and unknown fields are discarded. No normal target login, CHAP/password, SCSI/LUN/disk, read/write, reservation, task management, data transfer or credential fallback occurs. Digests, normal-session authorization, installed OS and vulnerability exposure remain unassessed".into(),recommendation:"Restrict discovery exposure and independently validate target identity, portal reachability, normal-session authentication and LUN authorization".into()}
 }
 pub fn run(
     endpoint: Endpoint<'_>,
@@ -341,9 +391,8 @@ pub fn run(
     let exchange: Result<bool, Error> = (|| {
         let security =
             format!("InitiatorName={initiator}\0SessionType=Discovery\0AuthMethod=None\0");
-        session.send(&state.login(0x81, security.as_bytes()))?;
-        let reply = read(&mut session, 0x23)?;
-        let status = state.login_reply(&reply, 0x81, false)?;
+        let (status, security_text) =
+            login_stage(&mut session, &mut state, 0x81, security.as_bytes(), false)?;
         if status != 0 {
             details.insert(
                 "Security-stage status".into(),
@@ -353,17 +402,18 @@ pub fn run(
             );
             return Ok(false);
         }
-        let security_parameters = parameters(&reply.body)?;
+        let security_parameters = parameters(&security_text)?;
         if security_parameters.get("AuthMethod") != Some(&"None") {
             return Err(Error::InvalidResponse);
         }
         details.insert("Security profile".into(),vec!["Explicit None selected only for a fresh discovery session; normal target authentication remains unassessed".into()]);
-        session.send(&state.login(
+        let (status, operational_text) = login_stage(
+            &mut session,
+            &mut state,
             0x87,
             b"HeaderDigest=None\0DataDigest=None\0MaxRecvDataSegmentLength=8192\0",
-        ))?;
-        let reply = read(&mut session, 0x23)?;
-        let status = state.login_reply(&reply, 0x87, true)?;
+            true,
+        )?;
         if status != 0 {
             details.insert(
                 "Operational-stage status".into(),
@@ -371,7 +421,7 @@ pub fn run(
             );
             return Ok(false);
         }
-        let operational_parameters = parameters(&reply.body)?;
+        let operational_parameters = parameters(&operational_text)?;
         for key in ["HeaderDigest", "DataDigest", "AuthMethod"] {
             if let Some(value) = operational_parameters.get(key)
                 && *value != "None"
@@ -391,26 +441,56 @@ pub fn run(
         );
         request[20..24].fill(255);
         session.send(&request)?;
-        let response = read(&mut session, 0x24)?;
-        let h = &response.header;
-        if h[2..4] != [0; 2]
-            || h[8..16] != [0; 8]
-            || word(h, 16)? != state.tag.wrapping_add(1)
-            || h[36..48] != [0; 12]
-        {
-            return Err(Error::InvalidResponse);
+        let mut text = Vec::new();
+        let mut transfer_tag = None;
+        for part in 0..8 {
+            let response = read(&mut session, 0x24)?;
+            let h = &response.header;
+            if h[2..4] != [0; 2]
+                || h[8..16] != [0; 8]
+                || word(h, 16)? != state.tag.wrapping_add(1)
+                || h[36..48] != [0; 12]
+                || !matches!(h[1], 0 | 0x40 | 0x80)
+            {
+                return Err(Error::InvalidResponse);
+            }
+            state.sequence(h)?;
+            if text.len() + response.body.len() > 32768 {
+                return Err(Error::ByteLimit);
+            }
+            text.extend(response.body);
+            if h[1] & 0x40 == 0 && !text.is_empty() && text.last() != Some(&0) {
+                return Err(Error::InvalidResponse);
+            }
+            if h[1] == 0x80 {
+                details.extend(targets(&text)?);
+                return Ok(true);
+            }
+            let next = word(h, 20)?;
+            if next == u32::MAX || transfer_tag.is_some_and(|tag| tag != next) {
+                return Err(Error::InvalidResponse);
+            }
+            transfer_tag = Some(next);
+            if part == 7 {
+                return Err(Error::ByteLimit);
+            }
+            let mut continuation = pdu(
+                0x44,
+                0x80,
+                state.tag.wrapping_add(1),
+                1,
+                state.stat.unwrap_or(0),
+                &[],
+            );
+            continuation[20..24].copy_from_slice(&next.to_be_bytes());
+            session.send(&continuation)?;
         }
-        state.sequence(h)?;
-        if h[1] != 0x80 {
-            return Err(Error::InvalidResponse);
-        }
-        details.extend(targets(&response.body)?);
-        Ok(true)
+        Err(Error::ByteLimit)
     })();
     let observed = match exchange {
         Ok(observed) => observed,
         Err(error) => {
-            details.insert("Discovery assessment".into(),vec![format!("Not assessed: {}; completed profile observations retained; unsupported stages/continuations never trigger credential or normal-session fallback",error.reason())]);
+            details.insert("Discovery assessment".into(),vec![format!("Not assessed: {}; completed profile observations retained; unsupported stages or exhausted continuation bounds never trigger credential or normal-session fallback",error.reason())]);
             false
         }
     };

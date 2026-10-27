@@ -236,6 +236,10 @@ if ! $browser_found; then missing+=(chromium); fi
 rdp_found=false
 if command -v xfreerdp3 >/dev/null 2>&1 || command -v xfreerdp >/dev/null 2>&1; then rdp_found=true; fi
 if ! $rdp_found; then missing+=(freerdp); fi
+desktop_helpers_found=true
+for helper in Xvfb xwininfo xwd; do
+  if ! command -v "$helper" >/dev/null 2>&1; then desktop_helpers_found=false; missing+=("$helper"); fi
+done
 oui_found=false
 for database in /usr/share/hwdata/oui.txt /usr/share/ieee-data/oui.txt /var/lib/ieee-data/oui.txt; do
   if [[ -r "$database" ]]; then oui_found=true; break; fi
@@ -322,6 +326,7 @@ if ((${#missing[@]})); then
           xdg-utils
           openssh-client
         )
+        if ! $desktop_helpers_found; then wanted+=(xvfb x11-utils x11-apps); fi
         if ! $browser_found; then
           # Kali ships 'chromium' in its own repository; Debian/Ubuntu may use
           # 'chromium-browser' as the package name on older releases.
@@ -355,6 +360,7 @@ if ((${#missing[@]})); then
         # openssl-devel — build-time: -lssl -lcrypto (equivalent of Debian's libssl-dev)
         # openssh-clients — runtime: ssh(1) for SSH credential tests
         wanted=(gcc gcc-c++ make curl ca-certificates openssl-devel gzip jq unzip file coreutils git iproute xdg-utils openssh-clients)
+        if ! $desktop_helpers_found; then wanted+=(xorg-x11-server-Xvfb xwininfo xwd); fi
         if ! $browser_found; then wanted+=(chromium); fi
         if ! $rdp_found;    then wanted+=(freerdp);   fi
         mapfile -t packages < <(filter_missing "${wanted[@]}")
@@ -369,6 +375,7 @@ if ((${#missing[@]})); then
         # openssl — provides both the binary and dev headers on Arch
         # openssh — runtime: ssh(1) for SSH credential tests
         wanted=(base-devel openssl curl ca-certificates gzip jq unzip file coreutils git iproute2 xdg-utils openssh)
+        if ! $desktop_helpers_found; then wanted+=(xorg-server-xvfb xorg-xwininfo xorg-xwd); fi
         if ! $browser_found; then wanted+=(chromium); fi
         if ! $rdp_found;    then wanted+=(freerdp);   fi
         # pacman --needed already skips installed packages; pass the full list.
@@ -379,6 +386,7 @@ if ((${#missing[@]})); then
         # libopenssl-devel — build-time: -lssl -lcrypto
         # openssh-clients  — runtime: ssh(1) for SSH credential tests
         wanted=(gcc gcc-c++ make curl ca-certificates libopenssl-devel gzip jq unzip file coreutils git iproute2 xdg-utils openssh-clients)
+        if ! $desktop_helpers_found; then wanted+=(xorg-x11-server-Xvfb xwininfo xwd); fi
         if ! $browser_found; then wanted+=(chromium); fi
         if ! $rdp_found;    then wanted+=(freerdp);   fi
         mapfile -t packages < <(filter_missing "${wanted[@]}")
@@ -393,6 +401,7 @@ if ((${#missing[@]})); then
         # openssl-dev — build-time: -lssl -lcrypto (header + .so symlink)
         # openssh-client — runtime: ssh(1) for SSH credential tests
         wanted=(build-base openssl-dev curl ca-certificates openssl gzip jq unzip file coreutils git openssh-client)
+        if ! $desktop_helpers_found; then wanted+=(xvfb xwininfo xwd); fi
         if ! $browser_found; then wanted+=(chromium); fi
         if ! $rdp_found;    then wanted+=(freerdp);   fi
         mapfile -t packages < <(filter_missing "${wanted[@]}")
@@ -407,6 +416,7 @@ if ((${#missing[@]})); then
         # libressl-devel or openssl-devel — build-time: -lssl -lcrypto
         # openssh — runtime: ssh(1) for SSH credential tests
         wanted=(base-devel openssl-devel curl ca-certificates openssl gzip jq unzip file coreutils git iproute2 xdg-user-dirs openssh)
+        if ! $desktop_helpers_found; then wanted+=(xorg-server-xvfb xwininfo xwd); fi
         if ! $browser_found; then wanted+=(chromium); fi
         if ! $rdp_found;    then wanted+=(freerdp);   fi
         mapfile -t packages < <(filter_missing "${wanted[@]}")

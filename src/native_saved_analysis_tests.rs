@@ -26,6 +26,7 @@ fn certificate_info() -> crate::tls::CertificateInfo {
         not_before: None,
         not_after: None,
         name_match: None,
+        ..Default::default()
     }
 }
 fn ssh(service: &mut Service) {

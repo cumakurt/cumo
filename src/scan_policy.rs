@@ -100,6 +100,8 @@ pub fn check(
         );
     }
     selected.extend(crate::advanced::ports(advanced)?);
+    selected.extend_from_slice(&advanced.ftp_data_ports);
+    selected.extend_from_slice(&advanced.tftp_transfer_ports);
     if selected
         .iter()
         .any(|port| allowed.binary_search(port).is_err())
@@ -132,4 +134,49 @@ pub fn task(p: &Policy, t: &Task, time: Option<u64>) -> Result<(), String> {
         t.nuclei.is_some(),
         time,
     )
+}
+
+#[cfg(test)]
+mod configured_inventory_tests {
+    use super::*;
+    #[test]
+    fn passive_ftp_data_ports_remain_inside_the_enforced_port_scope() {
+        let policy = Policy {
+            enabled: true,
+            allowed: "127.0.0.1".into(),
+            ports: "21,50000".into(),
+            ..Default::default()
+        };
+        let mut options = crate::advanced::Options {
+            extended_checks: true,
+            ftp_data_ports: vec![50000],
+            ..Default::default()
+        };
+        assert!(
+            check(
+                &policy,
+                &["127.0.0.1".into()],
+                &[21],
+                &options,
+                false,
+                false,
+                None
+            )
+            .is_ok()
+        );
+        options.ftp_data_ports.push(50001);
+        assert!(
+            check(
+                &policy,
+                &["127.0.0.1".into()],
+                &[21],
+                &options,
+                false,
+                false,
+                None
+            )
+            .unwrap_err()
+            .contains("allowed-port")
+        );
+    }
 }

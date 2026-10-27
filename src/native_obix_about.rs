@@ -152,3 +152,204 @@ pub fn run(
 #[cfg(test)]
 #[path = "native_obix_about_tests.rs"]
 mod tests;
+
+fn controller(body: &[u8]) -> Option<(About, BTreeMap<String, String>, usize)> {
+    let about = parse(body)?;
+    if !about.trane_pair {
+        return None;
+    }
+    let root = crate::native_xml::parse(body)?;
+    let mut metadata = BTreeMap::new();
+    let mut identifiers = 0;
+    for node in &root.children {
+        match attribute(node, "name")? {
+            "kernelVersion" | "hardwareType" => {
+                metadata.insert(attribute(node, "name")?.into(), value(node)?);
+            }
+            "serverName" | "hardwareSerialNumber" => {
+                value(node)?;
+                identifiers += 1;
+            }
+            _ => {}
+        }
+    }
+    Some((about, metadata, identifiers))
+}
+fn equipment(body: &[u8]) -> Option<(usize, usize, BTreeMap<String, usize>)> {
+    if body.len() > 32768 {
+        return None;
+    }
+    let root = crate::native_xml::parse(body)?;
+    if !matches!(root.name.as_str(), "list" | "obj")
+        || !matches!(root.uri.as_str(), "" | MODERN | LEGACY)
+    {
+        return None;
+    }
+    // An empty equipment list is meaningful only inside an explicit list shape.
+    // Reject error/metadata objects and unexpected children rather than inventing
+    // an empty inventory from an unrelated successful XML response.
+    if !root.text.trim().is_empty() || !matches!(attribute(&root, "null"), None | Some("false")) {
+        return None;
+    }
+    let mut lists = Vec::new();
+    if root.name == "list" {
+        lists.push(&root);
+    } else {
+        if root.children.len() != 1 || root.children[0].name != "list" {
+            return None;
+        }
+        lists.push(&root.children[0]);
+    }
+    let mut objects = Vec::new();
+    for list in lists {
+        if list.uri != root.uri
+            || !list.text.trim().is_empty()
+            || !matches!(attribute(list, "null"), None | Some("false"))
+        {
+            return None;
+        }
+        for child in &list.children {
+            if child.name != "obj"
+                || child.uri != root.uri
+                || !child.text.trim().is_empty()
+                || !matches!(attribute(child, "null"), None | Some("false"))
+            {
+                return None;
+            }
+            objects.push(child);
+        }
+    }
+    if objects.len() > 128 {
+        return None;
+    }
+    let mut offline = 0;
+    let mut families = BTreeMap::new();
+    let mut seen = BTreeSet::new();
+    for object in &objects {
+        if object.uri != root.uri {
+            return None;
+        }
+        let mut fields = BTreeMap::new();
+        for node in &object.children {
+            if node.uri != root.uri || !node.children.is_empty() || !node.text.trim().is_empty() {
+                return None;
+            }
+            let name = attribute(node, "name")?;
+            if fields.insert(name, node).is_some() {
+                return None;
+            }
+        }
+        let uri = *fields.get("equipmentUri")?;
+        if !matches!(uri.name.as_str(), "str" | "uri") {
+            return None;
+        }
+        let uri = attribute(uri, "val")?;
+        if !uri.starts_with("/equipment/")
+            || uri.len() > 512
+            || uri.contains(['?', '#', '\\'])
+            || uri.split('/').any(|p| matches!(p, "." | ".."))
+            || !seen.insert(uri)
+        {
+            return None;
+        }
+        let family = value(fields.get("equipmentFamily")?)?;
+        // Only a small nonidentifying family vocabulary survives projection.
+        let family = match family.as_str() {
+            "AirHandler" => "AirHandler",
+            "Chiller" => "Chiller",
+            "Area" => "Area",
+            "Space" => "Space",
+            "VAV" => "VAV",
+            _ => "Other advertised family",
+        };
+        *families.entry(family.into()).or_default() += 1;
+        let state = *fields.get("isOffline")?;
+        if state.name != "bool" || !matches!(attribute(state, "val"), Some("true" | "false")) {
+            return None;
+        }
+        offline += usize::from(attribute(state, "val") == Some("true"));
+    }
+    Some((objects.len(), offline, families))
+}
+/// Fixed read-only Trane controller metadata and installed-equipment summary.
+pub fn complete(
+    endpoint: Endpoint<'_>,
+    deadline: Instant,
+    active: &mut dyn FnMut() -> bool,
+) -> Vec<ResultRow> {
+    let mut row=ResultRow{id:"native-http-trane-inventory".into(),title:"Trane controller and installed-equipment inventory".into(),status:"not_assessed".into(),severity:"info".into(),evidence:"GET /evox/about requires coherent oBIX vendor/product/version with the Trane Tracer SC pair before GET /evox/equipment/installedSummary. Kernel/hardware types and validated equipment counts, offline counts and bounded family categories are projected. Controller/serial/server names, equipment URIs, display/device names, role documents and raw XML are discarded. Advertised identity is not hardware attestation, a confirmed affected release or a CVE. No equipment URI, operation, history, watch, control, authentication or redirect is invoked".into(),recommendation:"Compare projected controller/software/equipment metadata with authorized inventory and review anonymous visibility".into(),..Default::default()};
+    let result = (|| {
+        let response = crate::native_http::selected_resource(
+            endpoint,
+            "/evox/about",
+            true,
+            deadline,
+            &mut *active,
+        )?;
+        if response.status != 200 {
+            return Ok(format!(
+                "About HTTP {}; equipment read suppressed",
+                response.status
+            ));
+        }
+        if !xml_mime(response.mime.as_deref()) {
+            return Err(Error::InvalidResponse);
+        }
+        let (about, metadata, identifiers) =
+            controller(&response.body).ok_or(Error::InvalidResponse)?;
+        row.status = "observed".into();
+        row.details.insert(
+            "Controller advertisements".into(),
+            about
+                .fields
+                .into_iter()
+                .map(|(k, v)| format!("{k}: {v}"))
+                .chain(metadata.into_iter().map(|(k, v)| format!("{k}: {v}")))
+                .collect(),
+        );
+        row.details.insert(
+            "Discarded identifying fields".into(),
+            vec![identifiers.to_string()],
+        );
+        let response = crate::native_http::selected_resource(
+            endpoint,
+            "/evox/equipment/installedSummary",
+            true,
+            deadline,
+            &mut *active,
+        )?;
+        if response.status != 200 {
+            return Ok(format!(
+                "Controller observed; installedSummary HTTP {}; equipment unassessed",
+                response.status
+            ));
+        }
+        if !xml_mime(response.mime.as_deref()) {
+            return Err(Error::InvalidResponse);
+        }
+        let (count, offline, families) = equipment(&response.body).ok_or(Error::InvalidResponse)?;
+        row.details.insert("Installed-equipment summary".into(),vec![format!("{count} complete equipment records; {offline} offline advertisements; family counts {families:?}; identifiers discarded")]);
+        Ok::<_, Error>(
+            "Coherent Trane controller and installed-equipment metadata returned anonymously"
+                .into(),
+        )
+    })();
+    row.details.insert(
+        "Inventory assessment".into(),
+        vec![result.unwrap_or_else(|e| {
+            format!(
+                "Stage not assessed: {}; earlier controller observations retained",
+                e.reason()
+            )
+        })],
+    );
+    vec![row]
+}
+fn xml_mime(mime: Option<&str>) -> bool {
+    mime.and_then(|m| m.split(';').next()).is_some_and(|m| {
+        matches!(
+            m.trim().to_ascii_lowercase().as_str(),
+            "text/xml" | "application/xml" | "application/obix+xml"
+        )
+    })
+}

@@ -62,6 +62,10 @@ pub(crate) fn strict_stream_head(bytes: &[u8]) -> Option<HeaderMetadata> {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Method {
     Head,
+    Diagnostic,
+    CorsGet,
+    CorsAlternateGet,
+    CorsOptions,
     RefererHead,
     AgentHead,
     MobileHead,
@@ -85,6 +89,7 @@ enum Method {
     VpnInit,
     BitcoinRpc,
     EpoMetadata,
+    FrontpageOpenService,
 }
 impl Method {
     fn head(self) -> bool {
@@ -96,17 +101,21 @@ impl Method {
     fn wire(self) -> &'static str {
         match self {
             Self::Head | Self::RefererHead | Self::AgentHead | Self::MobileHead => "HEAD",
-            Self::Options => "OPTIONS",
+            Self::Options | Self::CorsOptions => "OPTIONS",
+            Self::Diagnostic => "CUMO-METADATA",
             Self::Trace => "TRACE",
             Self::McmpPing => "PING",
             Self::McmpDump => "DUMP",
             Self::SvnProperties | Self::SvnCollection | Self::WebDavProperties => "PROPFIND",
             Self::Get
+            | Self::CorsGet
+            | Self::CorsAlternateGet
             | Self::HostlessGet
             | Self::UpnpDescription
             | Self::CouchbaseMetadata
             | Self::EpoMetadata => "GET",
-            Self::ServiceContent
+            Self::FrontpageOpenService
+            | Self::ServiceContent
             | Self::XmlMethods
             | Self::IppPrinters
             | Self::IppJobStates
@@ -420,12 +429,16 @@ fn request(
         return Err("Invalid pinned HTTP request target".into());
     }
     let host = crate::targets::authority(&target.host);
-    let origin = if origin {
+    let origin = if method == Method::CorsAlternateGet {
+        "Origin: https://cumo-alternate.invalid\r\n"
+    } else if origin || matches!(method, Method::CorsGet | Method::CorsOptions) {
         "Origin: https://cumo.invalid\r\n"
     } else {
         ""
     };
-    let diagnostic = if method == Method::RefererHead {
+    let diagnostic = if method == Method::CorsOptions {
+        "Access-Control-Request-Method: GET\r\nAccess-Control-Request-Headers: X-Cumo-Metadata\r\n"
+    } else if method == Method::RefererHead {
         "Referer: https://cumo-referrer.invalid/\r\n"
     } else {
         ""
@@ -486,6 +499,15 @@ fn request(
                 crate::native_vim::BODY.len()
             ),
             crate::native_vim::BODY.as_bytes(),
+        )
+    } else if method == Method::FrontpageOpenService {
+        const BODY: &[u8] = b"method=open+service%3A6.0.2.8165&service_name=%2F";
+        (
+            format!(
+                "Content-Type: application/x-www-form-urlencoded\r\nX-Vermeer-Content-Type: application/x-www-form-urlencoded\r\nContent-Length: {}\r\n",
+                BODY.len()
+            ),
+            BODY,
         )
     } else if method == Method::XmlMethods {
         (
@@ -691,6 +713,103 @@ pub(crate) fn selected_resource(
                 == 1)
             .then(|| response.headers.get("location").cloned())
             .flatten(),
+        body: response.body,
+    })
+}
+/// Bounded read-only workflow response. Raw values stay in memory until projection.
+pub(crate) struct WorkflowResponse {
+    pub status: u16,
+    pub headers: std::collections::BTreeMap<String, String>,
+    pub ambiguous: std::collections::BTreeSet<String>,
+    pub cookies: Vec<String>,
+    pub body: Vec<u8>,
+}
+pub(crate) fn workflow_resource(
+    endpoint: crate::native_wire::Endpoint<'_>,
+    path: &str,
+    method: &str,
+    deadline: Instant,
+    active: &mut dyn FnMut() -> bool,
+) -> Result<WorkflowResponse, crate::native_wire::Error> {
+    use crate::native_wire::Error;
+    if !endpoint.is_unicast()
+        || !path.starts_with('/')
+        || path.starts_with("//")
+        || path.len() > 1024
+        || !path.bytes().all(|b| b.is_ascii_graphic())
+        || path.contains(['#', '\\'])
+    {
+        return Err(Error::InvalidResponse);
+    }
+    if !active() {
+        return Err(Error::Cancelled);
+    }
+    let budget = deadline
+        .checked_duration_since(Instant::now())
+        .ok_or(Error::Deadline)?;
+    let method = match method {
+        "GET" => Method::Get,
+        "HEAD" => Method::Head,
+        "OPTIONS" => Method::Options,
+        "CUMO-METADATA" => Method::Diagnostic,
+        "OPTIONS-origin" => Method::CorsOptions,
+        "GET-origin" => Method::CorsGet,
+        "GET-alternate-origin" => Method::CorsAlternateGet,
+        _ => return Err(Error::InvalidResponse),
+    };
+    workflow_request(endpoint, path, method, budget, active)
+}
+/// This fixed read-only RPC cannot be used to submit arbitrary author commands.
+pub(crate) fn frontpage_open_service(
+    endpoint: crate::native_wire::Endpoint<'_>,
+    path: &str,
+    deadline: Instant,
+    active: &mut dyn FnMut() -> bool,
+) -> Result<WorkflowResponse, crate::native_wire::Error> {
+    use crate::native_wire::Error;
+    if !endpoint.is_unicast() || path != "/_vti_bin/_vti_aut/author.dll" {
+        return Err(Error::InvalidResponse);
+    }
+    if !active() {
+        return Err(Error::Cancelled);
+    }
+    let budget = deadline
+        .checked_duration_since(Instant::now())
+        .ok_or(Error::Deadline)?;
+    workflow_request(endpoint, path, Method::FrontpageOpenService, budget, active)
+}
+fn workflow_request(
+    endpoint: crate::native_wire::Endpoint<'_>,
+    path: &str,
+    method: Method,
+    budget: Duration,
+    active: &mut dyn FnMut() -> bool,
+) -> Result<WorkflowResponse, crate::native_wire::Error> {
+    use crate::native_wire::Error;
+    let target = crate::targets::Target {
+        host: endpoint.host.into(),
+        scheme: Some(if endpoint.tls { "https" } else { "http" }.into()),
+        port: Some(endpoint.address.port()),
+        path: path.into(),
+    };
+    let response = request(
+        endpoint.address,
+        &target,
+        if endpoint.tls { "https" } else { "http" },
+        endpoint.interface,
+        (method, path, false, false),
+        budget.min(Duration::from_millis(350)),
+        active,
+    )
+    .map_err(|_| Error::InvalidResponse)?;
+    if !active() {
+        return Err(Error::Cancelled);
+    }
+    Ok(WorkflowResponse {
+        status: response.status,
+        headers: response.headers,
+        ambiguous: response.ambiguous_headers,
+        cookies: response.cookies,
         body: response.body,
     })
 }

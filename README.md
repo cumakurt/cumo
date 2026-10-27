@@ -2,7 +2,7 @@
 
 [Türkçe](README.tr.md)
 
-Local network discovery, evidence-based service identification, web screenshots, vulnerability triage and interactive port analysis — running as a same-user loopback workspace on Linux.
+Local network discovery, evidence-based service identification, web and remote desktop screenshots, vulnerability triage and interactive port analysis — running as a same-user loopback workspace on Linux.
 
 **Developer:** Cuma KURT · [Email](mailto:cumakurt@gmail.com) · [GitHub](https://github.com/cumakurt/cumo) · [LinkedIn](https://www.linkedin.com/in/cuma-kurt-34414917/)
 
@@ -79,7 +79,11 @@ Installer preview (no changes):
 | RDP audit | `xfreerdp3` or compatible `xfreerdp` with stdin / authentication-only support |
 | Pcap discovery | Permission for a raw TCP socket (`CAP_NET_RAW` or root); otherwise Socket mode |
 
-Screenshots and PDF reports launch Chromium directly. Run Chromium as a normal user; capture keeps the sandbox and surfaces startup errors.
+The **Screenshots** menu separates saved evidence into **Web**, **RDP** and **VNC** galleries with task filters, capture errors and full-size/history viewing. Web discovery remains available in the Web view. Desktop images follow the same workspace access checks, deletion and encrypted backup lifecycle as web images. JSON imports retain capture metadata but require a new capture to restore images.
+
+Deep analysis verifies RDP negotiation and VNC greetings on selected open TCP ports, including nonstandard ports. VNC capture supports RFB 3.3/3.7/3.8 servers advertising unauthenticated access and reads the framebuffer without input events. RDP capture uses system FreeRDP in a private authenticated Xvfb server; install `Xvfb`, `xwininfo` and `xwd` alongside FreeRDP. It captures a remotely rendered desktop or login screen when permitted. Servers requiring NLA credentials, unavailable helpers, cancellations and timeouts produce explicit capture errors rather than placeholder images. Capture keeps the selected address, port and interface and does not guess credentials.
+
+Web screenshots and PDF reports launch Chromium directly. Run Chromium as a normal user; capture keeps the sandbox and surfaces startup errors.
 
 ---
 
@@ -261,6 +265,16 @@ Full coverage and gaps: [FEATURES.md](docs/FEATURES.md).
 
 ---
 
+## Extended inventory options
+
+Extended native checks now include controlled application-directory/backup/userdir discovery, negative controls for traversal and method-policy comparisons, Git metadata, SAP KM root and Trane equipment summaries. All requests stay on the selected peer and use bounded request/body/deadline limits. Destructive methods, repository/file downloads and returned-target crawling remain outside these workflows.
+
+Advanced scan fields expose explicit NRPE check names, allowed same-peer FTP passive data ports, fixed read-only CICS inventory and single-credential NetBus inventory. CICS/NetBus use supplied memory-only audit credentials when requested, never a new dictionary fallback. A NetBus-only password input requires no dummy username and never activates unrelated generic/factory audits. Scope/readiness preview stays secret-free and does not verify credentials. FTP data ports also obey the central allowed-port and printer policy. NFS mountd discovery follows only ports already selected for that task. SQL release/build metadata is consolidated with selected-peer Browser advertisements when available.
+
+Certificate inventory includes serial, signature/key algorithms, key size and complete bounded public extension values. TLS cipher enumeration reports the local provider candidate universe, exact accepted versions/suites and incomplete deadline/cancellation coverage. RDP enumerates security-layer and standard cipher-method selections without logon. IPMI cipher-zero acceptance requires a real minimal OpenSession/RAKP exchange; suite advertisement alone is insufficient. Protocol advertisements and uptime/patch-age indicators do not establish installed patch state or a confirmed vulnerability.
+
+Offline target preparation offers multiple IPv6 prefixes, bounded IPv4 CIDR embedding, built-in or supplied suffix words, XML status/family filters and saved path observations. Preview performs no network activity; explicit Apply adds the candidates to the draft scope.
+
 ## Verification
 
 Run the native assessment validation as one batch (Rust, Clippy, UI contracts,
@@ -327,3 +341,35 @@ The Rust engine serves embedded semantic HTML/CSS/JavaScript — no frontend bui
 Primary references: [Chrome DevTools Protocol](https://chromedevtools.github.io/devtools-protocol/), [curl](https://curl.se/docs/manpage.html), [FreeRDP](https://github.com/FreeRDP/FreeRDP/blob/master/client/common/cmdline.h), [RDP negotiation](https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-rdpbcgr/902b090b-9cb3-4efc-92bf-ee13373371e3).
 
 The offline source distribution used during the original investigation stays separate; Cumo never loads or executes it at runtime.
+
+### Additional bounded native inventories
+
+Advanced native checks include read-only PC Worx identification, directed UDP ICA
+Browser application/server names, None-only VNC desktop title initialization,
+and controlled FrontPage/VMware/JBoss HTTP response comparisons. Names and version
+advertisements remain unverified; response differences are qualified risk signals.
+TeamSpeak2 guest metadata requires the separate `teamspeak2_guest_inventory`
+option with UDP and extended checks. NetBus empty/single-space diagnostics require
+`netbus_anonymous_check` with TCP and extended checks. Both default to false and
+are available in Advanced discovery; neither changes remote configuration.
+See [the delivery ledger](docs/NATIVE-BATCH-200-01.md) for exact scope and validation.
+
+Advanced discovery also supports explicit DNS hostname/PTR candidates, IRC channel
+LIST metadata, first-response TFTP filename checks, signed SMB2 share/directory
+metadata using one supplied credential pair, and configured certificate/public-key
+fingerprint comparisons. All require explicit input and record incomplete coverage.
+SMB/IRC sessions and TFTP transfer ports are opt-in; credentials retain the existing
+memory-only audit contract. Known-key matching uses your supplied list and does not
+prove compromise or fetch a threat feed. See the delivery ledger for exact limits.
+
+Further opt-in inventories include signed SMB file-share sessions and SAMR domain/
+user/group advertisements, plus account-scoped OMP/GMP target metadata over verified
+TLS. Manager credentials require a custom supplied pair with factory defaults off;
+optional public CA roots are scoped to that inventory. Reports → Location map exports
+KML from supplied coordinates without network or task creation.
+
+For resuming development, use the [current delivery ledger](docs/NATIVE-BATCH-200-01.md)
+and the [complete remaining-work checklist](docs/REMAINING-WORK-PLAN.md). The latter
+contains every pending identifier, dependencies, implementation/verification criteria,
+and preserved manual progress/owner/blocker notes. Regenerate it with
+`python3 tools/build-remaining-work-plan.py` after catalog reconciliation.

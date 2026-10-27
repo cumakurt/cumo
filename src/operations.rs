@@ -889,7 +889,7 @@ pub fn certificates_at(w: &Workspace, time: u64) -> Vec<Value> {
         for a in &t.assets {
             for s in &a.services {
                 if let Some(c) = &s.fingerprint.certificate {
-                    rows.insert((a.host.clone(),s.port),json!({"host":a.host,"port":s.port,"task_id":t.id,"observed_at":t.finished_at.unwrap_or(t.created_at),"certificate":c,"days_remaining":c.not_after.map(|v|v.saturating_sub(time as i64)/86400),"trust":"Inventory handshake; CA trust not verified"}));
+                    rows.insert((a.host.clone(),s.port),json!({"host":a.host,"port":s.port,"task_id":t.id,"observed_at":t.finished_at.unwrap_or(t.created_at),"certificate":c,"days_remaining":c.not_after.map(|v|v.saturating_sub(time as i64).div_euclid(86400)),"trust":"Inventory handshake; CA trust not verified"}));
                 }
             }
         }

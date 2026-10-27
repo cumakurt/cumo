@@ -39,6 +39,22 @@ pub fn response(bytes: &[u8]) -> Fingerprint {
     if bytes.len() > 32768 {
         return Fingerprint::default();
     }
+    if let Ok(selection) = crate::native_rdp::negotiation(bytes, 3)
+        && !matches!(selection, crate::native_rdp::Negotiation::Rejected(code) if !(1..=6).contains(&code))
+    {
+        return Fingerprint {
+            service_name: Some("RDP".into()),
+            ..Default::default()
+        };
+    }
+    // Legacy OpenFlow hello permits arbitrary payloads and overlaps TPKT framing.
+    // An X.224-shaped reply must pass RDP validation before any generic greeting.
+    if matches!(bytes.len(), 11 | 19)
+        && usize::from(bytes[4]) + 5 == bytes.len()
+        && matches!(bytes[5] & 0xf0, 0xd0 | 0xe0)
+    {
+        return Fingerprint::default();
+    }
     let passive = crate::service_detect::greeting(bytes);
     if passive.service_name.is_some() {
         return passive;
@@ -83,6 +99,93 @@ pub fn response(bytes: &[u8]) -> Fingerprint {
         return recognized("Memcached", "Memcached", Some(version));
     }
     Fingerprint::default()
+}
+fn identify_rdp(
+    address: SocketAddr,
+    host: &str,
+    interface: &str,
+    timeout: Duration,
+    active: &mut dyn FnMut() -> bool,
+) -> Option<Fingerprint> {
+    use crate::native_wire::{Endpoint, Session};
+    let mut session = Session::connect(
+        Endpoint {
+            address,
+            host,
+            interface,
+            tls: false,
+        },
+        crate::native_wire::deadline(timeout),
+        active,
+    )
+    .ok()?;
+    session
+        .send(&crate::native_rdp::negotiation_request(3))
+        .ok()?;
+    let mut packet = session.exact(4).ok()?;
+    if packet == b"RFB " {
+        packet.extend(session.exact(8).ok()?);
+    } else {
+        if packet[..2] != [3, 0] {
+            return None;
+        }
+        let size = usize::from(u16::from_be_bytes([packet[2], packet[3]]));
+        if ![11, 19].contains(&size) {
+            return None;
+        }
+        packet.extend(session.exact(size - 4).ok()?);
+    }
+    let mut fingerprint = response(&packet);
+    let protocol = fingerprint.service_name.as_deref()?;
+    if !matches!(protocol, "RDP" | "VNC") {
+        return None;
+    }
+    fingerprint.service_detection=Some(Detection {protocol:protocol.into(),transport:"tcp".into(),status:"confirmed".into(),attempts:1,evidence:if protocol=="RDP" {"Complete TPKT/X.224 connection-confirm and supported RDP negotiation fields validated on the selected endpoint; port number was not used as identity evidence. Session access and certificate trust remain unassessed"}else{"Complete supported RFB protocol greeting validated on the selected TCP endpoint; authentication and framebuffer access require a separate exchange"}.into()});
+    Some(fingerprint)
+}
+
+/// Standard desktop discovery is independent of the optional extended-checks switch.
+pub fn desktop(
+    address: SocketAddr,
+    host: &str,
+    interface: &str,
+    timeout: Duration,
+    known: &Fingerprint,
+    active: &mut dyn FnMut() -> bool,
+) -> Fingerprint {
+    if known
+        .service_detection
+        .as_ref()
+        .is_some_and(|d| d.transport == "tls")
+        || !active()
+    {
+        return Fingerprint::default();
+    }
+    if let Some(protocol) = known.service_name.as_deref() {
+        return if matches!(protocol, "RDP" | "VNC") {
+            Fingerprint {
+                service_detection: Some(Detection {
+                    protocol: protocol.into(),
+                    transport: "tcp".into(),
+                    status: "confirmed".into(),
+                    evidence: "Validated remote desktop protocol response on the selected endpoint"
+                        .into(),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            }
+        } else {
+            Fingerprint::default()
+        };
+    }
+    identify_rdp(
+        address,
+        host,
+        interface,
+        timeout.min(Duration::from_millis(450)),
+        active,
+    )
+    .unwrap_or_default()
 }
 fn version_token(value: &str) -> Option<String> {
     (!value.is_empty()
@@ -261,6 +364,18 @@ pub fn run(
             break;
         }
     }
+    if detection.status == "unknown" && active() && Instant::now() < deadline {
+        let remaining = timeout
+            .min(Duration::from_millis(450))
+            .min(deadline.saturating_duration_since(Instant::now()));
+        if let Some(mut detected) = identify_rdp(address, host, interface, remaining, &mut active) {
+            if let Some(value) = &mut detected.service_detection {
+                value.attempts += detection.attempts;
+            }
+            return detected;
+        }
+        detection.attempts += 1;
+    }
     result.service_detection = Some(detection);
     result.certificate = certificate;
     result
@@ -268,6 +383,88 @@ pub fn run(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn standard_desktop_discovery_validates_rdp_on_an_arbitrary_port_without_authentication() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            let (mut socket, _) = listener.accept().unwrap();
+            socket
+                .set_read_timeout(Some(Duration::from_secs(2)))
+                .unwrap();
+            let mut request = [0; 19];
+            socket.read_exact(&mut request).unwrap();
+            assert_eq!(
+                request,
+                [3, 0, 0, 19, 14, 224, 0, 0, 0, 0, 0, 1, 0, 8, 0, 3, 0, 0, 0]
+            );
+            // Independent X.224/TLS selection, not a textual or port hint.
+            for byte in [3, 0, 0, 19, 14, 208, 0, 0, 0, 0, 0, 2, 0, 8, 0, 1, 0, 0, 0] {
+                socket.write_all(&[byte]).unwrap();
+            }
+            assert_eq!(socket.read(&mut [0; 32]).unwrap(), 0);
+        });
+        let found = desktop(
+            address,
+            "selected.example.test",
+            "",
+            Duration::from_secs(1),
+            &Fingerprint::default(),
+            &mut || true,
+        );
+        server.join().unwrap();
+        assert_eq!(found.service_name.as_deref(), Some("RDP"));
+        let detection = found.service_detection.unwrap();
+        assert_eq!(detection.protocol, "RDP");
+        assert_eq!(detection.status, "confirmed");
+        assert!(valid(&detection));
+    }
+    #[test]
+    fn port_hints_and_truncated_or_unsupported_rdp_packets_never_establish_identity() {
+        let valid = [3, 0, 0, 19, 14, 208, 0, 0, 0, 0, 0, 2, 0, 8, 0, 1, 0, 0, 0];
+        for size in 0..valid.len() {
+            assert!(response(&valid[..size]).service_name.is_none());
+        }
+        for (offset, value) in [(0, 2), (5, 224), (11, 0), (13, 7), (15, 4)] {
+            let mut packet = valid;
+            packet[offset] = value;
+            assert!(response(&packet).service_name.is_none());
+        }
+        for greeting in [b"RFB 999.003\n".as_slice(), b"RFB 003.002\n".as_slice()] {
+            assert!(response(greeting).service_name.is_none());
+        }
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let known = Fingerprint {
+            service_name: Some("HTTP".into()),
+            ..Default::default()
+        };
+        assert!(
+            desktop(
+                listener.local_addr().unwrap(),
+                "localhost",
+                "",
+                Duration::from_secs(1),
+                &known,
+                &mut || true
+            )
+            .service_detection
+            .is_none()
+        );
+        assert!(
+            desktop(
+                listener.local_addr().unwrap(),
+                "localhost",
+                "",
+                Duration::from_secs(1),
+                &Fingerprint::default(),
+                &mut || false
+            )
+            .service_name
+            .is_none()
+        );
+        assert!(listener.accept().is_err());
+    }
     #[test]
     fn custom_port_recognition_stops_after_memcached_identity() {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();

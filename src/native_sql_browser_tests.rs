@@ -14,8 +14,8 @@ fn complete_resolution_records_validate_lengths_duplicates_transports_and_privac
     assert_eq!(found.len(), 1);
     assert_eq!(found[0].name, "APP");
     assert_eq!(found[0].port, Some(1433));
-    assert!(!format!("{found:?}").contains("PRIVATE-SERVER"));
-    assert!(!format!("{found:?}").contains("private-pipe"));
+    assert_eq!(found[0].server, "PRIVATE-SERVER");
+    assert_eq!(found[0].pipe.as_deref(), Some("private-pipe"));
     for cut in 0..bytes.len() {
         assert!(instances(&bytes[..cut]).is_err());
     }
@@ -122,8 +122,8 @@ fn private_wire_peer_receives_only_one_discovery_and_fresh_instance_scoped_dac_q
             .iter()
             .any(|r| r.name == "instance_3_dac" && r.value.contains("57138"))
     );
-    assert!(!format!("{result:?}").contains("PRIVATE-SERVER"));
-    assert!(!format!("{result:?}").contains("private-pipe"));
+    assert!(format!("{result:?}").contains("PRIVATE-SERVER"));
+    assert!(format!("{result:?}").contains("private-pipe"));
 }
 #[test]
 fn cancellation_precedes_udp_setup_and_never_claims_discovery() {
@@ -139,4 +139,23 @@ fn cancellation_precedes_udp_setup_and_never_claims_discovery() {
     );
     assert_eq!(result.status, "unknown");
     assert!(!result.records.iter().any(|r| r.value == "observed"));
+}
+
+#[test]
+fn release_mapping_preserves_exact_service_pack_builds_without_guessing_unknown_updates() {
+    for (version, expected) in [
+        ("17.0.1.1", "SQL Server 2025"),
+        ("16.0.1000.1", "SQL Server 2022"),
+        ("10.50.1.0", "SQL Server 2008 R2"),
+        ("13.0.6300.2", "SP3 base build"),
+        ("13.0.5026.0", "SP2 base build"),
+        ("13.0.4001.0", "SP1 base build"),
+    ] {
+        assert!(release(version).contains(expected));
+    }
+    assert!(release("13.0.6300.99").contains("level not established"));
+    assert!(release("99.0.1.0").contains("Unmapped"));
+    for invalid in ["16..1000.1", "...", "16.0.99999.1", "16.0"] {
+        assert!(instances(&response(&FIRST.replace("16.0.1000.1", invalid))).is_err());
+    }
 }
