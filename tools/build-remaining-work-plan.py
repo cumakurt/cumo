@@ -137,7 +137,7 @@ def main():
             mark='x' if coverage=='implemented' else checks[identifier]
             lines += [f'### [{mark}] `{identifier}`','',f'- **Current catalog state:** {coverage}.',
                       f'<!-- user-notes:{identifier} -->',notes.get(identifier,'No previous manual notes.'),'<!-- /user-notes -->','']
-    OUTPUT.write_text('\n'.join(lines)+'\n')
+    OUTPUT.write_text('\n'.join(lines).rstrip()+'\n')
     print(f'Wrote {len(pending)} pending checklists to {OUTPUT.relative_to(ROOT)}; manual progress preserved.')
 
 if __name__=='__main__':main()
