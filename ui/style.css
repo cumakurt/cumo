@@ -2105,3 +2105,22 @@ html[data-theme=dark] .sidebar .workspace-label select{background:var(--surface)
 
 /* Recorded interface gallery shares the existing capture viewer and image grid. */
 .screenshots-summary{display:flex;align-items:center;flex-wrap:wrap;gap:12px 24px;margin:0 0 22px;color:var(--muted);font-size:12px}.screenshots-summary>span{display:flex;align-items:center;gap:8px}.screenshots-summary strong{color:var(--text);font-size:20px;font-variant-numeric:tabular-nums}.capture-protocol-tabs{display:flex;gap:8px;margin-bottom:16px;overflow-x:auto}.capture-protocol-tabs>[role=tab]{display:flex;align-items:center;gap:10px;padding:11px 18px;border:1px solid var(--line);border-radius:8px;background:var(--surface);color:var(--muted);font-weight:600}.capture-protocol-tabs>[aria-selected=true]{background:var(--soft);border-color:var(--accent);color:var(--accent)}.screenshot-gallery>.panel-header{flex-wrap:wrap}.screenshot-gallery .gallery-filters{margin:0}.desktop-capture .capture-heading strong{overflow-wrap:anywhere;min-width:0}.desktop-capture .capture-caption{overflow-wrap:anywhere}.screenshot-gallery>.toolbar{border-bottom:1px solid var(--line)}@media(max-width:600px){.screenshots-summary{gap:12px;font-size:11px}.capture-protocol-tabs>[role=tab]{padding:10px 14px}.screenshot-gallery>.panel-header{padding:14px}.screenshot-gallery .gallery-filters{gap:6px;flex-wrap:wrap}}
+
+/* Web landscape: server/technology rankings (distinct from Screenshots gallery). */
+.web-landscape-metrics{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:12px;margin:0 0 18px}
+.web-landscape-metric{padding:16px 18px;border:1px solid var(--line);border-radius:12px;background:var(--surface);display:grid;gap:6px;min-width:0}
+.web-landscape-metric span{color:var(--muted);font-size:11px;font-weight:650;text-transform:uppercase;letter-spacing:.04em}
+.web-landscape-metric strong{font-size:28px;letter-spacing:-.5px;line-height:1}
+.web-landscape-metric small{color:var(--muted);font-size:12px;overflow-wrap:anywhere}
+.web-landscape-tabs{display:flex;gap:8px;margin:0 0 16px;overflow-x:auto}
+.web-landscape-tabs>[role=tab]{padding:11px 18px;border:1px solid var(--line);border-radius:8px;background:var(--surface);color:var(--muted);font-weight:600}
+.web-landscape-tabs>[aria-selected=true]{background:var(--soft);border-color:var(--accent);color:var(--accent)}
+.web-landscape-focus{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;margin:0 0 14px;padding:12px 16px;border:1px dashed var(--accent);border-radius:10px;background:var(--soft)}
+.web-landscape-hero{display:grid;grid-template-columns:auto minmax(0,1fr);gap:24px;align-items:center;margin:0 0 18px;padding:20px;border:1px solid var(--line);border-radius:14px;background:var(--surface)}
+.web-landscape-hero-copy{min-width:0}.web-landscape-hero-copy h2{margin:0 0 6px;font-size:18px}.web-landscape-hero-copy>p{margin:0 0 12px;color:var(--muted);font-size:13px}
+.web-landscape-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px;margin-bottom:8px}
+.web-landscape-grid>.panel{margin:0}.web-landscape-panel .panel-header{align-items:flex-start;gap:16px}
+.web-landscape-ring{margin:0 auto}
+@media(max-width:900px){.web-landscape-metrics{grid-template-columns:repeat(2,minmax(0,1fr))}.web-landscape-hero{grid-template-columns:1fr;justify-items:center;text-align:center}.web-landscape-grid{grid-template-columns:1fr}}
+@media(max-width:600px){.web-landscape-metrics{grid-template-columns:1fr}.web-landscape-metric strong{font-size:24px}.web-landscape-tabs>[role=tab]{padding:10px 14px}}
+

@@ -24,6 +24,7 @@ pub enum AttemptClass {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[allow(dead_code)] // Framed profiles remain for registry evolution; live dials use Unsupported.
 pub enum TextProfile {
     Generic,
     Imap,
@@ -58,10 +59,13 @@ pub enum Backend {
     Text(TextProfile),
     UsernameEnum,
     Special(SpecialKind),
+    /// Protocol lacks a bounded dial in this cohort; no credential bytes are sent.
+    Unsupported(&'static str),
 }
 
 #[derive(Debug, Clone, Copy)]
 pub struct Spec {
+    #[allow(dead_code)]
     pub behavior: &'static str,
     pub check_id: &'static str,
     pub title: &'static str,
@@ -74,10 +78,12 @@ pub struct Spec {
 mod specs;
 use specs::{SPEC_COUNT, SPECS};
 
+#[cfg_attr(not(test), allow(dead_code))]
 pub fn spec_count() -> usize {
     SPEC_COUNT
 }
 
+#[cfg_attr(not(test), allow(dead_code))]
 pub fn all_specs() -> &'static [Spec] {
     SPECS
 }
@@ -105,10 +111,32 @@ pub fn validate_brute_audit(audit: &AuditConfig, username_only: bool) -> Result<
 }
 
 pub fn classify_line_response(response: &str) -> AttemptClass {
-    let upper = response.trim_start().to_ascii_uppercase();
-    if upper.starts_with("+OK") || upper.starts_with("230 ") || upper.starts_with("235 ") {
+    // Prefer the last non-empty line so greetings (for example POP3 "+OK") do not
+    // mask the authentication reply.
+    let last = response
+        .lines()
+        .rev()
+        .map(str::trim)
+        .find(|line| !line.is_empty())
+        .unwrap_or(response.trim());
+    let upper = last.to_ascii_uppercase();
+    if upper.starts_with("+OK")
+        || upper.starts_with("230 ")
+        || upper.starts_with("235 ")
+        || upper == "OK"
+        || upper.starts_with("OK ")
+        || upper.contains("A001 OK")
+        || upper.contains("AUTHENTICATION SUCCESSFUL")
+    {
         AttemptClass::Accepted
-    } else if upper.starts_with("-ERR") || upper.starts_with("535 ") || upper.contains("FAIL") {
+    } else if upper.starts_with("-ERR")
+        || upper.starts_with("535 ")
+        || upper.starts_with("ERR")
+        || upper.contains("A001 NO")
+        || upper.contains("FAIL")
+        || upper.contains("INVALID PASSWORD")
+        || upper.contains("AUTHENTICATION FAILED")
+    {
         AttemptClass::Denied
     } else {
         AttemptClass::Unclassified
@@ -191,13 +219,45 @@ fn read_line(session: &mut Session<'_>, limit: usize) -> Result<String, Error> {
     Ok(String::from_utf8_lossy(&buf).into_owned())
 }
 
-fn text_probe(profile: TextProfile, session: &mut Session<'_>, user: &str) -> Result<String, Error> {
+fn text_probe(
+    profile: TextProfile,
+    session: &mut Session<'_>,
+    user: &str,
+    pass: &str,
+) -> Result<String, Error> {
     let _ = read_line(session, 512)?;
     let lines: Vec<String> = match profile {
-        TextProfile::Pop3 => vec![format!("USER {user}\r\n"), format!("PASS {REDACTED}\r\n")],
-        TextProfile::Imap => vec![format!("a001 LOGIN {user} {REDACTED}\r\n")],
-        TextProfile::Generic => vec![format!("USER {user}\r\n"), format!("PASS {REDACTED}\r\n")],
-        _ => vec![format!("USER {user}\r\n"), format!("PASS {REDACTED}\r\n")],
+        TextProfile::Pop3 => vec![format!("USER {user}\r\n"), format!("PASS {pass}\r\n")],
+        TextProfile::Imap => vec![format!("a001 LOGIN {user} {pass}\r\n")],
+        TextProfile::Redis => {
+            if user.is_empty() || user == "default" {
+                vec![format!("AUTH {pass}\r\n")]
+            } else {
+                vec![format!("AUTH {user} {pass}\r\n")]
+            }
+        }
+        TextProfile::Irc => vec![
+            format!("PASS {pass}\r\n"),
+            format!("NICK {user}\r\n"),
+            format!("USER {user} 0 * :{user}\r\n"),
+        ],
+        TextProfile::IrcSasl => vec![
+            format!("CAP REQ :sasl\r\n"),
+            format!("NICK {user}\r\n"),
+            format!("USER {user} 0 * :{user}\r\n"),
+        ],
+        TextProfile::Telnet | TextProfile::Generic => {
+            vec![format!("{user}\r\n"), format!("{pass}\r\n")]
+        }
+        TextProfile::Ldap
+        | TextProfile::Mongo
+        | TextProfile::Rsync
+        | TextProfile::Rexec
+        | TextProfile::Rlogin
+        | TextProfile::Sip
+        | TextProfile::Xmpp => {
+            return Err(Error::InvalidResponse);
+        }
     };
     let mut out = String::new();
     for line in lines {
@@ -264,10 +324,20 @@ fn run_spec(
     if let Err(reason) = validate_brute_audit(audit, enum_only) {
         return unassessed(spec, &reason);
     }
+    if let Backend::Unsupported(reason) = spec.backend {
+        return unassessed(spec, reason);
+    }
+    if let Backend::Special(kind) = spec.backend
+        && !matches!(kind, SpecialKind::Informix)
+    {
+        return unassessed(
+            spec,
+            "Special protocol dial is not wired in this cohort; no credential was sent",
+        );
+    }
     let mut accepted = 0;
     let mut denied = 0;
     let mut other = 0;
-    let mut attempts = 0;
     let pairs: Vec<(String, String)> = if enum_only {
         audit
             .usernames
@@ -277,14 +347,13 @@ fn run_spec(
     } else {
         credential_pairs(audit)
     };
-    for (user, pass) in pairs {
+    for (attempts, (user, pass)) in pairs.into_iter().enumerate() {
         if !active() || attempts >= audit.max_attempts {
             break;
         }
         if attempts > 0 && !crate::auth::delay_ms(audit.delay_ms, &mut *active) {
             break;
         }
-        attempts += 1;
         let class = match spec.backend {
             Backend::Auth(proto) => auth_probe(
                 host,
@@ -296,8 +365,12 @@ fn run_spec(
                 &mut *active,
             ),
             Backend::Text(profile) => {
-                match Session::connect(endpoint, Instant::now() + Duration::from_secs(5), &mut *active) {
-                    Ok(mut s) => match text_probe(profile, &mut s, &user) {
+                match Session::connect(
+                    endpoint,
+                    Instant::now() + Duration::from_secs(5),
+                    &mut *active,
+                ) {
+                    Ok(mut s) => match text_probe(profile, &mut s, &user, &pass) {
                         Ok(body) => classify_line_response(&body),
                         Err(_) => AttemptClass::Unclassified,
                     },
@@ -305,7 +378,11 @@ fn run_spec(
                 }
             }
             Backend::UsernameEnum => {
-                match Session::connect(endpoint, Instant::now() + Duration::from_secs(5), &mut *active) {
+                match Session::connect(
+                    endpoint,
+                    Instant::now() + Duration::from_secs(5),
+                    &mut *active,
+                ) {
                     Ok(mut s) => {
                         if s.send(format!("USER {user}\r\n").as_bytes()).is_err() {
                             AttemptClass::Unclassified
@@ -320,17 +397,21 @@ fn run_spec(
                 }
             }
             Backend::Special(SpecialKind::Informix) => {
-                let u = audit.usernames.first().map(String::as_str).unwrap_or("");
-                let p = audit.passwords.first().map(String::as_str).unwrap_or("");
-                match Session::connect(endpoint, Instant::now() + Duration::from_secs(5), &mut *active) {
+                match Session::connect(
+                    endpoint,
+                    Instant::now() + Duration::from_secs(5),
+                    &mut *active,
+                ) {
                     Ok(mut s) => match crate::native_informix_session::connect_request(
-                        u,
-                        p,
+                        &user,
+                        &pass,
                         &options.informix_instance,
                     ) {
                         Ok(pkt) => match s.send(&pkt) {
                             Ok(()) => match s.chunk(64) {
-                                Ok(chunk) => classify_line_response(&String::from_utf8_lossy(&chunk)),
+                                Ok(chunk) => {
+                                    classify_line_response(&String::from_utf8_lossy(&chunk))
+                                }
                                 Err(_) => AttemptClass::Unclassified,
                             },
                             Err(_) => AttemptClass::Unclassified,
@@ -340,7 +421,7 @@ fn run_spec(
                     Err(_) => AttemptClass::Unclassified,
                 }
             }
-            Backend::Special(_) => AttemptClass::Unclassified,
+            Backend::Special(_) | Backend::Unsupported(_) => AttemptClass::Unclassified,
         };
         match class {
             AttemptClass::Accepted => accepted += 1,

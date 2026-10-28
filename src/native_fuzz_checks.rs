@@ -87,7 +87,7 @@ fn run_http_form_fuzzer(
             return result;
         }
     };
-    if control == 404 {
+    if !(200..500).contains(&control) || control == 404 {
         result.status = "observed".into();
         return result;
     }
@@ -108,7 +108,8 @@ fn run_http_form_fuzzer(
                 .entry("POST".into())
                 .or_default()
                 .push(format!("HTTP {status}"));
-            if form_fuzz_error(status, &body) {
+            // Risk only when control stayed non-error and the long POST diverges into error-class.
+            if (200..400).contains(&control) && form_fuzz_error(status, &body) {
                 result.status = "risk_indicator".into();
                 result.severity = "medium".into();
             }
@@ -132,8 +133,26 @@ fn run_http_phpself_xss(
     let mut result = row(
         "native-http-phpself-xss",
         "PHP_SELF reflection fuzz indicator",
-        "One GET with fixed PHP_SELF marker path; reflection only",
+        "Control GET / then one GET with fixed PHP_SELF marker path; reflection only after a clean control",
     );
+    let control_ok = match exchange_get(endpoint, "/", deadline, active) {
+        Ok((status, body)) => {
+            result
+                .details
+                .entry("Control".into())
+                .or_default()
+                .push(format!("HTTP {status}"));
+            (200..400).contains(&status) && !phpself_xss_reflected(&body, PHPSELF_MARKER)
+        }
+        Err(error) => {
+            result
+                .details
+                .entry("Control".into())
+                .or_default()
+                .push(error.reason().into());
+            return result;
+        }
+    };
     let path = format!("/index.php/{PHPSELF_MARKER}");
     match exchange_get(endpoint, &path, deadline, active) {
         Ok((status, body)) => {
@@ -143,7 +162,7 @@ fn run_http_phpself_xss(
                 .entry("Probe".into())
                 .or_default()
                 .push(format!("HTTP {status}"));
-            if phpself_xss_reflected(&body, PHPSELF_MARKER) {
+            if control_ok && phpself_xss_reflected(&body, PHPSELF_MARKER) {
                 result.status = "risk_indicator".into();
                 result.severity = "medium".into();
             }

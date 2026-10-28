@@ -3,7 +3,6 @@
 
 let findingFocusIndex=-1;
 let findingGroupByRule=false;
-let webGalleryFilter='all';
 let certExpiringOnly=false;
 let pocSupportedOnly=false;
 let commandPaletteOpen=false;
@@ -187,18 +186,6 @@ renderScanReview=function(form){
   node.insertAdjacentHTML('beforeend',`<div class="scan-risk-summary ${risk.band}"><h4>${tr('Estimated workload')}</h4><p><strong>${risk.targets}</strong> ${tr('target lines')} · <strong>${risk.ports||'?'}</strong> ${tr('TCP ports')} · ${bandLabel}</p><ul>${warnings.map(w=>`<li>${esc(w)}</li>`).join('')}</ul>${risk.policyWarn?`<p class="error-inline">${tr('Strict assurance policy is enabled. Prefer literal IP targets so external tools cannot escape the approved scope.')}</p>`:''}</div>`);
 };
 
-const _webView=webView;
-webView=function(){
-  const pages=selectedTasks().flatMap(task=>task.assets.flatMap(asset=>asset.services.flatMap(service=>(service.web_pages||[]).map(page=>({task,asset,service,page})))));
-  const filtered=pages.filter(({page})=>{
-    if(webGalleryFilter==='ok')return page.screenshot&&!page.screenshot_error;
-    if(webGalleryFilter==='error')return Boolean(page.screenshot_error)||!page.screenshot;
-    if(webGalleryFilter==='auth')return Number(page.status_code)===401||Number(page.status_code)===403;
-    return true;
-  }).filter(({page,asset,task})=>matches(page.url,asset.host,task.name,String(page.status_code||'')));
-  return heading('Web finder','HTTP and HTTPS interfaces discovered on any selected TCP port.')+`<div class="gallery-filters">${[['all','All'],['ok','Captured'],['error','Missing / error'],['auth','Auth challenges']].map(([id,label])=>`<button class="button small ${webGalleryFilter===id?'primary':''}" data-action="web-filter" data-filter="${id}">${tr(label)}</button>`).join('')}</div><section class="panel web-gallery">${filtered.length?`<div class="web-grid">${filtered.map(({task,asset,service,page})=>`<article class="web-card">${screenshotCard(page,task.id,asset.host,service.port)}<div class="web-card-meta"><strong class="mono">${esc(page.url)}</strong><span>HTTP ${page.status_code||'—'} · ${esc(task.name)}</span></div></article>`).join('')}</div>`:empty('globe','No matching web captures','Adjust the gallery filter or run a scan that discovers HTTP/HTTPS endpoints.')}</section>`;
-};
-
 const _reportsView=reportsView;
 reportsView=function(){
   const extras=`<div class="report-list space-top">${[
@@ -324,7 +311,6 @@ document.addEventListener('click',async event=>{
   if(action==='go-operations'){location.hash='operations';return;}
   if(action==='bulk-triage'){try{await bulkTriage(el.dataset.status);}catch(error){toast(error.message);}return;}
   if(action==='findings-group-toggle'){findingGroupByRule=!findingGroupByRule;render();return;}
-  if(action==='web-filter'){webGalleryFilter=el.dataset.filter;render();return;}
   if(action==='cert-filter-expiring'){certExpiringOnly=!certExpiringOnly;render();return;}
   if(action==='saved-view-save'){openSavedViewSaveDialog(el.dataset.scope);return;}
   if(action==='saved-view-load'){

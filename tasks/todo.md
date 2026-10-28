@@ -421,3 +421,53 @@ No commit unless asked.
 - Active group: 0 pending. Full catalog: 619 implemented / 0 pending.
 - Risk classes stay opt-in; secrets stay `[redacted]`; disruption/fuzz/exploit hard-capped.
 - Gate proof: `target/native-next-validation-13/completion.json` (release sha256 recorded).
+
+# Depth hardening (2026-10-28) — after open-flows commit fa1cf5b
+
+## Plan (sequential)
+
+### P0 Brute correctness
+- [ ] text_probe sends real audit password; ResultRow still `[redacted]` only
+- [ ] `Backend::Unsupported` for binary/non-line Generic mappings (honest not_assessed, no fake USER/PASS)
+- [ ] Named Text dials: Redis/IRC/Telnet/POP3/IMAP with real password; non-line named profiles → Unsupported
+- [ ] Special backends: Informix kept; others honest unassessed (no silent Unclassified)
+- [ ] Wire `rows_from_audit_report` after credential audit in scanner
+- [ ] Tests for password-on-wire vs redacted evidence + Unsupported path
+
+### P1 Live-path depth
+- [ ] smb-server-stats: clarify Samba not_assessed evidence/limits
+- [ ] External host: tighten parse_fixture markers (no `len>=8` / bare ` AS`)
+- [ ] Exploit/fuzz: require control+probe correlation where missing
+
+### P2 Docs
+- [ ] Refresh REMAINING-WORK-PLAN suggested-next for depth era (619/0)
+
+## Review
+(pending)
+
+## Review — depth hardening
+
+- Commit baseline: `fa1cf5b` (open remaining flows).
+- P0 brute: real password on Text dials; Unsupported for binary Generic mappings; Special non-Informix honest not_assessed; last-line classifier; scanner `rows_from_audit_report` when `brute_force`.
+- P1: smb-server-stats Samba/Windows evidence clarity; tighter external fixture markers; fuzz/exploit control+probe correlation.
+- P2: work-plan + generator suggested-next updated for 619/0 depth era.
+- Tests: native_brute 6 ok; external/fuzz/exploit/smb_server unit paths ok; clippy `-D warnings` clean for bin.
+
+# Web landscape UI (2026-10-28)
+
+Independent **Web** menu is no longer a second screenshot gallery.
+
+## Checklist
+
+- [x] Replace `webView` with server/technology/scheme/edge/port rankings + charts + endpoint register
+- [x] Keep Screenshots as the capture gallery (Web/RDP/VNC)
+- [x] Remove `ui/ux.js` gallery override of `webView`
+- [x] TR/EN strings + CSS
+- [x] `node tests/ui_contract.cjs` pass
+
+## Review
+
+- Nav/page title: **Web landscape** / Web manzarası.
+- Attribution: product + technology + evidence → Nginx, IIS, Apache, OpenResty, Caddy, Tomcat, etc.; honest **Unclassified**.
+- Charts reuse analysis bar/ring patterns; bar/table focus filters the endpoint register.
+- Captures linked via **Open screenshots** → Screenshots tab.

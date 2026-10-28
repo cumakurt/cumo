@@ -34,7 +34,7 @@ const paths = {
 };
 function icon(name){return `<svg class="icon" viewBox="0 0 24 24" aria-hidden="true">${paths[name]||paths.info}</svg>`;}
 const trText={
- 'Engine connected':'Motor bağlı','Engine disconnected':'Motor bağlantısı kesildi','Connecting to workspace…':'Çalışma alanına bağlanıyor…','All data stays on this device':'Tüm veriler bu cihazda kalır','Scan in progress · updates every 2 seconds':'Tarama sürüyor · 2 saniyede bir güncellenir','Completed':'Tamamlandı','Queued':'Kuyrukta','Running':'Çalışıyor','Paused':'Duraklatıldı','Stopped':'Durduruldu','Overview':'Genel Bakış','Assets':'Varlıklar','Findings & exposure':'Bulgular ve maruziyet','Accounts':'Hesaplar','Scan tasks':'Tarama görevleri','Network map':'Ağ haritası','Web finder':'Web keşfi','Exposure rules':'Maruziyet kuralları','Reports':'Raporlar','Activity log':'Etkinlik günlüğü','Capabilities':'Özellikler','Settings':'Ayarlar','About Cumo':'Cumo hakkında',
+ 'Engine connected':'Motor bağlı','Engine disconnected':'Motor bağlantısı kesildi','Connecting to workspace…':'Çalışma alanına bağlanıyor…','All data stays on this device':'Tüm veriler bu cihazda kalır','Scan in progress · updates every 2 seconds':'Tarama sürüyor · 2 saniyede bir güncellenir','Completed':'Tamamlandı','Queued':'Kuyrukta','Running':'Çalışıyor','Paused':'Duraklatıldı','Stopped':'Durduruldu','Overview':'Genel Bakış','Assets':'Varlıklar','Findings & exposure':'Bulgular ve maruziyet','Accounts':'Hesaplar','Scan tasks':'Tarama görevleri','Network map':'Ağ haritası','Web finder':'Web keşfi','Web landscape':'Web manzarası','Apply focus':'Odak uygula','in focus':'odakta','Verified HTTP(S) observations':'Doğrulanmış HTTP(S) gözlemleri','Serving discovered web URLs':'Keşfedilen web URL’lerini sunuyor','Exposure rules':'Maruziyet kuralları','Reports':'Raporlar','Activity log':'Etkinlik günlüğü','Capabilities':'Özellikler','Settings':'Ayarlar','About Cumo':'Cumo hakkında',
  'A clearer view of your network.':'Ağınızın daha anlaşılır görünümü.','Discover assets, understand exposure, and keep every assessment in one place.':'Varlıkları keşfedin, maruziyeti anlayın ve değerlendirmeleri tek yerde tutun.','Asset inventory':'Varlık envanteri','Target records, responding services, and scoped discovery evidence.':'Hedef kayıtları, yanıt veren servisler ve kapsam içi keşif kanıtları.','Review observations, inspect evidence, and track your decisions.':'Gözlemleri inceleyin, kanıtları görüntüleyin ve kararlarınızı takip edin.','Accepted credential audit results, separated from findings and exposure.':'Kabul edilen kimlik denetimi sonuçları, bulgu ve maruziyetten ayrı gösterilir.','Plan discoveries, follow progress, and revisit previous results.':'Keşifleri planlayın, ilerlemeyi izleyin ve önceki sonuçlara dönün.','A logical discovery map of the hosts in your workspace.':'Çalışma alanınızdaki sunucuların mantıksal keşif haritası.','HTTP and HTTPS interfaces discovered on any selected TCP port.':'Seçili tüm TCP portlarında keşfedilen HTTP ve HTTPS arayüzleri.','Reports & exports':'Raporlar ve dışa aktarma','Keep a portable record of your assessment, in the format you need.':'Değerlendirmenizi ihtiyacınız olan biçimde taşınabilir olarak saklayın.','A local record of task actions, imports and workspace changes.':'Görev işlemlerinin, içe aktarımların ve çalışma alanı değişikliklerinin yerel kaydı.','Make discovery work for your network and your preferences.':'Keşfi ağınıza ve tercihlerinize göre düzenleyin.','Network discovery, visual evidence and interactive port analysis.':'Ağ keşfi, görsel kanıt ve etkileşimli port analizi.','Feature coverage':'Özellik kapsamı','A transparent view of what this independent edition can do.':'Bu bağımsız sürümün sunduğu özelliklerin açık özeti.',
  'New scan':'Yeni tarama','Import tasks':'Görevleri içe aktar','Create a scan task':'Tarama görevi oluştur','Create scan task':'Tarama görevi oluştur','Start a new scan':'Yeni tarama başlat','Review assets':'Varlıkları incele','View all tasks':'Tüm görevleri gör','All scan tasks':'Tüm tarama görevleri','Filter by scan task':'Tarama görevine göre filtrele','All severities':'Tüm önem düzeyleri','All statuses':'Tüm durumlar','Finding':'Bulgu','Severity':'Önem','Affected endpoint':'Etkilenen uç nokta','Triage':'İnceleme','Host':'Sunucu','Service':'Servis','Protocol':'Protokol','Username':'Kullanıcı adı','Task':'Görev','Result':'Sonuç','Status':'Durum','Search':'Ara','Close':'Kapat','Cancel':'İptal','Save':'Kaydet','Save settings':'Ayarları kaydet','Workspace settings':'Çalışma alanı ayarları','Scan settings':'Tarama ayarları','Scan mode':'Tarama modu','Advanced settings':'Gelişmiş ayarlar','Appearance':'Görünüm','Theme':'Tema','Language':'Dil','English':'İngilizce','Turkish':'Türkçe','Light':'Açık','Dark':'Koyu','System':'Sistem','Choose a scheduled time in the future, or leave it empty':'Gelecekte bir zaman seçin veya boş bırakın','No findings in this view':'Bu görünümde bulgu yok','No accepted credentials':'Kabul edilen kimlik bilgisi yok','Passwords are never retained or displayed.':'Parolalar saklanmaz veya gösterilmez.','Review observations, inspect evidence, and track your decisions.':'Gözlemleri inceleyin, kanıtları görüntüleyin ve kararlarınızı takip edin.','Accepted credential audit results, separated from findings and exposure.':'Kabul edilen kimlik denetimi sonuçları; bulgu ve maruziyetten ayrı gösterilir.','Findings & exposure':'Bulgular ve maruziyet','When vulnerability scanning is enabled, all supported Rust checks run. All recovered source records share this searchable inventory.':'Her taramada zorunlu Rust kanıt kuralları çalışır. Kurtarılan tüm kayıtlar aranabilir ortak envanterde listelenir.',
  'Safe Rust PoC tooling is available: per-phase preflight, typed support/dependency details, offline response evaluation and bounded execution against an explicit loopback HTTP fixture (32 steps, 15 seconds). Unsupported source constructs are reported with reasons. Recovered Rust PoCs never run automatically during scans. Proprietary runtime behavior, reverse shells, native callbacks and extension execution are not available.':'Güvenli Rust PoC araçları kullanılabilir: faz ön denetimi, destek/bağımlılık ayrıntıları, çevrimdışı yanıt değerlendirmesi ve açıkça belirtilen yerel HTTP fixture üzerinde sınırlı çalıştırma (32 adım, 15 saniye). Desteklenmeyen kaynak yapıları nedenleriyle gösterilir. Kurtarılan Rust PoC’leri taramalarda otomatik çalışmaz. Özel çalışma zamanı, ters kabuk, yerel callback ve uzantı çalıştırma desteklenmez.',
@@ -309,10 +309,28 @@ Object.assign(trText,{
  'Screenshot protocol':'Ekran görüntüsü protokolü','Screenshot state':'Ekran görüntüsü durumu','Capture summary':'Görüntü özeti','Saved captures':'Kayıtlı görüntüler','Capture errors':'Görüntü alma hataları','Missing captures':'Görüntüsü olmayan kayıtlar','recorded observations':'kayıtlı gözlem','Open screenshot':'Ekran görüntüsünü aç','Saved desktop image':'Kayıtlı masaüstü görüntüsü','Captured at':'Görüntü zamanı','Dimensions not recorded':'Görüntü boyutları kaydedilmemiş','No matching screenshots':'Eşleşen ekran görüntüsü yok','Change the scan, search or capture filter. Remote captures appear here after an authorized screenshot attempt.':'Tarama, arama veya görüntü filtresini değiştirin. Uzak masaüstü görüntüleri yetkili bir görüntü alma denemesinden sonra burada görünür.',
  'No saved interface captures':'Kayıtlı arayüz görüntüsü yok','Run an authorized scan with screenshot capture enabled to record Web, RDP or VNC interfaces.':'Web, RDP veya VNC arayüzlerini kaydetmek için ekran görüntüsü almayı etkinleştirerek yetkili bir tarama çalıştırın.',
  'History uses the same recorded host, port and remote desktop protocol across workspace scans. Capture timestamps are shown when recorded.':'Geçmiş, çalışma alanı taramalarında aynı kayıtlı hedef, port ve uzak masaüstü protokolünü kullanır. Görüntü zamanı kaydedilmişse gösterilir.',
- 'Inspect port':'Portu incele','RDP desktop':'RDP masaüstü','VNC desktop':'VNC masaüstü'
+ 'Inspect port':'Portu incele','RDP desktop':'RDP masaüstü','VNC desktop':'VNC masaüstü',
+ 'Web landscape':'Web manzarası','Rank discovered HTTP(S) endpoints by web server family, recorded technologies, scheme and edge identity — not screenshots.':'Keşfedilen HTTP(S) uç noktalarını ekran görüntüsü yerine web sunucu ailesi, kayıtlı teknolojiler, şema ve kenar kimliğine göre sıralayın.',
+ 'Discover web endpoints':'Web uç noktalarını keşfet','Web landscape summary':'Web manzarası özeti','Web endpoints':'Web uç noktaları','Unique hosts':'Benzersiz hedefler','Server families':'Sunucu aileleri','Recorded technologies':'Kayıtlı teknolojiler','HTTPS share':'HTTPS payı','Auth challenges':'Kimlik doğrulama yanıtları','Unclassified servers':'Sınıflandırılmamış sunucular',
+ 'Web landscape sections':'Web manzarası bölümleri','Overview':'Genel bakış','Servers':'Sunucular','Technologies':'Teknolojiler','Endpoints':'Uç noktalar',
+ 'Web server families':'Web sunucu aileleri','Counts are derived from product, technology and evidence text on each verified HTTP(S) endpoint.':'Sayımlar her doğrulanmış HTTP(S) uç noktasındaki ürün, teknoloji ve kanıt metninden türetilir.',
+ 'Technology ranking':'Teknoloji sıralaması','Each technology counts once per endpoint; products and edge names can also appear.':'Her teknoloji uç noktası başına bir kez sayılır; ürün ve kenar adları da görünebilir.',
+ 'Scheme mix':'Şema dağılımı','HTTP versus HTTPS among discovered web URLs.':'Keşfedilen web URL’lerinde HTTP ve HTTPS dağılımı.',
+ 'Edge / CDN / WAF':'Kenar / CDN / WAF','Advertised edge identities from fingerprint records.':'Parmak izi kayıtlarından bildirilen kenar kimlikleri.',
+ 'TCP ports serving HTTP(S)':'HTTP(S) sunan TCP portları','Most frequent ports among verified web endpoints.':'Doğrulanmış web uç noktalarında en sık görülen portlar.',
+ 'Ranked web server families':'Sıralı web sunucu aileleri','Share of verified web endpoints attributed to each server family.':'Her sunucu ailesine atfedilen doğrulanmış web uç noktası payı.',
+ 'Ranked technologies':'Sıralı teknolojiler','Share of endpoints advertising each technology or product label.':'Her teknoloji veya ürün etiketini bildiren uç nokta payı.',
+ 'Web endpoint register':'Web uç nokta kaydı','Filterable inventory of discovered HTTP(S) interfaces. Open Screenshots for captured images.':'Keşfedilen HTTP(S) arayüzlerinin filtrelenebilir envanteri. Kayıtlı görüntüler için Ekran Görüntüleri’ni açın.',
+ 'No web responses discovered yet':'Henüz web yanıtı yok','Run a new scan to identify HTTP(S) services. Screenshots live under Screenshots; this page ranks server and technology evidence.':'HTTP(S) servislerini bulmak için yeni tarama başlatın. Ekran görüntüleri Ekran Görüntüleri’ndedir; bu sayfa sunucu ve teknoloji kanıtını sıralar.',
+ 'No matching web endpoints':'Eşleşen web uç noktası yok','Clear the focus filter or adjust search to see more endpoints.':'Daha fazla uç nokta görmek için odak filtresini temizleyin veya aramayı değiştirin.',
+ 'Clear web focus':'Web odağını temizle','Focus:':'Odak:','server':'sunucu','technology':'teknoloji','scheme':'şema','edge':'kenar','port':'port',
+ 'Family':'Aile','Endpoints':'Uç noktaları','Share':'Pay','Hosts':'Hedefler','Technology':'Teknoloji','Server':'Sunucu','Scheme':'Şema','Status':'Durum','Open screenshots':'Ekran görüntülerini aç',
+ 'Unclassified':'Sınıflandırılmamış','unknown':'bilinmiyor','Showing the most frequent':'En sık görülenler gösteriliyor',
+ 'Server family attributions use recorded product and technology evidence; they are not a guaranteed inventory of installed software.':'Sunucu ailesi atıfları kayıtlı ürün ve teknoloji kanıtına dayanır; kurulu yazılımın kesin envanteri değildir.',
+ 'Interface captures belong on Screenshots. This view ranks how discovered web applications present themselves.':'Arayüz görüntüleri Ekran Görüntüleri’ndedir. Bu görünüm keşfedilen web uygulamalarının nasıl göründüğünü sıralar.'
 });
-const pageNames={assurance:'Control and assurance',operations:'Operations center',analysis:'Analysis',icons:'Technology icon catalog',about:'About Cumo',overview:'Overview',assets:'Assets',findings:'Findings & exposure',nvd:'NVD catalog',accounts:'Accounts',tasks:'Scan tasks',network:'Network map',screenshots:'Screenshots',web:'Web finder',rules:'Exposure rules',reports:'Reports',activity:'Activity log',capabilities:'Capabilities',services:'Connected services',settings:'Settings'};
-const navigation=[['overview','overview','Overview'],['analysis','analysis','Analysis'],['operations','tasks','Operations center'],['assurance','shield','Control and assurance'],['tasks','tasks','Scan tasks'],['network','network','Network map'],['assets','assets','Assets'],['web','globe','Web finder'],['screenshots','screenshots','Screenshots'],null,['findings','shield','Findings & exposure'],['accounts','shield','Accounts'],['reports','reports','Reports'],['activity','activity','Activity log'],null,['rules','rules','Exposure rules'],['nvd','download','NVD catalog'],['icons','layers','Technology icon catalog'],['capabilities','layers','Capabilities'],['services','globe','Connected services']];
+const pageNames={assurance:'Control and assurance',operations:'Operations center',analysis:'Analysis',icons:'Technology icon catalog',about:'About Cumo',overview:'Overview',assets:'Assets',findings:'Findings & exposure',nvd:'NVD catalog',accounts:'Accounts',tasks:'Scan tasks',network:'Network map',screenshots:'Screenshots',web:'Web landscape',rules:'Exposure rules',reports:'Reports',activity:'Activity log',capabilities:'Capabilities',services:'Connected services',settings:'Settings'};
+const navigation=[['overview','overview','Overview'],['analysis','analysis','Analysis'],['operations','tasks','Operations center'],['assurance','shield','Control and assurance'],['tasks','tasks','Scan tasks'],['network','network','Network map'],['assets','assets','Assets'],['web','globe','Web landscape'],['screenshots','screenshots','Screenshots'],null,['findings','shield','Findings & exposure'],['accounts','shield','Accounts'],['reports','reports','Reports'],['activity','activity','Activity log'],null,['rules','rules','Exposure rules'],['nvd','download','NVD catalog'],['icons','layers','Technology icon catalog'],['capabilities','layers','Capabilities'],['services','globe','Connected services']];
 const presets={All:'1-65535',Minimal:'21,22,80,443,445,3306,3389,8080',Web:'80,443,8000,8080,8081,8443,8888',Database:'1433,1521,3306,5432,6379,9200,27017',Enterprise:'21,22,23,25,53,80,110,135,139,143,389,443,445,465,587,636,1433,1521,1883,2375,3306,3389,5432,5900,6379,8080,8443,9200,27017'};
 Object.assign(presets,{
  'Active Directory':'53,88,135,139,389,445,464,593,636,3268,3269,5722,9389',
@@ -508,6 +526,10 @@ function enhanceWorkspace(root){
 document.addEventListener('click',event=>{for(const menu of document.querySelectorAll('.row-menu[open],.analysis-extra-filters[open]'))if(!menu.contains(event.target))menu.open=false;});
 function handleWorkspaceAction(element){
   const action=element.dataset.action;
+  if(action==='web-landscape-tab'){if(['overview','servers','technologies','endpoints'].includes(element.dataset.tab)){webLandscapeTab=element.dataset.tab;render();document.getElementById('web-tab-'+webLandscapeTab)?.focus({preventScroll:true});}return true;}
+  if(action==='web-focus-server'||action==='web-focus-technology'||action==='web-focus-scheme'||action==='web-focus-edge'||action==='web-focus-port'){webFocus={kind:action.replace('web-focus-',''),value:element.dataset.value||''};webLandscapeTab='endpoints';render();return true;}
+  if(action==='web-focus-clear'){webFocus={kind:'',value:''};render();return true;}
+  if(action==='go-screenshots'){screenshotKind='web';location.hash='screenshots';return true;}
   if(action==='screenshots-page'){screenshotPage=Math.max(0,screenshotPage+Number(element.dataset.delta));render();return true;}
   if(action==='screenshots-kind'){if(['web','rdp','vnc'].includes(element.dataset.kind)){screenshotKind=element.dataset.kind;screenshotPage=0;render();document.getElementById('screenshots-tab-'+screenshotKind)?.focus({preventScroll:true});}return true;}
   if(action==='screenshots-filter'){if(['all','ok','error'].includes(element.dataset.filter)){screenshotFilter=element.dataset.filter;screenshotPage=0;render();}return true;}
@@ -958,6 +980,7 @@ function comparisonView(result){
 function networkView(){const rows=assets().filter(a=>assetMatchesProtocol(a)&&matches(a.host,a.taskName,...a.services.map(s=>s.name+':'+s.port),...(a.discovery?.udp||[]).map(p=>p.protocol)));return heading('Network map','A logical discovery map of the hosts in your workspace.',button('new-scan','New scan','plus',true))+protocolFilterChipBar()+`<section class="map-scope">${toolbar('',`<span class="muted">${rows.length} ${tr('host records')}</span>`)}</section>`+topologyPanel(rows);}
 
 let captureViewer=null,captureReturn=null,screenshotKind='web',screenshotFilter='all',screenshotPage=0;
+let webLandscapeTab='overview',webFocus={kind:'',value:''};
 function captureState(web,task){return web.screenshot?'Saved screenshot':web.screenshot_error?'Capture error':['running','queued','paused'].includes(task?.status)?'Capture pending':'No saved screenshot';}
 function desktopCaptureEntries(service){return (Array.isArray(service.desktop_captures)?service.desktop_captures:[]).map((capture,index)=>({capture,index})).filter(({capture})=>capture&&['rdp','vnc'].includes(capture.kind));}
 function desktopCaptureKey(taskId,host,port,capture,index){return JSON.stringify([taskId,host,Number(port),capture.kind,Number(capture.captured_at)||0,index]);}
@@ -999,9 +1022,134 @@ function screenshotCard(web,taskId,host,port){
   const headingLink=openUrl?`<a href="${attr(openUrl)}" target="_blank" rel="noopener noreferrer" class="mono">${esc(web.url)} ↗</a>`:`<span class="mono">${esc(web.url)}</span>`;
   return `<article class="web-capture"><div class="capture-heading">${headingLink}<span class="badge outline">HTTP ${web.status_code}</span>${web.authenticated?`<span class="badge outline">${tr('Authenticated capture')}</span>`:''}</div><div class="capture-surface-wrap">${overlays}${web.screenshot?`<button type="button" class="capture-image" data-action="capture-open" ${dataAttrs(taskId,host)} data-port="${port}" data-url="${attr(web.url)}" aria-label="Open screenshot of ${attr(web.url)}"><img data-capture-image loading="lazy" src="${screenshotUrl(web.screenshot)}" alt="Captured web interface at ${attr(web.url)}"></button>`:`<div class="capture-placeholder">${icon('globe')}<span>${web.screenshot_error?esc(web.screenshot_error):tr(captureState(web,task))}</span></div>`}</div><div class="capture-caption"><div class="capture-source"><span class="mono">${esc(host)}:${port}</span><span>${tr(captureState(web,task))}</span><small>${tr('Scan observation time')}: ${date(task?.finished_at||task?.created_at)}</small></div><strong>${esc(web.title||'Web endpoint')}</strong>${serviceTechnologyBadges({fingerprint:f})}${fid?`<button type="button" class="text-link mono" data-action="fid-filter" data-fid="${attr(fid)}" title="${attr(fid)}">FID ${esc(fid.slice(-16))}</button>`:''}<small>${esc(web.content_type||'Content type not supplied')}</small>${button('capture-open',tr('Capture history'),'compare',false,`${dataAttrs(taskId,host)} data-port="${port}" data-url="${attr(web.url)}"`)}<button class="button small" data-action="port-detail" ${dataAttrs(taskId,host)} data-port="${port}">${icon('search')}Inspect port ${port}</button></div></article>`;
 }
+function webServerHaystack(service,web){
+  const f=service.fingerprint||{};
+  return [f.product,f.vendor,f.service_name,service.name,web?.title,web?.content_type,...(f.technologies||[]).flatMap(t=>[t.name,t.evidence]),...(f.evidence||[]),...(f.edge_services||[]).flatMap(e=>[e.kind,e.name])].filter(Boolean).join(' ');
+}
+const WEB_SERVER_FAMILY_RULES=[
+  [/cloudflare/i,'Cloudflare'],[/openresty/i,'OpenResty'],[/nginx/i,'Nginx'],[/microsoft[- ]?iis|\biis(?:\/|\s|$)/i,'IIS'],
+  [/\btomcat\b/i,'Tomcat'],[/\bjetty\b/i,'Jetty'],[/weblogic/i,'WebLogic'],[/websphere|liberty/i,'WebSphere'],[/wildfly|jboss/i,'JBoss'],
+  [/apache|httpd/i,'Apache'],[/\bcaddy\b/i,'Caddy'],[/lighttpd/i,'Lighttpd'],[/litespeed|openlitespeed/i,'LiteSpeed'],
+  [/traefik/i,'Traefik'],[/haproxy/i,'HAProxy'],[/varnish/i,'Varnish'],[/big[- ]?ip|\bf5\b/i,'F5 BIG-IP'],
+  [/kestrel/i,'Kestrel'],[/http\.sys|httpapi/i,'HTTP.sys'],[/gunicorn|uvicorn|waitress|werkzeug|wsgi/i,'Python HTTP'],
+  [/node\.?js|\bexpress\b/i,'Node.js'],[/gunicorn/i,'Gunicorn']
+];
+function classifyWebServerFamily(service,web){
+  const hay=webServerHaystack(service,web);
+  for(const [pattern,label] of WEB_SERVER_FAMILY_RULES)if(pattern.test(hay))return label;
+  return 'Unclassified';
+}
+function webEndpointScheme(web){
+  try{return new URL(web.url).protocol.replace(':','').toLowerCase()||'unknown';}catch{return 'unknown';}
+}
+function webEndpointTechnologies(service){
+  const f=service.fingerprint||{},seen=new Set(),values=[];
+  for(const value of [...(f.technologies||[]).map(t=>t.name),f.product,...(f.edge_services||[]).map(e=>e.name)]){
+    if(!value)continue;const key=String(value).toLowerCase();if(seen.has(key))continue;seen.add(key);values.push(String(value));
+  }
+  return values;
+}
+function webLandscapeCount(values){
+  const counts=new Map();for(const value of values)counts.set(value,(counts.get(value)||0)+1);
+  return Array.from(counts,([label,count])=>({label,count})).sort((a,b)=>b.count-a.count||a.label.localeCompare(b.label));
+}
+function webLandscapeShare(count,total){return total?`${Math.round(count/total*100)}%`:'0%';}
+function webLandscapeRing(rows,total,aria){
+  if(!total)return `<div class="analysis-ring empty web-landscape-ring" aria-label="${attr(tr(aria))}"><div><strong class="mono">0</strong><small>${tr('Web endpoints')}</small></div></div>`;
+  const palette=['#2f6fed','#0f8a6a','#c45c26','#7a5af8','#b23f45','#966619','#3d7ea6','#5b6b7a','#748575','#a34b22'];
+  let cursor=0;const stops=[];
+  rows.slice(0,palette.length).forEach((row,index)=>{const share=row.count/total*100;if(!share)return;const start=cursor;cursor+=share;stops.push(`${palette[index]} ${start}% ${cursor}%`);});
+  if(cursor<100)stops.push(`var(--bg) ${cursor}% 100%`);
+  return `<div class="analysis-ring web-landscape-ring" style="--ring:conic-gradient(${stops.join(',')})" aria-label="${attr(tr(aria))}"><div><strong class="mono">${total.toLocaleString()}</strong><small>${tr('Web endpoints')}</small></div></div>`;
+}
+function webLandscapeBars(rows,{action='',limit=10}={}){
+  if(typeof analysisBars==='function')return analysisBars(rows.map(row=>({...row,value:row.label})),{action,limit});
+  const max=Math.max(1,...rows.map(r=>r.count));
+  if(!rows.some(r=>r.count))return `<p class="analysis-no-data">${tr('No observations in this scope.')}</p>`;
+  return `<div class="analysis-bars">${rows.slice(0,limit).map(row=>{
+    const tag=action?'button':'div';
+    return `<${tag} class="analysis-bar" ${action?`data-action="${attr(action)}" data-value="${attr(row.label)}"`:''}><span class="analysis-bar-label" data-no-translate>${esc(tr(row.label))}</span><span class="analysis-bar-track" aria-hidden="true"><i style="width:${row.count/max*100}%"></i></span><strong class="mono">${row.count.toLocaleString()}</strong></${tag}>`;
+  }).join('')}</div>${rows.length>limit?`<p class="analysis-chart-note">${tr('Showing the most frequent')} ${limit} / ${rows.length}</p>`:''}`;
+}
+function webLandscapeRecords(){
+  return assets().flatMap(a=>a.services.flatMap(service=>(service.web_pages||[]).map(web=>{
+    const technologies=webEndpointTechnologies(service);
+    const edge=(service.fingerprint?.edge_services||[]).map(e=>e.name).filter(Boolean);
+    return {
+      asset:a,service,web,
+      server:classifyWebServerFamily(service,web),
+      scheme:webEndpointScheme(web),
+      technologies,
+      edge,
+      status:Number(web.status_code)||0,
+      auth:[401,403].includes(Number(web.status_code))
+    };
+  }))).filter(({asset:a,service:s,web,server,scheme,technologies,edge})=>matches(
+    a.host,s.port,web.url,web.title,web.content_type,server,scheme,
+    s.fingerprint?.web_fids?.[web.url],s.fingerprint?.fid,s.fingerprint?.product,s.fingerprint?.vendor,
+    ...technologies,...edge,...(s.fingerprint?.edge_services||[]).map(e=>e.name)
+  ));
+}
+function webLandscapeFocused(rows){
+  if(!webFocus.kind||!webFocus.value)return rows;
+  const value=webFocus.value;
+  if(webFocus.kind==='server')return rows.filter(r=>r.server===value);
+  if(webFocus.kind==='technology')return rows.filter(r=>r.technologies.includes(value));
+  if(webFocus.kind==='scheme')return rows.filter(r=>r.scheme===value);
+  if(webFocus.kind==='edge')return rows.filter(r=>r.edge.includes(value));
+  if(webFocus.kind==='port')return rows.filter(r=>String(r.service.port)===String(value));
+  return rows;
+}
+function webLandscapeRankTable(rows,total,action,labelKey){
+  if(!rows.length)return `<p class="analysis-no-data">${tr('No observations in this scope.')}</p>`;
+  return table([labelKey,'Endpoints','Hosts','Share',''],rows.map(row=>`<tr><td>${technologyIcon(row.label)}<strong data-no-translate>${esc(tr(row.label))}</strong></td><td class="mono">${row.count.toLocaleString()}</td><td class="mono">${Number(row.hosts||0).toLocaleString()}</td><td class="mono">${webLandscapeShare(row.count,total)}</td><td>${button(action,tr('Apply focus'),'search',false,`data-value="${attr(row.label)}"`)}</td></tr>`),'web-landscape-rank');
+}
+function webLandscapeEndpointTable(rows){
+  if(!rows.length)return empty('globe','No matching web endpoints','Clear the focus filter or adjust search to see more endpoints.');
+  return table(['Host','Port','URL','Server','Technology','Scheme','Status',''],rows.slice(0,100).map(({asset:a,service:s,web,server,technologies,scheme,status})=>{
+    const tech=technologies.slice(0,3).map(name=>`<span class="technology-badge">${technologyIcon(name)}<span data-no-translate>${esc(name)}</span></span>`).join('')||`<span class="muted">—</span>`;
+    return `<tr><td><button class="text-link mono" data-action="asset-detail" ${dataAttrs(a.taskId,a.host)}>${esc(a.host)}</button></td><td class="mono">${s.port}</td><td class="mono">${esc(web.url)}</td><td>${technologyIcon(server)}<span data-no-translate>${esc(tr(server))}</span></td><td><span class="service-technologies">${tech}</span></td><td class="mono">${esc(scheme)}</td><td class="mono">${status||'—'}</td><td class="actions">${button('port-detail',tr('Inspect port'),'search',false,`${dataAttrs(a.taskId,a.host)} data-port="${s.port}"`)}</td></tr>`;
+  }),'web-landscape-endpoints')+(rows.length>100?`<p class="analysis-chart-note">${tr('Showing the most frequent')} 100 / ${rows.length}</p>`:'');
+}
 function webView(){
-  const rows=assets().flatMap(a=>a.services.flatMap(service=>(service.web_pages||[]).map(web=>({asset:a,service,web})))).filter(({asset:a,service:s,web})=>matches(a.host,s.port,web.url,web.title,web.content_type,s.fingerprint?.web_fids?.[web.url],s.fingerprint?.fid,...(s.fingerprint?.edge_services||[]).map(e=>e.name)));
-  return heading('Web finder','HTTP and HTTPS interfaces discovered on any selected TCP port.',button('new-scan','Discover web interfaces','plus',true,'data-preset="All"'))+`<div class="notice">${icon('globe')}<span>IP/domain targets test both HTTP and HTTPS; URL targets keep the selected scheme, port and path. Captures include self-signed HTTPS sites. Certificate trust is not validated. Select All in a new scan to cover ports 1–65535.</span></div><section class="panel">${toolbar('',`<span class="muted">${rows.length} verified web endpoints</span>`)}${rows.length?`<div class="web-grid">${rows.map(({asset:a,service:s,web})=>screenshotCard(web,a.taskId,a.host,s.port)).join('')}</div>`:empty('globe','No web responses discovered yet','Run a new scan to identify web interfaces and capture their screenshots. Older tasks can be re-analyzed from an asset port.')}</section>`;
+  const all=webLandscapeRecords();
+  const rows=webLandscapeFocused(all);
+  const servers=webLandscapeCount(all.map(r=>r.server));
+  const technologies=webLandscapeCount(all.flatMap(r=>r.technologies));
+  const schemes=webLandscapeCount(all.map(r=>r.scheme));
+  const edges=webLandscapeCount(all.flatMap(r=>r.edge));
+  const ports=webLandscapeCount(all.map(r=>String(r.service.port)));
+  const hosts=new Set(all.map(r=>r.asset.host)).size;
+  const https=all.filter(r=>r.scheme==='https').length;
+  const auth=all.filter(r=>r.auth).length;
+  const unclassified=all.filter(r=>r.server==='Unclassified').length;
+  const serverHosts=Object.fromEntries(servers.map(row=>[row.label,new Set(all.filter(r=>r.server===row.label).map(r=>r.asset.host)).size]));
+  const techHosts=Object.fromEntries(technologies.map(row=>[row.label,new Set(all.filter(r=>r.technologies.includes(row.label)).map(r=>r.asset.host)).size]));
+  const serverRows=servers.map(row=>({...row,hosts:serverHosts[row.label]||0}));
+  const techRows=technologies.map(row=>({...row,hosts:techHosts[row.label]||0}));
+  const tabs=[['overview','Overview'],['servers','Servers'],['technologies','Technologies'],['endpoints','Endpoints']];
+  const focusChip=webFocus.kind&&webFocus.value?`<div class="web-landscape-focus" role="status"><span>${tr('Focus:')} <strong data-no-translate>${esc(tr(webFocus.kind))} · ${esc(tr(webFocus.value))}</strong></span>${button('web-focus-clear',tr('Clear web focus'),'close')}</div>`:'';
+  const metrics=`<div class="web-landscape-metrics" aria-label="${attr(tr('Web landscape summary'))}">
+    <div class="web-landscape-metric"><span>${tr('Web endpoints')}</span><strong class="mono">${all.length.toLocaleString()}</strong><small>${rows.length!==all.length?`${rows.length.toLocaleString()} ${tr('in focus')}`:tr('Verified HTTP(S) observations')}</small></div>
+    <div class="web-landscape-metric"><span>${tr('Unique hosts')}</span><strong class="mono">${hosts.toLocaleString()}</strong><small>${tr('Serving discovered web URLs')}</small></div>
+    <div class="web-landscape-metric"><span>${tr('Server families')}</span><strong class="mono">${servers.filter(r=>r.label!=='Unclassified').length.toLocaleString()}</strong><small>${unclassified} ${tr('Unclassified servers')}</small></div>
+    <div class="web-landscape-metric"><span>${tr('Recorded technologies')}</span><strong class="mono">${technologies.length.toLocaleString()}</strong><small>${auth} ${tr('Auth challenges')}</small></div>
+    <div class="web-landscape-metric"><span>${tr('HTTPS share')}</span><strong class="mono">${webLandscapeShare(https,all.length)}</strong><small>${https.toLocaleString()} / ${all.length.toLocaleString()}</small></div>
+  </div>`;
+  const tablist=`<div class="web-landscape-tabs" role="tablist" aria-label="${attr(tr('Web landscape sections'))}">${tabs.map(([id,label])=>`<button type="button" role="tab" id="web-tab-${id}" aria-selected="${webLandscapeTab===id}" aria-controls="web-landscape-panel" tabindex="${webLandscapeTab===id?0:-1}" data-action="web-landscape-tab" data-tab="${id}">${tr(label)}</button>`).join('')}</div>`;
+  const overview=`<div class="web-landscape-hero">${webLandscapeRing(serverRows,all.length,'Web server families')}<div class="web-landscape-hero-copy"><h2>${tr('Web server families')}</h2><p>${tr('Counts are derived from product, technology and evidence text on each verified HTTP(S) endpoint.')}</p>${webLandscapeBars(serverRows,{action:'web-focus-server',limit:8})}</div></div>
+    <div class="web-landscape-grid">
+      <section class="panel"><div class="panel-header"><h2>${tr('Technology ranking')}</h2></div><p class="analysis-caption">${tr('Each technology counts once per endpoint; products and edge names can also appear.')}</p>${webLandscapeBars(techRows,{action:'web-focus-technology',limit:10})}</section>
+      <section class="panel"><div class="panel-header"><h2>${tr('Scheme mix')}</h2></div><p class="analysis-caption">${tr('HTTP versus HTTPS among discovered web URLs.')}</p>${webLandscapeBars(schemes,{action:'web-focus-scheme',limit:6})}</section>
+      <section class="panel"><div class="panel-header"><h2>${tr('Edge / CDN / WAF')}</h2></div><p class="analysis-caption">${tr('Advertised edge identities from fingerprint records.')}</p>${webLandscapeBars(edges,{action:'web-focus-edge',limit:8})}</section>
+      <section class="panel"><div class="panel-header"><h2>${tr('TCP ports serving HTTP(S)')}</h2></div><p class="analysis-caption">${tr('Most frequent ports among verified web endpoints.')}</p>${webLandscapeBars(ports,{action:'web-focus-port',limit:8})}</section>
+    </div>`;
+  const serversPanel=`<section class="panel"><div class="panel-header"><div><h2>${tr('Ranked web server families')}</h2><p>${tr('Share of verified web endpoints attributed to each server family.')}</p></div>${webLandscapeRing(serverRows,all.length,'Web server families')}</div>${webLandscapeRankTable(serverRows,all.length,'web-focus-server','Family')}</section>`;
+  const techPanel=`<section class="panel"><div class="panel-header"><div><h2>${tr('Ranked technologies')}</h2><p>${tr('Share of endpoints advertising each technology or product label.')}</p></div></div>${webLandscapeRankTable(techRows,all.length,'web-focus-technology','Technology')}</section>`;
+  const endpointsPanel=`<section class="panel"><div class="panel-header"><div><h2>${tr('Web endpoint register')}</h2><p>${tr('Filterable inventory of discovered HTTP(S) interfaces. Open Screenshots for captured images.')}</p></div><div class="actions">${button('go-screenshots',tr('Open screenshots'),'screenshots')}</div></div>${toolbar('',`<span class="muted">${rows.length} ${tr('Web endpoints')}</span>`)}${webLandscapeEndpointTable(rows)}</section>`;
+  const body=webLandscapeTab==='servers'?serversPanel:webLandscapeTab==='technologies'?techPanel:webLandscapeTab==='endpoints'?endpointsPanel:overview;
+  if(!all.length)return heading('Web landscape','Rank discovered HTTP(S) endpoints by web server family, recorded technologies, scheme and edge identity — not screenshots.',button('new-scan','Discover web endpoints','plus',true,'data-preset="All"'))+`<div class="notice">${icon('globe')}<span>${tr('Interface captures belong on Screenshots. This view ranks how discovered web applications present themselves.')}</span></div>`+empty('globe','No web responses discovered yet','Run a new scan to identify HTTP(S) services. Screenshots live under Screenshots; this page ranks server and technology evidence.');
+  return heading('Web landscape','Rank discovered HTTP(S) endpoints by web server family, recorded technologies, scheme and edge identity — not screenshots.',button('new-scan','Discover web endpoints','plus',true,'data-preset="All"')+button('go-screenshots','Open screenshots','screenshots'))+`<div class="notice">${icon('globe')}<span>${tr('Server family attributions use recorded product and technology evidence; they are not a guaranteed inventory of installed software.')}</span></div>${metrics}${focusChip}${tablist}<div id="web-landscape-panel" class="web-landscape-panel" role="tabpanel" aria-labelledby="web-tab-${webLandscapeTab}">${body}</div>`;
 }
 
 function desktopScreenshotCard(capture,taskId,host,port,index=0){

@@ -2398,8 +2398,21 @@ fn audit_discovered_services(
                     .find(|a| a.host == asset.host)
                     .and_then(|a| a.services.iter_mut().find(|s| s.port == service.port))
             {
+                let brute_rows = if task.advanced.brute_force {
+                    crate::native_brute::rows_from_audit_report(
+                        saved
+                            .fingerprint
+                            .service_name
+                            .as_deref()
+                            .unwrap_or(saved.name.as_str()),
+                        saved.port,
+                        &report,
+                    )
+                } else {
+                    Vec::new()
+                };
                 saved.audit = report;
-                for row in inventory_checks {
+                for row in inventory_checks.into_iter().chain(brute_rows) {
                     if let Some(previous) = saved
                         .fingerprint
                         .protocol_checks

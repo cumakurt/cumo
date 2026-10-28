@@ -54,30 +54,57 @@ pub fn parse_fixture(behavior: &str, body: &str) -> Result<Vec<String>, &'static
         return Err("Body exceeds cap");
     }
     let ok = match behavior {
-        "asn-query" | "targets-asn" => body.contains("Origin AS:") || body.contains(" AS"),
-        "dns-blacklist" | "dns-zeustracker" => body.contains("listed") || body.contains("127.0.0"),
-        "hostmap-crtsh" => body.contains("common_name") || body.contains("CN="),
-        "hostmap-robtex" | "http-robtex-reverse-ip" | "http-robtex-shared-ns" => body.len() >= 8,
-        "http-google-malware" => body.contains("malware") || body.contains("matches"),
+        "asn-query" | "targets-asn" => {
+            body.contains("Origin AS:")
+                || body.contains("| Origin AS")
+                || body.contains("as_number")
+        }
+        "dns-blacklist" | "dns-zeustracker" => {
+            body.contains("listed") || body.contains("127.0.0.") || body.contains("\"listed\":")
+        }
+        "hostmap-crtsh" => {
+            body.contains("common_name") || body.contains("\"cn\"") || body.contains("CN=")
+        }
+        "hostmap-robtex" | "http-robtex-reverse-ip" | "http-robtex-shared-ns" => {
+            body.contains("robtex")
+                || body.contains("\"rrname\"")
+                || body.contains("\"rrdata\"")
+                || body.contains("\"nserver\"")
+                || (body.contains('{') && body.contains('}'))
+        }
+        "http-google-malware" => body.contains("malware") || body.contains("\"matches\""),
         "http-icloud-findmyiphone" | "http-icloud-sendmsg" => {
             body.contains("HTTP/1") && body.contains(" 200")
         }
-        "http-open-proxy" | "http-proxy-brute" => body.contains("proxy") || body.contains("Via:"),
-        "http-virustotal" => body.contains("positives") || body.contains("detected"),
+        "http-open-proxy" | "http-proxy-brute" => {
+            body.contains("Via:") || body.contains("proxy-agent") || body.contains("X-Proxy")
+        }
+        "http-virustotal" => {
+            body.contains("\"positives\"")
+                || body.contains("\"detected\"")
+                || body.contains("positives")
+        }
         "http-xssed" => body.contains("xss") || body.contains("XSS"),
         "ip-geolocation-geoplugin" | "ip-geolocation-ipinfodb" | "ip-geolocation-maxmind" => {
-            body.contains("latitude")
+            body.contains("\"latitude\"")
                 || body.contains("Latitude")
                 || body.contains("geoplugin_latitude")
+                || body.contains("\"lat\"")
         }
         "ip-geolocation-map-bing" | "ip-geolocation-map-google" => {
-            body.starts_with("http") || body.contains("maps")
+            body.starts_with("http://") || body.starts_with("https://")
         }
-        "shodan-api" => body.contains("ports") || body.contains("data"),
-        "tor-consensus-checker" => body.contains("Exit") || body.contains("exit"),
-        "traceroute-geolocation" => body.contains("hop") || body.contains("latitude"),
-        "vulners" => body.contains("CVE") || body.contains("bulletin"),
-        "whois-domain" => body.contains("Domain Name:") || body.contains("domain:"),
+        "shodan-api" => body.contains("\"ports\"") || body.contains("\"data\""),
+        "tor-consensus-checker" => {
+            body.contains("Exit") || body.contains("\"exit\"") || body.contains("IsExit")
+        }
+        "traceroute-geolocation" => {
+            body.contains("\"hop\"") || body.contains("hop ") || body.contains("\"latitude\"")
+        }
+        "vulners" => {
+            body.contains("CVE-") || body.contains("\"bulletin\"") || body.contains("vulners")
+        }
+        "whois-domain" => body.contains("Domain Name:") || body.contains("\ndomain:"),
         "whois-ip" => body.contains("NetRange") || body.contains("inetnum"),
         _ => return Err("Unknown external host behavior"),
     };

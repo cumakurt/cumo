@@ -157,7 +157,7 @@ Keep the engine process running while using the UI and waiting for scheduled or 
 2. **Choose ports** — All (1–65535), Minimal, Web, Database, Enterprise or custom. Full ranges stay lazy in memory.
 3. **Options** — Vulnerability scan defaults **on** (all supported built-in checks together). Credential auditing defaults **off**. Nuclei defaults **on** for discovered web apps.
 4. **Run** — Host liveness (ICMP, then open TCP only) → discovery → screenshots for web → identification → findings/Nuclei. Pause / resume / stop and one-time schedules are available. Up to **eight** concurrent tasks per workspace.
-5. **Review** — Assets (per-port tabs), Findings triage, Web finder, Accounts (accepted credentials), Operations / Assurance as needed.
+5. **Review** — Assets (per-port tabs), Findings triage, Web landscape (server/technology rankings), Screenshots, Accounts (accepted credentials), Operations / Assurance as needed.
 6. **Export** — Scoped CSV, JSON, HTML or PDF reports (passwords omitted). Append/merge re-scans keep prior evidence and upsert matching `host:port` observations.
 
 Imported JSON never starts a scan. `examples/sample-tasks.json` is a synthetic offline fixture, not a real assessment.

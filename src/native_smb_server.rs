@@ -22,9 +22,31 @@ pub fn run(
     timeout: Duration,
     active: &mut dyn FnMut() -> bool,
 ) -> Vec<ResultRow> {
-    let mut rows=ids.iter().filter(|id|IDS.contains(id)).map(|id|ResultRow{
-        id:(*id).into(),title:if *id==IDS[0]{"SMB file-share session advertisements"}else{"SMB server statistics"}.into(),status:"not_assessed".into(),severity:"info".into(),evidence:"Explicit signed SMB SRVSVC query unavailable, denied, unsupported, malformed, cancelled or outside the shared budget; no inventory or vulnerability conclusion.".into(),..Default::default()
-    }).collect::<Vec<_>>();
+    let mut rows = ids
+        .iter()
+        .filter(|id| IDS.contains(id))
+        .map(|id| {
+            let stats = *id == IDS[1];
+            ResultRow {
+                id: (*id).into(),
+                title: if stats {
+                    "SMB server statistics"
+                } else {
+                    "SMB file-share session advertisements"
+                }
+                .into(),
+                status: "not_assessed".into(),
+                severity: "info".into(),
+                evidence: if stats {
+                    "Explicit signed SMB SRVSVC NetrServerStatisticsGet was unavailable, denied, unsupported on this peer (including Samba op-range faults), malformed, cancelled or outside the shared budget; Windows-compatible statistics remain fixture-proven only and no Samba interoperability or vulnerability conclusion is claimed."
+                } else {
+                    "Explicit signed SMB SRVSVC query unavailable, denied, unsupported, malformed, cancelled or outside the shared budget; no inventory or vulnerability conclusion."
+                }
+                .into(),
+                ..Default::default()
+            }
+        })
+        .collect::<Vec<_>>();
     if rows.is_empty() {
         return rows;
     }
@@ -75,10 +97,14 @@ pub fn run(
                 values.into_iter().map(|v| redact(v, audit)).collect(),
             )]);
         } else if let Err(error) = result {
-            row.details.insert(
-                "Assessment".into(),
-                vec![format!("{phase}: {}", error.reason())],
-            );
+            let reason = error.reason();
+            row.details
+                .insert("Assessment".into(), vec![format!("{phase}: {reason}")]);
+            if row.id == IDS[1] {
+                row.evidence = format!(
+                    "NetrServerStatisticsGet did not complete ({phase}: {reason}). Independent NDR fixtures prove the Windows-compatible level-0 layout; Samba peers commonly return op-range/unsupported faults and stay not_assessed without an interoperability claim."
+                );
+            }
         }
         smb.disconnect();
     }

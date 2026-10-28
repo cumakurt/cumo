@@ -33,12 +33,14 @@ Paths for the browser module/executable are environment-specific. The runner nee
 
 ## Suggested next sequence
 
-- Finish or confirm the current gate and preserve its handoff proof.
-- Resolve `smb-server-stats` interoperability on an actual supported peer; keep it disabled/uncredited meanwhile.
-- Extend the signed RPC stack for services and other genuine SMB metadata; account/domain membership graphs and process/hardware inventory are separate missing cores, not completed by current names/SIDs.
-- Research framed DB2 DAS/EPPC/Informix support using independent protocol evidence before coding opaque exchanges.
-- Implement bounded path/packet and explicit local-discovery workflows with source/transaction and interface controls.
-- Treat mutation, execution, disruption, credential extraction and external-service entries as distinct contracts; implement real behavior with controlled proof rather than substituting a passive hint.
+Catalog coverage is **619/0 pending**. Remaining work is depth, not new IDs:
+
+- Harden remaining `native_brute` Special dials (Domcon/Msgrpc/MikroTik password/Mmouse/Netbus/Oracle) and framed Text profiles (LDAP/Mongo/SIP/XMPP/rsync) with real wire exchanges, or keep honest Unsupported.
+- Prove `smb-server-stats` on a Windows-compatible SRVSVC peer; Samba stays honest `not_assessed`.
+- Extend signed SMB RPC for services/account graphs only with strict schemas + fixtures.
+- Per-provider external endpoint templates and schema validators (replace shared one-shot GET markers).
+- Strengthen exploit-class HTTP/protocol control+probe fixtures; keep hard caps and no payload execution.
+- Optional: re-run collective gate with `--desktop` when private RDP/VNC fixtures are available.
 
 ## Completion checklist for each item
 
