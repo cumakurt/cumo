@@ -55,7 +55,8 @@ fn render_html(db: &Store, path: &str) -> Result<String, String> {
             document.push_str(&task_section(db, task));
         }
         if template == "technical" {
-            document.push_str(&activity(db));
+            let scoped = !task_ids(path)?.is_empty();
+            document.push_str(&activity(db, scoped.then_some(tasks.as_slice())));
         }
     }
     document.push_str("<section class=\"chapter\"><h2>Limitations</h2><ul><li>UDP discovery is opt-in; silence means unknown, not open. ICMP silence does not establish a down host. OS/edge signatures are unverified service claims. Cumo FID v1 groups features rather than establishing product identity.</li><li>A conventional port name is not proof of the service.</li><li>Exposure findings are observations. They are not confirmed vulnerabilities or exploit results.</li><li>Credential results retain the username and password-list index only. Password values and dictionary rows are omitted.</li><li>Screenshots show the captured page at scan time. A missing image is reported with its capture error.</li></ul></section></body></html>");
@@ -126,7 +127,9 @@ fn task_ids(path: &str) -> Result<Vec<String>, String> {
             {
                 return Err("Task selection is invalid".into());
             }
-            ids.push(id.to_owned());
+            if !ids.iter().any(|selected| selected == id) {
+                ids.push(id.to_owned());
+            }
         }
     }
     if ids.len() > 200 {
@@ -583,7 +586,7 @@ fn service_detail(db: &Store, service: &crate::model::Service) -> String {
     )
 }
 
-fn activity(db: &Store) -> String {
+fn activity(db: &Store, tasks: Option<&[&Task]>) -> String {
     if db.workspace.events.is_empty() {
         return "<section class=\"chapter\"><h2>Activity appendix</h2><p>No workspace events were recorded.</p></section>".into();
     }
@@ -592,6 +595,13 @@ fn activity(db: &Store) -> String {
         .events
         .iter()
         .rev()
+        .filter(|event| {
+            tasks.is_none_or(|tasks| {
+                tasks
+                    .iter()
+                    .any(|task| crate::task_log::belongs(&event.message, &task.id))
+            })
+        })
         .take(300)
         .map(|event| {
             format!(
@@ -602,7 +612,7 @@ fn activity(db: &Store) -> String {
         })
         .collect::<String>();
     format!(
-        "<section class=\"chapter\"><h2>Activity appendix</h2><p>The latest workspace events. Dictionary row text is not written to this log.</p><table><thead><tr><th>Time (UTC)</th><th>Event</th></tr></thead><tbody>{rows}</tbody></table></section>"
+        "<section class=\"chapter\"><h2>Activity appendix</h2><p>The latest events within the report scope, in chronological order. Dictionary row text is not written to this log.</p><table><thead><tr><th>Time (UTC)</th><th>Event</th></tr></thead><tbody>{rows}</tbody></table></section>"
     )
 }
 
@@ -738,7 +748,7 @@ mod tests {
             db.workspace.tasks.push(task);
             db.workspace.events.push(Event {
                 timestamp: 0,
-                message: "Scan continued in socket mode".into(),
+                message: "Task task-1: Scan continued in socket mode".into(),
             });
         }
         let html = html_report(&store, "/api/report.html?tasks=task-1").unwrap();
@@ -763,6 +773,27 @@ mod tests {
         assert!(remediation.contains("Remediation plan"));
         assert!(remediation.contains("Example &lt;exposure&gt;"));
         drop(store);
+        fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn task_selection_is_unique_and_scopes_activity() {
+        let directory = std::env::temp_dir().join(crate::operations::id("cumo-report-scope"));
+        let mut db = Store::open(&directory).unwrap();
+        db.workspace.tasks.push(empty_task());
+        db.event("Task task-1: selected-task-event".into());
+        db.event("Task task-10: unrelated-task-event".into());
+        db.event("Unrelated workspace configuration event".into());
+        let path = "/api/report.html?tasks=task-1,task-1&tasks=task-1";
+        assert_eq!(selected_tasks(&db, path).unwrap().len(), 1);
+        let scoped = render_html(&db, path).unwrap();
+        assert!(scoped.contains("selected-task-event"));
+        assert!(!scoped.contains("unrelated-task-event"));
+        assert!(!scoped.contains("Unrelated workspace configuration event"));
+        let full = render_html(&db, "/api/report.html").unwrap();
+        assert!(full.contains("unrelated-task-event"));
+        assert!(full.contains("Unrelated workspace configuration event"));
+        drop(db);
         fs::remove_dir_all(directory).unwrap();
     }
 

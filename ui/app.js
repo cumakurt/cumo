@@ -229,7 +229,7 @@ Object.assign(trText,{
   'Hosts added':'Eklenen sunucular','Hosts removed':'Kaldırılan sunucular',
   'Services added':'Eklenen servisler','Services removed':'Kaldırılan servisler',
   'Fingerprints changed':'Değişen parmak izleri','TLS changed':'TLS değişti',
-  'Findings opened':'Açılan bulgular','Findings closed':'Kapanan bulgular','Finding status':'Bulgu durumu',
+  'Findings opened':'Açılan bulgular','Findings closed':'Kapanan bulgular','Findings no longer observed':'Artık gözlenmeyen bulgular','Finding status':'Bulgu durumu',
   'Confidence':'Güven','All confidence':'Tüm güven düzeyleri','High confidence':'Yüksek güven','Demoted candidates':'Düşürülen adaylar',
   'unverified_hint':'doğrulanmamış ipucu','consistent_hints':'tutarlı ipuçları','conflicting':'çelişkili',
   'Related evidence':'İlgili kanıt','not_applicable':'uygulanamaz','Not applicable':'Uygulanamaz','Group by CVE / rule':'CVE / kurala göre grupla'
@@ -964,7 +964,7 @@ function comparisonView(result){
   const service=(item,kind)=>`<article class="service-diff ${kind}"><header><strong class="mono">${esc(item.host)}:${item.port}/${esc(item.protocol||'TCP')}</strong><span>${tr(kind==='added'?'Added services':kind==='missing'?'No longer observed services':'Changed services')}</span></header>${kind==='changed'?diffFingerprintRow(item.before||item.name,item.after||item.name):''}<div class="diff-columns"><section><h4>${tr('Baseline scan')}</h4><p>${esc(kind==='added'?tr('Not observed in this scan'):item.before||item.name)}</p><details><summary>${tr('Recorded evidence')}</summary><pre>${esc(comparisonEvidence(baseline,item))}</pre></details></section><section><h4>${tr('Current scan')}</h4><p>${esc(kind==='missing'?tr('Not observed in this scan'):item.after||item.name)}</p><details><summary>${tr('Recorded evidence')}</summary><pre>${esc(comparisonEvidence(current,item))}</pre></details></section></div></article>`;
   const scope=result.same_scope?'<div class="notice">The declared scan scopes and coverage match; missing observations are listed as no longer observed.</div>':'<div class="notice warning">The scan scope or completed coverage differs. Missing hosts, services, and findings are omitted because absence cannot be compared safely.</div>';
   const meaningful=result.meaningful_changes||[];
-  const kindLabels={host_added:'Hosts added',host_removed:'Hosts removed',service_added:'Services added',service_removed:'Services removed',fingerprint_changed:'Fingerprints changed',tls_changed:'TLS changed',finding_opened:'Findings opened',finding_closed:'Findings closed',finding_status_changed:'Finding status'};
+  const kindLabels={host_added:'Hosts added',host_removed:'Hosts removed',service_added:'Services added',service_removed:'Services removed',fingerprint_changed:'Fingerprints changed',tls_changed:'TLS changed',finding_opened:'Findings opened',finding_closed:'Findings no longer observed',finding_no_longer_observed:'Findings no longer observed',finding_status_changed:'Finding status'};
   const chips=Object.keys(kindLabels).map(kind=>{const count=meaningful.filter(row=>row.kind===kind).length;return count?('<span class="badge outline meaningful-chip" title="'+attr(tr(kindLabels[kind]))+'">'+esc(tr(kindLabels[kind]))+' · '+count+'</span>'):'';}).filter(Boolean).join('');
   const meaningfulRow=item=>{
     const before=item.before||item.before_status||'',after=item.after||item.after_status||item.detail||'';

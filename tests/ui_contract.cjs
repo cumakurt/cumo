@@ -222,6 +222,17 @@ sandbox.comparisonFixture={same_scope:false,baseline_name:'<script>baseline</scr
 assert.ok(!run('comparisonView(comparisonFixture)').includes('<script>'));assert.ok(run('comparisonView(comparisonFixture)').includes('The scan scope or completed coverage differs'));
 sandbox.comparisonFixture.added_services=[{host:'fixture',port:53,protocol:'UDP',name:'DNS'}];
 assert.ok(run('comparisonView(comparisonFixture)').includes('fixture:53/UDP'));
+// Absence is an observation gap, not a remediation decision (including legacy responses).
+for (const kind of ['finding_no_longer_observed', 'finding_closed']) {
+  sandbox.comparisonFixture.meaningful_changes=[{kind,host:'fixture',port:80,detail:'Missing evidence'}];
+  const html=run('comparisonView(comparisonFixture)');
+  assert.ok(html.includes('Findings no longer observed'));
+  assert.ok(!html.includes('Findings closed'));
+  run('state.settings.language="tr"');
+  assert.ok(run('comparisonView(comparisonFixture)').includes('Artık gözlenmeyen bulgular'));
+  run('state.settings.language="en"');
+}
+
 assert.ok(run('reportsView()').includes('remediation-export'));
 for (const control of ['Version-based CVE intelligence','vulnerability-import-nvd','vulnerability-update-nvd','vulnerability-search','nvd-live-update']) {
   assert.ok(!run('findingsView()').includes(control));

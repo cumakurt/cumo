@@ -609,7 +609,7 @@ Details: [OPERATIONS.md](docs/OPERATIONS.md).
 | **Drift** | Expected-state comparison against later observations |
 | **Inventory reconciliation** | CSV inventory compared with recorded assets |
 
-Scan comparison for two completed tasks shows host, service, fingerprint, TLS and finding deltas. Missing-host claims are omitted unless scope and completed coverage match. Categories page in groups of 25. Changing either side clears stale results. No disappearance is labeled a confirmed closure.
+Scan comparison for two completed tasks shows host, service, fingerprint, TLS and finding deltas. Missing-host, service and finding claims are omitted unless scope, assessment configuration and completed coverage match. Certificate evidence appearing or becoming unavailable is included in TLS deltas. Categories page in groups of 25. Changing either side clears stale results. No disappearance is labeled a confirmed closure.
 
 Details: [ASSURANCE.md](docs/ASSURANCE.md).
 
@@ -622,7 +622,7 @@ Details: [ASSURANCE.md](docs/ASSURANCE.md).
 | **CSV inventory** | Scoped task rows |
 | **Remediation CSV** | Selected findings with evidence, recommendation, review state and asset context. Spreadsheet formulas are neutralized |
 | **JSON export** | Version 1 task document. Passwords and proxy userinfo are omitted. Screenshot files are not embedded. Import is tolerant of version 1 documents and bare task arrays |
-| **HTML / PDF** | Templates `technical`, `executive` and `remediation`. Technical includes scope, services, evidence, findings, credential outcomes without passwords, screenshots and the activity log. Executive is cover and summary. Remediation is the follow-up table. PDF uses the same HTML via Chromium |
+| **HTML / PDF** | Templates `technical`, `executive` and `remediation`. Technical includes scope, services, evidence, findings, credential outcomes without passwords, screenshots and activity within the selected task scope (workspace events when no task filter is supplied). Repeated task IDs are counted once. Executive is cover and summary. Remediation is the follow-up table. PDF uses the same HTML via Chromium |
 | **Branded cover** | Organization, title, blurb, optional PNG logo |
 | **AD exports** | Filtered CSV and JSON, plus full source JSON from a controller |
 | **KML** | Location map from coordinates you supply. No network I/O and no new task |

@@ -122,14 +122,21 @@ fn service_summary(service: &crate::model::Service) -> String {
     .join(" · ")
 }
 
-fn cert_map(task: &Task) -> BTreeMap<(String, u16), String> {
+fn cert_map(task: &Task) -> BTreeMap<(String, u16, String), String> {
     let mut map = BTreeMap::new();
     for asset in &task.assets {
         for service in &asset.services {
             let token = tls_token(service);
-            if !token.is_empty() {
-                map.insert((asset.host.clone(), service.port), token);
-            }
+            // Keep empty tokens so first/absent certificate evidence on a retained
+            // service is visible, and distinguish transports sharing a port.
+            map.insert(
+                (
+                    asset.host.clone(),
+                    service.port,
+                    service.protocol.to_ascii_uppercase(),
+                ),
+                token,
+            );
         }
     }
     map
@@ -178,6 +185,13 @@ fn finding_key(finding: &Finding) -> (String, u16, String) {
     (finding.host.clone(), finding.port, finding.rule_id.clone())
 }
 
+fn same_configuration<T: Serialize>(before: &T, after: &T) -> bool {
+    matches!(
+        (serde_json::to_value(before), serde_json::to_value(after)),
+        (Ok(before), Ok(after)) if before == after
+    )
+}
+
 fn same_scope(baseline: &Task, current: &Task) -> bool {
     baseline.targets.trim() == current.targets.trim()
         && baseline.exclusions.trim() == current.exclusions.trim()
@@ -198,16 +212,17 @@ fn same_scope(baseline: &Task, current: &Task) -> bool {
         && baseline.discovery_mode == current.discovery_mode
         && baseline.checked >= baseline.total
         && current.checked >= current.total
-        && baseline.advanced.tcp == current.advanced.tcp
-        && baseline.advanced.udp == current.advanced.udp
-        && baseline.advanced.icmp_ping == current.advanced.icmp_ping
-        && baseline.advanced.host_liveness == current.advanced.host_liveness
-        && baseline.advanced.udp_ports == current.advanced.udp_ports
-        && baseline.advanced.mdns == current.advanced.mdns
-        && baseline.advanced.upnp == current.advanced.upnp
-        && baseline.advanced.os_fingerprinting == current.advanced.os_fingerprinting
-        && baseline.advanced.fid == current.advanced.fid
-        && baseline.advanced.cdn_waf == current.advanced.cdn_waf
+        // Every opt-in can change the evidence collected. Comparing a hand-picked
+        // subset silently treated newly added checks as equivalent coverage.
+        && same_configuration(&baseline.advanced, &current.advanced)
+        && baseline.safe_discovery == current.safe_discovery
+        && baseline.rule_ids == current.rule_ids
+        && same_configuration(&baseline.custom_rule_snapshot, &current.custom_rule_snapshot)
+        && same_configuration(&baseline.audit, &current.audit)
+        // Passwords deliberately do not serialize; compare locally without exposing them.
+        && baseline.audit.passwords == current.audit.passwords
+        && baseline.network_interface == current.network_interface
+        && baseline.http_proxy == current.http_proxy
 }
 
 pub fn compare(baseline: &Task, current: &Task) -> Result<ScanComparison, String> {
@@ -361,14 +376,14 @@ pub fn compare(baseline: &Task, current: &Task) -> Result<ScanComparison, String
     }
     let before_certs = cert_map(baseline);
     let after_certs = cert_map(current);
-    for ((host, port), after_token) in &after_certs {
-        match before_certs.get(&(host.clone(), *port)) {
+    for ((host, port, protocol), after_token) in &after_certs {
+        match before_certs.get(&(host.clone(), *port, protocol.clone())) {
             Some(before_token) if before_token != after_token => {
                 meaningful_changes.push(MeaningfulChange {
                     kind: "tls_changed".into(),
                     host: host.clone(),
                     port: Some(*port),
-                    detail: "TLS certificate fingerprint or expiry changed".into(),
+                    detail: format!("{protocol} TLS certificate evidence changed (presence, fingerprint or expiry); missing evidence does not establish certificate removal"),
                 });
             }
             None => {}
@@ -392,7 +407,7 @@ pub fn compare(baseline: &Task, current: &Task) -> Result<ScanComparison, String
     for finding in &finding_changes {
         let kind = match finding.change.as_str() {
             "added" => "finding_opened",
-            "no_longer_observed" => "finding_closed",
+            "no_longer_observed" => "finding_no_longer_observed",
             "status_changed" => "finding_status_changed",
             _ => continue,
         };
@@ -714,5 +729,75 @@ mod tests {
         let mut running = task("running");
         running.status = "running".into();
         assert!(compare(&old, &running).is_err());
+    }
+
+    #[test]
+    fn changed_check_configuration_never_claims_missing_findings() {
+        let mut old = task("old");
+        old.findings.push(finding("rule", "open", "observed"));
+        let mutations: Vec<fn(&mut Task)> = vec![
+            |t| t.advanced.extended_checks = !t.advanced.extended_checks,
+            |t| t.advanced.http_readonly_vulnerability_checks = true,
+            |t| t.advanced.exclude_printers = true,
+            |t| t.advanced.dns_zone = "example.test".into(),
+            |t| t.safe_discovery = Some(Default::default()),
+            |t| t.audit.enabled = true,
+            |t| t.rule_ids = Some(vec!["other-rule".into()]),
+            |t| t.custom_rule_snapshot = vec![crate::vulnerability::catalog()[0].clone()],
+            |t| t.network_interface = "fixture0".into(),
+            |t| t.http_proxy = "http://127.0.0.1:3128".into(),
+        ];
+        for (index, mutate) in mutations.into_iter().enumerate() {
+            let mut current = task("new");
+            mutate(&mut current);
+            let result = compare(&old, &current).unwrap();
+            assert!(!result.same_scope, "configuration mutation {index}");
+            assert!(result.finding_changes.is_empty(), "mutation {index}");
+        }
+    }
+
+    #[test]
+    fn absent_finding_is_not_presented_as_closed() {
+        let mut old = task("old");
+        old.findings.push(finding("rule", "open", "observed"));
+        let result = compare(&old, &task("new")).unwrap();
+        assert_eq!(result.finding_changes[0].change, "no_longer_observed");
+        assert_eq!(
+            result.meaningful_changes[0].kind,
+            "finding_no_longer_observed"
+        );
+    }
+
+    #[test]
+    fn newly_observed_certificate_is_not_lost_as_tls_only_churn() {
+        let mut old = task("old");
+        old.assets.push(Asset {
+            host: "host".into(),
+            services: vec![service(443, "HTTPS", None)],
+            notes: String::new(),
+            tags: String::new(),
+            discovery: Default::default(),
+        });
+        let mut current = old.clone();
+        current.id = "new".into();
+        current.assets[0].services[0].fingerprint.certificate = Some(crate::tls::CertificateInfo {
+            sha256: "fixture-digest".into(),
+            ..Default::default()
+        });
+        let result = compare(&old, &current).unwrap();
+        assert_eq!(result.changed_services.len(), 1);
+        assert!(
+            result
+                .meaningful_changes
+                .iter()
+                .any(|row| row.kind == "tls_changed")
+        );
+        let reverse = compare(&current, &old).unwrap();
+        assert!(
+            reverse
+                .meaningful_changes
+                .iter()
+                .any(|row| row.kind == "tls_changed")
+        );
     }
 }
