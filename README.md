@@ -373,3 +373,12 @@ and the [complete remaining-work checklist](docs/REMAINING-WORK-PLAN.md). The la
 contains every pending identifier, dependencies, implementation/verification criteria,
 and preserved manual progress/owner/blocker notes. Regenerate it with
 `python3 tools/build-remaining-work-plan.py` after catalog reconciliation.
+
+Advanced discovery additionally offers opt-in SCMR service inventory
+(`smb_service_inventory`), directed PROFINET endpoint mapping (`profinet_cm_lookup`,
+selected UDP34964), and controlled legacy ColdFusion/Joomla risk checks
+(`http_readonly_vulnerability_checks`). All require extended checks; the HTTP
+checks preserve direct-peer/proxy scope and report qualified indicators.
+SCMR and manager inventories require one supplied account with the scan form's
+**Include factory-default checks** option turned off. Ordinary auditing retains
+its previous enabled default. See the delivery ledger for protocol limits.

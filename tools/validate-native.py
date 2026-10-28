@@ -46,6 +46,7 @@ LOCAL_RMI_TESTS = (
     'native_jdwp::tests::real_java_debug_endpoint_returns_capabilities_without_application_inspection',
 )
 LOCAL_SMB_TESTS = (
+    'native_smb_services::tests::private_signed_samba_service_inventory',
     'native_smb_accounts::tests::private_signed_samba_account_inventory',
     'native_smb_server::service_fixture::private_signed_samba_server_inventory',
     'native_smb_inventory::service_fixture::private_signed_samba_share_and_directory_inventory',
@@ -154,6 +155,7 @@ def main():
 
     stage('format', ['cargo', 'fmt', '--check'])
     stage('runner-contract', [sys.executable, 'tests/native_validation_runner_test.py'], timeout=30)
+    stage('work-plan-contract', [sys.executable, 'tests/native_work_plan_test.py'], timeout=30)
     stage('rust-tests', ['cargo', 'test', '--offline', '--locked', '--bin', 'cumo'])
     stage('clippy', ['cargo', 'clippy', '--offline', '--locked', '--all-targets', '--', '-D', 'warnings'])
     for contract in ('ui', 'analysis', 'ad_analysis', 'surface'):
@@ -163,6 +165,7 @@ def main():
         stage('evidence-browser', ['node', 'tests/evidence_browser.cjs'], timeout=120)
         stage('target-planner-browser', ['node', 'tests/native_target_planner_browser.cjs'], timeout=120)
         stage('geolocation-browser', ['node', 'tests/native_geo_export_browser.cjs'], timeout=120)
+        stage('inventory-options-browser', ['node', 'tests/native_inventory_options_browser.cjs'], timeout=120)
     if args.desktop or args.tls or args.ssh or args.rmi or args.smb or args.webdav or args.ipp or args.autoindex or args.snmp or args.mqtt or args.mysql:
         build = stage('local-test-build', ['cargo', 'test', '--offline', '--locked', '--bin', 'cumo', '--no-run', '--message-format=json'])
         executables = set()

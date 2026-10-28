@@ -137,7 +137,7 @@ impl<'s, 'a> Rpc<'s, 'a> {
         uuid: [u8; 16],
         version: u32,
     ) -> Result<Self, Error> {
-        if !["srvsvc", "samr"].contains(&pipe) {
+        if !["srvsvc", "samr", "svcctl", "winreg", "spoolss"].contains(&pipe) {
             return Err(Error::InvalidResponse);
         }
         smb.tree_connect(host, "IPC$")?;

@@ -90,17 +90,31 @@ enum Method {
     BitcoinRpc,
     EpoMetadata,
     FrontpageOpenService,
+    RangeSimpleHead,
+    RangeOverlapHead,
+    RangeHugeGet,
+    MisfortuneCookieGet,
 }
 impl Method {
     fn head(self) -> bool {
         matches!(
             self,
-            Self::Head | Self::RefererHead | Self::AgentHead | Self::MobileHead
+            Self::Head
+                | Self::RefererHead
+                | Self::AgentHead
+                | Self::MobileHead
+                | Self::RangeSimpleHead
+                | Self::RangeOverlapHead
         )
     }
     fn wire(self) -> &'static str {
         match self {
-            Self::Head | Self::RefererHead | Self::AgentHead | Self::MobileHead => "HEAD",
+            Self::Head
+            | Self::RefererHead
+            | Self::AgentHead
+            | Self::MobileHead
+            | Self::RangeSimpleHead
+            | Self::RangeOverlapHead => "HEAD",
             Self::Options | Self::CorsOptions => "OPTIONS",
             Self::Diagnostic => "CUMO-METADATA",
             Self::Trace => "TRACE",
@@ -113,7 +127,9 @@ impl Method {
             | Self::HostlessGet
             | Self::UpnpDescription
             | Self::CouchbaseMetadata
-            | Self::EpoMetadata => "GET",
+            | Self::EpoMetadata
+            | Self::RangeHugeGet
+            | Self::MisfortuneCookieGet => "GET",
             Self::FrontpageOpenService
             | Self::ServiceContent
             | Self::XmlMethods
@@ -570,6 +586,20 @@ fn request(
             ),
             query.body.as_slice(),
         )
+    } else if method == Method::RangeSimpleHead {
+        ("Range: bytes=0-100\r\n".into(), &[][..])
+    } else if method == Method::RangeOverlapHead {
+        (
+            "Range: bytes=1-0,0-0,1-1,2-2,3-3,4-4,5-5,6-6,7-7,8-8,9-9,10-10\r\n".into(),
+            &[][..],
+        )
+    } else if method == Method::RangeHugeGet {
+        ("Range: bytes=0-18446744073709551615\r\n".into(), &[][..])
+    } else if method == Method::MisfortuneCookieGet {
+        (
+            "Cookie: C107373883=/cumo_misfortune_probe\r\n".into(),
+            &[][..],
+        )
     } else {
         (
             if matches!(method, Method::McmpPing | Method::McmpDump) {
@@ -750,6 +780,11 @@ pub(crate) fn workflow_resource(
     let method = match method {
         "GET" => Method::Get,
         "HEAD" => Method::Head,
+        "HEAD-range-simple" => Method::RangeSimpleHead,
+        "HEAD-range-overlap" => Method::RangeOverlapHead,
+        "GET-range-huge" => Method::RangeHugeGet,
+        "GET-misfortune-cookie" => Method::MisfortuneCookieGet,
+        "PROPFIND" => Method::WebDavProperties,
         "OPTIONS" => Method::Options,
         "CUMO-METADATA" => Method::Diagnostic,
         "OPTIONS-origin" => Method::CorsOptions,

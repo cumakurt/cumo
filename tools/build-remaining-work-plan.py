@@ -2,6 +2,8 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 """Generate a resumable pending-work checklist, preserving manual checks and notes."""
 import json
+import os
+import tempfile
 from pathlib import Path
 import re
 from collections import Counter
@@ -11,8 +13,6 @@ OUTPUT = ROOT / 'docs/REMAINING-WORK-PLAN.md'
 OVERRIDES = {
  'smb-server-stats': ('Prototype exists; disabled and uncredited', 'src/native_smb_server.rs; src/native_smb_rpc.rs; src/native_smb_session.rs', 'The private authenticated administrator-scoped Samba peer returned DCE fault 0x1c010002 for NetrServerStatisticsGet. Verify a supported authorized server, correct request/service semantics and independent response captures before adding production routing. Existing counter parser fixtures are not live interoperability proof.'),
  'smb-enum-services': ('Not implemented', 'src/native_smb_rpc.rs; src/native_smb_session.rs', 'Implement read-only SCMR service enumeration. The shared RPC pipe allowlist currently permits srvsvc/samr only; add svcctl only with a bounded native bind/context/handle implementation and tests. No service creation, start/stop or configuration operation.'),
- 'smb-system-info': ('Not implemented', 'src/native_smb_rpc.rs; src/native_smb_accounts.rs', 'Implement genuine qualified system/hardware inventory through the selected signed session. Domain names, OS banners or generic server-info metadata alone do not complete this core. Define exact supported registry/WMI schemas and close every handle.'),
- 'smb-enum-processes': ('Not implemented', 'src/native_smb_rpc.rs; src/native_smb_session.rs', 'Choose a native read-only process inventory transport with explicit permissions. Do not use remote command execution as an undocumented fallback. Bound process count/fields and preserve denied/incomplete coverage.'),
  'db2-das-info': ('Researched; framing not established', 'src/native_drda.rs; src/native_wire.rs', 'A DAS implementation is distinct from the existing DRDA workflow. Establish independently captured/public protocol framing, cookie/session negotiation and a metadata-only operation before implementation; do not replay opaque export/action blobs or credit a version alias.'),
  'eppc-enum-processes': ('Researched; framing not established', 'src/native_wire.rs', 'Establish actual PPCT/EPPC request/response framing and correlation with independent captures. The old unframed receive/regex approach is insufficient. Implement only process metadata; no remote application events or execution.'),
  'informix-query': ('Researched; SQLI core missing', 'src/native_wire.rs; src/auth.rs', 'Implement genuine SQLI handshake, instance/database selection, one supplied account, framed query/status/row codec and bounded read-only query contract. Reusing another database adapter or returning readiness is not implementation.'),
@@ -59,13 +59,31 @@ def contract(identifier, categories):
     if any(word in identifier for word in ('dump-hashes','getpass','passwords','logins','ios-config')): controls.append('Define protected secret-output access/storage/export behavior before implementation; existing workspace JSON and logs must not gain plaintext credential/hash/configuration material.')
     return ' '.join(controls)
 
+def write_plan(path, content):
+    """An interrupted regeneration must not truncate existing personal notes."""
+    temporary = None
+    try:
+        with tempfile.NamedTemporaryFile(mode='w', encoding='utf-8', dir=path.parent,
+                                         prefix='.'+path.name+'.', suffix='.tmp', delete=False) as output:
+            temporary = Path(output.name)
+            output.write(content)
+            output.flush()
+            os.fsync(output.fileno())
+        if path.exists():
+            os.chmod(temporary, path.stat().st_mode & 0o777)
+        os.replace(temporary, path)
+    finally:
+        if temporary is not None:
+            temporary.unlink(missing_ok=True)
+
+
 def main():
     manifest=json.loads((ROOT/'resources/native-behavior-inventory.json').read_text())
     rows=manifest['behaviors'];pending=[row for row in rows if row['coverage']=='pending']
     ledger=(ROOT/'docs/NATIVE-BATCH-200-01.md').read_text()
     active=set(re.findall(r'^\d+\. `([^`]+)` —',ledger,re.M))
     old=OUTPUT.read_text() if OUTPUT.exists() else ''
-    checks={identifier:mark for mark,identifier in re.findall(r'^### \[([ x])\] `([^`]+)`',old,re.M)}
+    checks={identifier:mark for mark,identifier in re.findall(r'^### \[([ xX])\] `([^`]+)`',old,re.M)}
     notes=dict(re.findall(r'<!-- user-notes:([^>]+) -->\n(.*?)\n<!-- /user-notes -->',old,re.S))
     sources={str(path.relative_to(ROOT)):path.read_text(errors='replace') for path in (ROOT/'src').glob('*.rs')}
     counts=Counter(row['coverage'] for row in rows)
@@ -75,10 +93,10 @@ def main():
       f"Active200 group: **{sum(row['id'] in active for row in pending)} pending**. Outside group: **{sum(row['id'] not in active for row in pending)} pending**. IT and OT are both in scope.",'',
       '## Resume instructions and current delivery','',
       '1. Read `/depo/cuma/projelerim/AGENTS.md`, the canonical ledger, this checklist and the current git diff. Preserve existing manual/dirty changes, including the unrelated untracked `test` file. Do not reset/clean/revert the tree or commit without a new explicit request.',
-      '2. Latest delivery adds SMB file-share sessions, SAMR domains/users/groups, verified-TLS OMP/GMP targets and offline KML. The current collective gate is recorded in the ledger under `target/pending6-validation/`; if it is not marked successful, finish that gate before new work. Earlier checkpoints do not validate the latest sources.',
+      '2. Read the latest delivery and its collective validation directory from the canonical ledger. If that gate is not marked successful, finish it before new work. Earlier checkpoints do not validate later source changes.',
       '3. The active group remains the first priority. Select dependency-coherent work, keep four agents maximum, give each file ownership, and use one coordinator for shared options/wiring/catalog. Do not edit any source/UI/resources/tests/tools/docs/README while Cargo or the collective runner owns build inputs.',
       '4. Existing integration: `advanced.rs` validates parameters; `model.rs` separates secret-free preview and enqueue credential gates; `native_inventory.rs` routes TCP; `native_udp.rs` routes UDP; `scanner.rs` persists typed evidence; `protocol_checks.rs` bounds rows; `ui/app.js` serializes Advanced controls and displays results.',
-      '5. Shared signed SMB2 transport is `native_smb_session.rs`; DCE/RPC/NDR helper is `native_smb_rpc.rs`. Canonical pipe allowlist currently srvsvc/samr. SAMR is read-only, max8 domains/4 pages/64 entries; earlier validated pages survive later errors. Server-session level10 falls back to level1 only on a strict unsupported-level124 response.',
+      '5. Shared signed SMB2 transport is `native_smb_session.rs`; DCE/RPC/NDR helper is `native_smb_rpc.rs`. Canonical pipe allowlist is explicit in `native_smb_rpc.rs`; extend it only with a strict native RPC schema and tests. SAMR is read-only, max8 domains/4 pages/64 entries; earlier validated pages survive later errors. Server-session level10 falls back to level1 only on a strict unsupported-level124 response.',
       '6. Credential-bearing manager inventory uses `Session::connect_verified` and `TlsStream::wrap_socket_with_ca_cancellable`, system roots or `audit.omp_ca_certificates`. Verify host/chain before credentials; never replace it with inventory-only unverified TLS.',
       '7. The private Samba fixture is `tests/helpers/native_smb_private_fixture.py`; it uses only temporary passdb/config/namespace state. The `--server-admin` switch maps a temporary fixture group, not host groups. Shared Rust harness: `native_smb_fixture.rs`. Product code never starts these fixture tools.',
       '8. KML is `POST /api/native/geolocation-kml`, Reports → Location map, up to512 explicit IP/latitude/longitude/optional-label records within128KiB. No lookup, network, target/task creation or server output path. Catalog type `offline_export`; no synthetic ResultRow. Catalog now splits target_preparation_complete and offline_export_complete.',
@@ -137,7 +155,7 @@ def main():
             mark='x' if coverage=='implemented' else checks[identifier]
             lines += [f'### [{mark}] `{identifier}`','',f'- **Current catalog state:** {coverage}.',
                       f'<!-- user-notes:{identifier} -->',notes.get(identifier,'No previous manual notes.'),'<!-- /user-notes -->','']
-    OUTPUT.write_text('\n'.join(lines).rstrip()+'\n')
+    write_plan(OUTPUT, '\n'.join(lines).rstrip()+'\n')
     print(f'Wrote {len(pending)} pending checklists to {OUTPUT.relative_to(ROOT)}; manual progress preserved.')
 
 if __name__=='__main__':main()

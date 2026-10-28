@@ -546,15 +546,28 @@ pub fn task_endpoints(request: &NewTask) -> Result<(Vec<String>, Vec<u16>), Stri
 fn validate_inventory_credentials(request: &NewTask) -> Result<(), String> {
     if (request.advanced.smb_inventory
         || request.advanced.smb_server_inventory
-        || request.advanced.smb_account_inventory)
+        || request.advanced.smb_account_inventory
+        || request.advanced.smb_service_inventory
+        || request.advanced.smb_registry_inventory)
         && (!request.audit.enabled
             || request.audit.usernames.len() != 1
             || request.audit.passwords.len() != 1)
     {
         return Err("SMB inventory requires credential auditing enabled and exactly one supplied username/password pair".into());
     }
+    if (request.advanced.smb_service_inventory || request.advanced.smb_registry_inventory)
+        && request.audit.factory_defaults
+    {
+        return Err(
+            "SMB service and registry inventories use one supplied pair; disable factory defaults"
+                .into(),
+        );
+    }
     if request.advanced.omp_target_inventory {
         crate::native_omp_targets::validate_audit(&request.audit)?;
+    }
+    if request.advanced.metasploit_info_inventory {
+        crate::native_metasploit_info::validate_audit(&request.audit)?;
     }
     if request.advanced.netbus_inventory
         && (!request.audit.enabled || request.audit.passwords.len() != 1)

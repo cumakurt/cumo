@@ -12,16 +12,24 @@ unsafe extern "C" {
 pub struct Fixture(Option<Child>);
 impl Fixture {
     pub fn start() -> (Self, serde_json::Value) {
+        Self::start_with_role(false)
+    }
+    pub fn start_with_role(server_admin: bool) -> (Self, serde_json::Value) {
         let mut child = None;
         let path = if let Ok(path) = std::env::var("CUMO_SMB_FIXTURE_CONFIG") {
             path
         } else {
-            let process = Command::new("python3")
+            let mut command = Command::new("python3");
+            command
                 .arg(concat!(
                     env!("CARGO_MANIFEST_DIR"),
                     "/tests/helpers/native_smb_private_fixture.py"
                 ))
-                .arg("--serve")
+                .arg("--serve");
+            if server_admin {
+                command.arg("--server-admin");
+            }
+            let process = command
                 .process_group(0)
                 .stdin(Stdio::piped())
                 .stdout(Stdio::piped())

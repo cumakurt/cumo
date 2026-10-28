@@ -362,7 +362,8 @@ pub fn confirmed_protocol(rows: &[ResultRow]) -> Option<&'static str> {
             "native-smb-enum-domains"
             | "native-smb-enum-users"
             | "native-smb-enum-groups"
-            | "native-smb-enum-sessions" => Some("SMB"),
+            | "native-smb-enum-sessions"
+            | "native-smb-enum-services" => Some("SMB"),
             "native-dns-brute" | "native-dns-ip6-arpa-scan" => Some("DNS"),
             "native-omp2-enum-targets" => Some("GMP"),
             "native-pcworx-info" => Some("PC Worx"),
@@ -408,7 +409,13 @@ pub fn confirmed_protocol(rows: &[ResultRow]) -> Option<&'static str> {
             "native-xmpp-info" => Some("XMPP"),
             "native-bitcoin-info" | "native-bitcoin-getaddr" => Some("Bitcoin"),
             "native-openlookup-info" => Some("OpenLookup"),
-            "native-rmi-registry-list" | "native-rmi-registry-dump" => Some("RMI registry"),
+            "native-rmi-registry-list" | "native-rmi-registry-dump" | "native-rmi-classloader" => {
+                Some("RMI registry")
+            }
+            "native-informix-tables" | "native-informix-query" => Some("Informix"),
+            "native-mikrotik-user-brute" => Some("MikroTik"),
+            "native-tso-brute" => Some("TN3270"),
+            "native-smb-ms10-061" => Some("SMB"),
             "native-giop-naming-list" => Some("GIOP"),
             "native-nrpe-version" | "native-nrpe-configured-checks" => Some("NRPE"),
             "native-finger-users" => Some("Finger"),
@@ -539,6 +546,7 @@ pub fn run(
         "CCCAM" | "CCCAM-SERVER" => "CCcam",
         "MAXDB" | "SAP DB" | "SAPDB" => "MaxDB",
         "MIKROTIK" | "ROUTEROS" | "WINBOX" => "MikroTik",
+        "INFORMIX" | "INFORMIX-SQLI" | "ONEDB" => "Informix",
         "MYSQL" | "MARIADB" => "MySQL",
         "DNS" | "DOMAIN" => "DNS",
         "EPMD" => "EPMD",
@@ -651,6 +659,7 @@ pub fn run(
             5019 => "Versant",
             7210 => "MaxDB",
             8291 => "MikroTik",
+            1526 | 9088 | 9090 | 9092 => "Informix",
             12000 | 12001 | 16000 | 16001 => "CCcam",
             80 => "Skype",
             12345 => "NetBus",
@@ -750,6 +759,7 @@ pub fn run(
     if protocol == "MikroTik" {
         return crate::native_mikrotik::run(endpoint, timeout, &mut active);
     }
+    // Informix SQLI ports are assessed only through run_configured with an audit account.
     if protocol == "MMS" {
         return vec![crate::native_mms::run(endpoint, timeout, &mut active)];
     }
@@ -785,6 +795,23 @@ pub fn run(
         if !endpoint.tls && endpoint.address.port() == 445 {
             rows.extend(crate::native_smb_pulsar::run(
                 endpoint,
+                timeout,
+                &mut active,
+            ));
+            rows.extend(crate::native_smb_ms17::run(endpoint, timeout, &mut active));
+            rows.extend(crate::native_stuxnet_detect::run(
+                endpoint,
+                timeout,
+                &mut active,
+            ));
+            rows.extend(crate::native_smb_sambacry_pipe::run(
+                endpoint,
+                timeout,
+                &mut active,
+            ));
+            rows.extend(crate::native_smb_ms10_061::run(
+                endpoint,
+                "",
                 timeout,
                 &mut active,
             ));
@@ -1066,6 +1093,20 @@ pub fn run(
     let mut rows =
         vec![result.unwrap_or_else(|error| crate::native_wire::failed(id, title, error))];
     rows.extend(extra);
+    if protocol == "MySQL" && !endpoint.tls && active() {
+        rows.extend(crate::native_mysql_cve2012_2122::run(
+            endpoint,
+            timeout,
+            &mut active,
+        ));
+    }
+    if protocol == "RMI registry" && active() {
+        rows.extend(crate::native_rmi_classloader::run(
+            endpoint,
+            timeout,
+            &mut active,
+        ));
+    }
     if protocol == "DICOM" && !endpoint.tls && rows[0].status == "observed" {
         // One bounded Study Root C-FIND after the association ping succeeded.
         rows.extend(crate::native_dicom_cfind::run(
@@ -1078,6 +1119,19 @@ pub fn run(
         && let Some(row) = smtp_port_context(&rows[0], endpoint.address.port(), endpoint.tls)
     {
         rows.push(row);
+    }
+    if protocol == "SMTP" && active() {
+        // Independent Postfix/Exim CVE advertisement indicators; no mail delivery.
+        rows.extend(crate::native_smtp_cve2011_1720::run(
+            endpoint,
+            timeout,
+            &mut active,
+        ));
+        rows.extend(crate::native_smtp_cve2011_1764::run(
+            endpoint,
+            timeout,
+            &mut active,
+        ));
     }
     rows
 }
@@ -1155,6 +1209,85 @@ pub fn run_configured(
             &mut active,
         ));
     }
+    if options.secret_extraction
+        && selected(&["MYSQL", "MYSQL-TLS", "MARIADB"], &[3306])
+        && active()
+    {
+        rows.extend(crate::native_mysql_dump_hashes::run(
+            protected,
+            audit,
+            timeout,
+            &mut active,
+        ));
+    }
+    if options.secret_extraction
+        && selected(&["MSSQL", "MSSQL-TLS", "TDS", "TDS-TLS"], &[1433])
+        && active()
+    {
+        rows.extend(crate::native_mssql_dump_hashes::run(
+            protected,
+            audit,
+            timeout,
+            &mut active,
+        ));
+    }
+    if (options.secret_extraction || options.extended_checks)
+        && selected(
+            &["INFORMIX", "INFORMIX-SQLI", "ONEDB"],
+            &[1526, 9088, 9090, 9092],
+        )
+        && active()
+    {
+        rows.extend(crate::native_informix_tables::run(
+            protected,
+            audit,
+            &options.informix_instance,
+            &options.informix_database,
+            timeout,
+            &mut active,
+        ));
+        rows.extend(crate::native_informix_query::run(
+            protected,
+            audit,
+            &options.informix_instance,
+            &options.informix_database,
+            &options.informix_query,
+            timeout,
+            &mut active,
+        ));
+    }
+    if options.brute_force && selected(&["MIKROTIK", "ROUTEROS", "WINBOX"], &[8291]) && active() {
+        rows.extend(crate::native_mikrotik_user_brute::run(
+            protected,
+            audit,
+            timeout,
+            &mut active,
+        ));
+    }
+    if options.brute_force
+        && selected(
+            &["TN3270", "TN3270-TLS", "TELNET", "TELNETS"],
+            &[23, 992, 623],
+        )
+        && active()
+    {
+        rows.extend(crate::native_tso_brute::run(
+            protected,
+            audit,
+            timeout,
+            &mut active,
+        ));
+    }
+    if options.brute_force && active() {
+        rows.extend(crate::native_brute::run_configured(
+            protected,
+            identified,
+            options,
+            audit,
+            timeout,
+            &mut active,
+        ));
+    }
     if options.smb_inventory && smb && active() {
         let ids = if options.smb_share.is_empty() {
             vec!["native-smb-enum-shares"]
@@ -1175,7 +1308,7 @@ pub fn run_configured(
         rows.extend(crate::native_smb_server::run(
             protected,
             audit,
-            &["native-smb-enum-sessions"],
+            &["native-smb-enum-sessions", "native-smb-server-stats"],
             timeout,
             &mut active,
         ));
@@ -1189,6 +1322,89 @@ pub fn run_configured(
                 "native-smb-enum-users",
                 "native-smb-enum-groups",
             ],
+            timeout,
+            &mut active,
+        ));
+    }
+    if options.smb_service_inventory && smb && active() {
+        rows.extend(crate::native_smb_services::run(
+            protected,
+            audit,
+            timeout,
+            &mut active,
+        ));
+    }
+    if options.smb_registry_inventory && smb && active() {
+        rows.extend(crate::native_smb_registry::run(
+            protected,
+            audit,
+            timeout,
+            &mut active,
+        ));
+    }
+    if options.execution_checks && !options.execution_command.is_empty() && smb && active() {
+        rows.extend(crate::native_smb_psexec::run(
+            protected,
+            audit,
+            &options.execution_command,
+            timeout,
+            &mut active,
+        ));
+        rows.extend(crate::native_smb_webexec::run(
+            protected,
+            audit,
+            &options.execution_command,
+            timeout,
+            &mut active,
+        ));
+    }
+    if options.execution_checks
+        && !options.execution_command.is_empty()
+        && selected(&["MSSQL", "MSSQL-TLS", "TDS", "TDS-TLS"], &[1433])
+        && active()
+    {
+        rows.extend(crate::native_mssql_xp_cmdshell::run(
+            protected,
+            audit,
+            &options.execution_command,
+            timeout,
+            &mut active,
+        ));
+    }
+    if options.execution_checks
+        && !options.execution_command.is_empty()
+        && crate::native_mmouse_exec::selected(endpoint.address.port(), identified)
+        && active()
+    {
+        rows.extend(crate::native_mmouse_exec::run(
+            protected,
+            audit,
+            &options.execution_command,
+            timeout,
+            &mut active,
+        ));
+    }
+    if options.execution_checks
+        && !options.execution_command.is_empty()
+        && crate::native_domcon_cmd::selected(endpoint.address.port(), identified)
+        && active()
+    {
+        rows.extend(crate::native_domcon_cmd::run(
+            protected,
+            audit,
+            &options.execution_command,
+            timeout,
+            &mut active,
+        ));
+    }
+    if options.disruption_checks
+        && smb
+        && !protected.tls
+        && protected.address.port() == 445
+        && active()
+    {
+        rows.extend(crate::native_samba_cve_2012_1182::run(
+            protected,
             timeout,
             &mut active,
         ));
@@ -1207,6 +1423,17 @@ pub fn run_configured(
             &mut active,
         ));
     }
+    if options.metasploit_info_inventory
+        && crate::native_metasploit_info::selected(endpoint.address.port(), identified)
+        && active()
+    {
+        rows.extend(crate::native_metasploit_info::run(
+            endpoint,
+            audit,
+            timeout,
+            &mut active,
+        ));
+    }
     if (!options.dns_candidates.is_empty() || !options.dns_ipv6_scope.is_empty())
         && selected(&["DNS", "DOMAIN"], &[53])
         && active()
@@ -1219,6 +1446,66 @@ pub fn run_configured(
             timeout,
             &mut active,
         ));
+    }
+    if !options.kerberos_user_candidates.is_empty()
+        && selected(&["KERBEROS", "KRB5"], &[88])
+        && active()
+    {
+        rows.extend(crate::native_kerberos_users::run(
+            protected,
+            &options.kerberos_realm,
+            &options.kerberos_user_candidates,
+            timeout,
+            &mut active,
+        ));
+    }
+    if !options.oracle_sid.is_empty()
+        && selected(
+            &["ORACLE TNS", "ORACLE-TNS", "TNS", "ORACLE"],
+            &[1521, 1522, 1523],
+        )
+        && active()
+    {
+        rows.extend(crate::native_oracle_enum_users::run(
+            protected,
+            &options.oracle_sid,
+            &options.oracle_user_candidates,
+            timeout,
+            &mut active,
+        ));
+    }
+    if !options.domino_user_candidates.is_empty()
+        && selected(
+            &["LOTUSNOTES", "DOMINO", "NRPC", "LOTUS-NOTES", "IBM-DOMINO"],
+            &[1352],
+        )
+        && active()
+    {
+        rows.extend(crate::native_domino_enum_users::run(
+            protected,
+            &options.domino_user_candidates,
+            timeout,
+            &mut active,
+        ));
+    }
+    if selected(&["FTP", "FTPS"], &[21, 990]) && active() {
+        rows.extend(crate::native_ftp_bounce::run(
+            protected,
+            timeout,
+            &mut active,
+        ));
+        if options.disruption_checks {
+            rows.extend(crate::native_ftp_libopie::run(
+                protected,
+                timeout,
+                &mut active,
+            ));
+            rows.extend(crate::native_ftp_cve2010_4221::run(
+                protected,
+                timeout,
+                &mut active,
+            ));
+        }
     }
     let mut append = |result: Result<ResultRow, Error>, id: &str, title: &str| {
         rows.push(result.unwrap_or_else(|error| crate::native_wire::failed(id, title, error)));
@@ -1356,10 +1643,162 @@ pub fn run_configured(
             timeout,
             &mut active,
         ));
+        if options.disruption_checks {
+            rows.extend(crate::native_rdp_ms12_020::run(
+                endpoint,
+                timeout,
+                &mut active,
+            ));
+        }
     }
     if selected(&["VNC", "RFB"], &[5900, 5901, 5902]) && active() {
         rows.extend(crate::native_vnc_title::run(
             protected,
+            timeout,
+            &mut active,
+        ));
+    }
+    if options.extended_checks
+        && crate::native_pjl_ready_message::selected(endpoint.address.port(), identified)
+        && active()
+    {
+        rows.extend(crate::native_pjl_ready_message::run(
+            endpoint,
+            &options.pjl_ready_message,
+            timeout,
+            &mut active,
+        ));
+    }
+    if options.secret_extraction
+        && selected(&["LDAP", "LDAPS", "LDAPSSL"], &[389, 636, 3268, 3269])
+        && active()
+    {
+        rows.extend(crate::native_ldap_novell_getpass::run(
+            Endpoint {
+                tls: protected.tls
+                    || identified.eq_ignore_ascii_case("LDAPS")
+                    || matches!(endpoint.address.port(), 636 | 3269),
+                ..protected
+            },
+            audit,
+            &options.ldap_search_base,
+            timeout,
+            &mut active,
+        ));
+    }
+    if options.disruption_checks
+        && selected(
+            &["DICOM", "DICOM-TLS", "DICOMS"],
+            &[104, 2345, 2761, 2762, 4242, 11112],
+        )
+        && active()
+    {
+        rows.push(crate::native_disruption_extended::run_dicom_slowloris(
+            protected,
+            timeout,
+            &mut active,
+        ));
+    }
+    if options.disruption_checks && smb && active() {
+        rows.push(crate::native_disruption_extended::run_smb_flood());
+        for label in [
+            "smb-vuln-conficker",
+            "smb-vuln-cve2009-3103",
+            "smb-vuln-ms06-025",
+            "smb-vuln-ms07-029",
+            "smb-vuln-ms08-067",
+            "smb-vuln-ms10-054",
+            "smb-vuln-regsvc-dos",
+        ] {
+            rows.push(crate::native_disruption_extended::run_smb_vuln_live(
+                label,
+                protected,
+                timeout,
+                &mut active,
+            ));
+        }
+    }
+    if options.external_service_queries
+        && selected(&["SMTP", "SMTPS", "SUBMISSION"], &[25, 465, 587])
+        && active()
+    {
+        rows.extend(crate::native_external::probe_smtp(
+            protected,
+            options,
+            timeout,
+            &mut active,
+        ));
+    }
+    if options.external_service_queries && selected(&["DNS", "DOMAIN"], &[53]) && active() {
+        rows.extend(crate::native_external::probe_dns(
+            protected,
+            options,
+            timeout,
+            &mut active,
+        ));
+    }
+    if options.fuzz_checks
+        && selected(
+            &["DICOM", "DICOM-TLS", "DICOMS"],
+            &[104, 2345, 2761, 2762, 4242, 11112],
+        )
+        && active()
+    {
+        rows.extend(crate::native_fuzz_checks::run_dicom_store_fuzzer(
+            protected,
+            timeout,
+            &mut active,
+        ));
+    }
+    if options.exploit_checks && active() {
+        rows.extend(crate::native_exploit_protocol::run_protocol(
+            protected,
+            audit,
+            &options.execution_command,
+            timeout,
+            &mut active,
+        ));
+    }
+    if options.intrusive_mutation
+        && selected(
+            &["DICOM", "DICOM-TLS", "DICOMS"],
+            &[104, 2345, 2761, 2762, 4242, 11112],
+        )
+        && active()
+    {
+        rows.extend(crate::native_dicom_cmove::run(
+            protected,
+            timeout,
+            &mut active,
+        ));
+        rows.extend(crate::native_dicom_get::run(
+            protected,
+            timeout,
+            &mut active,
+        ));
+        rows.extend(crate::native_dicom_store_inject::run(
+            protected,
+            timeout,
+            &mut active,
+        ));
+    }
+    if options.intrusive_mutation && smb && active() {
+        rows.extend(crate::native_smb_print_text::run(
+            protected,
+            audit,
+            timeout,
+            &mut active,
+        ));
+    }
+    if options.intrusive_mutation
+        && crate::native_puppet_naivesigning::selected(endpoint.address.port(), identified)
+        && active()
+    {
+        rows.extend(crate::native_puppet_naivesigning::run(
+            Endpoint {
+                tls: protected.tls || matches!(endpoint.address.port(), 8140 | 8141),
+                ..protected
+            },
             timeout,
             &mut active,
         ));

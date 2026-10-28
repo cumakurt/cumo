@@ -302,6 +302,13 @@ pub fn dispatch(
         return serde_json::to_value(crate::native_geo_export::render(request)?)
             .map_err(|_| "Location map encoding failed".into());
     }
+    if method == "POST" && path == "/api/native/unittest-selfcheck" {
+        if body.len() > 4096 {
+            return Err("Unittest self-check request exceeds 4 KiB".into());
+        }
+        return serde_json::to_value(crate::native_unittest::selfcheck()?)
+            .map_err(|_| "Unittest self-check encoding failed".into());
+    }
     if method == "POST" && path == "/api/native/prepare-targets" {
         if body.len() > 65536 {
             return Err("Target preparation request exceeds 64 KiB".into());
@@ -1541,6 +1548,43 @@ mod tests {
     }
 
     #[test]
+    fn explicit_service_and_manager_tasks_require_and_accept_factory_defaults_off() {
+        let (directory, store) = rule_test_store();
+        for flag in [
+            "smb_service_inventory",
+            "smb_registry_inventory",
+            "omp_target_inventory",
+        ] {
+            let mut request = json!({"name":"Single supplied inventory","targets":"192.0.2.10","ports":"445,9390","nuclei":false,
+                "audit":{"enabled":true,"factory_defaults":true,"dictionary_source":"custom","usernames":["fixture-user"],"passwords":["fixture-only"]},
+                "advanced":{"tcp":true,"extended_checks":true,(flag):true}});
+            assert!(
+                dispatch(
+                    &store,
+                    "POST",
+                    "/api/tasks",
+                    &serde_json::to_vec(&request).unwrap()
+                )
+                .is_err()
+            );
+            request["audit"]["factory_defaults"] = json!(false);
+            let response = dispatch(
+                &store,
+                "POST",
+                "/api/tasks",
+                &serde_json::to_vec(&request).unwrap(),
+            )
+            .unwrap();
+            assert!(response["id"].is_string());
+        }
+        let exported = dispatch(&store, "GET", "/api/export", b"").unwrap();
+        assert!(!exported.to_string().contains("fixture-only"));
+        assert_eq!(exported["tasks"].as_array().unwrap().len(), 3);
+        drop(store);
+        fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
     fn location_export_and_configured_inventory_previews_never_mutate_or_launch_tasks() {
         let (directory, store) = rule_test_store();
         let before = dispatch(&store, "GET", "/api/export", b"").unwrap();
@@ -1559,9 +1603,17 @@ mod tests {
             )
             .is_err()
         );
+        let selfcheck = dispatch(&store, "POST", "/api/native/unittest-selfcheck", b"{}").unwrap();
+        assert_eq!(selfcheck["status"], "passed");
+        assert_eq!(selfcheck["failed"], 0);
+        assert_eq!(selfcheck["network_requests"], 0);
+        assert_eq!(selfcheck["task_created"], false);
+        assert_eq!(selfcheck["result_rows"], 0);
         for flag in [
             "smb_server_inventory",
             "smb_account_inventory",
+            "smb_service_inventory",
+            "smb_registry_inventory",
             "omp_target_inventory",
         ] {
             let req = json!({"name":"Inventory readiness","targets":"192.0.2.10","ports":"445,9390","nuclei":false,"audit":{"enabled":true},"advanced":{"tcp":true,"extended_checks":true,(flag):true}});

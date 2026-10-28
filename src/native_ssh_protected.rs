@@ -186,7 +186,8 @@ impl<'a> Protected<'a> {
         })
     }
     pub(crate) fn send(&mut self, payload: &[u8]) -> Result<(), Error> {
-        if self.sent == 8 {
+        // Raised from 8 to support password userauth + session EXEC framing.
+        if self.sent == 16 {
             return Err(Error::ByteLimit);
         }
         let plain = packet(payload)?;
@@ -199,7 +200,8 @@ impl<'a> Protected<'a> {
         Ok(())
     }
     pub(crate) fn receive(&mut self) -> Result<Vec<u8>, Error> {
-        if self.received == 24 {
+        // Raised from 24 to support CHANNEL_DATA capture during EXEC.
+        if self.received == 48 {
             return Err(Error::ByteLimit);
         }
         let mut plain = self.receive_cipher.apply(&self.session.exact(16)?)?;

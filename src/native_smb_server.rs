@@ -189,6 +189,11 @@ fn sessions(bytes: &[u8]) -> Result<Vec<String>, Error> {
     );
     Ok(values)
 }
+/// Independent NDR level-0 statistics parser used by production and offline fixtures.
+pub(crate) fn statistics_fixture(bytes: &[u8]) -> Result<Vec<String>, Error> {
+    statistics(bytes)
+}
+
 fn statistics(bytes: &[u8]) -> Result<Vec<String>, Error> {
     let mut n = Ndr::new(bytes);
     if n.word()? == 0 {

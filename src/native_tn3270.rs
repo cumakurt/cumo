@@ -57,12 +57,12 @@ fn character(byte: u8) -> char {
     }
 }
 #[derive(Debug)]
-struct Display {
-    lines: Vec<String>,
+pub(crate) struct Display {
+    pub(crate) lines: Vec<String>,
     fields: usize,
     hidden: usize,
     replaced: usize,
-    writable: Vec<(usize, usize, bool)>,
+    pub(crate) writable: Vec<(usize, usize, bool)>,
 }
 fn display(bytes: &[u8]) -> Result<Display, Error> {
     if bytes.len() < 2 || bytes.len() > 8192 || !matches!(bytes[0], 0xf5 | 0x7e) {
@@ -175,7 +175,7 @@ fn display(bytes: &[u8]) -> Result<Display, Error> {
         replaced,
     })
 }
-fn initial_display(session: &mut Session<'_>) -> Result<Display, Error> {
+pub(crate) fn initial_display(session: &mut Session<'_>) -> Result<Display, Error> {
     session.send(&[
         255, 251, 24, 255, 251, 0, 255, 253, 0, 255, 251, 25, 255, 253, 25,
     ])?;
@@ -302,7 +302,7 @@ fn record(session: &mut Session<'_>) -> Result<Display, Error> {
     }
     Err(Error::ByteLimit)
 }
-fn input(session: &mut Session<'_>, values: &[(usize, &str)]) -> Result<Display, Error> {
+pub(crate) fn input(session: &mut Session<'_>, values: &[(usize, &str)]) -> Result<Display, Error> {
     let mut bytes = vec![0x7d, 0, 0];
     for (at, text) in values {
         if *at >= CELLS || at + text.len() >= CELLS {

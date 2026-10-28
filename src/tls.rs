@@ -28,6 +28,10 @@ struct Ssl {
     _private: [u8; 0],
 }
 #[repr(C)]
+struct SslSession {
+    _private: [u8; 0],
+}
+#[repr(C)]
 struct SslMethod {
     _private: [u8; 0],
 }
@@ -70,6 +74,13 @@ unsafe extern "C" {
     fn SSL_get_error(ssl: *const Ssl, ret: i32) -> i32;
     fn SSL_get_verify_result(ssl: *const Ssl) -> i64;
     fn SSL_get0_param(ssl: *mut Ssl) -> *mut ();
+    fn SSL_get1_session(ssl: *const Ssl) -> *mut SslSession;
+    fn SSL_SESSION_free(session: *mut SslSession);
+    fn SSL_SESSION_get0_ticket(
+        session: *const SslSession,
+        ticket: *mut *const u8,
+        length: *mut usize,
+    );
     fn X509_VERIFY_PARAM_set1_ip_asc(param: *mut (), ip: *const i8) -> i32;
     fn SSL_CTX_get_cert_store(ctx: *const SslCtx) -> *mut ();
     fn X509_STORE_add_cert(store: *mut (), cert: *mut X509) -> i32;
@@ -739,6 +750,28 @@ impl TlsStream {
         }
         Ok(Some(value.to_owned()))
     }
+    /// Copies a server-issued RFC 5077 session ticket from the live session.
+    /// Empty when the peer did not issue a ticket (common for TLS 1.3-only or
+    /// ticket-disabled peers). Ticket bytes are never logged by this helper.
+    pub fn session_ticket(&self) -> Option<Vec<u8>> {
+        unsafe {
+            let session = SSL_get1_session(self.ssl);
+            if session.is_null() {
+                return None;
+            }
+            let mut pointer = std::ptr::null();
+            let mut length = 0usize;
+            SSL_SESSION_get0_ticket(session, &mut pointer, &mut length);
+            let ticket = if length > 0 && length <= 8192 && !pointer.is_null() {
+                Some(std::slice::from_raw_parts(pointer, length).to_vec())
+            } else {
+                None
+            };
+            SSL_SESSION_free(session);
+            ticket.filter(|bytes| !bytes.is_empty())
+        }
+    }
+
     pub fn random_time_check(&self) -> crate::protocol_checks::ResultRow {
         let protocol = self.description().0;
         let mut random = [0u8; 32];

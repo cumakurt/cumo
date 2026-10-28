@@ -1299,6 +1299,24 @@ fn analyze_open(
                                         )
                                     });
                                     service.fingerprint.protocol_checks.push(row);
+                                    let row = crate::native_sslv2_drown::run(
+                                        crate::native_wire::Endpoint {
+                                            address,
+                                            host: &target.host,
+                                            interface: &task.network_interface,
+                                            tls: true,
+                                        },
+                                        Duration::from_millis(settings.timeout_ms),
+                                        &mut || wait_until_runnable(store, id),
+                                    )
+                                    .unwrap_or_else(|error| {
+                                        crate::native_wire::failed(
+                                            "native-sslv2-drown",
+                                            "SSLv2 DROWN-related weak cipher advertisement",
+                                            error,
+                                        )
+                                    });
+                                    service.fingerprint.protocol_checks.push(row);
                                 }
                                 // Same selected-TLS applicability as the SSLv2 hello check:
                                 // observed implicit TLS or successful HTTPS, no configured
@@ -1390,6 +1408,90 @@ fn analyze_open(
                                     !task.advanced.exclude_printers,
                                     || wait_until_runnable(store, id),
                                 );
+                                if task.advanced.http_readonly_vulnerability_checks {
+                                    rows.extend(crate::native_http_readonly_vulns::run(
+                                        crate::native_wire::Endpoint{address,host:&target.host,interface:&task.network_interface,tls:scheme=="https"},
+                                        Duration::from_millis(settings.timeout_ms),&mut ||wait_until_runnable(store,id),
+                                    ));
+                                    rows.extend(crate::native_http_elasticsearch_version::run(
+                                        crate::native_wire::Endpoint {
+                                            address,
+                                            host: &target.host,
+                                            interface: &task.network_interface,
+                                            tls: scheme == "https",
+                                        },
+                                        Duration::from_millis(settings.timeout_ms),
+                                        &mut || wait_until_runnable(store, id),
+                                    ));
+                                }
+                                let http_endpoint = crate::native_wire::Endpoint {
+                                    address,
+                                    host: &target.host,
+                                    interface: &task.network_interface,
+                                    tls: scheme == "https",
+                                };
+                                if task.advanced.http_put_probe {
+                                    rows.extend(crate::native_http_put::run(
+                                        http_endpoint,
+                                        &task.advanced.http_put_path,
+                                        Duration::from_millis(settings.timeout_ms),
+                                        &mut || wait_until_runnable(store, id),
+                                    ));
+                                }
+                                if task.advanced.http_mutation_checks {
+                                    rows.extend(crate::native_http_wp_rest_date::run(
+                                        http_endpoint,
+                                        Duration::from_millis(settings.timeout_ms),
+                                        &mut || wait_until_runnable(store, id),
+                                    ));
+                                    rows.extend(crate::native_http_struts_content_type::run(
+                                        http_endpoint,
+                                        Duration::from_millis(settings.timeout_ms),
+                                        &mut || wait_until_runnable(store, id),
+                                    ));
+                                }
+                                if task.advanced.fuzz_checks {
+                                    rows.extend(crate::native_fuzz_checks::run_http(
+                                        http_endpoint,
+                                        Duration::from_millis(settings.timeout_ms),
+                                        &mut || wait_until_runnable(store, id),
+                                    ));
+                                }
+                                if task.advanced.exploit_checks {
+                                    rows.extend(crate::native_exploit_http::run(
+                                        http_endpoint,
+                                        Duration::from_millis(settings.timeout_ms),
+                                        &mut || wait_until_runnable(store, id),
+                                    ));
+                                }
+                                if task.advanced.intrusive_mutation {
+                                    rows.extend(crate::native_http_rfi_spider::run(
+                                        http_endpoint,
+                                        Duration::from_millis(settings.timeout_ms),
+                                        &mut || wait_until_runnable(store, id),
+                                    ));
+                                    rows.extend(crate::native_http_sql_injection::run(
+                                        http_endpoint,
+                                        &task.advanced.http_sql_injection_path,
+                                        Duration::from_millis(settings.timeout_ms),
+                                        &mut || wait_until_runnable(store, id),
+                                    ));
+                                }
+                                if task.advanced.disruption_checks {
+                                    rows.extend(crate::native_http_slowloris_check::run(
+                                        http_endpoint,
+                                        Duration::from_millis(settings.timeout_ms),
+                                        &mut || wait_until_runnable(store, id),
+                                    ));
+                                }
+                                if task.advanced.secret_extraction {
+                                    rows.extend(crate::native_http_domino_enum_passwords::run(
+                                        http_endpoint,
+                                        &task.audit,
+                                        Duration::from_millis(settings.timeout_ms),
+                                        &mut || wait_until_runnable(store, id),
+                                    ));
+                                }
                                 rows.extend(crate::native_http_legacy::run(
                                     crate::native_wire::Endpoint { address, host: &target.host, interface: &task.network_interface, tls: scheme == "https" },
                                     &task.advanced.http_metadata_paths, Duration::from_millis(settings.timeout_ms), &mut ||wait_until_runnable(store,id),
@@ -1668,6 +1770,25 @@ fn analyze_open(
                                         &task.advanced.ssh_userauth_username,&task.advanced.ssh_userauth_public_key,&task.advanced.ssh_userauth_hostkey,
                                         Duration::from_millis(settings.timeout_ms),&mut ||wait_until_runnable(store,id),
                                     ));
+                                    if task.advanced.execution_checks
+                                        && !task.advanced.execution_command.is_empty()
+                                    {
+                                        service.fingerprint.protocol_checks.extend(
+                                            crate::native_ssh_run::run(
+                                                crate::native_wire::Endpoint {
+                                                    address,
+                                                    host: &target.host,
+                                                    interface: &task.network_interface,
+                                                    tls: secure,
+                                                },
+                                                &task.audit,
+                                                &task.advanced.execution_command,
+                                                &task.advanced.ssh_userauth_hostkey,
+                                                Duration::from_millis(settings.timeout_ms),
+                                                &mut || wait_until_runnable(store, id),
+                                            ),
+                                        );
+                                    }
                                     let legacy = crate::native_ssh1::run(
                                         crate::native_wire::Endpoint {
                                             address,
@@ -2021,7 +2142,7 @@ fn audit_discovered_udp_snmp(
                 db.task_progress(id);
             }
         };
-        let (report, rows) = crate::auth::audit_service_with_evidence(
+        let (report, mut rows) = crate::auth::audit_service_with_evidence(
             host,
             &service,
             config,
@@ -2029,6 +2150,51 @@ fn audit_discovered_udp_snmp(
             &control,
             &progress,
         );
+        let (secret_extraction, udp_enabled, extended_checks, timeout_ms) = {
+            let db = lock_store(store)?;
+            let task = db
+                .workspace
+                .tasks
+                .iter()
+                .find(|task| task.id == id)
+                .ok_or_else(|| format!("Task {id} missing during SNMP secret extraction"))?;
+            (
+                task.advanced.secret_extraction,
+                task.advanced.udp,
+                task.advanced.extended_checks,
+                db.workspace.settings.timeout_ms,
+            )
+        };
+        // SNMP secret modules require explicit udp + secret_extraction at the call site
+        // (global secret_extraction validate already demands tcp+extended_checks).
+        if secret_extraction
+            && udp_enabled
+            && extended_checks
+            && let Some(matched) = report.matches.iter().find(|m| m.protocol == "snmp")
+            && let Some(community) = config.passwords.get(matched.password_index)
+        {
+            let peer = match (host, probe.port).to_socket_addrs() {
+                Ok(mut addrs) => addrs.next(),
+                Err(_) => None,
+            };
+            let Some(peer) = peer else {
+                continue;
+            };
+            let timeout = Duration::from_millis(timeout_ms);
+            let mut active = || wait_until_runnable(store, id);
+            rows.extend(crate::native_snmp_hh3c_logins::run(
+                peer,
+                community,
+                timeout,
+                &mut active,
+            ));
+            rows.extend(crate::native_snmp_ios_config::run(
+                peer,
+                community,
+                timeout,
+                &mut active,
+            ));
+        }
         let mut db = lock_store(store)?;
         if let Some(task) = db.workspace.tasks.iter_mut().find(|task| task.id == id)
             && task.status == "running"
@@ -2364,7 +2530,13 @@ fn discover_advanced(
     options: &crate::advanced::Options,
 ) -> Result<(), String> {
     let ports = crate::advanced::ports(options)?;
-    if ports.is_empty() && !options.icmp_ping && !options.netbios && !options.llmnr {
+    if ports.is_empty()
+        && !options.icmp_ping
+        && !options.netbios
+        && !options.llmnr
+        && !options.local_broadcast_discovery
+        && !options.external_service_queries
+    {
         return Ok(());
     }
     {
@@ -2374,6 +2546,75 @@ fn discover_advanced(
             if !options.tcp {
                 task.discovery_mode = "UDP/ICMP".into();
             }
+        }
+    }
+    if options.local_broadcast_discovery && wait_until_runnable(store, id) {
+        let interface = settings.network_interface.clone();
+        let window = Duration::from_millis(settings.timeout_ms.min(800));
+        let mut rows = crate::native_local_broadcast::discover(&interface, window, &mut || {
+            wait_until_runnable(store, id)
+        });
+        if !options.wake_on_lan_mac.is_empty() {
+            let mut scope = crate::native_broadcast_scope::Scope {
+                interface: &interface,
+                window,
+                active: &mut || wait_until_runnable(store, id),
+            };
+            let broadcast: Option<std::net::Ipv4Addr> = options.wake_on_lan_broadcast.parse().ok();
+            rows.extend(crate::native_broadcast_wake_on_lan::discover(
+                &mut scope,
+                &options.wake_on_lan_mac,
+                broadcast,
+            ));
+        }
+        if options.disruption_checks {
+            rows.push(crate::native_disruption_extended::run_avahi_dos_live());
+            rows.push(crate::native_disruption_extended::run_ipv6_ra_flood());
+        }
+        let mut db = lock_store(store)?;
+        if let Some(task) = db
+            .workspace
+            .tasks
+            .iter_mut()
+            .find(|task| task.id == id && task.status == "running")
+        {
+            let host = format!("local-link:{interface}");
+            let position = task
+                .assets
+                .iter()
+                .position(|asset| asset.host == host)
+                .unwrap_or_else(|| {
+                    task.assets.push(Asset {
+                        host: host.clone(),
+                        services: vec![],
+                        notes: String::new(),
+                        tags: "local-broadcast-discovery".into(),
+                        discovery: Default::default(),
+                    });
+                    task.assets.len() - 1
+                });
+            let asset = &mut task.assets[position];
+            if asset.services.is_empty() {
+                asset.services.push(Service {
+                    port: 0,
+                    protocol: "udp".into(),
+                    name: "local-broadcast".into(),
+                    evidence: "local-link advertisements only".into(),
+                    basis: "local_broadcast_discovery".into(),
+                    web_pages: vec![],
+                    desktop_captures: vec![],
+                    web_probe_error: None,
+                    fingerprint: Default::default(),
+                    audit: Default::default(),
+                    exposure_observations: vec![],
+                });
+            }
+            asset.services[0].fingerprint.protocol_checks.extend(rows);
+            task.checked = (task.checked + 1).min(task.total);
+            db.event(format!(
+                "Task {id}: local broadcast discovery on {interface} (advertisements only)"
+            ));
+            db.save()?;
         }
     }
     let cadence = lock_store(store)?
@@ -2478,6 +2719,29 @@ fn discover_advanced(
                             return;
                         }
                     }
+                    let mut unicast_rows = Vec::new();
+                    if options.extended_checks && wait_until_runnable(store, id) {
+                        let endpoint = crate::native_wire::Endpoint {
+                            address: SocketAddr::new(*ip, 0),
+                            host,
+                            interface: &settings.network_interface,
+                            tls: false,
+                        };
+                        unicast_rows = crate::native_unicast_safe::probe_on(
+                            endpoint,
+                            timeout,
+                            &mut || wait_until_runnable(store, id),
+                        );
+                    }
+                    if options.external_service_queries && wait_until_runnable(store, id) {
+                        unicast_rows.extend(crate::native_external::probe_host(
+                            *ip,
+                            host,
+                            options,
+                            timeout,
+                            &mut || wait_until_runnable(store, id),
+                        ));
+                    }
                     let responded = report.udp.iter().filter(|probe| probe.status == "responded").count();
                     let unknown = report.udp.iter().filter(|probe| probe.status == "unknown").count();
                     let ping_status = report.ping.as_ref().map(|ping| ping.status.as_str()).unwrap_or("not requested");
@@ -2510,14 +2774,55 @@ fn discover_advanced(
                             report.ping = asset.discovery.ping.clone();
                         }
                         asset.discovery = report;
+                        if !unicast_rows.is_empty() {
+                            if asset.services.is_empty() {
+                                asset.services.push(Service {
+                                    port: 0,
+                                    protocol: "ip".into(),
+                                    name: "unicast-safe-discovery".into(),
+                                    evidence: "host-scoped safe discovery".into(),
+                                    basis: "extended_checks".into(),
+                                    web_pages: vec![],
+                                    desktop_captures: vec![],
+                                    web_probe_error: None,
+                                    fingerprint: Default::default(),
+                                    audit: Default::default(),
+                                    exposure_observations: vec![],
+                                });
+                            }
+                            asset.services[0]
+                                .fingerprint
+                                .protocol_checks
+                                .extend(unicast_rows);
+                        }
                     } else {
-                        task.assets.push(Asset {
+                        let mut asset = Asset {
                             host: host.clone(),
                             services: vec![],
                             notes: String::new(),
                             tags: String::new(),
                             discovery: report,
-                        });
+                        };
+                        if !unicast_rows.is_empty() {
+                            asset.services.push(Service {
+                                port: 0,
+                                protocol: "ip".into(),
+                                name: "unicast-safe-discovery".into(),
+                                evidence: "host-scoped safe discovery".into(),
+                                basis: "extended_checks".into(),
+                                web_pages: vec![],
+                                desktop_captures: vec![],
+                                web_probe_error: None,
+                                fingerprint: Default::default(),
+                                audit: Default::default(),
+                                exposure_observations: vec![],
+                            });
+                            asset.services[0]
+                                .fingerprint
+                                .protocol_checks
+                                .extend(unicast_rows);
+                        }
+                        task.assets.push(asset);
                     }
                     db.event(log);
                     if let Err(error) = db.save() {

@@ -37,6 +37,20 @@ pub fn probe_on(
             metadata_probe(profile, endpoint, timeout, active)
         } else {
             match port {
+                34964 if options.profinet_cm_lookup => rows_observation(
+                    endpoint,
+                    "PROFINET CM",
+                    vec![
+                        crate::native_profinet_cm::query(endpoint, timeout, &mut *active)
+                            .unwrap_or_else(|error| {
+                                crate::native_wire::failed(
+                                    "native-profinet-cm-lookup",
+                                    "PROFINET CM endpoint metadata",
+                                    error,
+                                )
+                            }),
+                    ],
+                ),
                 1604 => browser_inventory(endpoint, timeout, active),
                 8767 if options.teamspeak2_guest_inventory => rows_observation(
                     endpoint,
@@ -179,6 +193,30 @@ pub fn probe_on(
         if port == 123 && observation.protocol == "NTP" {
             ntp_metadata(&mut observation, endpoint, timeout, &mut *active);
         }
+        if port == 123 && options.ntp_monitor_inventory && active() {
+            ntp_monitor_metadata(&mut observation, endpoint, timeout, &mut *active);
+        }
+        if port == 5060 && !options.sip_user_candidates.is_empty() && active() {
+            append_workflow_rows(
+                &mut observation,
+                endpoint,
+                "SIP",
+                crate::native_sip_users::run(
+                    endpoint,
+                    &options.sip_user_candidates,
+                    timeout,
+                    &mut *active,
+                ),
+            );
+        }
+        if port == 5060 && options.intrusive_mutation && active() {
+            append_workflow_rows(
+                &mut observation,
+                endpoint,
+                "SIP",
+                crate::native_sip_call_spoof::run(endpoint, timeout, &mut *active),
+            );
+        }
         if crate::native_coap::needs_continuation(&observation) {
             observation.records = crate::native_coap::resources_on_uri(
                 endpoint,
@@ -198,15 +236,36 @@ pub fn probe_on(
                     timeout,
                     &mut *active,
                 ));
+            if options.fuzz_checks && active() {
+                append_workflow_rows(
+                    &mut observation,
+                    endpoint,
+                    "DNS",
+                    crate::native_fuzz_checks::run_dns_fuzz(endpoint, timeout, &mut *active),
+                );
+            }
+            if options.intrusive_mutation && active() {
+                append_workflow_rows(
+                    &mut observation,
+                    endpoint,
+                    "DNS",
+                    crate::native_dns_update::run(
+                        endpoint,
+                        &options.dns_update_name,
+                        timeout,
+                        &mut *active,
+                    ),
+                );
+            }
         }
         if port == 47808 && observation.protocol == "BACnet/IP" {
             observation.records = crate::native_bacnet::inventory(endpoint, timeout, &mut *active);
         }
     }
-    bound_records(&mut observation);
     observation
 }
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum MetadataProfile {
     Lexmark,
     Vuze,
@@ -303,6 +362,27 @@ fn metadata_probe(
     }
     observation
 }
+fn ntp_monitor_metadata(
+    observation: &mut UdpObservation,
+    endpoint: Endpoint<'_>,
+    timeout: Duration,
+    active: &mut dyn FnMut() -> bool,
+) {
+    let row = if observation
+        .records
+        .iter()
+        .any(|record| record.name == "stratum" && record.value == "0")
+    {
+        crate::protocol_checks::ResultRow{id:"native-ntp-monlist".into(),title:"NTP monitor inventory".into(),
+            status:"not_assessed".into(),severity:"info".into(),
+            evidence:"Monitor lookup skipped after a stratum-zero or Kiss-o'-Death reply; no follow-up request sent".into(),..Default::default()}
+    } else {
+        crate::native_ntp_monitor::query(endpoint, timeout, active).unwrap_or_else(|error| {
+            crate::native_wire::failed("native-ntp-monlist", "NTP monitor inventory", error)
+        })
+    };
+    append_workflow_rows(observation, endpoint, "NTP", vec![row]);
+}
 
 fn ntp_metadata(
     observation: &mut UdpObservation,
@@ -323,7 +403,7 @@ fn ntp_metadata(
             &mut *active,
         ));
     }
-    observation.evidence.push_str(" Selected system READVAR outcome retained separately; no client/peer enumeration or configuration/time changes were attempted.");
+    observation.evidence.push_str(" Selected system READVAR outcome retained separately; this query does not enumerate clients/peers or change configuration/time.");
 }
 // Discovery and identity queries each have their own wire budget, but their
 // combined observation must also fit the persisted report contract.
@@ -367,6 +447,25 @@ fn browser_inventory(
     }
     rows_observation(endpoint, "ICA Browser", rows)
 }
+fn append_workflow_rows(
+    observation: &mut UdpObservation,
+    endpoint: Endpoint<'_>,
+    protocol: &str,
+    rows: Vec<crate::protocol_checks::ResultRow>,
+) {
+    let extra = rows_observation(endpoint, protocol, rows);
+    if extra.status == "responded" {
+        observation.status = "responded".into();
+        observation.protocol = protocol.into();
+    }
+    let (statuses, details): (Vec<_>, Vec<_>) = extra
+        .records
+        .into_iter()
+        .partition(|record| record.name.ends_with("/status"));
+    observation.records.splice(..0, statuses);
+    observation.records.extend(details);
+}
+
 fn rows_observation(
     endpoint: Endpoint<'_>,
     protocol: &str,
@@ -419,6 +518,51 @@ fn rows_observation(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn opt_in_inventory_append_preserves_base_evidence_and_typed_failure_without_open_inference() {
+        let endpoint = Endpoint {
+            address: "192.0.2.1:123".parse().unwrap(),
+            host: "192.0.2.1",
+            interface: "",
+            tls: false,
+        };
+        let mut observation = UdpObservation {
+            port: 123,
+            protocol: "NTP".into(),
+            status: "unknown".into(),
+            evidence: "Base query had no usable reply".into(),
+            records: vec![],
+        };
+        append_workflow_rows(
+            &mut observation,
+            endpoint,
+            "NTP",
+            vec![crate::native_wire::failed(
+                "native-ntp-monlist",
+                "Monitor",
+                crate::native_wire::Error::Deadline,
+            )],
+        );
+        assert_eq!(observation.status, "unknown");
+        assert!(observation.evidence.contains("Base query"));
+        assert_eq!(observation.records[0].name, "native-ntp-monlist/status");
+        assert_eq!(observation.records[0].value, "not_assessed");
+        append_workflow_rows(
+            &mut observation,
+            endpoint,
+            "NTP",
+            vec![crate::protocol_checks::ResultRow {
+                id: "native-ntp-monlist".into(),
+                title: "Monitor".into(),
+                status: "observed".into(),
+                severity: "info".into(),
+                evidence: "Complete bounded legacy reply".into(),
+                ..Default::default()
+            }],
+        );
+        assert_eq!(observation.status, "responded");
+        assert_eq!(observation.records[0].value, "observed");
+    }
     #[test]
     fn new_directed_metadata_profiles_reject_multicast_broadcast_and_unspecified_peers_before_io() {
         for address in [
@@ -542,6 +686,30 @@ mod tests {
                 .records
                 .iter()
                 .any(|record| record.value.contains("READVAR skipped"))
+        );
+        ntp_monitor_metadata(
+            &mut observation,
+            Endpoint {
+                address: socket.local_addr().unwrap(),
+                host: "localhost",
+                interface: "",
+                tls: false,
+            },
+            Duration::from_millis(100),
+            &mut || panic!("KoD must prevent monitor transport"),
+        );
+        assert!(
+            observation
+                .records
+                .iter()
+                .any(|record| record.name == "native-ntp-monlist/status"
+                    && record.value == "not_assessed")
+        );
+        assert!(
+            observation
+                .records
+                .iter()
+                .any(|record| record.value.contains("Monitor lookup skipped"))
         );
         assert!(socket.recv_from(&mut [0; 128]).is_err());
     }

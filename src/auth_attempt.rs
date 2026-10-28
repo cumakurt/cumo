@@ -27,9 +27,39 @@ pub fn perform(request: &Value) -> Result<bool, String> {
 pub(crate) struct InventoryContext<'a> {
     pub rows: &'a mut Vec<crate::protocol_checks::ResultRow>,
     pub active: &'a mut dyn FnMut() -> bool,
+    /// When set, MySQL/MSSQL sessions run only the redacted hash inventory.
+    pub secret_extraction: bool,
+    /// When set, MSSQL sessions run only the xp_cmdshell execution check.
+    pub execution_command: Option<&'a str>,
 }
 pub(crate) fn perform_with_evidence(
     request: &Value,
+    active: &mut dyn FnMut() -> bool,
+) -> Result<(bool, Vec<crate::protocol_checks::ResultRow>), String> {
+    perform_inventory(request, false, None, active)
+}
+
+/// Fresh accepted MySQL/MSSQL audit session used only for opt-in hash inventory.
+pub(crate) fn perform_with_secret_extraction(
+    request: &Value,
+    active: &mut dyn FnMut() -> bool,
+) -> Result<(bool, Vec<crate::protocol_checks::ResultRow>), String> {
+    perform_inventory(request, true, None, active)
+}
+
+/// Fresh accepted MSSQL audit session used only for opt-in xp_cmdshell execution.
+pub(crate) fn perform_with_execution(
+    request: &Value,
+    command: &str,
+    active: &mut dyn FnMut() -> bool,
+) -> Result<(bool, Vec<crate::protocol_checks::ResultRow>), String> {
+    perform_inventory(request, false, Some(command), active)
+}
+
+fn perform_inventory(
+    request: &Value,
+    secret_extraction: bool,
+    execution_command: Option<&str>,
     active: &mut dyn FnMut() -> bool,
 ) -> Result<(bool, Vec<crate::protocol_checks::ResultRow>), String> {
     let mut rows = Vec::new();
@@ -38,6 +68,8 @@ pub(crate) fn perform_with_evidence(
         Some(&mut InventoryContext {
             rows: &mut rows,
             active,
+            secret_extraction,
+            execution_command,
         }),
     );
     let accepted = match result {
@@ -1226,20 +1258,32 @@ fn mysql(
     let accepted = mysql_login(&mut stream, sequence, payload, username, password, secure)?;
     if accepted {
         let healthy = if let Some(context) = inventory {
-            if password.is_empty() {
-                context
-                    .rows
-                    .push(crate::native_mysql_session::empty_secret(secure));
+            if context.secret_extraction {
+                let (row, healthy) = crate::native_mysql_dump_hashes::run_on_session(
+                    &mut stream,
+                    &control,
+                    password,
+                    deadline,
+                    context.active,
+                );
+                context.rows.push(row);
+                healthy
+            } else {
+                if password.is_empty() {
+                    context
+                        .rows
+                        .push(crate::native_mysql_session::empty_secret(secure));
+                }
+                let (rows, healthy) = crate::native_mysql_session::run(
+                    &mut stream,
+                    &control,
+                    password,
+                    deadline,
+                    context.active,
+                );
+                context.rows.extend(rows);
+                healthy
             }
-            let (rows, healthy) = crate::native_mysql_session::run(
-                &mut stream,
-                &control,
-                password,
-                deadline,
-                context.active,
-            );
-            context.rows.extend(rows);
-            healthy
         } else {
             true
         };
@@ -1851,19 +1895,44 @@ fn mssql(
     }
     let supported = crate::native_mssql_session::login_supports_metadata(&login_response);
     if let Some(context) = inventory {
-        if password.is_empty() {
+        if let Some(command) = context.execution_command {
             context
                 .rows
-                .push(crate::native_mssql_session::empty_secret());
+                .push(crate::native_mssql_xp_cmdshell::run_on_session(
+                    &mut secured,
+                    &control,
+                    password,
+                    command,
+                    deadline,
+                    context.active,
+                    supported,
+                ));
+        } else if context.secret_extraction {
+            context
+                .rows
+                .push(crate::native_mssql_dump_hashes::run_on_session(
+                    &mut secured,
+                    &control,
+                    password,
+                    deadline,
+                    context.active,
+                    supported,
+                ));
+        } else {
+            if password.is_empty() {
+                context
+                    .rows
+                    .push(crate::native_mssql_session::empty_secret());
+            }
+            context.rows.extend(crate::native_mssql_session::run(
+                &mut secured,
+                &control,
+                password,
+                deadline,
+                context.active,
+                supported,
+            ));
         }
-        context.rows.extend(crate::native_mssql_session::run(
-            &mut secured,
-            &control,
-            password,
-            deadline,
-            context.active,
-            supported,
-        ));
     }
     Ok(true)
 }

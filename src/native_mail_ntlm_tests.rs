@@ -143,7 +143,8 @@ fn mail_ntlm_requires_an_exact_auth_capability_and_never_matches_description_tex
 fn native_mail_ntlm_metadata_stops_after_type2_on_the_same_capability_connection() {
     for protocol in ["SMTP", "IMAP", "POP3"] {
         let rows = fixture(protocol, None, false);
-        assert_eq!(rows.len(), if protocol == "SMTP" { 3 } else { 2 });
+        // SMTP inventory also appends the two independent CVE advertisement indicators.
+        assert_eq!(rows.len(), if protocol == "SMTP" { 5 } else { 2 });
         assert_eq!(rows[0].status, "observed");
         assert_eq!(
             rows[1].id,
@@ -151,6 +152,10 @@ fn native_mail_ntlm_metadata_stops_after_type2_on_the_same_capability_connection
         );
         assert_eq!(rows[1].status, "observed");
         assert_eq!(rows[1].details["NetBIOS computer name"], ["DC01"]);
+        if protocol == "SMTP" {
+            assert_eq!(rows[3].id, "native-smtp-cve2011-1720");
+            assert_eq!(rows[4].id, "native-smtp-cve2011-1764");
+        }
         assert!(crate::protocol_checks::validate(&rows));
         let encoded = serde_json::to_string(&rows).unwrap();
         assert!(!encoded.contains("SECRET12"));

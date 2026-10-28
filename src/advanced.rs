@@ -75,16 +75,108 @@ pub struct Options {
     pub smb_inventory: bool,
     pub smb_server_inventory: bool,
     pub smb_account_inventory: bool,
+    pub smb_service_inventory: bool,
+    pub smb_registry_inventory: bool,
+    pub profinet_cm_lookup: bool,
+    pub ntp_monitor_inventory: bool,
+    pub sip_user_candidates: Vec<String>,
+    pub kerberos_realm: String,
+    pub kerberos_user_candidates: Vec<String>,
+    /// Explicit Oracle SID/service for TNS PreAuth user-existence advertisements.
+    #[serde(default)]
+    pub oracle_sid: String,
+    /// Optional Oracle user candidates (at most eight); empty uses fixed synthetic probes only.
+    #[serde(default)]
+    pub oracle_user_candidates: Vec<String>,
+    /// Explicit Domino username candidates (at most eight) for NRPC existence probes.
+    #[serde(default)]
+    pub domino_user_candidates: Vec<String>,
+    pub http_readonly_vulnerability_checks: bool,
+    /// Fixed-body PUT then best-effort DELETE on one explicit absolute path.
+    #[serde(default)]
+    pub http_put_probe: bool,
+    /// Absolute path for the HTTP PUT probe (for example `/cumo_put_probe.txt`).
+    #[serde(default)]
+    pub http_put_path: String,
+    /// WordPress REST and similar bounded HTTP mutation indicators.
+    #[serde(default)]
+    pub http_mutation_checks: bool,
+    /// Explicit secret-extraction workflows (hash dumps, getpass, SNMP login/config pulls).
+    #[serde(default)]
+    pub secret_extraction: bool,
+    /// Explicit remote-execution workflows; requires `execution_command` and one audit account.
+    #[serde(default)]
+    pub execution_checks: bool,
+    /// Single operator-supplied command/atom for execution_checks (max 128 ASCII bytes).
+    #[serde(default)]
+    pub execution_command: String,
+    /// Explicit disruption diagnostics (bounded Slowloris/overflow/MS12-020-class probes).
+    #[serde(default)]
+    pub disruption_checks: bool,
+    /// Explicit intrusive mutation (DNS update, RFI/SQLi, DICOM, print, Puppet CSR, SIP spoof).
+    #[serde(default)]
+    pub intrusive_mutation: bool,
+    /// Bounded fuzz-class diagnostics (form length, DNS malformed packet, DICOM store fuzz, PHP_SELF).
+    #[serde(default)]
+    pub fuzz_checks: bool,
+    /// Bounded exploit-class indicators (single probes; pairs with execution_checks where RCE is required).
+    #[serde(default)]
+    pub exploit_checks: bool,
+    /// One operator FQDN for DNS UPDATE + DELETE cleanup when intrusive_mutation is enabled.
+    #[serde(default)]
+    pub dns_update_name: String,
+    /// Absolute path+query for the HTTP SQLi indicator; empty uses the fixed probe path.
+    #[serde(default)]
+    pub http_sql_injection_path: String,
+    /// Explicit username/password brute workflows; requires audit credential policy.
+    #[serde(default)]
+    pub brute_force: bool,
+    /// Optional Informix instance name for SQLI sessions (default nmap_probe).
+    #[serde(default)]
+    pub informix_instance: String,
+    /// Optional Informix database name (default sysmaster).
+    #[serde(default)]
+    pub informix_database: String,
+    /// Optional single SELECT for informix-query; empty uses fixed DBINFO metadata.
+    #[serde(default)]
+    pub informix_query: String,
     pub omp_target_inventory: bool,
+    /// Explicit single-account Metasploit RPC version inventory on selected msgrpc endpoints.
+    #[serde(default)]
+    pub metasploit_info_inventory: bool,
     pub smb_share: String,
     pub smb_directory: String,
     /// Read-only TeamSpeak2 guest version session on selected UDP endpoints.
     pub teamspeak2_guest_inventory: bool,
+    /// Opt-in local-link broadcast/multicast discovery; requires an explicit interface.
+    #[serde(default)]
+    pub local_broadcast_discovery: bool,
+    /// Opt-in operator-supplied external provider queries (no implicit public APIs).
+    #[serde(default)]
+    pub external_service_queries: bool,
+    /// Absolute http(s) URL template with `{ip}`, `{host}`, `{aux}` placeholders.
+    #[serde(default)]
+    pub external_service_endpoint: String,
+    /// Provider API key; never retained in evidence or exports.
+    #[serde(default)]
+    pub external_service_api_key: String,
+    /// Auxiliary parameters (map coordinates, SMTP users, DNS hints).
+    #[serde(default)]
+    pub external_service_aux: String,
+    /// Wake-on-LAN target MAC; requires `local_broadcast_discovery`.
+    #[serde(default)]
+    pub wake_on_lan_mac: String,
+    /// Optional IPv4 broadcast address for WoL (default global broadcast).
+    #[serde(default)]
+    pub wake_on_lan_broadcast: String,
     pub fid: bool,
     pub cdn_waf: bool,
     /// Skip common printer ports and deep assessment of printer-class devices.
     #[serde(default)]
     pub exclude_printers: bool,
+    /// Optional PJL ready-display text for observe-set-restore on selected JetDirect peers; empty is read-only.
+    #[serde(default)]
+    pub pjl_ready_message: String,
 }
 fn default_trace_port() -> u16 {
     33434
@@ -139,13 +231,49 @@ impl Default for Options {
             smb_inventory: false,
             smb_server_inventory: false,
             smb_account_inventory: false,
+            smb_service_inventory: false,
+            smb_registry_inventory: false,
+            profinet_cm_lookup: false,
+            ntp_monitor_inventory: false,
+            sip_user_candidates: Vec::new(),
+            kerberos_realm: String::new(),
+            kerberos_user_candidates: Vec::new(),
+            oracle_sid: String::new(),
+            oracle_user_candidates: Vec::new(),
+            domino_user_candidates: Vec::new(),
+            http_readonly_vulnerability_checks: false,
+            http_put_probe: false,
+            http_put_path: String::new(),
+            http_mutation_checks: false,
+            secret_extraction: false,
+            execution_checks: false,
+            execution_command: String::new(),
+            disruption_checks: false,
+            intrusive_mutation: false,
+            fuzz_checks: false,
+            exploit_checks: false,
+            dns_update_name: String::new(),
+            http_sql_injection_path: String::new(),
+            brute_force: false,
+            informix_instance: String::new(),
+            informix_database: String::new(),
+            informix_query: String::new(),
             omp_target_inventory: false,
+            metasploit_info_inventory: false,
             smb_share: String::new(),
             smb_directory: String::new(),
             teamspeak2_guest_inventory: false,
+            local_broadcast_discovery: false,
+            external_service_queries: false,
+            external_service_endpoint: String::new(),
+            external_service_api_key: String::new(),
+            external_service_aux: String::new(),
+            wake_on_lan_mac: String::new(),
+            wake_on_lan_broadcast: String::new(),
             fid: true,
             cdn_waf: true,
             exclude_printers: false,
+            pjl_ready_message: String::new(),
         }
     }
 }
@@ -172,6 +300,23 @@ pub fn ports(options: &Options) -> Result<Vec<u16>, String> {
     }
     Ok(ports.into_iter().collect())
 }
+fn validate_identity_candidates(candidates: &[String]) -> Result<(), String> {
+    let mut unique = std::collections::BTreeSet::new();
+    if candidates.len() > 8
+        || candidates.iter().any(|name| {
+            name.is_empty()
+                || name.len() > 64
+                || !name
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || b"._-".contains(&byte))
+                || !unique.insert(name)
+        })
+    {
+        return Err("Account candidates require at most8 unique ASCII names of1..64 letters, digits, dot, underscore or hyphen".into());
+    }
+    Ok(())
+}
+
 pub fn validate(options: &Options) -> Result<(), String> {
     crate::native_known_keys::validate(&options.known_tls_fingerprints)?;
     crate::native_dns_candidates::validate_candidates(&options.dns_zone, &options.dns_candidates)?;
@@ -185,12 +330,147 @@ pub fn validate(options: &Options) -> Result<(), String> {
         || options.smb_inventory
         || options.smb_server_inventory
         || options.smb_account_inventory
-        || options.omp_target_inventory)
+        || options.smb_service_inventory
+        || options.smb_registry_inventory
+        || options.http_readonly_vulnerability_checks
+        || options.http_put_probe
+        || options.http_mutation_checks
+        || options.secret_extraction
+        || options.execution_checks
+        || options.disruption_checks
+        || options.fuzz_checks
+        || options.exploit_checks
+        || options.brute_force
+        || options.omp_target_inventory
+        || options.metasploit_info_inventory
+        || options.external_service_queries)
         && (!options.tcp || !options.extended_checks)
     {
         return Err(
             "Configured DNS, IRC and SMB inventories require TCP and extended checks".into(),
         );
+    }
+    if options.intrusive_mutation && !options.extended_checks {
+        return Err("Intrusive mutation requires extended checks".into());
+    }
+    if options.intrusive_mutation && !options.tcp && !options.udp {
+        return Err("Intrusive mutation requires TCP and/or UDP discovery".into());
+    }
+    if options.fuzz_checks && !options.extended_checks {
+        return Err("Fuzz checks require extended checks".into());
+    }
+    if options.fuzz_checks && !options.tcp && !options.udp {
+        return Err("Fuzz checks require TCP and/or UDP discovery".into());
+    }
+    if options.exploit_checks && (!options.tcp || !options.extended_checks) {
+        return Err("Exploit checks require TCP and extended checks".into());
+    }
+    if options.intrusive_mutation {
+        crate::native_dns_update::validate_name(&options.dns_update_name)?;
+        crate::native_http_sql_injection::validate_path(&options.http_sql_injection_path)?;
+    } else if !options.dns_update_name.is_empty() {
+        return Err("DNS update name requires intrusive mutation opt-in".into());
+    } else if !options.http_sql_injection_path.is_empty() {
+        return Err("HTTP SQL injection path requires intrusive mutation opt-in".into());
+    }
+    if options.http_put_probe {
+        crate::native_http_put::validate_path(&options.http_put_path)?;
+    } else if !options.http_put_path.is_empty() {
+        return Err("HTTP PUT probe path requires explicit PUT probe opt-in".into());
+    }
+    if options.execution_checks {
+        if options.execution_command.is_empty()
+            || options.execution_command.len() > 128
+            || !options
+                .execution_command
+                .bytes()
+                .all(|byte| byte.is_ascii_graphic() || byte == b' ')
+            || options.execution_command.contains(['\r', '\n', '\0'])
+        {
+            return Err(
+                "Execution checks require one explicit printable ASCII command of 1..128 bytes"
+                    .into(),
+            );
+        }
+    } else if !options.execution_command.is_empty() {
+        return Err("Execution command requires explicit execution_checks opt-in".into());
+    }
+    if !options.informix_query.is_empty() {
+        crate::native_informix_query::validate_query(&options.informix_query)?;
+    }
+    if (!options.informix_instance.is_empty()
+        || !options.informix_database.is_empty()
+        || !options.informix_query.is_empty())
+        && (!options.tcp || !(options.extended_checks || options.secret_extraction))
+    {
+        return Err(
+            "Informix query options require TCP and either extended checks or secret_extraction"
+                .into(),
+        );
+    }
+    for (label, value) in [
+        ("Informix instance", options.informix_instance.as_str()),
+        ("Informix database", options.informix_database.as_str()),
+    ] {
+        if !value.is_empty()
+            && (value.len() > 64
+                || value.chars().any(char::is_control)
+                || !value
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b)))
+        {
+            return Err(format!(
+                "{label} must be at most 64 ASCII letters, digits, '.', '_' or '-'"
+            ));
+        }
+    }
+    if options.profinet_cm_lookup && (!options.udp || !options.extended_checks) {
+        return Err("PROFINET CM lookup requires UDP and extended checks".into());
+    }
+    validate_identity_candidates(&options.sip_user_candidates)?;
+    validate_identity_candidates(&options.kerberos_user_candidates)?;
+    crate::native_oracle_enum_users::validate_candidates(&options.oracle_user_candidates)?;
+    crate::native_domino_enum_users::validate_candidates(&options.domino_user_candidates)?;
+    if !options.oracle_sid.is_empty() {
+        crate::native_oracle_enum_users::validate_sid(&options.oracle_sid)?;
+    }
+    if (options.ntp_monitor_inventory || !options.sip_user_candidates.is_empty())
+        && (!options.udp || !options.extended_checks)
+    {
+        return Err(
+            "NTP monitor and SIP candidate inventories require UDP and extended checks".into(),
+        );
+    }
+    if !options.kerberos_realm.is_empty() || !options.kerberos_user_candidates.is_empty() {
+        if !options.tcp || !options.extended_checks || options.kerberos_user_candidates.is_empty() {
+            return Err("Kerberos candidate inventory requires TCP, extended checks, a realm and candidate users".into());
+        }
+        let realm = &options.kerberos_realm;
+        if realm.is_empty()
+            || realm.len() > 253
+            || realm.split('.').any(|label| {
+                label.is_empty()
+                    || label.len() > 63
+                    || label.starts_with('-')
+                    || label.ends_with('-')
+                    || !label
+                        .bytes()
+                        .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
+            })
+        {
+            return Err("Kerberos realm must contain explicit ASCII domain labels".into());
+        }
+    }
+    if (!options.oracle_sid.is_empty() || !options.oracle_user_candidates.is_empty())
+        && (!options.tcp || !options.extended_checks || options.oracle_sid.is_empty())
+    {
+        return Err(
+            "Oracle user-existence inventory requires TCP, extended checks and an explicit SID/service"
+                .into(),
+        );
+    }
+    if !options.domino_user_candidates.is_empty() && (!options.tcp || !options.extended_checks) {
+        return Err("Domino user-existence inventory requires TCP and extended checks".into());
     }
     if !options.irc_channels.is_empty() && !options.irc_guest_inventory {
         return Err("IRC channel inventory requires explicit guest-session opt-in".into());
@@ -268,6 +548,7 @@ pub fn validate(options: &Options) -> Result<(), String> {
     crate::native_http_resources::validate_paths(&options.http_metadata_paths)?;
     crate::native_http_vhosts::validate(&options.http_virtual_hosts)?;
     crate::native_socks_echo::validate(&options.socks_echo_target)?;
+    crate::native_pjl_ready_message::validate_message(&options.pjl_ready_message)?;
     crate::native_ssh_userauth::validate(
         &options.ssh_userauth_username,
         &options.ssh_userauth_public_key,
@@ -283,6 +564,9 @@ pub fn validate(options: &Options) -> Result<(), String> {
     }
     if !options.socks_echo_target.is_empty() && (!options.tcp || !options.extended_checks) {
         return Err("Controlled SOCKS echo assessment requires TCP and extended checks".into());
+    }
+    if !options.pjl_ready_message.is_empty() && (!options.tcp || !options.extended_checks) {
+        return Err("PJL ready message mutation requires TCP and extended checks".into());
     }
     if !options.http_virtual_hosts.is_empty() && (!options.tcp || !options.extended_checks) {
         return Err(
@@ -310,18 +594,63 @@ pub fn validate(options: &Options) -> Result<(), String> {
     if options.udp_ports.len() > 1024 {
         return Err("UDP port expression exceeds 1024 bytes".into());
     }
+    if options.local_broadcast_discovery && !options.extended_checks {
+        return Err("Local broadcast discovery requires extended native checks".into());
+    }
+    if options.external_service_queries && !options.extended_checks {
+        return Err("External service queries require extended native checks".into());
+    }
+    if options.external_service_queries && options.external_service_endpoint.len() > 2048 {
+        return Err("External service endpoint template exceeds 2048 bytes".into());
+    }
+    if options.external_service_api_key.len() > 512
+        || options
+            .external_service_api_key
+            .bytes()
+            .any(|byte| byte.is_ascii_control())
+    {
+        return Err("External service API key exceeds 512 printable bytes".into());
+    }
+    if options.external_service_aux.len() > 1024 {
+        return Err("External service aux parameters exceed 1024 bytes".into());
+    }
+    if !options.wake_on_lan_mac.is_empty() {
+        let hex: String = options
+            .wake_on_lan_mac
+            .chars()
+            .filter(|ch| ch.is_ascii_hexdigit())
+            .collect();
+        if hex.len() != 12 {
+            return Err(
+                "Wake-on-LAN MAC requires six octets in xx:xx:xx:xx:xx:xx or xx-xx-xx-xx-xx-xx form"
+                    .into(),
+            );
+        }
+        if !options.local_broadcast_discovery {
+            return Err("Wake-on-LAN requires local broadcast discovery opt-in".into());
+        }
+    }
+    if !options.wake_on_lan_broadcast.is_empty() {
+        options
+            .wake_on_lan_broadcast
+            .parse::<std::net::Ipv4Addr>()
+            .map_err(|_| "Wake-on-LAN broadcast must be a literal IPv4 address")?;
+    }
     if !options.tcp
         && !options.icmp_ping
         && !options.netbios
         && !options.llmnr
         && !options.trace_route
         && !options.local_neighbor
+        && !options.local_broadcast_discovery
         && ports(options)?.is_empty()
     {
         if options.exclude_printers && options.udp {
             return Err("All selected UDP ports were excluded by printer policy; select another port or discovery method".into());
         }
-        return Err("Enable TCP, UDP, ICMP, mDNS, UPnP, NetBIOS or LLMNR discovery".into());
+        return Err(
+            "Enable TCP, UDP, ICMP, mDNS, UPnP, NetBIOS, LLMNR or local broadcast discovery".into(),
+        );
     }
     ports(options)?;
     Ok(())
@@ -329,6 +658,7 @@ pub fn validate(options: &Options) -> Result<(), String> {
 pub fn probe_count(options: &Options) -> usize {
     ports(options).map_or(0, |p| p.len())
         + usize::from(options.icmp_ping)
+        + usize::from(options.local_broadcast_discovery)
         + usize::from(options.netbios)
         + usize::from(options.llmnr)
         + if options.trace_route {
@@ -1643,6 +1973,11 @@ mod configured_inventory_tests {
             ..Default::default()
         };
         assert!(validate(&options).is_ok());
+        options.pjl_ready_message = "probe".into();
+        assert!(validate(&options).is_ok());
+        options.pjl_ready_message = "bad\"quote".into();
+        assert!(validate(&options).is_err());
+        options.pjl_ready_message.clear();
         options.extended_checks = false;
         assert!(validate(&options).is_err());
         options.extended_checks = true;
@@ -1733,5 +2068,111 @@ mod explicit_pending_inventory_tests {
         let legacy: Options = serde_json::from_str("{}").unwrap();
         assert!(!legacy.smb_inventory && !legacy.irc_guest_inventory);
         assert!(legacy.known_tls_fingerprints.is_empty() && legacy.dns_candidates.is_empty());
+    }
+}
+
+#[cfg(test)]
+mod next_inventory_option_tests {
+    use super::*;
+    #[test]
+    fn new_protocol_checks_are_explicit_and_require_matching_discovery_transport() {
+        let mut options = Options {
+            smb_service_inventory: true,
+            ..Default::default()
+        };
+        assert!(validate(&options).is_err());
+        options.extended_checks = true;
+        assert!(validate(&options).is_ok());
+        options.tcp = false;
+        assert!(validate(&options).is_err());
+        let mut options = Options {
+            http_readonly_vulnerability_checks: true,
+            extended_checks: true,
+            ..Default::default()
+        };
+        assert!(validate(&options).is_ok());
+        options.tcp = false;
+        assert!(validate(&options).is_err());
+        let mut options = Options {
+            profinet_cm_lookup: true,
+            extended_checks: true,
+            ..Default::default()
+        };
+        assert!(validate(&options).is_err());
+        options.udp = true;
+        options.udp_ports = "34964".into();
+        assert!(validate(&options).is_ok());
+        assert_eq!(ports(&options).unwrap(), [34964]);
+        let legacy: Options = serde_json::from_str("{}").unwrap();
+        assert!(
+            !legacy.smb_service_inventory
+                && !legacy.smb_registry_inventory
+                && !legacy.profinet_cm_lookup
+                && !legacy.http_readonly_vulnerability_checks
+                && !legacy.http_put_probe
+                && !legacy.http_mutation_checks
+                && !legacy.secret_extraction
+                && !legacy.execution_checks
+                && !legacy.disruption_checks
+                && !legacy.intrusive_mutation
+                && !legacy.fuzz_checks
+                && !legacy.exploit_checks
+                && !legacy.brute_force
+                && legacy.http_put_path.is_empty()
+                && legacy.dns_update_name.is_empty()
+                && legacy.http_sql_injection_path.is_empty()
+                && legacy.execution_command.is_empty()
+        );
+    }
+}
+
+#[cfg(test)]
+mod explicit_identity_inventory_tests {
+    use super::*;
+    #[test]
+    fn bounded_identity_lists_and_monitor_opt_in_validate_without_implicit_ports() {
+        let mut options = Options {
+            ntp_monitor_inventory: true,
+            ..Default::default()
+        };
+        assert!(validate(&options).is_err());
+        options.udp = true;
+        options.extended_checks = true;
+        assert!(validate(&options).is_ok());
+        options.sip_user_candidates = vec!["operator.1".into()];
+        assert!(validate(&options).is_ok());
+        options.sip_user_candidates.push("operator.1".into());
+        assert!(validate(&options).is_err());
+        options.sip_user_candidates = vec!["bad\r\nVia".into()];
+        assert!(validate(&options).is_err());
+        options.sip_user_candidates.clear();
+        options.kerberos_user_candidates = vec!["operator".into()];
+        assert!(validate(&options).is_err());
+        options.kerberos_realm = "LAB.EXAMPLE".into();
+        assert!(validate(&options).is_ok());
+        options.kerberos_realm = "LAB..EXAMPLE".into();
+        assert!(validate(&options).is_err());
+        options.kerberos_realm = "LAB.EXAMPLE".into();
+        options.tcp = false;
+        assert!(validate(&options).is_err());
+        options.tcp = true;
+        options.kerberos_user_candidates = vec!["operator".into(); 9];
+        assert!(validate(&options).is_err());
+        options.kerberos_user_candidates.clear();
+        options.kerberos_realm.clear();
+        options.oracle_user_candidates = vec!["scott".into()];
+        assert!(validate(&options).is_err());
+        options.oracle_sid = "ORCL".into();
+        assert!(validate(&options).is_ok());
+        let legacy: Options = serde_json::from_str("{}").unwrap();
+        assert!(
+            !legacy.ntp_monitor_inventory
+                && legacy.sip_user_candidates.is_empty()
+                && legacy.kerberos_user_candidates.is_empty()
+                && legacy.kerberos_realm.is_empty()
+                && legacy.oracle_sid.is_empty()
+                && legacy.oracle_user_candidates.is_empty()
+                && legacy.domino_user_candidates.is_empty()
+        );
     }
 }

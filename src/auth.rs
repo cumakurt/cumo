@@ -496,7 +496,7 @@ fn worker(request: &serde_json::Value, should_continue: &dyn Fn() -> bool) -> Re
     }
 }
 
-fn delay(ms: u64, should_continue: &dyn Fn() -> bool) -> bool {
+pub(crate) fn delay_ms(ms: u64, mut should_continue: impl FnMut() -> bool) -> bool {
     let deadline = Instant::now() + Duration::from_millis(ms);
     while Instant::now() < deadline {
         if !should_continue() {
@@ -730,7 +730,7 @@ fn audit_service_with(
             if report.attempts >= config.max_attempts || !should_continue() {
                 return report;
             }
-            if report.attempts > 0 && !delay(config.delay_ms, should_continue) {
+            if report.attempts > 0 && !delay_ms(config.delay_ms, &mut || should_continue()) {
                 return report;
             }
             let login = if config.domain.is_empty() || protocol != "rdp" {
