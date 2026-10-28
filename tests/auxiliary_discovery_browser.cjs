@@ -39,7 +39,7 @@ try{
  await page.locator('[name=advanced_extended_checks]').check();
  await page.locator('[name=advanced_discovery_profile]').selectOption('sapcontrol');
  await page.locator('[name=advanced_sap_control]').check();await page.locator('[name=advanced_arp_discovery]').check();
- await page.locator('[name=advanced_dns_record_types]').fill('MX,TXT,CNAME');await page.locator('[name=advanced_dns_zone]').fill('example.test');
+ await page.locator('[name=advanced_dns_zone]').fill('example.test');await page.locator('[name=advanced_dns_record_types]').fill('MX,TXT,CNAME');
  await page.locator('.sap-port-planner summary').click();const before=await page.locator('#scan-ports').inputValue();
  await page.locator('[data-sap=instances]').fill('00-01');await page.locator('[data-sap=preview]').click();
  await page.waitForFunction(()=>document.querySelector('[data-sap=output]').value.includes('50013'));

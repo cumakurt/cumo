@@ -160,3 +160,13 @@ remain unverified; existing broadcast implementations were not rewritten.
 Existing provider/cloud/exploit/fuzz/credential-extraction deferrals above remain
 unchanged. There are no pending implementation items within P1–P12's documented
 bounded profiles.
+
+## Follow-up: Default profile and selection invariants
+
+The approved P1–P12 discovery work is preserved. The subsequent request adds a
+Default TCP/UDP profile and a single UI dependency graph, and strengthens existing
+HTTP(S)/RDP/VNC identification through a shared mandatory scanner stage. This is
+an enhancement of the existing identification feature, not a duplicate subsystem.
+Implementation and validation are tracked in [SCAN-PROFILES.md](SCAN-PROFILES.md).
+No requested follow-up item is intentionally deferred. Scope/policy boundaries
+and the existing exclusions of unauthenticated access guarantees remain intact.

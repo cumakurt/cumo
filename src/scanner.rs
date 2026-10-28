@@ -127,6 +127,7 @@ fn probe(
     timeout: Duration,
     interface: &str,
     proxy: &str,
+    active: &mut dyn FnMut() -> bool,
 ) -> Result<Option<Service>, String> {
     let mut stream = match crate::net_policy::tcp_connect(address, timeout, interface) {
         Ok(stream) => stream,
@@ -203,9 +204,60 @@ fn probe(
     }
     // Release the passive connection before TLS probes; some appliances serialize handshakes.
     drop(stream);
-    crate::web::discover(&mut service, address, host, timeout, proxy);
+    detect_required_services(
+        &mut service,
+        address,
+        host,
+        timeout,
+        interface,
+        proxy,
+        active,
+    );
     service.fingerprint.resolved_address = Some(address.ip().to_string());
     Ok(Some(service))
+}
+
+/// Identification is an invariant of every TCP scan, independent of assessment flags.
+/// Only the selected endpoint is contacted; URL targets retain their explicit scheme.
+fn detect_required_services(
+    service: &mut Service,
+    address: SocketAddr,
+    host: &str,
+    timeout: Duration,
+    interface: &str,
+    proxy: &str,
+    active: &mut dyn FnMut() -> bool,
+) {
+    if !active() {
+        return;
+    }
+    crate::web::discover(service, address, host, timeout, proxy);
+    if !active() || !service.web_pages.is_empty() {
+        return;
+    }
+    let Ok(target) = crate::targets::Target::parse(host) else {
+        return;
+    };
+    if target.scheme.is_some() {
+        return;
+    }
+    let detected = crate::service_probe::desktop(
+        address,
+        &target.host,
+        interface,
+        timeout,
+        &service.fingerprint,
+        active,
+    );
+    let confirmed = detected
+        .service_detection
+        .as_ref()
+        .is_some_and(|d| d.status == "confirmed" && matches!(d.protocol.as_str(), "RDP" | "VNC"));
+    crate::service_detect::merge(&mut service.fingerprint, detected);
+    if confirmed && let Some(name) = &service.fingerprint.service_name {
+        service.name = name.clone();
+        service.basis = "Validated remote desktop protocol response".into();
+    }
 }
 
 fn needs_nvd_catalog(task: &Task) -> bool {
@@ -1071,6 +1123,7 @@ fn analyze_open(
                         Duration::from_millis(settings.timeout_ms),
                         &task.network_interface,
                         &task.http_proxy,
+                        &mut || wait_until_runnable(store, id),
                     ) {
                         Ok(value) => value,
                         Err(error) => {
@@ -1141,16 +1194,6 @@ fn analyze_open(
                             if let Some(name) = &service.fingerprint.service_name {
                                 service.name = name.clone();
                                 service.basis = "Validated native protocol identification".into();
-                            }
-                        }
-                        if !task.advanced.extended_checks && target.scheme.is_none()
-                            && service.web_pages.is_empty()
-                            && !(task.advanced.exclude_printers && crate::net_policy::is_printer_port(service.port)) {
-                            let detected=crate::service_probe::desktop(address,&target.host,&task.network_interface,Duration::from_millis(settings.timeout_ms),&service.fingerprint,&mut ||wait_until_runnable(store,id));
-                            let confirmed = detected.service_detection.as_ref().is_some_and(|d| d.status == "confirmed" && matches!(d.protocol.as_str(), "RDP" | "VNC"));
-                            crate::service_detect::merge(&mut service.fingerprint,detected);
-                            if confirmed && let Some(name)=&service.fingerprint.service_name {
-                                service.name=name.clone();service.basis="Validated remote desktop protocol response".into();
                             }
                         }
                         let greeting = service.fingerprint.clone();
@@ -3025,11 +3068,20 @@ fn analyze_safe(
             return Ok(());
         }
         thread::sleep(Duration::from_millis(250));
-        let service = crate::safe_scan::service(
+        let mut service = crate::safe_scan::service(
             SocketAddr::new(endpoint.ip, endpoint.port),
             &endpoint.host,
             config,
             &task.network_interface,
+        );
+        detect_required_services(
+            &mut service,
+            SocketAddr::new(endpoint.ip, endpoint.port),
+            &endpoint.host,
+            Duration::from_millis(600),
+            &task.network_interface,
+            &task.http_proxy,
+            &mut || wait_until_runnable(store, id),
         );
         let mut findings = crate::safe_scan::findings(&endpoint.host, &service);
         findings.extend(catalog.analyze(&endpoint.host, &service));
@@ -3468,7 +3520,7 @@ pub fn verify_endpoint(
     let resolver = Resolver::start();
     let ip = resolver.resolve(&target.host, port)?;
     let address = SocketAddr::new(ip, port);
-    let mut service = probe(address, host, Duration::from_secs(2), "", "")?
+    let mut service = probe(address, host, Duration::from_secs(2), "", "", &mut || true)?
         .ok_or("Service did not accept a connection; absence is inconclusive")?;
     service.fingerprint = crate::fingerprint::enrich(host, address, &service);
     let selected = vec![rule.id.clone()];
@@ -3512,8 +3564,15 @@ pub fn verify_version_candidate(
     let resolver = Resolver::start();
     let ip = resolver.resolve(&target.host, finding.port)?;
     let address = SocketAddr::new(ip, finding.port);
-    let mut service = probe(address, &finding.host, Duration::from_secs(2), "", "")?
-        .ok_or("Service unavailable; version verification is inconclusive")?;
+    let mut service = probe(
+        address,
+        &finding.host,
+        Duration::from_secs(2),
+        "",
+        "",
+        &mut || true,
+    )?
+    .ok_or("Service unavailable; version verification is inconclusive")?;
     service.fingerprint = crate::fingerprint::enrich(&finding.host, address, &service);
     if service.fingerprint.product.is_none()
         || service.fingerprint.version.is_none()
@@ -4496,3 +4555,7 @@ mod tests {
         std::fs::remove_dir_all(directory).unwrap();
     }
 }
+
+#[cfg(test)]
+#[path = "scan_selection_tests.rs"]
+mod scan_selection_tests;

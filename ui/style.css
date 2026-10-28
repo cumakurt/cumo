@@ -2124,3 +2124,8 @@ html[data-theme=dark] .sidebar .workspace-label select{background:var(--surface)
 @media(max-width:900px){.web-landscape-metrics{grid-template-columns:repeat(2,minmax(0,1fr))}.web-landscape-hero{grid-template-columns:1fr;justify-items:center;text-align:center}.web-landscape-grid{grid-template-columns:1fr}}
 @media(max-width:600px){.web-landscape-metrics{grid-template-columns:1fr}.web-landscape-metric strong{font-size:24px}.web-landscape-tabs>[role=tab]{padding:10px 14px}}
 
+
+/* Keep dependency reasons readable on touch screens and keyboard navigation. */
+.scan-option-reason { display:block; color:var(--muted); font-size:10px; line-height:1.5; overflow-wrap:anywhere; }
+.scan-option-reason[hidden] { display:none; }
+.mandatory-service-detection input:disabled { opacity:1; }

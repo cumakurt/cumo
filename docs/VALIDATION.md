@@ -1,3 +1,36 @@
+## Default port profile and mandatory service identification · 2026-10-28
+
+Implementation, selection rules, provenance and scope limits are documented in
+[SCAN-PROFILES.md](SCAN-PROFILES.md). The follow-up completes the requested Default
+profile, dependency/conflict handling and required HTTP(S)/RDP/VNC identification;
+no follow-up item was deferred.
+
+- `cargo test --offline --bin cumo -- --test-threads=1`: **2,052 passed,
+  zero failures, 49 ignored**. Three new ordinary loopback/cancellation tests pass.
+- `cargo test --offline --bin cumo scanner::scan_selection_tests -- --include-ignored`:
+  **4 passed**, including the new real loopback HTTPS fixture using temporary
+  certificates. Automatic HTTP/HTTPS selection and explicit HTTPS URL path scope
+  are verified; temporary keys are removed by fixture cleanup.
+- `cargo clippy --offline --bin cumo --tests -- -D warnings` passed.
+- Changed Rust files passed `rustfmt --check --edition 2024 --config skip_children=true`;
+  JavaScript syntax and `git diff --check` passed. The previously documented
+  unrelated repository-wide formatter issue remains outside this change.
+- UI, analysis, surface and auxiliary-discovery Node contracts passed.
+- `scan_selection_browser.cjs`, `native_discovery_browser.cjs`,
+  `auxiliary_discovery_browser.cjs` and `safe_browser.cjs` passed. The new suite
+  exercises English/Turkish, 1440px/390px, disabled prerequisites, AD/credential
+  conflicts, preserved UDP scope, locked FormData fields, mandatory indicators,
+  preview/enqueue consistency and expanded advanced-settings overflow. Browser
+  target/API traffic is mocked.
+- `cargo build --release --locked --offline --target-dir target/auxiliary-discovery-build`
+  passed. This writable target directory avoids the pre-existing ownership issue
+  of `target/release`; ownership and permissions were not changed.
+- Against that release binary, `scan_selection_cli_smoke.py`,
+  `auxiliary_discovery_cli_smoke.py` and `native_discovery_cli_smoke.py` passed.
+  Default preview counts 1,000 TCP + 64 UDP progress units; options survive restart;
+  incompatible requests and unsupported detection-off switches are rejected.
+  Stdio smoke tests start no scan workers and send no target probes.
+
 ## Auxiliary discovery integration · 2026-10-28
 
 Approved implementation items P1–P12 are mapped to their files, behavior and

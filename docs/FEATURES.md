@@ -67,3 +67,11 @@ records and offline SAP instance port preparation. See
 [ADVANCED-DISCOVERY.md](ADVANCED-DISCOVERY.md) for activation and bounds and
 [AUXILIARY-DISCOVERY-PLAN.md](AUXILIARY-DISCOVERY-PLAN.md) for the approved item map,
 validation and intentionally deferred work.
+
+## Default discovery configuration
+
+- Default scan-wizard profile: 1,000 frequent TCP ports and 64 popular/critical UDP
+  ports, with both transports enabled and visible dependency/conflict locks.
+- Required HTTP, HTTPS, RDP and VNC identification on selected reachable TCP
+  endpoints, including read-only scans and arbitrary ports; no mutable off switch.
+- See [SCAN-PROFILES.md](SCAN-PROFILES.md) for provenance, scope, UI behavior and limits.

@@ -63,6 +63,7 @@ const state={tasks:fixture.tasks,events:[],settings:{theme:'light',language:'en'
  assert(posts.some(p=>p.path==='/api/ad/discover'&&p.body.targets==='192.0.2.10'));
 
  await page.goto('http://127.0.0.1:8362/#tasks');await page.locator('#surface-scan-form').locator('..').locator('..').locator('summary').click();
+ assert((await page.locator('#surface-scan-form').textContent()).includes('Mandatory service detection'));
  await page.locator('#surface-targets').fill('192.0.2.0/30');await page.locator('#surface-ports').fill('22');await page.locator('#surface-scan-form input[name="authorized"]').check();
  await page.getByRole('button',{name:'Preview scope',exact:true}).click();await page.waitForFunction(()=>document.querySelector('#surface-preview').textContent.includes('target_count'));
  await page.locator('#surface-targets').fill('192.0.2.10');await page.getByRole('button',{name:'Queue safe scan',exact:true}).click();assert((await page.locator('#surface-preview').textContent()).includes('Scope changed'));assert(!posts.some(p=>p.path==='/api/surface/scan'));
