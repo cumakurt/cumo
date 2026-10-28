@@ -56,7 +56,71 @@ pub fn normalize_cumo_import(value: &mut Value) -> Result<(), String> {
     Ok(())
 }
 
+/// Normalize historical synthetic port-zero metadata without treating it as a service.
+pub fn migrate_host_observations(document: &mut Value) {
+    let Some(tasks) = document.get_mut("tasks").and_then(Value::as_array_mut) else {
+        return;
+    };
+    for task in tasks {
+        migrate_host_task(task);
+    }
+}
+fn migrate_host_task(task: &mut Value) {
+    let Some(assets) = task.get_mut("assets").and_then(Value::as_array_mut) else {
+        return;
+    };
+    for asset in assets {
+        let Some(object) = asset.as_object_mut() else {
+            continue;
+        };
+        let Some(Value::Array(mut services)) = object.remove("services") else {
+            continue;
+        };
+        let mut rows = Vec::new();
+        services.retain(|service| {
+            let synthetic = service.get("port").and_then(Value::as_u64) == Some(0)
+                && matches!(
+                    service.get("basis").and_then(Value::as_str),
+                    Some("local_broadcast_discovery" | "extended_checks")
+                );
+            if !synthetic {
+                return true;
+            }
+            let Some(checks) = service
+                .pointer("/fingerprint/protocol_checks")
+                .and_then(Value::as_array)
+            else {
+                return true;
+            };
+            let validated = serde_json::from_value::<Vec<crate::protocol_checks::ResultRow>>(
+                Value::Array(checks.clone()),
+            )
+            .is_ok_and(|checks| crate::protocol_checks::validate(&checks));
+            if !validated {
+                return true;
+            }
+            rows.extend(checks.iter().cloned());
+            false
+        });
+        object.insert("services".into(), Value::Array(services));
+        if !rows.is_empty() {
+            let discovery = object
+                .entry("discovery")
+                .or_insert_with(|| Value::Object(Map::new()));
+            if let Some(discovery) = discovery.as_object_mut() {
+                let checks = discovery
+                    .entry("host_checks")
+                    .or_insert_with(|| Value::Array(vec![]));
+                if let Some(checks) = checks.as_array_mut() {
+                    checks.extend(rows);
+                }
+            }
+        }
+    }
+}
+
 fn migrate_task_object(task: &mut Value) {
+    migrate_host_task(task);
     let Some(object) = task.as_object_mut() else {
         return;
     };
@@ -90,6 +154,24 @@ fn migrate_task_object(task: &mut Value) {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn legacy_host_migration_preserves_malformed_evidence_for_rejection() {
+        for checks in [
+            json!(false),
+            json!([{"id":"fixture","status":"invalid"}]),
+            json!([{"id":"fixture","status":"observed","details":{"field":["private\u{0000}value"]}}]),
+        ] {
+            let service = json!({"port":0,"basis":"extended_checks","fingerprint":{"protocol_checks":checks}});
+            let mut document =
+                json!({"version":1,"tasks":[{"assets":[{"services":[service.clone()]}]}]});
+            migrate_host_observations(&mut document);
+            assert_eq!(
+                document["tasks"][0]["assets"][0]["services"][0], service,
+                "Malformed metadata must remain available to the existing import/load validators"
+            );
+        }
+    }
 
     #[test]
     fn wraps_bare_task_array_and_fills_defaults() {

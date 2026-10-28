@@ -56,3 +56,14 @@ OAST also requires a pinned Interactsh server URL (public Interactsh is not used
 An optional minimum template severity filters noisy info/low matches before execution.
 The integration does not enable every Nuclei protocol or arbitrary executable
 extensions. See [NUCLEI.md](NUCLEI.md) for the exact feature boundary and validation.
+
+## Additional discovery integration
+
+Independent Rust profiles extend selected protocol discovery with etcd,
+Prometheus/exporters, ZooKeeper, OPC-UA, Ignition, RocketMQ and explicitly selected
+SAPControl metadata. Existing discovery gains UDP-only host handling, host/link
+observation separation, directed ARP, sourced identity evidence, MX/TXT/CNAME DNS
+records and offline SAP instance port preparation. See
+[ADVANCED-DISCOVERY.md](ADVANCED-DISCOVERY.md) for activation and bounds and
+[AUXILIARY-DISCOVERY-PLAN.md](AUXILIARY-DISCOVERY-PLAN.md) for the approved item map,
+validation and intentionally deferred work.

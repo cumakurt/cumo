@@ -327,6 +327,32 @@ impl<'a> Session<'a> {
         }
         Ok(bytes)
     }
+    /// EOF-delimited diagnostic responses must complete before the deadline.
+    pub fn read_to_eof(&mut self, limit: usize) -> Result<Vec<u8>, Error> {
+        if limit == 0 || limit > 32768 {
+            return Err(Error::ByteLimit);
+        }
+        let mut result = Vec::new();
+        loop {
+            let timeout = self.budget()?;
+            self.control
+                .set_read_timeout(Some(timeout))
+                .map_err(|_| Error::Connection)?;
+            let mut bytes = [0; 1024];
+            match self.io.read(&mut bytes) {
+                Ok(0) => return Ok(result),
+                Ok(n) => {
+                    if n > self.remaining || result.len() + n > limit {
+                        return Err(Error::ByteLimit);
+                    }
+                    self.remaining -= n;
+                    result.extend_from_slice(&bytes[..n]);
+                }
+                Err(error) if retryable(&error) => continue,
+                Err(_) => return Err(Error::Connection),
+            }
+        }
+    }
     /// Read an available bounded block for protocols with their own framing.
     pub fn chunk(&mut self, limit: usize) -> Result<Vec<u8>, Error> {
         if limit == 0 || limit > 8192 {

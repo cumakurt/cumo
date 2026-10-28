@@ -25,14 +25,18 @@ function buildAnalysis(tasks,{days='all',port='all',review='all',severity='all',
   const scoped=tasks.filter(task=>days==='all'||(analysisTime(task)>=now-Number(days)*86400&&analysisTime(task)<=now));
   const hosts=new Map(),endpoints=new Map(),observations=new Map(),udpStates=new Map();
   let udpUnanswered=0,icmpResponses=0;
+  const linkScopes=[];
   for(const task of scoped.slice().sort((a,b)=>analysisTime(a)-analysisTime(b))){
     const timestamp=analysisTime(task);
     for(const asset of task.assets||[]){
+      if(asset.host.startsWith('local-link:')){linkScopes.push({host:asset.host,taskId:task.id,checks:[...(asset.discovery?.host_checks||[]),...(asset.services||[]).filter(s=>Number(s.port)===0).flatMap(s=>s.fingerprint?.protocol_checks||[])]});continue;}
+
       let host=hosts.get(asset.host);
       if(!host){host={hasAsset:true,host:asset.host,taskId:task.id,taskName:task.name,first:timestamp,last:timestamp,responded:false,tasks:new Set(),search:[],endpoints:[],findings:[]};hosts.set(asset.host,host);}
+      host.hostChecks=[...(asset.discovery?.host_checks||[]),...(asset.services||[]).filter(s=>Number(s.port)===0).flatMap(s=>s.fingerprint?.protocol_checks||[])];
       host.hasAsset=true;host.first=Math.min(host.first,timestamp);host.last=timestamp;host.taskId=task.id;host.taskName=task.name;host.tasks.add(task.id);host.osFingerprint=asset.discovery?.os_fingerprint||null;
-      host.responded ||= Boolean(asset.services?.length||asset.discovery?.ping?.status==='responded'||asset.discovery?.udp?.some(p=>p.status==='responded'));
-      host.search.push(task.name,asset.tags,asset.notes);
+      host.responded ||= Boolean(asset.services?.some(s=>Number(s.port)>0)||asset.discovery?.host_checks?.some(c=>c.status==='observed')||asset.discovery?.ping?.status==='responded'||asset.discovery?.udp?.some(p=>p.status==='responded'));
+      host.search.push(task.name,asset.tags,asset.notes,...(asset.discovery?.identity_evidence||[]).flatMap(i=>[i.hostname,i.mac_address,i.source]));
       if(asset.discovery?.ping?.status==='responded')icmpResponses++;
       const record=(service,transport)=>{
         const key=analysisKey(asset.host,transport,service.port),previous=endpoints.get(key);
@@ -40,7 +44,7 @@ function buildAnalysis(tasks,{days='all',port='all',review='all',severity='all',
         const f=service.fingerprint||{};
         host.search.push(service.port,service.name,f.vendor,f.product,f.version,f.operating_system,...(f.technologies||[]).map(t=>t.name));
       };
-      for(const service of asset.services||[])record(service,'TCP');
+      for(const service of asset.services||[])if(Number(service.port)>0)record(service,String(service.protocol||'TCP').toUpperCase());
       for(const probe of asset.discovery?.udp||[]){
         host.search.push(probe.port,probe.protocol,probe.status);
         udpStates.set(analysisKey(asset.host,'UDP',probe.port),{...probe,host:asset.host,port:Number(probe.port),transport:'UDP',taskId:task.id,last:timestamp});
@@ -83,7 +87,7 @@ function buildAnalysis(tasks,{days='all',port='all',review='all',severity='all',
   const triageBacklog=visibleFindings.filter(f=>f.status==='open'||f.status==='reviewed').length;
   const visibleStateHosts=new Set(visibleHosts.map(host=>host.host));
   const savedStateSources=[...udpStates.values()].filter(record=>record.status!=='responded'&&visibleStateHosts.has(record.host)&&(port==='all'||Number(port)===record.port));
-  return {tasks:scoped,hosts:visibleHosts,endpoints:visibleEndpoints,savedStateSources,findings:visibleFindings,open,tcp,products,technologies,udpUnanswered,icmpResponses,
+  return {tasks:scoped,linkScopes:linkScopes.filter(s=>!needle||[s.host,...s.checks.map(c=>c.title)].join(' ').toLowerCase().includes(needle)),hosts:visibleHosts,endpoints:visibleEndpoints,savedStateSources,findings:visibleFindings,open,tcp,products,technologies,udpUnanswered,icmpResponses,
     ports:Array.from(new Set([...endpoints.values(),...observations.values(),...udpStates.values()].map(e=>e.port))).sort((a,b)=>a-b),
     vendors:analysisCount(tcp.map(e=>e.fingerprint?.vendor||e.fingerprint?.hardware_vendor).filter(Boolean)),
     operatingSystems:analysisCount(Array.from(operatingSystemsByHost.values())),

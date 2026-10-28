@@ -34,10 +34,16 @@ pub struct Options {
     #[serde(default = "default_trace_hops")]
     pub trace_hops: u8,
     pub local_neighbor: bool,
+    pub arp_discovery: bool,
     pub extended_checks: bool,
+    /// Optional selected protocol profile on nonstandard ports. Empty uses port applicability.
+    pub discovery_profile: String,
+    /// Explicit fixed read-only SAPControl calls.
+    pub sap_control: bool,
     pub coap_resource: String,
     /// Explicit domain for pinned selected-peer DNS diagnostics; empty disables them.
     pub dns_zone: String,
+    pub dns_record_types: Vec<String>,
     /// Explicit single directory object for anonymous base-scope metadata.
     pub ldap_search_base: String,
     /// Explicit read-only HTTP paths; 401/403 HEAD may gate one GET comparison.
@@ -204,9 +210,13 @@ impl Default for Options {
             trace_port: default_trace_port(),
             trace_hops: default_trace_hops(),
             local_neighbor: false,
+            arp_discovery: false,
             extended_checks: false,
+            discovery_profile: String::new(),
+            sap_control: false,
             coap_resource: crate::native_coap::DEFAULT_RESOURCE.into(),
             dns_zone: String::new(),
+            dns_record_types: Vec::new(),
             ldap_search_base: String::new(),
             http_metadata_paths: Vec::new(),
             http_virtual_hosts: Vec::new(),
@@ -318,6 +328,47 @@ fn validate_identity_candidates(candidates: &[String]) -> Result<(), String> {
 }
 
 pub fn validate(options: &Options) -> Result<(), String> {
+    if ![
+        "",
+        "etcd",
+        "prometheus",
+        "exporter",
+        "zookeeper",
+        "opcua",
+        "ignition",
+        "rocketmq",
+        "sapcontrol",
+    ]
+    .contains(&options.discovery_profile.as_str())
+        || ((!options.discovery_profile.is_empty() || options.sap_control)
+            && !options.extended_checks)
+    {
+        return Err(
+            "Selected discovery profile requires extended checks and a supported protocol".into(),
+        );
+    }
+    if options.dns_record_types.len() > 3
+        || options
+            .dns_record_types
+            .iter()
+            .any(|t| !["MX", "TXT", "CNAME"].contains(&t.as_str()))
+        || options
+            .dns_record_types
+            .iter()
+            .collect::<BTreeSet<_>>()
+            .len()
+            != options.dns_record_types.len()
+        || (!options.dns_record_types.is_empty()
+            && (!options.extended_checks || options.dns_zone.is_empty()))
+    {
+        return Err("DNS record inventory requires extended checks, an explicit zone and unique MX/TXT/CNAME types".into());
+    }
+    if (!options.discovery_profile.is_empty() || options.sap_control) && !options.tcp {
+        return Err("Selected protocol profiles and SAPControl require TCP discovery".into());
+    }
+    if options.discovery_profile == "sapcontrol" && !options.sap_control {
+        return Err("SAPControl profile requires the explicit read-only SAPControl option".into());
+    }
     crate::native_known_keys::validate(&options.known_tls_fingerprints)?;
     crate::native_dns_candidates::validate_candidates(&options.dns_zone, &options.dns_candidates)?;
     crate::native_dns_candidates::validate_ipv6_scope(&options.dns_ipv6_scope)?;
@@ -579,8 +630,13 @@ pub fn validate(options: &Options) -> Result<(), String> {
     if !options.ldap_search_base.is_empty() && (!options.tcp || !options.extended_checks) {
         return Err("Explicit LDAP object metadata requires TCP and extended checks".into());
     }
-    if !options.tcp && !options.dns_zone.is_empty() {
-        return Err("Explicit DNS zone diagnostics require TCP discovery".into());
+    let udp_records =
+        options.udp && ports(options)?.contains(&53) && !options.dns_record_types.is_empty();
+    if !(options.tcp || options.dns_zone.is_empty() || udp_records) {
+        return Err(
+            "Explicit DNS zone diagnostics require TCP discovery or selected UDP record inventory"
+                .into(),
+        );
     }
     if !options.extended_checks && !options.dns_zone.is_empty() {
         return Err("Explicit DNS zone diagnostics require extended native checks".into());
@@ -642,6 +698,7 @@ pub fn validate(options: &Options) -> Result<(), String> {
         && !options.llmnr
         && !options.trace_route
         && !options.local_neighbor
+        && !options.arp_discovery
         && !options.local_broadcast_discovery
         && ports(options)?.is_empty()
     {
@@ -652,7 +709,14 @@ pub fn validate(options: &Options) -> Result<(), String> {
             "Enable TCP, UDP, ICMP, mDNS, UPnP, NetBIOS, LLMNR or local broadcast discovery".into(),
         );
     }
-    ports(options)?;
+    let selected = ports(options)?;
+    if selected.len()
+        + usize::from(options.netbios && !selected.contains(&137))
+        + usize::from(options.llmnr && !selected.contains(&5355))
+        > 128
+    {
+        return Err("Select at most 128 total UDP and directed name-service ports".into());
+    }
     Ok(())
 }
 pub fn probe_count(options: &Options) -> usize {
@@ -667,6 +731,7 @@ pub fn probe_count(options: &Options) -> usize {
             0
         }
         + usize::from(options.local_neighbor)
+        + usize::from(options.arp_discovery)
 }
 
 /// Maximum progress units reserved per host for the liveness gate.
@@ -726,6 +791,9 @@ pub fn liveness_tcp_ports(selected: &[u16]) -> Vec<u16> {
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Report {
+    /// Host/link metadata is not an open transport service.
+    pub host_checks: Vec<crate::protocol_checks::ResultRow>,
+    pub identity_evidence: Vec<crate::native_metadata::Identity>,
     pub address: Option<String>,
     pub ping: Option<PingResult>,
     pub liveness: Option<LivenessReport>,
@@ -939,6 +1007,9 @@ pub fn validate_report(report: &Report) -> Result<(), String> {
         .address
         .as_ref()
         .is_some_and(|a| a.parse::<IpAddr>().is_err())
+        || !crate::protocol_checks::validate(&report.host_checks)
+        || report.identity_evidence.len() > 16
+        || report.identity_evidence.iter().any(|i| !i.valid())
         || report.udp.len() > 128
         || report.ping.as_ref().is_some_and(|p| !validate_ping(p))
         || report.liveness.as_ref().is_some_and(|liveness| {
@@ -1250,6 +1321,7 @@ fn ssdp_query(address: SocketAddr) -> Vec<u8> {
     )
     .into_bytes()
 }
+#[cfg(test)]
 fn llmnr_a_query(transaction_id: u16, label: &str) -> Vec<u8> {
     let mut packet = Vec::with_capacity(64);
     packet.extend(transaction_id.to_be_bytes());
@@ -1264,13 +1336,6 @@ fn llmnr_a_query(transaction_id: u16, label: &str) -> Vec<u8> {
     packet
 }
 
-fn udp_exchange(
-    address: SocketAddr,
-    packet: &[u8],
-    timeout: Duration,
-) -> Result<Vec<u8>, std::io::Error> {
-    udp_exchange_on(address, packet, timeout, "")
-}
 fn udp_exchange_on(
     address: SocketAddr,
     packet: &[u8],
@@ -1315,7 +1380,12 @@ fn udp_error_observation(port: u16, protocol: &str, error: std::io::Error) -> Ud
 }
 
 /// Directed IPv4 NetBIOS node-status query. Does not invent TCP services or hosts.
-pub fn netbios_probe(ip: IpAddr, timeout: Duration) -> Option<UdpObservation> {
+pub fn netbios_probe_on(
+    ip: IpAddr,
+    timeout: Duration,
+    interface: &str,
+    active: &mut dyn FnMut() -> bool,
+) -> Option<UdpObservation> {
     if !ip.is_ipv4() {
         return None;
     }
@@ -1323,47 +1393,66 @@ pub fn netbios_probe(ip: IpAddr, timeout: Duration) -> Option<UdpObservation> {
         crate::native_wire::Endpoint {
             address: SocketAddr::new(ip, 137),
             host: "",
-            interface: "",
+            interface,
             tls: false,
         },
         timeout,
-        &mut || true,
+        active,
     ))
 }
 
-/// Directed IPv4 LLMNR A query. Silence remains unknown; never creates assets alone.
-pub fn llmnr_probe(ip: IpAddr, timeout: Duration) -> Option<UdpObservation> {
-    let IpAddr::V4(v4) = ip else {
+pub fn llmnr_probe_on(
+    ip: IpAddr,
+    timeout: Duration,
+    interface: &str,
+    active: &mut dyn FnMut() -> bool,
+) -> Option<UdpObservation> {
+    if !ip.is_ipv4() {
         return None;
-    };
-    let address = SocketAddr::new(IpAddr::V4(v4), 5355);
-    let id = u16::from_be_bytes([nonce()[6], nonce()[7]]);
-    let packet = llmnr_a_query(id, "cumo-probe");
-    Some(match udp_exchange(address, &packet, timeout) {
-        Ok(reply) if reply.len() >= 12 && reply[..2] == packet[..2] && reply[2] & 0x80 != 0 => {
-            UdpObservation {
-                port: 5355,
-                status: "responded".into(),
-                protocol: "llmnr".into(),
-                evidence: format!(
-                    "Correlated LLMNR A reply · RCODE {} · directed unicast only",
-                    reply[3] & 15
-                ),
-                records: vec![],
-            }
-        }
-        Ok(reply) => UdpObservation {
+    }
+    let address = SocketAddr::new(ip, 5355);
+    let packet = crate::native_llmnr_resolve::probe(u16::from_be_bytes([nonce()[6], nonce()[7]]));
+    let result = (|| {
+        let mut wire = crate::native_wire::Datagram::connect(
+            crate::native_wire::Endpoint {
+                address,
+                host: "",
+                interface,
+                tls: false,
+            },
+            crate::native_wire::deadline(timeout),
+            active,
+        )?;
+        wire.send(&packet)?;
+        let reply = wire.receive()?;
+        let ad = crate::native_llmnr_resolve::parse_reply(&packet, address, &reply)
+            .ok_or(crate::native_wire::Error::InvalidResponse)?;
+        Ok::<_, crate::native_wire::Error>(UdpObservation {
             port: 5355,
             status: "responded".into(),
-            protocol: "llmnr".into(),
+            protocol: "LLMNR".into(),
             evidence: format!(
-                "UDP reply on 5355 without correlated LLMNR header · {} bytes",
-                reply.len()
+                "Correlated directed LLMNR reply; RCODE {}; returned addresses are advertisements only",
+                ad.rcode
             ),
-            records: vec![],
-        },
-        Err(error) => udp_error_observation(5355, "llmnr", error),
-    })
+            records: ad
+                .addresses
+                .into_iter()
+                .map(|value| Record {
+                    kind: "LLMNR".into(),
+                    name: "address_advertisement".into(),
+                    value,
+                })
+                .collect(),
+        })
+    })();
+    Some(result.unwrap_or_else(|error| UdpObservation {
+        port: 5355,
+        status: "unknown".into(),
+        protocol: "LLMNR (unverified)".into(),
+        evidence: error.reason().into(),
+        records: vec![],
+    }))
 }
 
 #[cfg(test)]

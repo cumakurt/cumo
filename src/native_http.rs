@@ -70,6 +70,7 @@ enum Method {
     AgentHead,
     MobileHead,
     Get,
+    MetricsGet,
     Options,
     Trace,
     HostlessGet,
@@ -122,6 +123,7 @@ impl Method {
             Self::McmpDump => "DUMP",
             Self::SvnProperties | Self::SvnCollection | Self::WebDavProperties => "PROPFIND",
             Self::Get
+            | Self::MetricsGet
             | Self::CorsGet
             | Self::CorsAlternateGet
             | Self::HostlessGet
@@ -222,6 +224,14 @@ fn parse(bytes: &[u8]) -> Option<Response> {
     parse_message(bytes, false, true)
 }
 fn parse_message(bytes: &[u8], header_only: bool, eof: bool) -> Option<Response> {
+    parse_message_bounded(bytes, header_only, eof, 32768)
+}
+fn parse_message_bounded(
+    bytes: &[u8],
+    header_only: bool,
+    eof: bool,
+    body_limit: usize,
+) -> Option<Response> {
     let end = bytes.windows(4).position(|w| w == b"\r\n\r\n")?;
     if end > 16384 {
         return None;
@@ -362,7 +372,7 @@ fn parse_message(bytes: &[u8], header_only: bool, eof: bool) -> Option<Response>
                 }
                 break;
             }
-            if size > 32768usize.saturating_sub(out.len())
+            if size > body_limit.saturating_sub(out.len())
                 || input.len() < size.saturating_add(2)
                 || input[size..size + 2] != *b"\r\n"
             {
@@ -377,10 +387,10 @@ fn parse_message(bytes: &[u8], header_only: bool, eof: bool) -> Option<Response>
             return None;
         }
         let length = length.parse::<usize>().ok()?;
-        if length > 32768 || body.len() != length {
+        if length > body_limit || body.len() != length {
             return None;
         }
-    } else if !eof || body.len() > 32768 {
+    } else if !eof || body.len() > body_limit {
         return None;
     }
     if ambiguous_headers.contains("content-encoding")
@@ -638,7 +648,13 @@ fn request(
     let mut bytes = Vec::new();
     let mut eof = false;
     let mut block = [0u8; 4096];
-    while bytes.len() < 49152 && Instant::now() < deadline && active() {
+    let body_limit = if method == Method::MetricsGet {
+        1_048_576
+    } else {
+        32768
+    };
+    let wire_limit = body_limit + 16384;
+    while bytes.len() < wire_limit && Instant::now() < deadline && active() {
         control
             .set_read_timeout(Some(
                 deadline
@@ -647,7 +663,7 @@ fn request(
                     .max(Duration::from_millis(1)),
             ))
             .map_err(|e| e.to_string())?;
-        let n = match io.read(&mut block[..(49152 - bytes.len()).min(4096)]) {
+        let n = match io.read(&mut block[..(wire_limit - bytes.len()).min(4096)]) {
             Ok(n) => n,
             Err(e)
                 if matches!(
@@ -669,14 +685,14 @@ fn request(
         if method.head() && bytes.windows(4).any(|w| w == b"\r\n\r\n") {
             break;
         }
-        if parse_message(&bytes, false, false).is_some() {
+        if parse_message_bounded(&bytes, false, false, body_limit).is_some() {
             break;
         }
     }
     if !active() {
         return Err("HTTP diagnostic cancelled".into());
     }
-    let mut response = parse_message(&bytes, method.head(), eof)
+    let mut response = parse_message_bounded(&bytes, method.head(), eof, body_limit)
         .ok_or("HTTP response was incomplete or exceeded parser bounds")?;
     response.request_time = request_time;
     response.trace_marker = trace_marker;
@@ -746,6 +762,81 @@ pub(crate) fn selected_resource(
         body: response.body,
     })
 }
+/// Exporter metadata permits a larger complete text response without widening
+/// the ordinary HTTP API/parser limits.
+pub(crate) fn selected_metrics(
+    endpoint: crate::native_wire::Endpoint<'_>,
+    deadline: Instant,
+    active: &mut dyn FnMut() -> bool,
+) -> Result<SelectedResource, crate::native_wire::Error> {
+    use crate::native_wire::Error;
+    if !endpoint.is_unicast() || !active() {
+        return Err(Error::Cancelled);
+    }
+    let target = crate::targets::Target {
+        host: endpoint.host.into(),
+        scheme: Some(if endpoint.tls { "https" } else { "http" }.into()),
+        port: Some(endpoint.address.port()),
+        path: "/metrics".into(),
+    };
+    let budget = deadline
+        .checked_duration_since(Instant::now())
+        .ok_or(Error::Deadline)?;
+    let response = request(
+        endpoint.address,
+        &target,
+        if endpoint.tls { "https" } else { "http" },
+        endpoint.interface,
+        (Method::MetricsGet, "/metrics", false, false),
+        budget,
+        active,
+    )
+    .map_err(|_| Error::InvalidResponse)?;
+    Ok(SelectedResource {
+        status: response.status,
+        mime: response.headers.get("content-type").cloned(),
+        location: None,
+        body: response.body,
+    })
+}
+
+/// Only these fixed SOAP operations are sent; arbitrary SOAP bodies are not accepted.
+pub(crate) fn sap_control_resource(
+    endpoint: crate::native_wire::Endpoint<'_>,
+    path: &str,
+    action: &str,
+    deadline: Instant,
+    active: &mut dyn FnMut() -> bool,
+) -> Result<SelectedResource, crate::native_wire::Error> {
+    use crate::native_wire::{Error, Session};
+    if !endpoint.is_unicast()
+        || !["GetVersionInfo", "GetInstanceProperties", "GetProcessList"].contains(&action)
+        || crate::native_http_resources::validate_paths(&[path.to_owned()]).is_err()
+        || endpoint.host.contains(['\r', '\n'])
+    {
+        return Err(Error::InvalidResponse);
+    }
+    let body = format!(
+        "<s:Envelope xmlns:s=\"http://schemas.xmlsoap.org/soap/envelope/\"><s:Body><{action} xmlns=\"urn:SAPControl\"/></s:Body></s:Envelope>"
+    );
+    let request = format!(
+        "POST {path} HTTP/1.1\r\nHost: {}:{}\r\nContent-Type: text/xml; charset=utf-8\r\nSOAPAction: \"\"\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        crate::targets::authority(endpoint.host),
+        endpoint.address.port(),
+        body.len()
+    );
+    let mut session = Session::connect(endpoint, deadline, active)?;
+    session.send(request.as_bytes())?;
+    let bytes = session.read_to_eof(32768)?;
+    let response = parse_message(&bytes, false, true).ok_or(Error::InvalidResponse)?;
+    Ok(SelectedResource {
+        status: response.status,
+        mime: response.headers.get("content-type").cloned(),
+        location: None,
+        body: response.body,
+    })
+}
+
 /// Bounded read-only workflow response. Raw values stay in memory until projection.
 pub(crate) struct WorkflowResponse {
     pub status: u16,

@@ -225,6 +225,33 @@ pub fn probe_on(
                 &mut *active,
             );
         }
+        if port == 53 && !options.dns_record_types.is_empty() {
+            let initial = observation.evidence.clone();
+            append_workflow_rows(
+                &mut observation,
+                endpoint,
+                "DNS",
+                vec![crate::native_dns_zone::records(
+                    endpoint,
+                    &options.dns_zone,
+                    &options.dns_record_types,
+                    true,
+                    timeout,
+                    &mut *active,
+                )],
+            );
+            if observation.protocol == "DNS" && observation.status == "responded" {
+                observation.evidence = "Correlated selected-owner DNS record replies established the protocol independently of the initial identity probe. Returned names and addresses are advertisements only".into();
+                observation.records.insert(
+                    0,
+                    crate::advanced::Record {
+                        kind: "DNS discovery".into(),
+                        name: "initial_probe_outcome".into(),
+                        value: initial,
+                    },
+                );
+            }
+        }
         if port == 53 && observation.protocol == "DNS" {
             observation
                 .records
@@ -518,6 +545,117 @@ fn rows_observation(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn selected_dns_records_work_when_the_initial_chaos_identity_probe_is_silent() {
+        use std::{
+            net::UdpSocket,
+            sync::{
+                Arc,
+                atomic::{AtomicBool, Ordering},
+            },
+            time::Instant,
+        };
+        let socket =
+            UdpSocket::bind("127.0.0.3:53").expect("exclusive loopback DNS record fixture");
+        socket
+            .set_read_timeout(Some(Duration::from_millis(20)))
+            .unwrap();
+        let address = socket.local_addr().unwrap();
+        let stopped = Arc::new(AtomicBool::new(false));
+        let stop = stopped.clone();
+        let server = std::thread::spawn(move || {
+            let deadline = Instant::now() + Duration::from_secs(3);
+            let mut first = true;
+            let mut kinds = Vec::new();
+            while !stop.load(Ordering::Relaxed) && Instant::now() < deadline {
+                let mut packet = [0; 8192];
+                let (length, peer) = match socket.recv_from(&mut packet) {
+                    Ok(v) => v,
+                    Err(e)
+                        if matches!(
+                            e.kind(),
+                            std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+                        ) =>
+                    {
+                        continue;
+                    }
+                    Err(e) => panic!("{e}"),
+                };
+                if first {
+                    first = false;
+                    continue;
+                }
+                let request = &packet[..length];
+                let mut at = 12;
+                let owner = crate::native_dnssd::name(request, &mut at).unwrap();
+                let kind = u16::from_be_bytes(request[at..at + 2].try_into().unwrap());
+                let class = u16::from_be_bytes(request[at + 2..at + 4].try_into().unwrap());
+                let selected = class == 1
+                    && owner == vec![b"example".to_vec(), b"test".to_vec()]
+                    && [15, 16, 5].contains(&kind);
+                let mut reply = request[..at + 4].to_vec();
+                reply[2] = 0x80;
+                reply[3] = if selected { 0 } else { 5 };
+                reply[6..12].fill(0);
+                if selected {
+                    kinds.push(kind);
+                    reply[7] = 1;
+                    let body = match kind {
+                        15 => b"\0\x0a\x04mail\x07example\x04test\0".as_slice(),
+                        16 => b"\x03one\x03two",
+                        5 => b"\x05alias\x07example\x04test\0",
+                        _ => unreachable!(),
+                    };
+                    reply.extend([0xc0, 0x0c]);
+                    reply.extend(kind.to_be_bytes());
+                    reply.extend([0, 1, 0, 0, 0, 60]);
+                    reply.extend((body.len() as u16).to_be_bytes());
+                    reply.extend(body);
+                }
+                socket.send_to(&reply, peer).unwrap();
+            }
+            kinds
+        });
+        let options = Options {
+            extended_checks: true,
+            dns_zone: "example.test".into(),
+            dns_record_types: vec!["MX".into(), "TXT".into(), "CNAME".into()],
+            ..Default::default()
+        };
+        let observation = probe_on(
+            Endpoint {
+                address,
+                host: "127.0.0.3",
+                interface: "",
+                tls: false,
+            },
+            &options,
+            Duration::from_millis(20),
+            &mut || true,
+        );
+        stopped.store(true, Ordering::Relaxed);
+        let kinds = server.join().unwrap();
+        assert_eq!(kinds, [15, 16, 5]);
+        assert_eq!(observation.status, "responded");
+        assert_eq!(observation.protocol, "DNS");
+        assert!(
+            observation
+                .records
+                .iter()
+                .any(|r| r.name == "native-dns-record-inventory/status" && r.value == "observed")
+        );
+        assert!(
+            observation
+                .records
+                .iter()
+                .any(|r| r.name == "initial_probe_outcome")
+        );
+        crate::advanced::validate_report(&crate::advanced::Report {
+            udp: vec![observation],
+            ..Default::default()
+        })
+        .unwrap();
+    }
     #[test]
     fn opt_in_inventory_append_preserves_base_evidence_and_typed_failure_without_open_inference() {
         let endpoint = Endpoint {

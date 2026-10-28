@@ -111,7 +111,7 @@ pub fn check(
     if advanced.trace_route && allowed.binary_search(&advanced.trace_port).is_err() {
         return Err("Path UDP port exceeds the central allowed-port policy".into());
     }
-    if advanced.icmp_ping || advanced.local_neighbor {
+    if advanced.icmp_ping || advanced.local_neighbor || advanced.arp_discovery {
         return Err(
             "ICMP is outside this port-scoped central policy; disable it for governed scans".into(),
         );

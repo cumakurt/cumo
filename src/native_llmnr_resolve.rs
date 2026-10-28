@@ -45,60 +45,48 @@ fn word(bytes: &[u8], at: usize) -> Option<u16> {
     Some(u16::from_be_bytes(bytes.get(at..at + 2)?.try_into().ok()?))
 }
 
-fn skip_name(bytes: &[u8], at: &mut usize) -> Option<()> {
-    loop {
-        let len = *bytes.get(*at)? as usize;
-        *at += 1;
-        if len == 0 {
-            return Some(());
-        }
-        if len >= 0xc0 {
-            *at += 1;
-            return Some(());
-        }
-        if len > 63 {
-            return None;
-        }
-        *at += len;
-    }
-}
-
 /// Parse a correlated LLMNR response with A answers.
 pub(crate) fn parse_reply(request: &[u8], from: SocketAddr, reply: &[u8]) -> Option<Advertisement> {
-    if reply.len() < 12 || reply.len() > native_broadcast_scope::MAX_DATAGRAM {
-        return None;
-    }
-    if reply[..2] != request[..2] {
-        return None;
-    }
-    if reply[2] & 0x80 == 0 {
+    if request.len() < 12
+        || reply.len() < 12
+        || reply.len() > native_broadcast_scope::MAX_DATAGRAM
+        || reply[..2] != request[..2]
+        || reply[2] & 0xf8 != 0x80
+        || word(reply, 8)? != 0
+        || word(reply, 10)? != 0
+    {
         return None;
     }
     let rcode = reply[3] & 0x0f;
     let qd = word(reply, 4)? as usize;
     let an = word(reply, 6)? as usize;
-    if qd > 1 || an > 8 {
+    if qd != 1 || an > 8 || (rcode != 0 && an != 0) {
         return None;
     }
+    let mut question = 12;
+    let expected = crate::native_dnssd::name(request, &mut question).ok()?;
     let mut at = 12;
-    for _ in 0..qd {
-        skip_name(reply, &mut at)?;
-        at += 4;
+    if crate::native_dnssd::name(reply, &mut at).ok()? != expected
+        || reply.get(at..at + 4)? != request.get(question..question + 4)?
+    {
+        return None;
     }
+    at += 4;
     let mut addresses = Vec::new();
     for _ in 0..an {
-        skip_name(reply, &mut at)?;
+        let owner = crate::native_dnssd::name(reply, &mut at).ok()?;
         let rtype = word(reply, at)?;
         let class = word(reply, at + 2)?;
         let rdlen = word(reply, at + 8)? as usize;
         at += 10;
         let rdata = reply.get(at..at + rdlen)?;
         at += rdlen;
-        if rtype == 1 && class == 1 && rdlen == 4 {
-            addresses.push(Ipv4Addr::new(rdata[0], rdata[1], rdata[2], rdata[3]).to_string());
+        if owner != expected || rtype != 1 || class != 1 || rdlen != 4 {
+            return None;
         }
+        addresses.push(Ipv4Addr::new(rdata[0], rdata[1], rdata[2], rdata[3]).to_string());
     }
-    if addresses.is_empty() && an > 0 {
+    if at != reply.len() {
         return None;
     }
     // Empty answers with rcode remain informative advertisements of a responder.

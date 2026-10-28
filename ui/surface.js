@@ -60,6 +60,19 @@ function buildSurfaceGraph(data,adReports=[],filters={}){
    remember(correlation,f);
   }
  }
+ // Host/link evidence is visible without manufacturing a transport endpoint.
+ if((!filters.protocol||filters.protocol==='all')&&(!filters.domain||filters.domain==='all')){
+  for(const host of data.hosts||[]){
+   if(!surfaceInRange(host.host,filters.range||''))continue;
+   const checks=host.hostChecks||[];if(!checks.length)continue;
+   const hostId='host:'+host.host;add(hostId,'host',host.host,{host:host.host,task_id:host.taskId});
+   for(const check of checks){const id=JSON.stringify(['host_evidence',host.host,check.id]);add(id,'evidence',check.title,{host:host.host,verification:check.status,evidence:check.evidence,checks:[check],task_id:host.taskId});link(hostId,id,'host_evidence','Host-scoped observation; no open transport port is implied');if(check.status==='not_assessed')unknown.add(id);}
+  }
+  if(!filters.range)for(const scope of data.linkScopes||[]){
+   const scopeId='scope:'+scope.host;add(scopeId,'scope',scope.host,{task_id:scope.taskId});
+   for(const check of scope.checks){const id=JSON.stringify(['link_evidence',scope.host,check.id]);add(id,'evidence',check.title,{verification:check.status,evidence:check.evidence,checks:[check],task_id:scope.taskId});link(scopeId,id,'link_evidence','Local-link advertisement; no host or transport service is established');if(check.status==='not_assessed')unknown.add(id);}
+  }
+ }
  const seenAd=new Set();
  for(const report of reports)for(const dc of report.controllers||[]){
   const hosts=new Set([...(aliases.get(dc.address)||[]),...(aliases.get(dc.hostname)||[])]);

@@ -21,6 +21,8 @@ pub struct Run {
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Host {
+    #[serde(default)]
+    pub udp: Vec<crate::advanced::UdpObservation>,
     pub address: String,
     pub responded: Vec<u16>,
     pub refused: Vec<u16>,
@@ -53,6 +55,30 @@ pub fn begin(w: &mut Workspace, id: &str) {
         w.assurance.coverage.remove(&oldest);
     }
 }
+/// Retain attempted datagram evidence without asserting that the host is alive.
+pub fn record_udp(
+    w: &mut Workspace,
+    id: &str,
+    host: &str,
+    ip: &str,
+    observations: &[crate::advanced::UdpObservation],
+) {
+    let Some(run) = w.assurance.coverage.get_mut(id) else {
+        return;
+    };
+    if observations.is_empty() {
+        return;
+    }
+    if run.recorded >= MAX_RECORDS {
+        run.truncated = true;
+        return;
+    }
+    let entry = run.hosts.entry(host.into()).or_default();
+    entry.address = ip.into();
+    entry.udp = observations.iter().take(128).cloned().collect();
+    run.recorded += 1;
+}
+
 pub fn record(w: &mut Workspace, id: &str, host: &str, ip: &str, port: u16, state: &str) {
     let Some(run) = w.assurance.coverage.get_mut(id) else {
         return;
@@ -130,7 +156,12 @@ pub fn validate(runs: &BTreeMap<String, Run>) -> Result<(), String> {
             r.recorded > MAX_RECORDS
                 || r.hosts.len() > 65536
                 || r.hosts.values().any(|host| {
-                    host.reasons.len() > MAX_RECORDS
+                    crate::advanced::validate_report(&crate::advanced::Report {
+                        udp: host.udp.clone(),
+                        ..Default::default()
+                    })
+                    .is_err()
+                        || host.reasons.len() > MAX_RECORDS
                         || host
                             .reasons
                             .iter()
@@ -190,6 +221,13 @@ pub fn outcome(
             .iter()
             .find(|a| a.host == host)
             .and_then(|a| a.discovery.udp.iter().find(|p| p.port == port))
+            .or_else(|| {
+                w.assurance
+                    .coverage
+                    .get(&t.id)
+                    .and_then(|r| r.hosts.get(host))
+                    .and_then(|h| h.udp.iter().find(|p| p.port == port))
+            })
         {
             return (
                 match probe.status.as_str() {

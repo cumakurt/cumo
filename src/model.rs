@@ -61,6 +61,10 @@ impl DesktopCapture {
 }
 
 impl Service {
+    pub fn is_endpoint(&self) -> bool {
+        self.port > 0 && ["tcp", "udp"].contains(&self.protocol.to_ascii_lowercase().as_str())
+    }
+
     pub fn screenshot_names(&self) -> impl Iterator<Item = &str> {
         self.web_pages
             .iter()
@@ -594,7 +598,7 @@ pub fn preview_task_endpoints(request: &NewTask) -> Result<(Vec<String>, Vec<u16
     if request.advanced.trace_route && hosts.len() > 256 {
         return Err("Path probing is limited to 256 explicit targets per task".into());
     }
-    if request.advanced.local_neighbor && hosts.len() > 4096 {
+    if (request.advanced.local_neighbor || request.advanced.arp_discovery) && hosts.len() > 4096 {
         return Err("Local neighbor discovery is limited to 4096 targets per task".into());
     }
     let ports = if request.advanced.tcp {

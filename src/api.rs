@@ -325,6 +325,15 @@ pub fn dispatch(
         return serde_json::to_value(crate::native_unittest::selfcheck()?)
             .map_err(|_| "Unittest self-check encoding failed".into());
     }
+    if method == "POST" && path == "/api/native/prepare-sap-ports" {
+        if body.len() > 2048 {
+            return Err("SAP port preparation request exceeds 2 KiB".into());
+        }
+        let request = serde_json::from_slice::<crate::native_sap_ports::Request>(body)
+            .map_err(|_| "Invalid SAP instance request")?;
+        return serde_json::to_value(crate::native_sap_ports::prepare(request)?)
+            .map_err(|_| "SAP port preparation encoding failed".into());
+    }
     if method == "POST" && path == "/api/native/prepare-targets" {
         if body.len() > 65536 {
             return Err("Target preparation request exceeds 64 KiB".into());
@@ -362,6 +371,11 @@ pub fn dispatch(
     }
     if method == "POST" && path == "/api/scan/preview" {
         let request: NewTask = decode(body)?;
+        if request.advanced.arp_discovery {
+            crate::native_broadcast_scope::require_interface(
+                &db.workspace.settings.network_interface,
+            )?;
+        }
         let (hosts, ports) = crate::model::preview_task_endpoints(&request)?;
         crate::scan_policy::check(
             &db.workspace.assurance.policy,
@@ -848,6 +862,7 @@ pub fn dispatch(
         },
         "/api/tasks"=> {
             let request:NewTask=decode(body)?;
+            if request.advanced.arp_discovery { crate::native_broadcast_scope::require_interface(&db.workspace.settings.network_interface)?; }
             if request.advanced.netbus_inventory {
                 crate::auth::validate_netbus_inventory(&request.audit)?;
             } else {
@@ -1007,7 +1022,10 @@ pub fn dispatch(
                             if page.screenshot.take().is_some() {page.screenshot_error=Some("Screenshot files are not included in JSON backups; run a new port analysis to capture again".into());}
                         }
                     }
-                    if parse_targets(&asset.host)?.len()!=1 || asset.services.len()>65535 || asset.notes.len()>8000 || asset.tags.len()>300 || asset.services.iter().any(|s|s.port==0 || s.evidence.len()>8192 || s.name.len()>120) {return Err("Invalid imported asset".into());}
+                    let valid_host = if let Some(interface) = asset.host.strip_prefix("local-link:") {
+                        crate::net_policy::validate_interface_name(interface).is_ok() && asset.services.is_empty()
+                    } else { parse_targets(&asset.host)?.len() == 1 };
+                    if !valid_host || asset.services.len()>65535 || asset.notes.len()>8000 || asset.tags.len()>300 || asset.services.iter().any(|s|s.port==0 || s.evidence.len()>8192 || s.name.len()>120) {return Err("Invalid imported asset".into());}
                 }
                 if task.findings.iter().any(|f|! ["critical","high","medium","low","info"].contains(&f.severity.as_str()) || !["open","reviewed","accepted","resolved","not_applicable"].contains(&f.status.as_str()) || f.evidence.len()>16000 || f.title.len()>300 || f.references.len()>8 || f.references.iter().any(|url|url.len()>2048 || !(url.starts_with("https://")||url.starts_with("http://"))) || f.cvss_score.is_some_and(|score|!score.is_finite()||!(0.0..=10.0).contains(&score)) || f.history.len()>64 || f.history.iter().any(|event| !["observed","status_changed","intelligence_reassessment"].contains(&event.action.as_str()) || !["open","reviewed","accepted","resolved","not_applicable"].contains(&event.status.as_str()) || event.evidence.len()>16000)) {return Err("Invalid imported finding".into());}
                 crate::nuclei::validate_report(&task.nuclei_report)?;

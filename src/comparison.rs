@@ -125,7 +125,7 @@ fn service_summary(service: &crate::model::Service) -> String {
 fn cert_map(task: &Task) -> BTreeMap<(String, u16, String), String> {
     let mut map = BTreeMap::new();
     for asset in &task.assets {
-        for service in &asset.services {
+        for service in asset.services.iter().filter(|s| s.is_endpoint()) {
             let token = tls_token(service);
             // Keep empty tokens so first/absent certificate evidence on a retained
             // service is visible, and distinguish transports sharing a port.
@@ -145,7 +145,7 @@ fn cert_map(task: &Task) -> BTreeMap<(String, u16, String), String> {
 fn service_map(task: &Task) -> BTreeMap<(String, u16, String), String> {
     let mut services = BTreeMap::new();
     for asset in &task.assets {
-        for service in &asset.services {
+        for service in asset.services.iter().filter(|s| s.is_endpoint()) {
             services.insert(
                 (
                     asset.host.clone(),
@@ -236,8 +236,18 @@ pub fn compare(baseline: &Task, current: &Task) -> Result<ScanComparison, String
     }
 
     let same_scope = same_scope(baseline, current);
-    let baseline_hosts: BTreeSet<String> = baseline.assets.iter().map(|a| a.host.clone()).collect();
-    let current_hosts: BTreeSet<String> = current.assets.iter().map(|a| a.host.clone()).collect();
+    let baseline_hosts: BTreeSet<String> = baseline
+        .assets
+        .iter()
+        .filter(|a| !a.host.starts_with("local-link:"))
+        .map(|a| a.host.clone())
+        .collect();
+    let current_hosts: BTreeSet<String> = current
+        .assets
+        .iter()
+        .filter(|a| !a.host.starts_with("local-link:"))
+        .map(|a| a.host.clone())
+        .collect();
     let added_hosts: Vec<String> = current_hosts.difference(&baseline_hosts).cloned().collect();
     let missing_hosts: Vec<String> = if same_scope {
         baseline_hosts.difference(&current_hosts).cloned().collect()

@@ -255,7 +255,7 @@ sandbox.relatedPeer={...sandbox.remediationFinding,id:'finding-peer',title:'Rela
 run('state.tasks[0].findings=[remediationFinding,relatedPeer]');
 run("findingDetail('sample-offline',remediationFinding.id)");
 assert.ok(nodes.get('dialog-content').innerHTML.includes('evidence-cluster'));assert.ok(nodes.get('dialog-content').innerHTML.includes('Related exposure'));
-const summaryTask={id:'summary-fixture',status:'completed',assets:[{services:[{audit:{matches:[{}],errors:[]},web_probe_error:null}],discovery:{}}],findings:[{severity:'high'},{severity:'low'}],error:null};sandbox.summaryTask=summaryTask;
+const summaryTask={id:'summary-fixture',status:'completed',assets:[{host:'192.0.2.10',services:[{port:443,protocol:'tcp',audit:{matches:[{}],errors:[]},web_probe_error:null}],discovery:{}}],findings:[{severity:'high'},{severity:'low'}],error:null};sandbox.summaryTask=summaryTask;
 assert.deepEqual(JSON.parse(JSON.stringify(run('taskSummary(summaryTask)'))),{assets:1,services:1,findings:2,severities:{critical:0,high:1,medium:0,low:1,info:0},acceptedAccounts:1,errors:0});
 class NotificationMock{static permission='granted';static requestPermission=async()=> 'granted';constructor(title,options){sandbox.lastNotification={title,options};}}
 sandbox.Notification=NotificationMock;sandbox.transitionBefore={tasks:[{id:'summary-fixture',status:'running'}]};sandbox.transitionAfter={tasks:[summaryTask]};

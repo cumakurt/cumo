@@ -587,3 +587,22 @@ fn idle_maintenance_does_not_rewrite_unchanged_sla_or_drift_state() {
     maintenance(&mut w, 101);
     assert!(!needs_maintenance(&w, 101));
 }
+
+#[test]
+fn host_scoped_observations_reconcile_without_inventing_services_or_local_link_assets() {
+    let mut w = workspace();
+    w.tasks.truncate(1);
+    let mut asset = w.tasks[0].assets[0].clone();
+    asset.services.clear();
+    asset.discovery = Default::default();
+    let mut row = crate::native_metadata::row("native-arp-fixture", "ARP fixture").row;
+    row.status = "observed".into();
+    asset.discovery.host_checks.push(row);
+    w.tasks[0].assets = vec![asset.clone()];
+    asset.host = "local-link:fixture0".into();
+    w.tasks[0].assets.push(asset);
+    let result = reconcile(&w, &[]);
+    let observations = result["unexpected"].as_array().unwrap();
+    assert_eq!(observations.len(), 1);
+    assert_eq!(observations[0]["services"], 0);
+}

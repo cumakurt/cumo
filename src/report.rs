@@ -205,11 +205,19 @@ fn cover(db: &Store, tasks: &[&Task]) -> String {
 }
 
 fn summary(db: &Store, tasks: &[&Task]) -> String {
-    let hosts: usize = tasks.iter().map(|task| task.assets.len()).sum();
+    let hosts: usize = tasks
+        .iter()
+        .map(|task| {
+            task.assets
+                .iter()
+                .filter(|a| !a.host.starts_with("local-link:"))
+                .count()
+        })
+        .sum();
     let services: usize = tasks
         .iter()
         .flat_map(|task| &task.assets)
-        .map(|asset| asset.services.len())
+        .map(|asset| asset.services.iter().filter(|s| s.is_endpoint()).count())
         .sum();
     let findings: Vec<_> = tasks.iter().flat_map(|task| &task.findings).collect();
     let mut counts = [0usize; 5];
@@ -308,12 +316,16 @@ fn task_section(db: &Store, task: &Task) -> String {
         "Disabled".to_owned()
     };
     let mut services = String::new();
-    if task.assets.is_empty() {
+    if !task
+        .assets
+        .iter()
+        .any(|asset| asset.services.iter().any(|service| service.is_endpoint()))
+    {
         services.push_str("<p>No open TCP services were recorded.</p>");
     } else {
         services.push_str("<table><thead><tr><th>Host</th><th>Port</th><th>Service</th><th>Basis</th><th>Product</th><th>Findings</th></tr></thead><tbody>");
         for asset in &task.assets {
-            for service in &asset.services {
+            for service in asset.services.iter().filter(|s| s.is_endpoint()) {
                 let product = [
                     service.fingerprint.vendor.as_deref().unwrap_or(""),
                     service.fingerprint.product.as_deref().unwrap_or(""),
@@ -376,14 +388,26 @@ fn task_section(db: &Store, task: &Task) -> String {
             esc(if asset.tags.is_empty() { "None" } else { &asset.tags }),
             esc(if asset.notes.is_empty() { "None" } else { &asset.notes })
         ));
-        if asset.discovery.address.is_some() {
+        if asset.discovery.address.is_some()
+            || !asset.discovery.host_checks.is_empty()
+            || asset.host.starts_with("local-link:")
+        {
             hosts.push_str(&format!(
                 "<h4>Advanced discovery</h4><pre>{}</pre>",
                 esc(&serde_json::to_string_pretty(&asset.discovery).unwrap_or_default())
             ));
         }
-        for service in &asset.services {
+        for service in asset.services.iter().filter(|s| s.is_endpoint()) {
             hosts.push_str(&service_detail(db, service));
+        }
+        for legacy in asset.services.iter().filter(|s| s.port == 0) {
+            hosts.push_str(&format!(
+                "<h4>Legacy host/link observations</h4><pre>{}</pre>",
+                esc(
+                    &serde_json::to_string_pretty(&legacy.fingerprint.protocol_checks)
+                        .unwrap_or_default()
+                )
+            ));
         }
         hosts.push_str("</article>");
     }
@@ -564,7 +588,7 @@ fn service_detail(db: &Store, service: &crate::model::Service) -> String {
         name = esc(&service.name),
         basis = esc(&service.basis),
         evidence = esc(&service.evidence),
-        advanced_identity=esc(&serde_json::json!({"service_detection":fingerprint.service_detection,"tcp_stack":fingerprint.tcp_stack,"protocol_checks":fingerprint.protocol_checks,"os_hints":fingerprint.os_hints,"cdn_waf":fingerprint.edge_services,"web_feature_ids":fingerprint.web_fids,"safe_observation":fingerprint.safe_observation,"inventory_checks":fingerprint.inventory_checks}).to_string()),
+        advanced_identity=esc(&serde_json::json!({"service_detection":fingerprint.service_detection,"tcp_stack":fingerprint.tcp_stack,"protocol_checks":fingerprint.protocol_checks,"identity_evidence":fingerprint.identity_evidence,"os_hints":fingerprint.os_hints,"cdn_waf":fingerprint.edge_services,"web_feature_ids":fingerprint.web_fids,"safe_observation":fingerprint.safe_observation,"inventory_checks":fingerprint.inventory_checks}).to_string()),
         verified = esc(fingerprint.service_name.as_deref().unwrap_or("Unknown")),
         product = esc(if product.is_empty() {
             "Unknown"
@@ -730,6 +754,8 @@ mod tests {
                 notes: String::new(),
                 tags: String::new(),
                 discovery: crate::advanced::Report {
+                    host_checks: vec![],
+                    identity_evidence: vec![],
                     address: Some("::1".into()),
                     ping: None,
                     liveness: None,

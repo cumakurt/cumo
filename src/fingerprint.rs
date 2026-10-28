@@ -27,6 +27,7 @@ pub struct PackageEvidence {
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Fingerprint {
+    pub identity_evidence: Vec<crate::native_metadata::Identity>,
     pub service_detection: Option<crate::service_probe::Detection>,
     pub safe_observation: Option<crate::safe_scan::Observation>,
     pub resolved_address: Option<String>,

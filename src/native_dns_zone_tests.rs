@@ -4,6 +4,80 @@ use std::{
     io::{Read, Write},
     net::TcpListener,
 };
+
+#[test]
+fn mx_txt_and_cname_records_require_complete_correlated_rdata() {
+    let zone = owner("example.test");
+    let mut mx = 10u16.to_be_bytes().to_vec();
+    mx.extend(encoded(&owner("mail.example.test")));
+    for (kind, body) in [
+        (15, mx),
+        (16, b"\x03one\x03two".to_vec()),
+        (5, encoded(&owner("alias.example.test"))),
+    ] {
+        let request = query(&zone, kind, false).unwrap();
+        let bytes = response(&request, &[record(&zone, kind, &body)], 0);
+        let reply = parse(&request, &bytes, &zone, kind, true).unwrap();
+        match &reply.answers[0].value {
+            Value::Mx(n, host) => {
+                assert_eq!(*n, 10);
+                assert_eq!(display(host).unwrap(), "mail.example.test");
+            }
+            Value::Txt(parts) => assert_eq!(parts, &["one", "two"]),
+            Value::Name(host) => assert_eq!(display(host).unwrap(), "alias.example.test"),
+            _ => panic!("typed record missing"),
+        }
+        for end in 0..bytes.len() {
+            assert!(parse(&request, &bytes[..end], &zone, kind, true).is_err());
+        }
+    }
+    let request = query(&zone, 16, false).unwrap();
+    let bytes = response(&request, &[record(&zone, 16, b"\x09short")], 0);
+    assert!(parse(&request, &bytes, &zone, 16, true).is_err());
+    let request = query(&zone, 15, false).unwrap();
+    let bytes = response(&request, &[record(&zone, 15, &[0, 0, 0])], 0);
+    assert!(matches!(
+        parse(&request, &bytes, &zone, 15, true).unwrap().answers[0].value,
+        Value::Mx(0, _)
+    ));
+}
+
+#[test]
+fn udp_record_inventory_retains_denial_codes_without_inventing_answers() {
+    let socket = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+    let address = socket.local_addr().unwrap();
+    socket
+        .set_read_timeout(Some(Duration::from_secs(2)))
+        .unwrap();
+    let server = std::thread::spawn(move || {
+        let mut bytes = [0; 8192];
+        for code in [0, 3, 5] {
+            let (length, peer) = socket.recv_from(&mut bytes).unwrap();
+            assert_eq!(bytes[2] & 1, 0);
+            socket
+                .send_to(&response(&bytes[..length], &[], code), peer)
+                .unwrap();
+        }
+    });
+    let row = records(
+        Endpoint {
+            address,
+            host: "localhost",
+            interface: "",
+            tls: false,
+        },
+        "example.test",
+        &["MX".into(), "TXT".into(), "CNAME".into()],
+        true,
+        Duration::from_millis(500),
+        &mut || true,
+    );
+    server.join().unwrap();
+    assert_eq!(row.status, "observed");
+    assert!(row.details["TXT"][0].contains("RCODE=3"));
+    assert!(row.details["CNAME"][0].contains("RCODE=5"));
+    assert!(crate::protocol_checks::validate(&[row]));
+}
 fn encoded(name: &Name) -> Vec<u8> {
     let mut out = vec![];
     for label in name {

@@ -179,8 +179,52 @@ fn node(bytes: &[u8]) -> Result<(Vec<Record>, Option<[u8; 16]>), Error> {
             .join(":")
     };
     records.push(record("NetBIOS node status", "mac_advertisement", mac));
+    if let Some(name) = candidate {
+        records.push(record(
+            "NetBIOS node status",
+            "hostname_advertisement",
+            std::str::from_utf8(&name[..15])
+                .map_err(|_| Error::InvalidResponse)?
+                .trim_end()
+                .to_owned(),
+        ));
+    }
+
     Ok((records, candidate))
 }
+pub fn identity(observation: &UdpObservation) -> Option<crate::native_metadata::Identity> {
+    if observation.status != "responded" || !observation.protocol.contains("NetBIOS") {
+        return None;
+    }
+    let get = |name: &str| {
+        observation
+            .records
+            .iter()
+            .find(|r| r.kind == "NetBIOS node status" && r.name == name)
+            .map(|r| r.value.clone())
+    };
+    let hostname = get("hostname_advertisement");
+    let mac_address = get("mac_advertisement").filter(|mac| {
+        mac.len() == 17
+            && mac.split(':').count() == 6
+            && mac
+                .split(':')
+                .all(|part| part.len() == 2 && u8::from_str_radix(part, 16).is_ok())
+            && mac != "00:00:00:00:00:00"
+    });
+    if hostname.is_none() && mac_address.is_none() {
+        return None;
+    }
+    Some(crate::native_metadata::Identity {
+        source: "netbios-nbstat".into(),
+        protocol: "NetBIOS".into(),
+        product: "NetBIOS node".into(),
+        hostname,
+        mac_address,
+        ..Default::default()
+    })
+}
+
 fn addresses(bodies: &[&[u8]]) -> Result<Vec<Record>, Error> {
     let mut seen = BTreeSet::new();
     let mut records = Vec::new();

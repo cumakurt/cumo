@@ -413,6 +413,9 @@ fn classify_device(text: &str) -> Option<String> {
 }
 
 pub fn validate_fingerprint(result: &Fingerprint) -> Result<(), String> {
+    if result.identity_evidence.len() > 16 || result.identity_evidence.iter().any(|i| !i.valid()) {
+        return Err("Invalid sourced identity metadata".into());
+    }
     if result
         .certificate
         .as_ref()

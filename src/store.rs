@@ -82,6 +82,7 @@ impl Store {
                 format!("Invalid workspace; preserve the file before recovery: {e}")
             })?;
             crate::auth::migrate_legacy_audit_profiles(&mut document);
+            crate::import_migrate::migrate_host_observations(&mut document);
             serde_json::from_value(document)
                 .map_err(|e| format!("Invalid workspace; preserve the file before recovery: {e}"))?
         } else {

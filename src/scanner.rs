@@ -549,6 +549,8 @@ fn confirm_alive_hosts(
                                         os_fingerprint: None,
                                         network_path: None,
                                         neighbor: None,
+                                        host_checks: Vec::new(),
+                                        identity_evidence: Vec::new(),
                                     };
                                     if let Some(asset) =
                                         task.assets.iter_mut().find(|asset| asset.host == *host)
@@ -1845,6 +1847,25 @@ fn analyze_open(
                         }
                     }
 
+                    if task.advanced.extended_checks && task.http_proxy.is_empty()
+                        && let Some(service) = service.as_mut()
+                        && !(task.advanced.exclude_printers && crate::net_policy::is_printer_port(service.port)) {
+                        let Ok(target) = crate::targets::Target::parse(&endpoint.host) else { continue; };
+                        let tls = target.scheme.as_deref() == Some("https")
+                            || service.fingerprint.service_detection.as_ref().is_some_and(|d| d.transport == "tls" && d.status == "confirmed")
+                            || service.web_pages.iter().any(|p| p.scheme == "https")
+                            || matches!(service.port, 2281) || (task.advanced.sap_control && service.port >= 50000 && service.port % 100 == 14);
+                        for result in crate::auxiliary_discovery::run(crate::native_wire::Endpoint {
+                            address: SocketAddr::new(endpoint.ip, service.port), host: &target.host,
+                            interface: &task.network_interface, tls,
+                        }, &target, &task.advanced, Duration::from_millis(settings.timeout_ms),
+                            &mut || wait_until_runnable(store, id)) {
+                            result.apply(&mut service.fingerprint);
+                        }
+                        if let Some(name) = &service.fingerprint.service_name { service.name = name.clone(); }
+                        crate::identification::fuse_identity(&mut service.fingerprint);
+                    }
+
                     let mut osv_findings = Vec::new();
                     let mut osv_error = None;
                     if assessments && let Some(service) = service.as_ref() {
@@ -2523,6 +2544,34 @@ fn discover_network(
     Ok(())
 }
 
+fn retain_datagram(
+    rows: &mut Vec<crate::advanced::UdpObservation>,
+    observation: crate::advanced::UdpObservation,
+) {
+    if let Some(prior) = rows.iter_mut().find(|p| p.port == observation.port) {
+        if prior.status != "responded"
+            || prior.protocol.to_ascii_lowercase().contains("unverified")
+            || observation.status == "responded"
+        {
+            *prior = observation;
+        }
+    } else {
+        rows.push(observation);
+    }
+}
+
+fn report_has_host_response(report: &crate::advanced::Report) -> bool {
+    report
+        .ping
+        .as_ref()
+        .is_some_and(|ping| ping.status == "responded")
+        || report.udp.iter().any(|probe| {
+            probe.status == "responded"
+                && !probe.protocol.to_ascii_lowercase().contains("unverified")
+                && probe.protocol != "UDP"
+        })
+}
+
 fn discover_advanced(
     store: &SharedStore,
     id: &str,
@@ -2535,6 +2584,7 @@ fn discover_advanced(
         && !options.icmp_ping
         && !options.netbios
         && !options.llmnr
+        && !options.arp_discovery
         && !options.local_broadcast_discovery
         && !options.external_service_queries
     {
@@ -2595,22 +2645,8 @@ fn discover_advanced(
                     task.assets.len() - 1
                 });
             let asset = &mut task.assets[position];
-            if asset.services.is_empty() {
-                asset.services.push(Service {
-                    port: 0,
-                    protocol: "udp".into(),
-                    name: "local-broadcast".into(),
-                    evidence: "local-link advertisements only".into(),
-                    basis: "local_broadcast_discovery".into(),
-                    web_pages: vec![],
-                    desktop_captures: vec![],
-                    web_probe_error: None,
-                    fingerprint: Default::default(),
-                    audit: Default::default(),
-                    exposure_observations: vec![],
-                });
-            }
-            asset.services[0].fingerprint.protocol_checks.extend(rows);
+            asset.discovery.host_checks.extend(rows);
+            crate::protocol_checks::bound(&mut asset.discovery.host_checks);
             task.checked = (task.checked + 1).min(task.total);
             db.event(format!(
                 "Task {id}: local broadcast discovery on {interface} (advertisements only)"
@@ -2670,6 +2706,8 @@ fn discover_advanced(
                         os_fingerprint: prior.as_ref().and_then(|d| d.os_fingerprint.clone()),
                         network_path: prior.as_ref().and_then(|d| d.network_path.clone()),
                         neighbor: prior.as_ref().and_then(|d| d.neighbor.clone()),
+                        identity_evidence: prior.as_ref().map(|d| d.identity_evidence.clone()).unwrap_or_default(),
+                        host_checks: prior.as_ref().map(|d| d.host_checks.clone()).unwrap_or_default(),
                     };
                     if options.icmp_ping {
                         if report.ping.is_none() {
@@ -2700,8 +2738,9 @@ fn discover_advanced(
                         if !wait_until_runnable(store, id) {
                             return;
                         }
-                        if let Some(observation) = crate::advanced::netbios_probe(*ip, timeout) {
-                            report.udp.push(observation);
+                        if !report.udp.iter().any(|p| p.port == 137 && p.status == "responded" && p.protocol.contains("NetBIOS"))
+                            && let Some(observation) = crate::advanced::netbios_probe_on(*ip, timeout, &settings.network_interface, &mut || wait_until_runnable(store, id)) {
+                            retain_datagram(&mut report.udp, observation);
                         }
                         if let Err(error) = add_checked(store, id) {
                             *failure.lock().unwrap() = Some(error);
@@ -2712,8 +2751,9 @@ fn discover_advanced(
                         if !wait_until_runnable(store, id) {
                             return;
                         }
-                        if let Some(observation) = crate::advanced::llmnr_probe(*ip, timeout) {
-                            report.udp.push(observation);
+                        if !report.udp.iter().any(|p| p.port == 5355 && p.status == "responded" && p.protocol == "LLMNR")
+                            && let Some(observation) = crate::advanced::llmnr_probe_on(*ip, timeout, &settings.network_interface, &mut || wait_until_runnable(store, id)) {
+                            retain_datagram(&mut report.udp, observation);
                         }
                         if let Err(error) = add_checked(store, id) {
                             *failure.lock().unwrap() = Some(error);
@@ -2721,18 +2761,23 @@ fn discover_advanced(
                         }
                     }
                     let mut unicast_rows = Vec::new();
-                    if options.extended_checks && wait_until_runnable(store, id) {
+                    if options.arp_discovery && wait_until_runnable(store, id) {
+                        unicast_rows.push(crate::native_arp::run(*ip, &settings.network_interface, timeout, &mut || wait_until_runnable(store, id)));
+                        if let Err(error) = add_checked(store, id) { *failure.lock().unwrap() = Some(error); return; }
+                    }
+                    let confirmed = !options.host_liveness || prior.as_ref().and_then(|p|p.liveness.as_ref()).is_some_and(|l|l.outcome == "alive") || report_has_host_response(&report);
+                    if options.extended_checks && confirmed && wait_until_runnable(store, id) {
                         let endpoint = crate::native_wire::Endpoint {
                             address: SocketAddr::new(*ip, 0),
                             host,
                             interface: &settings.network_interface,
                             tls: false,
                         };
-                        unicast_rows = crate::native_unicast_safe::probe_on(
+                        unicast_rows.extend(crate::native_unicast_safe::probe_on(
                             endpoint,
                             timeout,
                             &mut || wait_until_runnable(store, id),
-                        );
+                        ));
                     }
                     if options.external_service_queries && wait_until_runnable(store, id) {
                         unicast_rows.extend(crate::native_external::probe_host(
@@ -2743,6 +2788,10 @@ fn discover_advanced(
                             &mut || wait_until_runnable(store, id),
                         ));
                     }
+                    for identity in report.udp.iter().filter_map(crate::native_netbios::identity) {
+                        if !report.identity_evidence.iter().any(|old| old.source == identity.source && old.hostname == identity.hostname && old.mac_address == identity.mac_address) { report.identity_evidence.push(identity); }
+                    }
+                    report.identity_evidence.truncate(16);
                     let responded = report.udp.iter().filter(|probe| probe.status == "responded").count();
                     let unknown = report.udp.iter().filter(|probe| probe.status == "unknown").count();
                     let ping_status = report.ping.as_ref().map(|ping| ping.status.as_str()).unwrap_or("not requested");
@@ -2756,6 +2805,8 @@ fn discover_advanced(
                             return;
                         }
                     };
+                    if !db.workspace.tasks.iter().any(|task|task.id == id && task.status == "running") { return; }
+                    crate::coverage::record_udp(&mut db.workspace, id, host, &ip.to_string(), &report.udp);
                     let Some(task) = db.workspace.tasks.iter_mut().find(|task| task.id == id) else {
                         return;
                     };
@@ -2775,55 +2826,15 @@ fn discover_advanced(
                             report.ping = asset.discovery.ping.clone();
                         }
                         asset.discovery = report;
-                        if !unicast_rows.is_empty() {
-                            if asset.services.is_empty() {
-                                asset.services.push(Service {
-                                    port: 0,
-                                    protocol: "ip".into(),
-                                    name: "unicast-safe-discovery".into(),
-                                    evidence: "host-scoped safe discovery".into(),
-                                    basis: "extended_checks".into(),
-                                    web_pages: vec![],
-                                    desktop_captures: vec![],
-                                    web_probe_error: None,
-                                    fingerprint: Default::default(),
-                                    audit: Default::default(),
-                                    exposure_observations: vec![],
-                                });
-                            }
-                            asset.services[0]
-                                .fingerprint
-                                .protocol_checks
-                                .extend(unicast_rows);
-                        }
-                    } else {
-                        let mut asset = Asset {
-                            host: host.clone(),
-                            services: vec![],
-                            notes: String::new(),
-                            tags: String::new(),
-                            discovery: report,
-                        };
-                        if !unicast_rows.is_empty() {
-                            asset.services.push(Service {
-                                port: 0,
-                                protocol: "ip".into(),
-                                name: "unicast-safe-discovery".into(),
-                                evidence: "host-scoped safe discovery".into(),
-                                basis: "extended_checks".into(),
-                                web_pages: vec![],
-                                desktop_captures: vec![],
-                                web_probe_error: None,
-                                fingerprint: Default::default(),
-                                audit: Default::default(),
-                                exposure_observations: vec![],
-                            });
-                            asset.services[0]
-                                .fingerprint
-                                .protocol_checks
-                                .extend(unicast_rows);
-                        }
-                        task.assets.push(asset);
+                        asset.discovery.host_checks.extend(unicast_rows);
+                        crate::protocol_checks::bound(&mut asset.discovery.host_checks);
+                    } else if report_has_host_response(&report) || unicast_rows.iter().any(|row| row.status == "observed") {
+                        report.host_checks.extend(unicast_rows);
+                        crate::protocol_checks::bound(&mut report.host_checks);
+                        task.assets.push(Asset {
+                            host: host.clone(), services: vec![], notes: String::new(),
+                            tags: String::new(), discovery: report,
+                        });
                     }
                     db.event(log);
                     if let Err(error) = db.save() {
@@ -3128,6 +3139,8 @@ fn run_task(store: SharedStore, id: String, resolver: &Resolver) {
         )
     };
     settings.deep_analysis = true;
+    settings.network_interface = task.network_interface.clone();
+    settings.http_proxy = task.http_proxy.clone();
     // The immutable task snapshot is authoritative even during restore/recovery.
     let safe_profile = task.safe_discovery.clone();
     if safe_profile.is_some() {
@@ -3258,7 +3271,7 @@ fn run_task(store: SharedStore, id: String, resolver: &Resolver) {
             open.len()
         ));
         if safe_profile.is_none() {
-            discover_advanced(&store, &id, &scan_hosts, &settings, &task.advanced)?;
+            discover_advanced(&store, &id, &resolved_hosts, &settings, &task.advanced)?;
         }
         if !wait_until_runnable(&store, &id) {
             return Ok(());
@@ -3530,6 +3543,200 @@ pub fn verify_version_candidate(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn selected_custom_port_profile_runs_during_analysis_and_survives_append_and_reload() {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let done = stop.clone();
+        let server = thread::spawn(move || {
+            let deadline = std::time::Instant::now() + Duration::from_secs(20);
+            let mut commands = 0;
+            while !done.load(Ordering::Relaxed) && std::time::Instant::now() < deadline {
+                let (mut stream, _) = match listener.accept() {
+                    Ok(value) => value,
+                    Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                        thread::sleep(Duration::from_millis(2));
+                        continue;
+                    }
+                    Err(error) => panic!("{error}"),
+                };
+                stream
+                    .set_read_timeout(Some(Duration::from_millis(100)))
+                    .unwrap();
+                let mut command = [0; 4];
+                if stream.read_exact(&mut command).is_err() {
+                    continue;
+                }
+                let body: &[u8] = match &command { b"ruok" => b"imok", b"envi" => b"Environment:\nzookeeper.version=3.9.3,fixture\nhost.name=fixture\nos.name=Linux\n", b"stat" => b"Zookeeper version: 3.9.3,fixture\nMode: standalone\n", _ => continue };
+                stream.write_all(body).unwrap();
+                commands += 1;
+            }
+            commands
+        });
+        let directory = std::env::temp_dir().join(crate::operations::id("cumo-additional-scan"));
+        let mut db = Store::open(&directory).unwrap();
+        let fixture: serde_json::Value =
+            serde_json::from_str(include_str!("../examples/sample-tasks.json")).unwrap();
+        let mut task: Task = serde_json::from_value(fixture["tasks"][0].clone()).unwrap();
+        task.targets = "127.0.0.1".into();
+        task.ports = address.port().to_string();
+        task.assets.clear();
+        task.findings.clear();
+        task.status = "running".into();
+        task.assessments = false;
+        task.nuclei = None;
+        task.audit = Default::default();
+        task.advanced = crate::advanced::Options {
+            extended_checks: true,
+            discovery_profile: "zookeeper".into(),
+            ..Default::default()
+        };
+        let id = task.id.clone();
+        db.workspace.tasks.push(task.clone());
+        let store = Arc::new(Mutex::new(db));
+        let snapshot = crate::nvd_mirror::Mirror::new(&directory)
+            .snapshot(vec![], Default::default(), Default::default())
+            .unwrap();
+        let settings = Settings {
+            workers: 1,
+            timeout_ms: 250,
+            ..Default::default()
+        };
+        let open = [OpenPort {
+            host: "127.0.0.1".into(),
+            ip: address.ip(),
+            port: address.port(),
+            tcp_stack: None,
+        }];
+        for _ in 0..2 {
+            analyze_open(
+                &store,
+                &id,
+                &open,
+                &settings,
+                &task,
+                &[],
+                &snapshot,
+                &directory.join("osv"),
+            )
+            .unwrap();
+            task.append_mode = true;
+            let mut db = store.lock().unwrap();
+            let saved = db.workspace.tasks.iter_mut().find(|t| t.id == id).unwrap();
+            saved.append_mode = true;
+            assert_eq!(saved.assets.len(), 1);
+            assert_eq!(saved.assets[0].services.len(), 1);
+            let f = &saved.assets[0].services[0].fingerprint;
+            assert_eq!(f.product.as_deref(), Some("Apache ZooKeeper"));
+            assert_eq!(f.version.as_deref(), Some("3.9.3"));
+            assert!(
+                f.identity_evidence
+                    .iter()
+                    .any(|i| i.source == "zookeeper-envi")
+            );
+        }
+        stop.store(true, Ordering::Relaxed);
+        assert_eq!(server.join().unwrap(), 6);
+        store.lock().unwrap().save().unwrap();
+        drop(store);
+        let db = Store::open(&directory).unwrap();
+        assert_eq!(
+            db.workspace.tasks[0].assets[0].services[0]
+                .fingerprint
+                .version
+                .as_deref(),
+            Some("3.9.3")
+        );
+        drop(db);
+        std::fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn udp_only_responder_survives_a_failed_tcp_icmp_gate_and_silence_stays_out_of_inventory() {
+        let socket =
+            std::net::UdpSocket::bind("127.0.0.2:5683").expect("exclusive loopback CoAP fixture");
+        socket
+            .set_read_timeout(Some(Duration::from_secs(3)))
+            .unwrap();
+        let responder = thread::spawn(move || {
+            let mut request = [0; 8192];
+            let (length, peer) = socket.recv_from(&mut request).unwrap();
+            assert!(length >= 12);
+            let mut reply = vec![0x68, 69, request[2], request[3]];
+            reply.extend_from_slice(&request[4..12]);
+            reply.extend_from_slice(b"\xc1\x28\xff</fixture>;rt=\"fixture\"");
+            socket.send_to(&reply, peer).unwrap();
+        });
+        let directory = std::env::temp_dir().join(crate::operations::id("cumo-udp-gate"));
+        let mut db = Store::open(&directory).unwrap();
+        db.workspace.settings.timeout_ms = 150;
+        db.workspace.assurance.policy = crate::scan_policy::Policy {
+            enabled: true,
+            allowed: "127.0.0.0/8".into(),
+            ports: "5683".into(),
+            ..Default::default()
+        };
+        let fixture: serde_json::Value =
+            serde_json::from_str(include_str!("../examples/sample-tasks.json")).unwrap();
+        let mut task: Task = serde_json::from_value(fixture["tasks"][0].clone()).unwrap();
+        task.targets = "127.0.0.2".into();
+        task.ports = "5683".into();
+        task.assets.clear();
+        task.findings.clear();
+        task.status = "running".into();
+        task.assessments = false;
+        task.nuclei = None;
+        task.audit = Default::default();
+        task.advanced = crate::advanced::Options {
+            tcp: false,
+            udp: true,
+            udp_ports: "5683".into(),
+            ..Default::default()
+        };
+        let id = task.id.clone();
+        db.workspace.tasks.push(task);
+        let store = Arc::new(Mutex::new(db));
+        run_task(store.clone(), id.clone(), &Resolver::start());
+        responder.join().unwrap();
+        {
+            let db = store.lock().unwrap();
+            let task = db.workspace.tasks.iter().find(|t| t.id == id).unwrap();
+            assert_eq!(task.status, "completed", "{:?}", task.error);
+            assert_eq!(task.assets.len(), 1);
+            assert!(task.assets[0].services.is_empty());
+            assert_eq!(task.assets[0].discovery.udp[0].protocol, "CoAP");
+            assert_eq!(
+                db.workspace.assurance.coverage[&id].hosts["127.0.0.2"].udp[0].status,
+                "responded"
+            );
+        }
+        // No listener remains. A refused/silent datagram cannot invent another asset.
+        {
+            let mut db = store.lock().unwrap();
+            let task = db.workspace.tasks.iter_mut().find(|t| t.id == id).unwrap();
+            task.status = "running".into();
+            task.assets.clear();
+        }
+        run_task(store.clone(), id.clone(), &Resolver::start());
+        {
+            let db = store.lock().unwrap();
+            let task = db.workspace.tasks.iter().find(|t| t.id == id).unwrap();
+            assert!(task.assets.is_empty());
+            assert_ne!(
+                db.workspace.assurance.coverage[&id].hosts["127.0.0.2"].udp[0].status,
+                "responded"
+            );
+        }
+        drop(store);
+        let restored = Store::open(&directory).unwrap();
+        assert!(restored.workspace.tasks[0].assets.is_empty());
+        drop(restored);
+        std::fs::remove_dir_all(directory).unwrap();
+    }
+
     #[test]
     fn extended_inventory_runs_on_identified_custom_ports_and_survives_reload() {
         use std::io::{BufRead, BufReader, Write};

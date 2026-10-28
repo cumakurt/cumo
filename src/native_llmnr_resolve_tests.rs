@@ -34,10 +34,11 @@ fn fixture_a_answer_is_parsed() {
     let mut reply = Vec::new();
     reply.extend(0x1111_u16.to_be_bytes());
     reply.extend(0x8000_u16.to_be_bytes());
-    reply.extend(0u16.to_be_bytes()); // QDCOUNT
+    reply.extend(1u16.to_be_bytes()); // QDCOUNT
     reply.extend(1u16.to_be_bytes()); // ANCOUNT
     reply.extend([0, 0, 0, 0]);
-    reply.push(0); // root name
+    reply.extend_from_slice(&request[12..]);
+    reply.extend([0xc0, 0x0c]); // exact question owner
     reply.extend(1u16.to_be_bytes());
     reply.extend(1u16.to_be_bytes());
     reply.extend(30u32.to_be_bytes());

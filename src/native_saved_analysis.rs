@@ -210,7 +210,7 @@ pub fn analyze(workspace: &Workspace, mut request: Request) -> Result<Value, Str
     {
         let time = task.finished_at.unwrap_or(task.created_at);
         for asset in &task.assets {
-            for service in &asset.services {
+            for service in asset.services.iter().filter(|s| s.is_endpoint()) {
                 if !service.protocol.eq_ignore_ascii_case("tcp") {
                     continue;
                 }

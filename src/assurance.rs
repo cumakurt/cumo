@@ -539,14 +539,23 @@ fn observed(w: &Workspace) -> BTreeMap<String, (String, u64, usize)> {
     for task in &w.tasks {
         let stamp = task.finished_at.unwrap_or(task.created_at);
         for a in &task.assets {
-            if !a.services.is_empty()
+            if a.services.iter().any(|s| s.is_endpoint())
+                || a.discovery
+                    .host_checks
+                    .iter()
+                    .any(|c| c.status == "observed")
                 || a.discovery.udp.iter().any(|p| p.status == "responded")
                 || a.discovery
                     .ping
                     .as_ref()
                     .is_some_and(|p| p.status == "responded")
             {
-                insert(&a.host, task, stamp, a.services.len());
+                insert(
+                    &a.host,
+                    task,
+                    stamp,
+                    a.services.iter().filter(|s| s.is_endpoint()).count(),
+                );
             }
         }
         if let Some(run) = w.assurance.coverage.get(&task.id) {

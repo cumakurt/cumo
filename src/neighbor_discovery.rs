@@ -70,6 +70,14 @@ pub fn probe(
     o
 }
 #[cfg(target_os = "linux")]
+pub(crate) fn on_link_interface(ip: IpAddr, interface: &str) -> Result<u32, String> {
+    linux::route(ip, interface)
+}
+#[cfg(target_os = "linux")]
+pub(crate) fn interface_mac(index: u32) -> Result<[u8; 6], String> {
+    linux::hardware(index)
+}
+#[cfg(target_os = "linux")]
 mod linux {
     use super::*;
     use std::{
@@ -105,7 +113,7 @@ mod linux {
             buf: *mut u8,
             len: usize,
             flags: i32,
-            addr: *mut Address,
+            addr: *mut c_void,
             addrlen: *mut u32,
         ) -> isize;
         fn poll(fd: *mut Poll, n: usize, timeout: i32) -> i32;
@@ -201,7 +209,7 @@ mod linux {
                     bytes.as_mut_ptr(),
                     bytes.len(),
                     0x40,
-                    &mut peer,
+                    (&mut peer as *mut Address).cast(),
                     &mut peer_len,
                 )
             };
@@ -237,13 +245,32 @@ mod linux {
             }
         }
     }
+    pub(super) fn hardware(index: u32) -> Result<[u8; 6], String> {
+        let mut query = vec![0; 16];
+        query[4..8].copy_from_slice(&index.to_ne_bytes());
+        for (kind, body) in exchange(18, 1, &query)? {
+            if kind != 16 || body.len() < 16 || body[4..8] != index.to_ne_bytes() {
+                continue;
+            }
+            if u16::from_ne_bytes(body[2..4].try_into().unwrap()) != 1 {
+                return Err("ARP requires an Ethernet interface".into());
+            }
+            let values = attrs(&body[16..]).ok_or("Invalid link attributes")?;
+            if let Some((_, mac)) = values.iter().find(|(kind, _)| *kind == 1) {
+                return (*mac)
+                    .try_into()
+                    .map_err(|_| "Interface lacks a six-byte Ethernet MAC".into());
+            }
+        }
+        Err("Interface hardware address unavailable".into())
+    }
     fn bytes(ip: IpAddr) -> Vec<u8> {
         match ip {
             IpAddr::V4(v) => v.octets().to_vec(),
             IpAddr::V6(v) => v.octets().to_vec(),
         }
     }
-    fn route(ip: IpAddr, interface: &str) -> Result<u32, String> {
+    pub(super) fn route(ip: IpAddr, interface: &str) -> Result<u32, String> {
         let mut body = vec![
             if ip.is_ipv4() { 2 } else { 10 },
             if ip.is_ipv4() { 32 } else { 128 },

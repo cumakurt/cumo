@@ -14,6 +14,8 @@ pub(crate) type Name = Vec<Vec<u8>>;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Value {
     Address(IpAddr),
+    Mx(u16, Name),
+    Txt(Vec<String>),
     Name(Name),
     Srv(u16, u16, u16, Name),
     Soa(Name, Name, [u32; 5]),
@@ -175,6 +177,42 @@ fn parse(
                         }
                         display(&value)?;
                         Value::Name(value)
+                    }
+                    15 => {
+                        if size < 3 {
+                            return Err(Error::InvalidResponse);
+                        }
+                        let mut offset = at + 2;
+                        let host = crate::native_dnssd::name(bytes, &mut offset)?;
+                        if offset != end {
+                            return Err(Error::InvalidResponse);
+                        }
+                        if !host.is_empty() {
+                            display(&host)?;
+                        }
+                        Value::Mx(word(bytes, at)?, host)
+                    }
+                    16 => {
+                        let mut offset = at;
+                        let mut chunks = Vec::new();
+                        while offset < end {
+                            let size = usize::from(bytes[offset]);
+                            offset += 1;
+                            if offset + size > end || chunks.len() >= 16 {
+                                return Err(Error::InvalidResponse);
+                            }
+                            let value = std::str::from_utf8(&bytes[offset..offset + size])
+                                .map_err(|_| Error::InvalidResponse)?;
+                            if value.chars().any(char::is_control) {
+                                return Err(Error::InvalidResponse);
+                            }
+                            chunks.push(value.to_owned());
+                            offset += size;
+                        }
+                        if chunks.is_empty() {
+                            return Err(Error::InvalidResponse);
+                        }
+                        Value::Txt(chunks)
                     }
                     33 => {
                         if size < 7 {
@@ -399,6 +437,93 @@ fn axfr(
     }
     Err(Error::ByteLimit)
 }
+/// Selected-owner MX/TXT/CNAME inventory; aliases and advertised peers are inert.
+pub fn records(
+    endpoint: Endpoint<'_>,
+    zone: &str,
+    types: &[String],
+    udp: bool,
+    timeout: Duration,
+    active: &mut dyn FnMut() -> bool,
+) -> ResultRow {
+    let mut result = row(
+        "native-dns-record-inventory",
+        "Selected DNS MX/TXT/CNAME advertisements",
+    );
+    if types.is_empty() || validate_zone(zone).is_err() || !endpoint.is_unicast() {
+        return result;
+    }
+    let owner = owner(zone);
+    let deadline = crate::native_wire::deadline(timeout);
+    for kind in types {
+        let code = match kind.as_str() {
+            "MX" => 15,
+            "TXT" => 16,
+            "CNAME" => 5,
+            _ => continue,
+        };
+        let outcome = (|| {
+            let reply = if udp {
+                let request = query(&owner, code, false)?;
+                let mut wire =
+                    crate::native_wire::Datagram::connect(endpoint, deadline, &mut *active)?;
+                wire.send(&request)?;
+                parse(&request, &wire.receive()?, &owner, code, true)?
+            } else {
+                exchange(endpoint, deadline, &mut *active, &owner, code, false)?
+            };
+            let mut values = vec![format!(
+                "RCODE={}; returned answers do not establish global absence or authenticity",
+                reply.code
+            )];
+            for record in reply
+                .answers
+                .into_iter()
+                .filter(|r| r.owner == owner && r.kind == code)
+                .take(16)
+            {
+                let value = match record.value {
+                    Value::Mx(priority, host) => format!(
+                        "priority={priority}; exchange={}",
+                        if host.is_empty() {
+                            ".".into()
+                        } else {
+                            display(&host)?
+                        }
+                    ),
+                    Value::Txt(parts) => format!(
+                        "TXT segments: {}",
+                        serde_json::to_string(&parts).map_err(|_| Error::InvalidResponse)?
+                    ),
+                    Value::Name(host) => format!("CNAME={} (not followed)", display(&host)?),
+                    _ => return Err(Error::InvalidResponse),
+                };
+                if value.len() > 512 {
+                    return Err(Error::ByteLimit);
+                }
+                values.push(value);
+            }
+            Ok::<_, Error>(values)
+        })();
+        match outcome {
+            Ok(values) => {
+                result.status = "observed".into();
+                result.details.insert(kind.clone(), values);
+            }
+            Err(error) => {
+                result.details.insert(
+                    kind.clone(),
+                    vec![format!("Not assessed: {}", error.reason())],
+                );
+            }
+        }
+    }
+    if result.status == "observed" {
+        result.evidence = "Selected-owner, correlated nonrecursive DNS replies. Addresses and aliases are advertisements only; no returned server is contacted and no automatic target expansion occurs. Each type retains its independent outcome".into();
+    }
+    result
+}
+
 pub fn run(
     endpoint: Endpoint<'_>,
     zone: &str,

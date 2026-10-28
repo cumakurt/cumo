@@ -1,3 +1,54 @@
+## Auxiliary discovery integration · 2026-10-28
+
+Approved implementation items P1–P12 are mapped to their files, behavior and
+limits in [AUXILIARY-DISCOVERY-PLAN.md](AUXILIARY-DISCOVERY-PLAN.md).
+
+- Baseline: `cargo test --offline --bin cumo -- --test-threads=1` — 2,023 passed,
+  46 ignored, zero failures.
+- Final Rust suite: the same command — **2,049 passed, 48 ignored, zero failures**.
+  The two newly ignored environment-dependent checks were also run explicitly:
+  selected HTTPS metadata passed against a real loopback TLS server; directed
+  ARP passed in a private user/network namespace with a veth responder, including
+  rejection of an uncorrelated reply and cancellation.
+- `cargo clippy --offline --bin cumo --tests -- -D warnings` passed.
+- All changed/new Rust files passed rustfmt checks. Repository-wide
+  `cargo fmt --check` still reports the pre-existing formatting of
+  `src/native_brute.rs` and `src/native_brute_specs.rs`; checking their original
+  HEAD contents reproduces the same failure. Neither file was changed.
+- JavaScript syntax, `ui_contract.cjs`, `analysis_contract.cjs`,
+  `surface_contract.cjs` and the new `auxiliary_discovery_contract.cjs` passed.
+- Existing `native_discovery_browser.cjs` and new
+  `auxiliary_discovery_browser.cjs` passed with Chromium. The new browser test
+  covers profile options, disabled controls, SAP preview/apply, read-only profile
+  retention during port re-analysis, host/link and CSV separation, identity
+  search, escaping, Turkish localization and 1440/390 layouts. Browser origins
+  are mocked; no scan is launched by those tests.
+- DNS regressions passed for selected MX/TXT/CNAME retrieval after a silent
+  initial identity probe and rejection of DNS transport on explicit HTTP URLs.
+- `git diff --check` passed. No dependency or lockfile changes were needed.
+
+Release validation passed:
+
+- `cargo build --release --locked --target-dir target/auxiliary-discovery-build`
+  succeeded. This alternate directory avoids the unwritable pre-existing
+  target/release directory; no installed executable was changed.
+- `auxiliary_discovery_cli_smoke.py` passed against that release binary: all
+  eight profile snapshots persist across restart, SAP preparation is offline,
+  UDP DNS configuration validates, unknown profiles are rejected and ARP
+  requires an explicit interface. No scan workers start in stdio mode.
+- The existing `native_discovery_cli_smoke.py` passed against the same binary,
+  preserving structured evidence import/reload, existing configuration contracts
+  and invalid-data rejection.
+
+Use `CUMO_TEST_BINARY=target/auxiliary-discovery-build/release/cumo` when running
+these CLI scripts in this environment. Browser scripts used the available local
+Playwright package through CUMO_PLAYWRIGHT_MODULE and /usr/bin/chromium.
+
+Limits: controlled protocol fixtures and the isolated ARP lab establish the
+implemented wire and persistence behavior, not interoperability with every real
+vendor release. Existing unrelated ignored tests remain ignored. No production
+LAN or external assessment targets were scanned.
+
 ## Authorized lab subnet campaign · 2026-10-17
 
 Live validation on operator-owned `192.168.1.0/24` (host `192.168.1.200`,
