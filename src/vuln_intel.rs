@@ -494,7 +494,7 @@ fn confidence_rank(confidence: &str) -> u8 {
     match confidence {
         "product_and_version_and_platform_hint" => 4,
         "product_and_version_match" => 3,
-        "version_match_distro_ambiguous" => 2,
+        "version_match_distro_ambiguous" | "product_and_version_vendor_unverified" => 2,
         "product_version_platform_conflict" => 1,
         _ => 0,
     }
@@ -569,10 +569,13 @@ fn analyze_records<'a>(
         let known_exploited = record.known_exploited || kev_ids.contains(&record.cve_id);
         let version_display = range_summary(record);
         let distro_ambiguous = version_looks_distro_packaged(v);
+        let vendor_unverified = observation.vendor_unconstrained;
         let confidence = if platform_conflict {
             "product_version_platform_conflict"
         } else if distro_ambiguous {
             "version_match_distro_ambiguous"
+        } else if vendor_unverified {
+            "product_and_version_vendor_unverified"
         } else if record.platform.is_some() {
             "product_and_version_and_platform_hint"
         } else {
@@ -601,8 +604,13 @@ fn analyze_records<'a>(
         } else {
             ""
         };
+        let vendor_note = if vendor_unverified {
+            " Observed product name had no vendor constraint, so this candidate is demoted."
+        } else {
+            ""
+        };
         let evidence = format!(
-            "Observed product/version: {observed} {v}. NVD CPE product matched {}:{} with affected range {version_display}.{platform_evidence}{distro_note} NVD summary: {} This is a version-based CVE candidate; remote fingerprint evidence may be inaccurate and the vulnerability was not exploit-tested.{}",
+            "Observed product/version: {observed} {v}. NVD CPE product matched {}:{} with affected range {version_display}.{platform_evidence}{distro_note}{vendor_note} NVD summary: {} This is a version-based CVE candidate; remote fingerprint evidence may be inaccurate and the vulnerability was not exploit-tested.{}",
             record.vendor,
             record.product,
             record.summary,
@@ -674,6 +682,9 @@ struct ObservedProduct {
     name: String,
     version: String,
     vendor: Option<String>,
+    /// Technology hints that are not the identified product have no vendor.
+    /// Those matches stay visible but are demoted.
+    vendor_unconstrained: bool,
 }
 fn observed_products(fp: &Fingerprint) -> Vec<ObservedProduct> {
     let mut out = Vec::new();
@@ -685,6 +696,7 @@ fn observed_products(fp: &Fingerprint) -> Vec<ObservedProduct> {
                     name: p[4].into(),
                     version: p[5].into(),
                     vendor: Some(p[3].into()),
+                    vendor_unconstrained: false,
                 });
             }
         }
@@ -700,6 +712,7 @@ fn observed_products(fp: &Fingerprint) -> Vec<ObservedProduct> {
                 name,
                 version: version.to_owned(),
                 vendor: fp.vendor.clone(),
+                vendor_unconstrained: false,
             });
         }
     }
@@ -707,19 +720,16 @@ fn observed_products(fp: &Fingerprint) -> Vec<ObservedProduct> {
         if let Some(version) = &technology.version {
             // The primary product is also recorded as a technology. Preserve its
             // vendor constraint through that alternate observation path.
-            let vendor = if fp
+            let inherited = fp
                 .product
                 .as_ref()
-                .is_some_and(|p| norm(p) == norm(&technology.name))
-            {
-                fp.vendor.clone()
-            } else {
-                None
-            };
+                .is_some_and(|p| norm(p) == norm(&technology.name));
+            let vendor = if inherited { fp.vendor.clone() } else { None };
             out.push(ObservedProduct {
                 name: technology.name.clone(),
                 version: version.clone(),
                 vendor,
+                vendor_unconstrained: !inherited,
             });
         }
     }
@@ -1398,5 +1408,25 @@ mod tests {
                 .len(),
             1
         );
+    }
+
+    #[test]
+    fn technology_hint_without_vendor_is_demoted() {
+        let record = import_nvd(&nvd(), &BTreeSet::new()).unwrap().remove(0);
+        let service: crate::model::Service = serde_json::from_value(serde_json::json!({
+            "port": 80,
+            "protocol": "tcp",
+            "name": "http",
+            "evidence": "",
+            "basis": "fixture",
+            "fingerprint": {
+                "technologies": [{"name": "Apache", "version": "2.4.59", "evidence": "header"}]
+            }
+        }))
+        .unwrap();
+        let hits = analyze("192.0.2.1", &service, std::slice::from_ref(&record));
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].confidence, "product_and_version_vendor_unverified");
+        assert!(hits[0].evidence.contains("no vendor constraint"));
     }
 }

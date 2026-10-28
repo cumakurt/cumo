@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-//! Explicit-target neighbor resolution. Cached rows alone never confirm liveness.
+//! Explicit-target neighbor resolution. Cached rows and ARP REACHABLE
+//! transitions alone never confirm liveness.
 use serde::{Deserialize, Serialize};
 use std::{net::IpAddr, time::Duration};
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -11,6 +12,33 @@ pub struct Observation {
     pub mac: Option<String>,
     pub evidence: String,
 }
+/// Echo correlation confirms the neighbor. A REACHABLE transition without an
+/// echo reply is on-link ARP evidence only and must not be reported as confirmed.
+pub(crate) fn classify(
+    echo_responded: bool,
+    fresh_reachable: bool,
+    has_entry: bool,
+) -> (&'static str, &'static str) {
+    if echo_responded && has_entry {
+        (
+            "confirmed",
+            "Correlated ICMP echo and matching on-link neighbor observed",
+        )
+    } else if fresh_reachable {
+        (
+            "unknown",
+            "Kernel neighbor resolution transitioned to REACHABLE after a directed ICMP probe; ARP reachability alone does not confirm host liveness",
+        )
+    } else if has_entry {
+        (
+            "cached",
+            "A cached neighbor exists; no fresh resolution or echo reply confirmed liveness",
+        )
+    } else {
+        ("unknown", "No on-link neighbor entry was observed")
+    }
+}
+
 pub fn valid(o: &Observation) -> bool {
     ["confirmed", "cached", "unknown", "unavailable"].contains(&o.status.as_str())
         && o.address.parse::<IpAddr>().is_ok()
@@ -324,21 +352,10 @@ mod linux {
                 && before
                     .as_ref()
                     .is_none_or(|prior| prior.state & (2 | 128) == 0);
-            o.status = if fresh || echo.status == "responded" {
-                "confirmed"
-            } else {
-                "cached"
-            }
-            .into();
+            let (status, evidence) = super::classify(echo.status == "responded", fresh, true);
+            o.status = status.into();
             o.mac = Some(after.mac);
-            o.evidence = if fresh {
-                "Kernel neighbor resolution transitioned to REACHABLE after a directed ICMP probe"
-            } else if echo.status == "responded" {
-                "Correlated ICMP echo and matching on-link neighbor observed"
-            } else {
-                "A cached neighbor exists; no fresh resolution or echo reply confirmed liveness"
-            }
-            .into();
+            o.evidence = evidence.into();
         } else {
             o.status = "unknown".into();
             o.evidence = format!(
@@ -360,5 +377,18 @@ mod linux {
                 &[1, 2, 3, 4]
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod classify_tests {
+    use super::classify;
+
+    #[test]
+    fn reachable_without_echo_does_not_confirm_liveness() {
+        assert_eq!(classify(false, true, true).0, "unknown");
+        assert!(classify(false, true, true).1.contains("does not confirm"));
+        assert_eq!(classify(true, true, true).0, "confirmed");
+        assert_eq!(classify(false, false, true).0, "cached");
     }
 }

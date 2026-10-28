@@ -92,6 +92,12 @@ fn resolve_scoped(
     Ok(ip)
 }
 
+/// An excluded resolved address fails the task. Other resolution errors skip that
+/// target so one unresolvable name does not discard the rest of the scope.
+fn resolution_failure_aborts_task(error: &str) -> bool {
+    error.contains("is excluded")
+}
+
 fn connect_is_fatal(error: &str) -> bool {
     let lower = error.to_ascii_lowercase();
     lower.contains("denied")
@@ -506,38 +512,15 @@ fn confirm_alive_hosts(
                     let Some((host, ip)) = hosts.get(current) else {
                         return;
                     };
-                    let neighbor = lock_store(store).ok().and_then(|db| {
-                        db.workspace
-                            .tasks
-                            .iter()
-                            .find(|task| task.id == id)
-                            .and_then(|task| task.assets.iter().find(|asset| asset.host == *host))
-                            .and_then(|asset| asset.discovery.neighbor.clone())
-                    });
-                    let (report, probed) = if options.local_neighbor
-                        && neighbor.as_ref().is_some_and(|n| n.status == "confirmed")
-                    {
-                        (
-                            crate::advanced::LivenessReport {
-                                outcome: "alive".into(),
-                                arp: Some(crate::advanced::PingResult {
-                                    status: "responded".into(),
-                                    latency_ms: None,
-                                    evidence: neighbor.unwrap().evidence,
-                                }),
-                                ..Default::default()
-                            },
-                            0,
-                        )
-                    } else {
-                        crate::advanced::check_host_on(
-                            *ip,
-                            ports,
-                            timeout,
-                            allow_icmp,
-                            &settings.network_interface,
-                        )
-                    };
+                    // Neighbor/ARP evidence is collected later and never substitutes
+                    // for a correlated ICMP echo or a completed TCP handshake.
+                    let (report, probed) = crate::advanced::check_host_on(
+                        *ip,
+                        ports,
+                        timeout,
+                        allow_icmp,
+                        &settings.network_interface,
+                    );
                     for _ in 0..probed {
                         if let Err(error) = add_checked(store, id) {
                             *failure.lock().unwrap() = Some(error);
@@ -546,13 +529,18 @@ fn confirm_alive_hosts(
                     }
                     let confirmed = report.outcome == "alive";
                     let outcome = report.outcome.clone();
+                    // Stop can land between the probe and the commit. Persist an alive
+                    // asset only when this host will actually be scanned.
+                    let runnable = wait_until_runnable(store, id);
+                    let mut included = false;
                     match lock_store(store) {
                         Ok(mut db) => {
                             if let Some(task) =
                                 db.workspace.tasks.iter_mut().find(|task| task.id == id)
                             {
                                 // Only confirmed hosts become assets, and only while running.
-                                if confirmed && task.status == "running" {
+                                if confirmed && runnable && task.status == "running" {
+                                    included = true;
                                     let discovery = crate::advanced::Report {
                                         address: Some(ip.to_string()),
                                         ping: report.icmp.clone(),
@@ -603,7 +591,7 @@ fn confirm_alive_hosts(
                             return;
                         }
                     }
-                    if confirmed && wait_until_runnable(store, id) {
+                    if included {
                         alive.lock().unwrap().push((host.clone(), *ip));
                     } else {
                         skipped.fetch_add(1, Ordering::Relaxed);
@@ -3210,10 +3198,19 @@ fn run_task(store: SharedStore, id: String, resolver: &Resolver) {
                     if let Some(run) = db.workspace.assurance.coverage.get_mut(&id) {
                         run.resolution_errors.insert(host.clone(), error.clone());
                     }
-                    return Err(error);
+                    db.event(format!(
+                        "Task {id}: target {host} was not resolved: {error}"
+                    ));
+                    if resolution_failure_aborts_task(&error) {
+                        return Err(error);
+                    }
+                    continue;
                 }
             };
             resolved_hosts.push((host, ip));
+        }
+        if resolved_hosts.is_empty() {
+            return Err("No targets remained after address resolution".into());
         }
         if settings.random_scan_ip {
             randomize_hosts(&mut resolved_hosts);
@@ -3228,7 +3225,6 @@ fn run_task(store: SharedStore, id: String, resolver: &Resolver) {
                 "Deep analysis is off; open ports are recorded without fingerprint, exposure checks or web capture.{audit_note}"
             ));
         }
-        discover_network(&store, &id, &resolved_hosts, &settings, &task.advanced)?;
         let scan_hosts = confirm_alive_hosts(
             &store,
             &id,
@@ -3237,6 +3233,9 @@ fn run_task(store: SharedStore, id: String, resolver: &Resolver) {
             &settings,
             &task.advanced,
         )?;
+        // Neighbor and traceroute probes run only for hosts that passed the
+        // strict liveness gate, so unconfirmed addresses are not inventoried.
+        discover_network(&store, &id, &scan_hosts, &settings, &task.advanced)?;
         if !wait_until_runnable(&store, &id) {
             return Ok(());
         }
@@ -3655,6 +3654,12 @@ mod tests {
             .unwrap_err()
             .contains("excluded")
         );
+        assert!(resolution_failure_aborts_task(
+            "Resolved address 192.0.2.10 is excluded; revise the hostname target or exclusions before retrying"
+        ));
+        assert!(!resolution_failure_aborts_task(
+            "Could not resolve blocked.example.test"
+        ));
         assert_eq!(
             resolve_scoped(&target, &[389], &denied, |_, _| Ok("198.51.100.10"
                 .parse()

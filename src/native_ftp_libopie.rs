@@ -20,6 +20,20 @@ const RISK_EVIDENCE: &str = "One pinned FTP control session observed a complete 
 
 const OBSERVED_EVIDENCE: &str = "One pinned FTP control session observed a complete 220 greeting, sent one short control USER, then one malformed long USER (39 ASCII A). The peer returned a complete FTP reply (including 5xx/3xx class). The documented crash/close class was not observed. No exploit shell or crash loop was attempted.";
 
+fn ftp_reply_code(line: &str) -> Option<u16> {
+    let bytes = line.as_bytes();
+    if bytes.len() < 4
+        || !bytes[..3].iter().all(u8::is_ascii_digit)
+        || !matches!(bytes[3], b' ' | b'-')
+    {
+        return None;
+    }
+    line[..3]
+        .parse()
+        .ok()
+        .filter(|code| (200..=599).contains(code))
+}
+
 fn reply(session: &mut Session<'_>) -> Result<(u16, Vec<String>), Error> {
     let (code, lines) = crate::native_inventory::codes(session, false)?;
     if !(200..=599).contains(&code) || lines.iter().any(|line| line.len() > 512) {
@@ -109,8 +123,13 @@ fn assess(
             "the short control USER received 421; long USER was not sent",
         ));
     }
-    match session.send(LONG_USER).and_then(|_| reply(&mut session)) {
-        Ok((code, _)) => Ok(observed(code)),
+    match session.send(LONG_USER).and_then(|_| session.line()) {
+        Ok(line) => match ftp_reply_code(&line) {
+            Some(code) => Ok(observed(code)),
+            None => Ok(unassessed(
+                "the long USER produced a line that is not a complete FTP reply",
+            )),
+        },
         Err(Error::Cancelled) => Err(Error::Cancelled),
         Err(Error::InvalidResponse) | Err(Error::Connection) | Err(Error::Deadline) => Ok(risk()),
         Err(error) => Ok(unassessed(error.reason())),

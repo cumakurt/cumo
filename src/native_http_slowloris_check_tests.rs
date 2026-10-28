@@ -51,9 +51,10 @@ fn serve(mode: u8) -> (SocketAddr, Arc<AtomicUsize>, std::thread::JoinHandle<()>
                             return;
                         }
                         let body = b"ok";
+                        let version = if mode == 2 { "HTTP/1.0" } else { "HTTP/1.1" };
                         let _ = write!(
                             socket,
-                            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                            "{version} 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
                             body.len()
                         );
                         let _ = socket.write_all(body);
@@ -111,5 +112,14 @@ fn control_get_failure_after_incomplete_hold_is_risk() {
     assert_eq!(rows[0].id, "native-http-slowloris-check");
     assert_eq!(rows[0].status, "risk_indicator");
     assert!(incompletes.load(Ordering::SeqCst) >= 1);
+    assert!(crate::protocol_checks::validate(&rows));
+}
+
+#[test]
+fn http10_control_response_after_hold_is_observed() {
+    let (address, _, server) = serve(2);
+    let rows = invoke(address);
+    let _ = server.join();
+    assert_eq!(rows[0].status, "observed");
     assert!(crate::protocol_checks::validate(&rows));
 }

@@ -330,20 +330,12 @@ fn receive_tftp_body(
                     }
                 }
             }
-            Err(error)
-                if matches!(
-                    error.kind(),
-                    std::io::ErrorKind::TimedOut | std::io::ErrorKind::WouldBlock
-                ) =>
-            {
-                if !body.is_empty() {
-                    return Some(body);
-                }
-            }
             _ => break,
         }
     }
-    if body.is_empty() { None } else { Some(body) }
+    // A transfer is complete only when the final DATA block is shorter than 512
+    // bytes. A timeout or truncated stream must not be hashed as the config.
+    None
 }
 
 /// Live / fixture entry: SNMP SET indication plus optional TFTP body redaction.

@@ -21,6 +21,22 @@ fn identifier() -> String {
 fn decode<T: serde::de::DeserializeOwned>(body: &[u8]) -> Result<T, String> {
     serde_json::from_slice(body).map_err(|e| format!("Invalid request: {e}"))
 }
+fn validate_imported_audit(audit: &crate::auth::AuditConfig) -> Result<(), String> {
+    // JSON export omits passwords and import never starts a scan. Structural
+    // checks still apply; empty secret lists are filled only for that validation.
+    let mut checked = audit.clone();
+    if checked.enabled
+        && checked.passwords.is_empty()
+        && !crate::auth::uses_bundled_dictionary(&checked)
+    {
+        checked.passwords.push("import-check".into());
+        if checked.usernames.is_empty() {
+            checked.usernames.push("import-check".into());
+        }
+    }
+    crate::auth::validate(&checked)
+}
+
 fn task_mut<'a>(db: &'a mut Store, id: &str) -> Result<&'a mut Task, String> {
     db.workspace
         .tasks
@@ -963,6 +979,7 @@ pub fn dispatch(
             if tasks.is_empty() || tasks.len()+db.workspace.tasks.len()>200 {return Err("Import must contain tasks, with at most 200 tasks in the workspace".into());}
             for task in &mut tasks {
                 crate::surface_api::validate_task(task)?;
+                validate_imported_audit(&task.audit)?;
                 crate::rules::validate(&task.custom_rule_snapshot)?;
                 if task.custom_rule_snapshot.is_empty() && task.rule_ids.as_ref().is_some_and(|ids| ids.iter().any(|id| id.starts_with("custom-"))) {
                     task.custom_rule_snapshot = db.workspace.custom_rules.clone();
@@ -2388,6 +2405,33 @@ mod tests {
             .is_err()
         );
         assert!(store.lock().unwrap().workspace.tasks.is_empty());
+        drop(store);
+        fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn import_rejects_an_unsafe_audit_path_without_starting_a_scan() {
+        let directory = std::env::temp_dir().join(format!("cumo-import-audit-{}", identifier()));
+        let store = Arc::new(Mutex::new(Store::open(&directory).unwrap()));
+        dispatch(
+            &store,
+            "POST",
+            "/api/tasks",
+            br#"{"name":"Import source","targets":"192.0.2.10","ports":"80"}"#,
+        )
+        .unwrap();
+        let mut backup = dispatch(&store, "GET", "/api/export", b"").unwrap();
+        backup["tasks"][0]["audit"]["enabled"] = json!(true);
+        backup["tasks"][0]["audit"]["http_path"] = json!("not-a-path");
+        let error = dispatch(
+            &store,
+            "POST",
+            "/api/import",
+            &serde_json::to_vec(&backup).unwrap(),
+        )
+        .unwrap_err();
+        assert!(error.to_lowercase().contains("path"), "{error}");
+        assert_eq!(store.lock().unwrap().workspace.tasks.len(), 1);
         drop(store);
         fs::remove_dir_all(directory).unwrap();
     }

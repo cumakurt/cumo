@@ -378,6 +378,9 @@ pub fn restore(db: &mut Store, id: &str, pass: &str, expected: &str) -> Result<V
         if ["running", "queued", "paused"].contains(&t.status.as_str()) {
             t.status = "interrupted".into();
         }
+        if t.nuclei_report.status == "running" {
+            t.nuclei_report.status = "interrupted".into();
+        }
         t.audit.passwords.clear();
     }
     for feed in crate::detection::FEEDS {

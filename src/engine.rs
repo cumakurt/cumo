@@ -8,7 +8,7 @@ use std::{
     fs::{self},
     io::Write,
     path::{Path, PathBuf},
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, atomic::Ordering},
     thread,
     time::Duration,
 };
@@ -314,40 +314,88 @@ impl Engine {
             .position(|entry| entry.id == id)
             .ok_or("Workspace not found")?;
         let entry = catalog.entries[index].clone();
-        {
+        let dir = self.root.join("workspaces").join(&entry.slug);
+        let pending = self
+            .root
+            .join("workspaces")
+            .join(format!("{}.deleting", entry.slug));
+        let store = {
             let stores = self
                 .stores
                 .lock()
                 .map_err(|_| "Workspace map lock failed")?;
-            let store = stores.get(id).ok_or("Workspace store is unavailable")?;
+            stores
+                .get(id)
+                .cloned()
+                .ok_or("Workspace store is unavailable")?
+        };
+        let previous = catalog.clone();
+        {
             let db = store.lock().map_err(|_| "Workspace lock failed")?;
             if let Some(reason) = Self::delete_block_reason(&db) {
                 return Err(reason.into());
+            }
+            // Stop writers before the directory moves. The catalog commit is rolled
+            // back when the files cannot be removed, so a failed delete stays usable.
+            db.request_shutdown();
+            if pending.exists() {
+                db.shutting_down.store(false, Ordering::SeqCst);
+                return Err(format!(
+                    "A previous delete left {} in place; move it aside before retrying",
+                    pending.display()
+                ));
+            }
+            if dir.exists()
+                && let Err(error) = fs::rename(&dir, &pending)
+            {
+                db.shutting_down.store(false, Ordering::SeqCst);
+                return Err(format!("Prepare workspace removal: {error}"));
             }
             let mut next = catalog.clone();
             next.entries.remove(index);
             if next.active_id == id {
                 next.active_id = next.entries[0].id.clone();
             }
-            // Persist before changing memory or stopping workers. Keep the store locked
-            // so a scheduler cannot start new work between the check and the commit.
-            save_catalog(&self.root, &next)?;
-            db.request_shutdown();
+            if let Err(error) = save_catalog(&self.root, &next) {
+                if pending.exists() {
+                    let _ = fs::rename(&pending, &dir);
+                }
+                db.shutting_down.store(false, Ordering::SeqCst);
+                return Err(error);
+            }
             *catalog = next;
         }
         drop(catalog);
         // Workers poll about once per second; give them a moment to observe shutdown.
         thread::sleep(Duration::from_millis(250));
+        if pending.exists()
+            && let Err(error) = fs::remove_dir_all(&pending)
+        {
+            let mut catalog = self
+                .catalog
+                .lock()
+                .map_err(|_| "Workspace catalog lock failed")?;
+            let db = store.lock().map_err(|_| "Workspace lock failed")?;
+            if pending.exists() {
+                let _ = fs::rename(&pending, &dir);
+            }
+            if let Err(restore) = save_catalog(&self.root, &previous) {
+                return Err(format!(
+                    "Remove workspace directory: {error}; catalog rollback failed: {restore}"
+                ));
+            }
+            *catalog = previous;
+            db.shutting_down.store(false, Ordering::SeqCst);
+            return Err(format!(
+                "Remove workspace directory: {error}; deletion was rolled back"
+            ));
+        }
         {
             let mut stores = self
                 .stores
                 .lock()
                 .map_err(|_| "Workspace map lock failed")?;
             stores.remove(id);
-        }
-        let dir = self.root.join("workspaces").join(&entry.slug);
-        if dir.exists() {
-            fs::remove_dir_all(&dir).map_err(|e| format!("Remove workspace directory: {e}"))?;
         }
         Ok(
             json!({"ok": true, "active_id": self.catalog.lock().map_err(|_| "Workspace catalog lock failed")?.active_id}),
@@ -483,6 +531,98 @@ mod tests {
         );
         fs::remove_dir(root.join("workspaces.json.tmp")).unwrap();
         engine.select(id).unwrap();
+        drop(engine);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn delete_rolls_back_when_the_workspace_directory_cannot_be_removed() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = std::env::temp_dir().join(crate::operations::id("cumo-delete-dir"));
+        let engine = Engine::open(&root).unwrap();
+        let created = engine.create("Kept after failed delete").unwrap();
+        let id = created["id"].as_str().unwrap();
+        let slug = engine.list().unwrap()["workspaces"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|entry| entry["id"] == id)
+            .unwrap()["slug"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let workspace_dir = root.join("workspaces").join(&slug);
+        fs::write(workspace_dir.join("keep.txt"), b"keep").unwrap();
+        // Non-writable so removal fails before any child is unlinked.
+        fs::set_permissions(&workspace_dir, fs::Permissions::from_mode(0o555)).unwrap();
+        let error = engine.delete(id).unwrap_err();
+        fs::set_permissions(&workspace_dir, fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(error.contains("rolled back"), "{error}");
+        assert_eq!(fs::read(workspace_dir.join("keep.txt")).unwrap(), b"keep");
+        assert!(
+            !root
+                .join("workspaces")
+                .join(format!("{slug}.deleting"))
+                .exists()
+        );
+        assert_eq!(
+            engine.list().unwrap()["workspaces"]
+                .as_array()
+                .unwrap()
+                .len(),
+            2
+        );
+        assert!(
+            !engine
+                .resolve(Some(id))
+                .unwrap()
+                .1
+                .lock()
+                .unwrap()
+                .is_shutting_down()
+        );
+        drop(engine);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn delete_does_not_commit_when_removal_cannot_start() {
+        let root = std::env::temp_dir().join(crate::operations::id("cumo-delete-pending"));
+        let engine = Engine::open(&root).unwrap();
+        let created = engine.create("Blocked rename").unwrap();
+        let id = created["id"].as_str().unwrap();
+        let slug = engine.list().unwrap()["workspaces"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|entry| entry["id"] == id)
+            .unwrap()["slug"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        fs::write(
+            root.join("workspaces").join(format!("{slug}.deleting")),
+            b"pending",
+        )
+        .unwrap();
+        assert!(engine.delete(id).is_err());
+        assert!(root.join("workspaces").join(&slug).is_dir());
+        assert_eq!(
+            engine.list().unwrap()["workspaces"]
+                .as_array()
+                .unwrap()
+                .len(),
+            2
+        );
+        assert!(
+            !engine
+                .resolve(Some(id))
+                .unwrap()
+                .1
+                .lock()
+                .unwrap()
+                .is_shutting_down()
+        );
         drop(engine);
         fs::remove_dir_all(root).unwrap();
     }

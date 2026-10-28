@@ -108,6 +108,47 @@ fn set_indication_with_injected_body_redacts_config() {
 }
 
 #[test]
+fn partial_tftp_timeout_is_not_a_config_body() {
+    let listener = UdpSocket::bind("127.0.0.1:0").unwrap();
+    listener
+        .set_read_timeout(Some(Duration::from_millis(40)))
+        .unwrap();
+    let sender = UdpSocket::bind("127.0.0.1:0").unwrap();
+    let mut packet = vec![0, 3, 0, 1];
+    packet.extend(std::iter::repeat_n(b'A', 512));
+    sender
+        .send_to(&packet, listener.local_addr().unwrap())
+        .unwrap();
+    let body = super::receive_tftp_body(
+        &listener,
+        Instant::now() + Duration::from_millis(150),
+        &mut || true,
+    );
+    assert!(body.is_none());
+}
+
+#[test]
+fn short_final_tftp_block_is_a_complete_body() {
+    let listener = UdpSocket::bind("127.0.0.1:0").unwrap();
+    listener
+        .set_read_timeout(Some(Duration::from_millis(40)))
+        .unwrap();
+    let sender = UdpSocket::bind("127.0.0.1:0").unwrap();
+    let mut packet = vec![0, 3, 0, 1];
+    packet.extend(b"hostname fixture");
+    sender
+        .send_to(&packet, listener.local_addr().unwrap())
+        .unwrap();
+    let body = super::receive_tftp_body(
+        &listener,
+        Instant::now() + Duration::from_millis(200),
+        &mut || true,
+    )
+    .unwrap();
+    assert_eq!(body, b"hostname fixture");
+}
+
+#[test]
 fn rejected_set_stays_not_assessed() {
     let socket = UdpSocket::bind("127.0.0.1:0").unwrap();
     let address = socket.local_addr().unwrap();

@@ -33,6 +33,18 @@ fn incomplete_request(host: &str, port: u16, index: usize) -> Vec<u8> {
     .into_bytes()
 }
 
+fn control_response_head(bytes: &[u8]) -> Option<crate::native_http::HeaderMetadata> {
+    // strict_stream_head accepts only HTTP/1.1. A complete HTTP/1.0 status is
+    // still a usable control response and must not become a disruption signal.
+    if bytes.starts_with(b"HTTP/1.0 ") {
+        let mut normalized = Vec::with_capacity(bytes.len());
+        normalized.extend_from_slice(b"HTTP/1.1 ");
+        normalized.extend_from_slice(&bytes[b"HTTP/1.0 ".len()..]);
+        return crate::native_http::strict_stream_head(&normalized);
+    }
+    crate::native_http::strict_stream_head(bytes)
+}
+
 fn control_get(
     endpoint: Endpoint<'_>,
     deadline: Instant,
@@ -49,7 +61,7 @@ fn control_get(
     );
     session.send(wire.as_bytes())?;
     let head = crate::native_http::read_stream_head(&mut session)?;
-    let Some(metadata) = crate::native_http::strict_stream_head(&head) else {
+    let Some(metadata) = control_response_head(&head) else {
         return Err(Error::InvalidResponse);
     };
     discard_body(&mut session, &metadata)?;

@@ -24,6 +24,9 @@ fn fixture(mode: u8) -> Vec<ResultRow> {
             0 => {
                 // Crash/close class: drop without reply.
             }
+            2 => {
+                socket.write_all(b"not an ftp reply\r\n").unwrap();
+            }
             _ => {
                 socket.write_all(b"530 Login incorrect\r\n").unwrap();
             }
@@ -57,6 +60,13 @@ fn drop_after_long_user_is_libopie_risk() {
 fn complete_5xx_after_long_user_is_observed() {
     let rows = fixture(1);
     assert_eq!(rows[0].status, "observed");
+}
+
+#[test]
+fn malformed_line_after_long_user_is_not_a_crash_indicator() {
+    let rows = fixture(2);
+    assert_eq!(rows[0].status, "not_assessed");
+    assert!(!rows[0].evidence.contains("dropped or closed"));
 }
 
 #[test]

@@ -329,7 +329,6 @@ pub fn run(
     active: &mut dyn FnMut() -> bool,
 ) -> Vec<ResultRow> {
     let mut row = base_row();
-    row.evidence = EVIDENCE.into();
     if !endpoint.is_unicast() || !gate(audit) {
         row.details.insert(
             "Assessment".into(),

@@ -255,5 +255,6 @@ fn gate_rejects_incomplete_audit_without_network() {
     );
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0].status, "not_assessed");
+    assert!(!rows[0].evidence.contains("sys.sql_logins hash inventory"));
     assert!(crate::protocol_checks::validate(&rows));
 }

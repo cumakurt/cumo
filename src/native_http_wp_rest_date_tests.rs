@@ -113,6 +113,19 @@ fn catchall_missing_path_prevents_risk_indicator() {
 }
 
 #[test]
+fn missing_path_failure_stays_not_assessed() {
+    let posts = r#"[{"id":7,"date":"2017-04-21T12:00:00"}]"#;
+    let (address, server) = serve(1, move |path| {
+        assert_eq!(path, POSTS_PATH);
+        (200, posts)
+    });
+    let rows = invoke(address);
+    let _ = server.join();
+    assert_eq!(rows[0].status, "not_assessed");
+    assert!(rows[0].details["Bounded exchanges"][1].contains("not assessed"));
+}
+
+#[test]
 fn query_component_percent_encodes_spaces() {
     assert_eq!(
         query_component("2017-04-21T12:00:00"),

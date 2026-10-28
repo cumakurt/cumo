@@ -184,7 +184,6 @@ pub fn run(
         row.details = notes;
         return vec![row];
     };
-    row.status = "observed".into();
     let missing = exchange(endpoint, "GET", MISSING_PATH, None, None, deadline, active);
     let missing_status = match missing {
         Ok((status, _)) => status,
@@ -205,6 +204,7 @@ pub fn run(
         .or_default()
         .push(format!("GET missing-path control: HTTP {missing_status}"));
     if missing_status == 200 {
+        row.status = "observed".into();
         notes.entry("Outcome".into()).or_default().push(
             "Missing-path control returned HTTP 200; catch-all routing prevents assessment".into(),
         );
@@ -251,6 +251,7 @@ pub fn run(
             .or_default()
             .push("POST returned HTTP 200 after listing and missing-path controls".into());
     } else {
+        row.status = "observed".into();
         notes
             .entry("Outcome".into())
             .or_default()

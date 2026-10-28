@@ -79,7 +79,7 @@ function buildAnalysis(tasks,{days='all',port='all',review='all',severity='all',
   const openBySeverity=Object.fromEntries(analysisSeverities.map(label=>[label,open.filter(f=>f.severity===label).length]));
   const epssHot=visibleFindings.filter(f=>Number.isFinite(f.epss_percentile)&&f.epss_percentile>=0.9).length;
   const highCvss=visibleFindings.filter(f=>Number.isFinite(f.cvss_score)&&f.cvss_score>=7).length;
-  const demoted=visibleFindings.filter(f=>['product_version_platform_conflict','version_match_distro_ambiguous'].includes(f.confidence)).length;
+  const demoted=visibleFindings.filter(f=>['product_version_platform_conflict','version_match_distro_ambiguous','product_and_version_vendor_unverified'].includes(f.confidence)).length;
   const triageBacklog=visibleFindings.filter(f=>f.status==='open'||f.status==='reviewed').length;
   const visibleStateHosts=new Set(visibleHosts.map(host=>host.host));
   const savedStateSources=[...udpStates.values()].filter(record=>record.status!=='responded'&&visibleStateHosts.has(record.host)&&(port==='all'||Number(port)===record.port));

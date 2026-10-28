@@ -428,6 +428,7 @@ fn restore_disables_detection_and_ad_followups_and_rejects_invalid_new_state() {
             ..Default::default()
         },
     );
+    db.workspace.tasks[0].nuclei_report.status = "running".into();
     let pass = "fixture-review-backup-passphrase";
     let backup = crate::backup::create(db, pass).unwrap();
     let preview = crate::backup::preview(db, &backup, pass).unwrap();
@@ -444,6 +445,7 @@ fn restore_disables_detection_and_ad_followups_and_rejects_invalid_new_state() {
             "{feed} must require explicit reactivation"
         );
     }
+    assert_eq!(db.workspace.tasks[0].nuclei_report.status, "interrupted");
     let job = &db.workspace.ad_discoveries[&source];
     assert_eq!(job.status, "failed");
     assert_eq!(job.source_finished_at, finished);
