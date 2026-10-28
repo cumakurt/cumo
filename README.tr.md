@@ -8,6 +8,8 @@ Yerel ağ keşfi, kanıta dayalı servis tanımlama, web ekran görüntüleri, z
 
 **Lisans:** GNU Affero General Public License, **yalnızca sürüm 3** (`AGPL-3.0-only`). Telif © 2026 Cuma KURT. Ayrıntılar için [LICENSE](LICENSE) ve [NOTICE](NOTICE). Hakkında ekranı tam lisansı gösterir. Üçüncü taraf bağımlılıkların kendi lisansları geçerlidir.
 
+Ayrıntılı ürün referansı [README.md](README.md) dosyasındadır: her ekran, port profili, keşif seçeneği, yerel denetim ailesi, kimlik doğrulama bağdaştırıcısı, Active Directory, operasyon, güvence ve rapor. Bu dosya kısa Türkçe yol arkadaşıdır.
+
 ---
 
 ## İçindekiler
