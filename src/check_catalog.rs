@@ -9,6 +9,52 @@ fn inventory() -> &'static Value {
             .expect("validated embedded behavior inventory")
     })
 }
+/// Transport classification only; this does not claim execution of inert catalog rows.
+pub fn web_check_ids() -> &'static std::collections::BTreeSet<String> {
+    static IDS: OnceLock<std::collections::BTreeSet<String>> = OnceLock::new();
+    IDS.get_or_init(|| {
+        inventory()["behaviors"]
+            .as_array()
+            .expect("validated inventory array")
+            .iter()
+            .filter(|row| {
+                row["id"]
+                    .as_str()
+                    .is_some_and(|id| id.starts_with("http-") || id.starts_with("https-"))
+                    || row["adapter"]
+                        .as_str()
+                        .is_some_and(|adapter| adapter.contains("http"))
+            })
+            .filter_map(|row| {
+                row["native_check_id"]
+                    .as_str()
+                    .filter(|id| !id.is_empty())
+                    .map(str::to_owned)
+            })
+            .collect()
+    })
+}
+pub fn tls_check_ids() -> &'static std::collections::BTreeSet<String> {
+    static IDS: OnceLock<std::collections::BTreeSet<String>> = OnceLock::new();
+    IDS.get_or_init(|| {
+        inventory()["behaviors"]
+            .as_array()
+            .expect("validated inventory array")
+            .iter()
+            .filter(|row| {
+                row["id"]
+                    .as_str()
+                    .is_some_and(|id| id.starts_with("ssl-") || id.starts_with("tls-"))
+            })
+            .filter_map(|row| {
+                row["native_check_id"]
+                    .as_str()
+                    .filter(|id| !id.is_empty())
+                    .map(str::to_owned)
+            })
+            .collect()
+    })
+}
 pub fn snapshot() -> Value {
     let entries = inventory()["behaviors"]
         .as_array()

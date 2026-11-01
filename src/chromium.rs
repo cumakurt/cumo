@@ -11,6 +11,17 @@ use std::{
     time::{Duration, Instant},
 };
 
+mod discovery;
+mod egress;
+pub(crate) mod interaction;
+#[cfg(test)]
+pub(crate) use discovery::Control;
+#[cfg(test)]
+pub(crate) use discovery::oracle_bootstrap;
+pub(crate) use discovery::{
+    Driver, Fulfillment, Handler, Limits, Preview, RequestData, ScriptedCommand, Snapshot, Stop,
+};
+
 const PNG_SIGNATURE: &[u8] = b"\x89PNG\r\n\x1a\n";
 
 pub struct Browser {
@@ -26,6 +37,7 @@ pub struct Browser {
     capture_origin: Option<String>,
     authorization: Option<String>,
     allow_local: bool,
+    network_isolated: bool,
 }
 
 pub fn render_pdf(html: &str) -> Result<Vec<u8>, String> {
@@ -64,6 +76,12 @@ impl Drop for ProfileCleanup {
 
 impl Browser {
     pub fn launch() -> Result<Self, String> {
+        Self::launch_mode(false)
+    }
+    fn launch_discovery() -> Result<Self, String> {
+        Self::launch_mode(true)
+    }
+    fn launch_mode(isolated: bool) -> Result<Self, String> {
         let executable = chromium_executable().ok_or_else(|| {
             "Chromium is missing; install chromium or set CUMO_CHROMIUM".to_owned()
         })?;
@@ -75,7 +93,11 @@ impl Browser {
                 .map(|duration| duration.as_nanos())
                 .unwrap_or(0)
         ));
-        fs::create_dir_all(&profile).map_err(|error| format!("Create browser profile: {error}"))?;
+        {
+            use std::os::unix::fs::DirBuilderExt;
+            fs::DirBuilder::new().mode(0o700).create(&profile)
+        }
+        .map_err(|error| format!("Create browser profile: {error}"))?;
         let mut profile_cleanup = ProfileCleanup::new(&profile);
         let account = unprivileged_account();
         if let Some((uid, gid)) = account {
@@ -111,6 +133,17 @@ impl Browser {
             .env("HOME", &profile)
             .env("TMPDIR", &profile)
             .env_remove("DBUS_SESSION_BUS_ADDRESS");
+        if isolated {
+            command
+                .arg("--host-resolver-rules=MAP * ~NOTFOUND")
+                .arg("--disable-quic")
+                .arg("--disable-dev-shm-usage")
+                .arg("--disable-breakpad")
+                .arg("--disable-crash-reporter")
+                .arg("--disable-component-update")
+                .arg("--disable-sync")
+                .arg("--disable-extensions");
+        }
         unsafe {
             use std::os::unix::process::CommandExt;
             command.process_group(0);
@@ -136,6 +169,9 @@ impl Browser {
                 {
                     return Err(io::Error::other("browser privilege drop failed"));
                 }
+                if isolated {
+                    egress::install()?;
+                }
                 Ok(())
             });
         }
@@ -145,6 +181,9 @@ impl Browser {
         drop(browser_read);
         drop(browser_write);
         set_nonblocking(our_read.as_raw_fd());
+        if isolated {
+            set_nonblocking(our_write.as_raw_fd());
+        }
         profile_cleanup.disarm();
         let mut browser = Self {
             child,
@@ -159,10 +198,13 @@ impl Browser {
             capture_origin: None,
             authorization: None,
             allow_local: false,
+            network_isolated: isolated,
         };
-        browser
-            .call(None, "Target.setDiscoverTargets", json!({"discover": true}))
-            .map_err(|error| format!("Chromium DevTools pipe did not start: {error}"))?;
+        if !isolated {
+            browser
+                .call(None, "Target.setDiscoverTargets", json!({"discover": true}))
+                .map_err(|error| format!("Chromium DevTools pipe did not start: {error}"))?;
+        }
         Ok(browser)
     }
 
@@ -506,11 +548,16 @@ impl Browser {
 
 impl Drop for Browser {
     fn drop(&mut self) {
-        let _ = Command::new("kill")
-            .args(["-TERM", "--", &format!("-{}", self.child.id())])
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status();
+        if self.network_isolated {
+            // SAFETY: this browser owns the dedicated process group created before exec.
+            unsafe { kill(-(self.child.id() as i32), 9) };
+        } else {
+            let _ = Command::new("kill")
+                .args(["-TERM", "--", &format!("-{}", self.child.id())])
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status();
+        }
         let _ = self.child.kill();
         let _ = self.child.wait();
         let _ = fs::remove_dir_all(&self.profile);
@@ -638,6 +685,7 @@ fn set_nonblocking(fd: i32) {
 }
 
 unsafe extern "C" {
+    fn kill(pid: i32, signal: i32) -> i32;
     fn dup2(oldfd: i32, newfd: i32) -> i32;
     fn close(fd: i32) -> i32;
     fn fcntl(fd: i32, cmd: i32, arg: i32) -> i32;

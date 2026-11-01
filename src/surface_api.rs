@@ -48,6 +48,7 @@ pub fn validate_new(r: &NewTask, config: &Config) -> Result<(), String> {
     if hosts.len() > 4096
         || r.audit.enabled
         || r.nuclei != Some(false)
+        || r.advanced.web_scanner.enabled
         || r.advanced.extended_checks
         || r.advanced.trace_route
         || r.advanced.local_neighbor

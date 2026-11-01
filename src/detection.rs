@@ -65,6 +65,9 @@ pub fn validate(d: &Detection) -> Result<(), String> {
     {
         return Err("Invalid detection maintenance bounds".into());
     }
+    for report in &d.web_reports {
+        crate::web_assessment::validate_report(report)?;
+    }
     for i in &d.inventory {
         crate::inventory::validate(i)?;
     }
@@ -107,6 +110,7 @@ pub fn snapshot(db: &crate::store::Store) -> Result<Value, String> {
         json!({"schedules":schedules,"evaluated_at":db.workspace.detection.evaluated_at,
         "revision":revision(db)?,"reports":db.workspace.detection.reports,
         "inventory":db.workspace.detection.inventory,"web_reports":db.workspace.detection.web_reports,
+        "web_sessions":db.web_sessions.list()?,
         "nvd":db.nvd_mirror.status()?,"nuclei":db.nuclei.status()?}),
     )
 }

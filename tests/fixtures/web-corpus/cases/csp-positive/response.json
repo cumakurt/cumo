@@ -1,0 +1,11 @@
+{
+  "status": 200,
+  "headers": {
+    "Content-Type": "text/html; charset=utf-8"
+  },
+  "absent_headers": [
+    "Content-Security-Policy"
+  ],
+  "body": "body.html",
+  "notes": "Response has no Content-Security-Policy header."
+}

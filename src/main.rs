@@ -179,6 +179,7 @@ mod native_hddtemp;
 mod native_heartbleed;
 mod native_html;
 mod native_http;
+mod native_http2;
 mod native_http_api;
 mod native_http_chrono;
 mod native_http_content;
@@ -446,6 +447,7 @@ mod remote_inventory;
 mod report;
 mod rules;
 mod safe_scan;
+mod sarif;
 mod scan_policy;
 mod scan_runtime;
 mod scanner;
@@ -461,6 +463,9 @@ mod vuln_intel;
 mod vulnerability;
 mod web;
 mod web_assessment;
+mod web_findings;
+mod web_scanner;
+mod web_sessions;
 
 use std::{
     io::{BufRead, Read, Write},
@@ -481,9 +486,11 @@ const CSS: &str = include_str!("../ui/style.css");
 const JS: &str = include_str!("../ui/app.js");
 const UX_JS: &str = include_str!("../ui/ux.js");
 const SURFACE_JS: &str = include_str!("../ui/surface.js");
+const WEB_FINDINGS_JS: &str = include_str!("../ui/web-findings.js");
 const SURFACE_CSS: &str = include_str!("../ui/surface.css");
 const AD_JS: &str = include_str!("../ui/ad.js");
 const DETECTION_JS: &str = include_str!("../ui/detection.js");
+const WEB_RECORDER_JS: &str = include_str!("../ui/web-recorder.js");
 const ASSURANCE_JS: &str = include_str!("../ui/assurance.js");
 const OPERATIONS_JS: &str = include_str!("../ui/operations.js");
 const ANALYSIS_JS: &str = include_str!("../ui/analysis.js");
@@ -945,9 +952,11 @@ fn serve(
         "/license"=>respond(stream,200,"text/plain; charset=utf-8",include_bytes!("../LICENSE")),
         "/style.css"=>respond(stream,200,"text/css; charset=utf-8",CSS.as_bytes()),
         "/surface.js"=>respond(stream,200,"text/javascript; charset=utf-8",SURFACE_JS.as_bytes()),
+        "/web-findings.js"=>respond(stream,200,"text/javascript; charset=utf-8",WEB_FINDINGS_JS.as_bytes()),
         "/surface.css"=>respond(stream,200,"text/css; charset=utf-8",SURFACE_CSS.as_bytes()),
         "/ad.js"=>respond(stream,200,"text/javascript; charset=utf-8",AD_JS.as_bytes()),
         "/detection.js"=>respond(stream,200,"text/javascript; charset=utf-8",DETECTION_JS.as_bytes()),
+        "/web-recorder.js"=>respond(stream,200,"text/javascript; charset=utf-8",WEB_RECORDER_JS.as_bytes()),
         "/assurance.js"=>respond(stream,200,"text/javascript; charset=utf-8",ASSURANCE_JS.as_bytes()),
         "/operations.js"=>respond(stream,200,"text/javascript; charset=utf-8",OPERATIONS_JS.as_bytes()),
         "/analysis.js"=>respond(stream,200,"text/javascript; charset=utf-8",ANALYSIS_JS.as_bytes()),

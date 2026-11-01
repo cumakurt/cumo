@@ -1,0 +1,20 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+const fs=require('node:fs'),vm=require('node:vm'),assert=require('node:assert/strict');
+const context={document:{addEventListener(){}},console,taskFilter:'all',severityFilter:'all',statusFilter:'all',confidenceFilter:'all',query:'',findingConfidenceBucket:finding=>finding.confidence==='demoted'?'demoted':'high',tr:value=>value};
+vm.createContext(context);vm.runInContext(fs.readFileSync(require('node:path').join(__dirname,'../ui/web-findings.js'),'utf8'),context);
+const run=code=>vm.runInContext(code,context);
+context.tasks=[{id:'one',name:'Current',finished_at:20,assets:[{host:'app.test'}],findings:[{id:'shared',host:'app.test',port:443,title:'Native',severity:'high',status:'open',confidence:'observed'},{id:'nuclei',host:'app.test',port:443,title:'Template',severity:'critical',status:'reviewed',confidence:'template_match'},{id:'network',host:'app.test',port:80,title:'Web keyword alone',severity:'critical',status:'open'}],web_finding_contexts:[{finding_id:'shared',host:'app.test',port:443,source:'cumo',category:'policy'},{finding_id:'nuclei',host:'app.test',port:443,source:'nuclei',category:'template'}]},{id:'two',name:'Earlier',finished_at:10,assets:[],findings:[{id:'shared',host:'app.test',port:443,title:'Earlier native',severity:'medium',status:'resolved'}],web_finding_contexts:[{finding_id:'shared',host:'app.test',port:443,source:'cumo',category:'policy'}]}];
+context.selectedTasks=()=>context.tasks.filter(task=>context.taskFilter==='all'||task.id===context.taskFilter);context.matches=(...values)=>values.some(value=>String(value??'').toLowerCase().includes(context.query.toLowerCase()));
+const before=JSON.stringify(context.tasks);
+assert.equal(run('webSecurityEntries(tasks).length'),3);assert.equal(run('webSecurityEntries(tasks).filter(f=>f.id==="shared").length'),2);
+assert.equal(run('webSecurityRows()[0].id'),'nuclei');assert.equal(run('webSecurityRows()[2].taskId'),'two');
+run('webSecurityFilters.source="cumo"');assert.equal(run('webSecurityRows().length'),2);
+run('webSecurityFilters.category="template"');assert.equal(run('webSecurityRows().length'),0);
+run('resetWebSecurityView();taskFilter="two"');assert.equal(run('webSecurityRows().length'),1);assert.equal(run('webSecurityRows()[0].hasAsset'),false);
+run('taskFilter="all";query="Web keyword"');assert.equal(run('webSecurityRows().length'),0);
+run('query="";severityFilter="critical"');assert.equal(run('webSecurityRows().length'),1);
+run('severityFilter="all";statusFilter="open"');assert.equal(run('webSecurityRows().length'),1);
+assert.equal(run('webSecurityConfidence({webCategory:"template",confidence:"template_match"})'),'Template match');
+assert.equal(JSON.stringify(context.tasks),before);
+context.tasks[0].web_finding_contexts[0].port=8443;assert.equal(run('webSecurityEntries(tasks).length'),2,'Context must match the exact endpoint and finding identity');
+console.log('Web finding contracts passed: authoritative task/endpoint contexts, independent engines, retained history, source/category/task/severity/status/search filters, confidence labels and immutable records.');

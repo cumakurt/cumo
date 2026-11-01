@@ -1,0 +1,8 @@
+{
+  "status": 500,
+  "headers": {
+    "Content-Type": "text/html; charset=utf-8"
+  },
+  "body": "body.html",
+  "notes": "Synthetic database error body; no vendor product names."
+}

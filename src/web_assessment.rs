@@ -2,12 +2,8 @@
 //! Explicit same-origin GET assessment with ephemeral bearer/cookie sessions.
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::{
-    collections::BTreeSet,
-    process::Command,
-    time::{Duration, Instant},
-};
-#[derive(Deserialize)]
+use std::collections::BTreeSet;
+#[derive(Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Role {
     pub name: String,
@@ -15,6 +11,8 @@ pub struct Role {
     pub authorization: String,
     #[serde(default)]
     pub cookie: String,
+    #[serde(default)]
+    pub session_id: String,
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -34,6 +32,10 @@ pub struct Request {
     pub routes: Vec<Route>,
     #[serde(default)]
     pub openapi: Option<Value>,
+    #[serde(default)]
+    pub api_catalog: Option<crate::web_scanner::contracts::Catalog>,
+    #[serde(default)]
+    pub ca_pem: String,
 }
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(default)]
@@ -43,6 +45,11 @@ pub struct Report {
     pub port: u16,
     pub assessed_at: u64,
     pub checks: Vec<Check>,
+    pub api_catalog: Option<crate::web_scanner::contracts::Catalog>,
+    pub requests: usize,
+    pub bytes: usize,
+    pub unknown_bytes: usize,
+    pub transport: String,
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Check {
@@ -51,6 +58,8 @@ pub struct Check {
     pub outcome: String,
     pub status_code: Option<u16>,
     pub reason: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub session_id: String,
 }
 pub fn valid_path(p: &str) -> bool {
     p.starts_with('/')
@@ -60,49 +69,46 @@ pub fn valid_path(p: &str) -> bool {
         && p.bytes().all(|b| b.is_ascii_graphic())
         && !p.split('/').any(|s| s == ".." || s == ".")
 }
+pub fn valid_role_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 50
+        && name != "anonymous"
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"_-".contains(&b))
+}
 pub fn import_routes(root: &Value) -> Result<Vec<Route>, String> {
-    if !root
-        .get("openapi")
-        .and_then(Value::as_str)
-        .is_some_and(|s| s.starts_with("3."))
-        && root.get("swagger").and_then(Value::as_str) != Some("2.0")
-    {
-        return Err("Expected OpenAPI 3.x or Swagger 2.0 JSON".into());
-    }
-    let paths = root
-        .get("paths")
-        .and_then(Value::as_object)
-        .ok_or("OpenAPI paths object required")?;
-    if paths.len() > 200 {
-        return Err("OpenAPI input exceeds 200 paths".into());
-    }
-    let mut routes = Vec::new();
-    for (path, node) in paths {
-        let Some(get) = node.get("get") else { continue };
-        if !valid_path(path) {
-            continue;
-        }
-        let security = get.get("security").or_else(|| root.get("security"));
-        let protected = security.and_then(Value::as_array).is_some_and(|a| {
-            !a.is_empty()
-                && a.iter()
-                    .all(|v| v.as_object().is_some_and(|o| !o.is_empty()))
-        });
-        routes.push(Route {
-            path: path.clone(),
-            denied_roles: if protected {
+    let catalog = crate::web_scanner::contracts::openapi(root, "/")?;
+    Ok(catalog
+        .operations
+        .iter()
+        .filter(|operation| {
+            operation.method == "GET"
+                && operation.complete
+                && operation.server_kind == "relative"
+                && !operation.requires_body
+                && operation.security != "unknown"
+                && valid_path(&operation.path)
+                && !operation.inputs.iter().any(|input| input.required)
+        })
+        .map(|operation| Route {
+            path: operation.path.clone(),
+            denied_roles: if operation.security == "protected" {
                 vec!["anonymous".into()]
             } else {
                 vec![]
             },
-        });
-    }
-    Ok(routes)
+        })
+        .collect())
 }
-fn quote(s: &str) -> String {
-    s.replace('\\', "\\\\").replace('"', "\\\"")
-}
+
 pub fn validate(r: &Request) -> Result<Vec<Route>, String> {
+    if r.task_id.is_empty() || r.task_id.len() > 128 || r.host.is_empty() || r.host.len() > 1024 {
+        return Err("Invalid observed endpoint identity bounds".into());
+    }
+    if r.ca_pem.len() > 32768 || r.ca_pem.contains("PRIVATE KEY") {
+        return Err("Use bounded public CA certificates only".into());
+    }
     if !["http", "https"].contains(&r.scheme.as_str())
         || r.port == 0
         || r.roles.is_empty()
@@ -112,16 +118,21 @@ pub fn validate(r: &Request) -> Result<Vec<Route>, String> {
     }
     let mut names = BTreeSet::from(["anonymous".to_string()]);
     for role in &r.roles {
-        if role.name.is_empty()
-            || role.name.len() > 50
-            || !role
-                .name
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b"_-".contains(&b))
+        if !valid_role_name(&role.name)
             || !names.insert(role.name.clone())
             || role.authorization.len() > 8192
             || role.cookie.len() > 8192
-            || role.authorization.is_empty() && role.cookie.is_empty()
+            || (role.authorization.is_empty()
+                && role.cookie.is_empty()
+                && role.session_id.is_empty())
+            || (!role.session_id.is_empty()
+                && (!role.authorization.is_empty()
+                    || !role.cookie.is_empty()
+                    || role.session_id.len() > 100
+                    || !role
+                        .session_id
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b"_-".contains(&b))))
             || role
                 .authorization
                 .chars()
@@ -140,6 +151,9 @@ pub fn validate(r: &Request) -> Result<Vec<Route>, String> {
         return Err(
             "Authenticated API sessions require HTTPS except on literal loopback fixtures".into(),
         );
+    }
+    if let Some(catalog) = &r.api_catalog {
+        catalog.validate()?;
     }
     let mut routes = r.routes.clone();
     if let Some(spec) = &r.openapi {
@@ -169,89 +183,118 @@ struct Response {
     size: usize,
     login: bool,
 }
-fn fetch(r: &Request, path: &str, role: Option<&Role>) -> Result<Response, String> {
-    let host = crate::targets::Target::parse(&r.host)?.host;
-    let url = crate::targets::http_url(&r.scheme, &host, r.port, path);
-    let mut config = format!("url = \"{}\"\n", quote(&url));
-    if let Some(role) = role {
-        if !role.authorization.is_empty() {
-            config.push_str(&format!(
-                "header = \"Authorization: {}\"\n",
-                quote(&role.authorization)
-            ));
+fn fetch(
+    request: &Request,
+    binding: &crate::web_sessions::Binding,
+    registry: &crate::web_sessions::Registry,
+    path: &str,
+    role: Option<&Role>,
+    budget: &mut crate::web_sessions::Budget,
+    active: &mut dyn FnMut() -> bool,
+) -> Result<Response, String> {
+    let response = if let Some(role) = role.filter(|role| !role.session_id.is_empty()) {
+        registry.fetch(
+            crate::web_sessions::SessionRequest {
+                id: &role.session_id,
+                role: &role.name,
+                binding,
+                path,
+            },
+            budget,
+            active,
+        )?
+    } else {
+        let mut headers = Vec::new();
+        if let Some(role) = role {
+            if !role.authorization.is_empty() {
+                headers.push(("authorization".into(), role.authorization.clone()));
+            }
+            if !role.cookie.is_empty() {
+                headers.push(("cookie".into(), role.cookie.clone()));
+            }
         }
-        if !role.cookie.is_empty() {
-            config.push_str(&format!("header = \"Cookie: {}\"\n", quote(&role.cookie)));
-        }
-    }
-    let mut command = Command::new("curl");
-    command.args([
-        "--disable",
-        "--config",
-        "-",
-        "--silent",
-        "--show-error",
-        "--noproxy",
-        "*",
-        "--proto",
-        "=http,https",
-        "--connect-timeout",
-        "3",
-        "--max-time",
-        "5",
-        "--max-redirs",
-        "0",
-        "--max-filesize",
-        "1048576",
-        "--write-out",
-        "\n%{http_code}",
-    ]);
-    let bytes = crate::inventory::run_bounded(command, config.into_bytes(), 6, 1049600)?;
-    let split = bytes
-        .iter()
-        .rposition(|b| *b == b'\n')
-        .ok_or("Invalid HTTP client output")?;
-    let code = std::str::from_utf8(&bytes[split + 1..])
-        .ok()
-        .and_then(|s| s.parse::<u16>().ok())
-        .filter(|c| (100..=599).contains(c))
-        .ok_or("Invalid HTTP response status")?;
-    let body = &bytes[..split];
-    let lower = String::from_utf8_lossy(body).to_ascii_lowercase();
+        budget.fetch(
+            binding,
+            crate::native_http::CredentialRequest {
+                path,
+                method: "GET",
+                headers: &headers,
+                body: &[],
+                content_type: "",
+            },
+            &request.ca_pem,
+            active,
+        )?
+    };
     Ok(Response {
-        code,
-        hash: crate::operations::hash(body),
-        size: body.len(),
-        login: lower.contains("type=\"password\"") || lower.contains("type='password'"),
+        code: response.status,
+        hash: crate::operations::hash(&response.body),
+        size: response.body.len(),
+        login: crate::web_sessions::login_response(&response),
     })
 }
-pub fn assess(r: Request) -> Result<Report, String> {
+pub fn assess(
+    r: Request,
+    binding: &crate::web_sessions::Binding,
+    registry: &crate::web_sessions::Registry,
+    active: &mut dyn FnMut() -> bool,
+) -> Result<Report, String> {
     let routes = validate(&r)?;
+    if r.task_id != binding.task_id
+        || r.host != binding.asset_host
+        || r.port != binding.address.port()
+        || (r.scheme == "https") != binding.tls
+    {
+        return Err("Role assessment differs from its observed endpoint binding".into());
+    }
     let mut report = Report {
         task_id: r.task_id.clone(),
         host: r.host.clone(),
         port: r.port,
         assessed_at: crate::store::now(),
         checks: vec![],
+        requests: 0,
+        bytes: 0,
+        unknown_bytes: 0,
+        transport: "native-pinned-verified-v1".into(),
+        api_catalog: r
+            .openapi
+            .as_ref()
+            .map(|spec| crate::web_scanner::contracts::openapi(spec, "/"))
+            .transpose()?
+            .or_else(|| r.api_catalog.clone()),
     };
-    let deadline = Instant::now() + Duration::from_secs(90);
+    let mut budget = crate::web_sessions::Budget::new(80, 2621440, 90);
     for route in routes {
         let mut responses = Vec::new();
         for role in std::iter::once(None).chain(r.roles.iter().map(Some)) {
             let name = role.map_or("anonymous", |r| r.name.as_str());
-            if Instant::now() >= deadline {
+            if std::time::Instant::now() >= budget.deadline || !active() {
                 report.checks.push(Check {
                     path: route.path.clone(),
                     role: name.into(),
                     outcome: "not_tested".into(),
                     status_code: None,
-                    reason: "Assessment time budget exhausted".into(),
+                    reason: "Assessment time budget exhausted or operation cancelled".into(),
+                    session_id: role.map(|r| r.session_id.clone()).unwrap_or_default(),
                 });
                 continue;
             }
-            responses.push((name, fetch(&r, &route.path, role)));
+            responses.push((
+                name,
+                role.map(|r| r.session_id.as_str()).unwrap_or(""),
+                fetch(
+                    &r,
+                    binding,
+                    registry,
+                    &route.path,
+                    role,
+                    &mut budget,
+                    active,
+                ),
+            ));
         }
-        let baseline = responses.iter().rev().find_map(|(name, result)| {
+        let baseline = responses.iter().rev().find_map(|(name, _, result)| {
             if !route.denied_roles.iter().any(|n| n == name) {
                 result
                     .as_ref()
@@ -261,12 +304,12 @@ pub fn assess(r: Request) -> Result<Report, String> {
                 None
             }
         });
-        for (name, response) in &responses {
+        for (name, session_id, response) in &responses {
             let denied = route.denied_roles.iter().any(|n| n == name);
             let (outcome, reason, status) = match response {
                 Err(_) => (
-                    "error",
-                    "HTTP collection failed; trust, authentication and reachability need review",
+                    "not_tested",
+                    "HTTP/session collection unavailable; pinned trust, live identity and budgets remain unassessed",
                     None,
                 ),
                 Ok(resp) if denied && (resp.code == 401 || resp.code == 403) => (
@@ -300,13 +343,59 @@ pub fn assess(r: Request) -> Result<Report, String> {
             report.checks.push(Check {
                 path: route.path.clone(),
                 role: (*name).into(),
+                session_id: (*session_id).into(),
                 outcome: outcome.into(),
                 status_code: status,
                 reason: reason.into(),
             });
         }
     }
+    report.requests = budget.requests;
+    report.bytes = budget.bytes;
+    report.unknown_bytes = budget.unknown_bytes;
+    validate_report(&report)?;
     Ok(report)
+}
+pub fn validate_report(report: &Report) -> Result<(), String> {
+    if report.checks.len() > 80
+        || report.requests > 80
+        || report.bytes > 2621440
+        || report.unknown_bytes > 2621440
+        || report.bytes.saturating_add(report.unknown_bytes) > 2621440
+        || !["", "native-pinned-verified-v1"].contains(&report.transport.as_str())
+        || report.task_id.len() > 128
+        || report.host.len() > 1024
+        || report.port == 0
+        || report.checks.iter().any(|check| {
+            !valid_path(&check.path)
+                || (check.role != "anonymous" && !valid_role_name(&check.role))
+                || ![
+                    "checked",
+                    "candidate",
+                    "inconclusive",
+                    "observed",
+                    "error",
+                    "not_tested",
+                ]
+                .contains(&check.outcome.as_str())
+                || check
+                    .status_code
+                    .is_some_and(|code| !(200..=599).contains(&code))
+                || check.reason.len() > 300
+                || check.reason.chars().any(char::is_control)
+                || check.session_id.len() > 100
+                || !check
+                    .session_id
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"_-".contains(&b))
+        })
+    {
+        return Err("Invalid authenticated role report bounds or evidence".into());
+    }
+    if let Some(catalog) = &report.api_catalog {
+        catalog.validate()?;
+    }
+    Ok(())
 }
 #[cfg(test)]
 mod tests {

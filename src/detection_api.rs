@@ -3,10 +3,12 @@
 use crate::{detection::Report, model::Service, scanner::SharedStore, store::now};
 use serde::Deserialize;
 use serde_json::{Value, json};
-pub(crate) struct Busy(SharedStore);
+pub(crate) struct Busy(std::sync::Weak<std::sync::Mutex<crate::store::Store>>);
 impl Drop for Busy {
     fn drop(&mut self) {
-        if let Ok(mut db) = self.0.lock() {
+        if let Some(store) = self.0.upgrade()
+            && let Ok(mut db) = store.lock()
+        {
             db.detection_busy = false;
         }
     }
@@ -31,9 +33,9 @@ fn service(db: &crate::store::Store, e: &Endpoint) -> Result<Service, String> {
         .cloned()
         .ok_or("Observed endpoint not found".into())
 }
-pub(crate) fn begin(store: &SharedStore) -> Result<Busy, String> {
-    let mut db = store.lock().map_err(|_| "Workspace lock failed")?;
-    if db.has_active_scan()
+fn check(db: &crate::store::Store) -> Result<(), String> {
+    if db.detection_busy
+        || db.has_active_scan()
         || db.nuclei.running()
         || db
             .workspace
@@ -49,8 +51,19 @@ pub(crate) fn begin(store: &SharedStore) -> Result<Busy, String> {
     if db.workspace.assurance.policy.enabled {
         return Err("Remote inventory and authenticated API tools require an unenforced external-tool policy".into());
     }
+    Ok(())
+}
+/// Check availability without taking the busy gate. Interactive recording spans multiple
+/// requests and must not block unrelated read-only workspace operations for its lifetime.
+pub(crate) fn available(store: &SharedStore) -> Result<(), String> {
+    let db = store.lock().map_err(|_| "Workspace lock failed")?;
+    check(&db)
+}
+pub(crate) fn begin(store: &SharedStore) -> Result<Busy, String> {
+    let mut db = store.lock().map_err(|_| "Workspace lock failed")?;
+    check(&db)?;
     db.detection_busy = true;
-    Ok(Busy(store.clone()))
+    Ok(Busy(std::sync::Arc::downgrade(store)))
 }
 pub fn dispatch(
     store: &SharedStore,
@@ -207,29 +220,39 @@ pub fn dispatch(
             })
         }
         "/api/detection/openapi/preview" => {
-            let spec: Value = decode(body)?;
-            Ok(json!({"routes":crate::web_assessment::import_routes(&spec)?}))
+            let spec =
+                crate::native_metadata::json_with_limit::<512>(body, crate::inventory::MAX_BYTES)
+                    .map_err(|_| "Invalid, ambiguous or oversized OpenAPI JSON")?;
+            Ok(
+                json!({"routes":crate::web_assessment::import_routes(&spec)?,"catalog":crate::web_scanner::contracts::openapi(&spec,"/")?,"network_requests":0}),
+            )
         }
         "/api/detection/web/assess" => {
-            let r: crate::web_assessment::Request = decode(body)?;
+            let r: crate::web_assessment::Request =
+                serde_json::from_slice(body).map_err(|_| "Invalid authenticated role request")?;
             crate::web_assessment::validate(&r)?;
             let _busy = begin(store)?;
-            {
+            let (binding, registry) = {
                 let db = store.lock().map_err(|_| "Workspace lock failed")?;
-                let s = service(
-                    &db,
-                    &Endpoint {
-                        task_id: r.task_id.clone(),
-                        host: r.host.clone(),
-                        port: r.port,
-                    },
-                )?;
-                if !s.web_pages.iter().any(|p| p.scheme == r.scheme) {
-                    return Err("HTTP scheme was not observed on this endpoint".into());
-                }
-            }
-            let report = crate::web_assessment::assess(r)?;
+                (
+                    crate::web_sessions::observed_binding(
+                        &db, &r.task_id, &r.host, r.port, &r.scheme, "/",
+                    )?,
+                    db.web_sessions.clone(),
+                )
+            };
+            let report = crate::web_assessment::assess(r, &binding, &registry, &mut || {
+                crate::web_sessions::binding_live(store, &binding)
+            })?;
             let mut db = store.lock().map_err(|_| "Workspace lock failed")?;
+            crate::web_sessions::observed_binding(
+                &db,
+                &binding.task_id,
+                &binding.asset_host,
+                binding.address.port(),
+                if binding.tls { "https" } else { "http" },
+                "/",
+            )?;
             db.change(|db| {
                 if db.workspace.detection.web_reports.len() >= 100 {
                     db.workspace.detection.web_reports.remove(0);

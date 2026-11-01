@@ -36,6 +36,28 @@ impl Probes<'_, '_> {
         }
         Ok(response)
     }
+    /// Same pinned peer and path with an operator-supplied Host name; no new origin.
+    fn fetch_host(&mut self, path: &str, host: &str) -> Result<Response, Error> {
+        if self.requests >= 48 || self.bytes >= 512 * 1024 {
+            return Err(Error::ByteLimit);
+        }
+        self.requests += 1;
+        let response = crate::native_http::workflow_resource(
+            Endpoint {
+                host,
+                ..self.endpoint
+            },
+            path,
+            "GET",
+            self.deadline,
+            self.active,
+        )?;
+        self.bytes += response.body.len();
+        if self.bytes > 512 * 1024 {
+            return Err(Error::ByteLimit);
+        }
+        Ok(response)
+    }
 }
 fn row(id: &str, title: &str, evidence: &str) -> ResultRow {
     ResultRow {id:id.into(),title:title.into(),status:"not_assessed".into(),severity:"info".into(),evidence:evidence.into(),recommendation:"Verify observed response behavior against the intended application and access policy; no credential, write or external target was used".into(),..Default::default()}
@@ -267,6 +289,24 @@ fn cookies(response: &Response) -> ResultRow {
         ),
     );
     row
+}
+/// Reused by the native crawler without additional requests or retained response bytes.
+pub(crate) fn passive_checks(
+    response: &Response,
+    tls: bool,
+    authenticated: bool,
+) -> Vec<ResultRow> {
+    let mut checks = vec![cookies(response), policies(response, tls)];
+    if authenticated {
+        checks[0].evidence="Set-Cookie protection attributes on the scoped live-session response are assessed without retaining names or values. Missing/invalid SameSite, duplicate protection attributes and SameSite=None without Secure are counted. This is response policy evidence, not an authorization verdict.".into();
+        if response.cookies.is_empty() {
+            checks[0].details.insert("Cookies".into(),vec!["No Set-Cookie on this collection response; other session responses are outside this check".into()]);
+        }
+        for check in &mut checks {
+            check.recommendation="Review this response in its recorded role/session generation; these passive checks add no requests, writes or external targets".into();
+        }
+    }
+    checks
 }
 fn csp_nonce_or_hash(token: &str) -> bool {
     let Some(value) = token.strip_prefix("'").and_then(|v| v.strip_suffix("'")) else {
@@ -1122,15 +1162,354 @@ fn git(p: &mut Probes<'_, '_>, negative: Option<&Response>) -> ResultRow {
     }
     row
 }
+/// Bounded Vary field-names; invalid shapes return None rather than a partial pick.
+fn vary_fields(value: &str) -> Option<Vec<String>> {
+    let mut fields = Vec::new();
+    for raw in value.split(',').map(str::trim).filter(|t| !t.is_empty()) {
+        if raw.len() > 64 {
+            return None;
+        }
+        if raw == "*" {
+            if !fields.iter().any(|f| f == "*") {
+                fields.push("*".into());
+            }
+            continue;
+        }
+        if !raw.starts_with(|c: char| c.is_ascii_alphabetic())
+            || !raw.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+        {
+            return None;
+        }
+        let name = raw.to_ascii_lowercase();
+        if !fields.contains(&name) {
+            fields.push(name);
+        }
+        if fields.len() >= 16 {
+            break;
+        }
+    }
+    Some(fields)
+}
+/// Selected cache directive names only; values other than presence labels stay discarded.
+fn cache_flags(value: &str) -> BTreeSet<String> {
+    let mut flags = BTreeSet::new();
+    for part in value.split(',').map(str::trim).filter(|p| !p.is_empty()) {
+        if part.len() > 64 {
+            continue;
+        }
+        let (name, _) = part.split_once('=').unwrap_or((part, ""));
+        let name = name.trim().to_ascii_lowercase();
+        if name.is_empty()
+            || !name
+                .bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+        {
+            continue;
+        }
+        flags.insert(name);
+        if flags.len() >= 24 {
+            break;
+        }
+    }
+    flags
+}
+fn cache_key_property(field: &str) -> String {
+    match field {
+        "*" => "vary:*".into(),
+        "authorization" => "authorization".into(),
+        "cookie" => "cookie".into(),
+        "origin" => "origin".into(),
+        name if name.starts_with("accept") => "accept*".into(),
+        name if name.starts_with("x-") => format!("x-declared:{name}"),
+        name => name.to_string(),
+    }
+}
+fn shared_cache_admissible(flags: &BTreeSet<String>, response: &Response) -> bool {
+    flags.contains("public")
+        || flags.contains("s-maxage")
+        || response.headers.contains_key("cdn-cache-control")
+        || response.headers.contains_key("surrogate-control")
+        || response.headers.contains_key("age")
+}
+fn cache_key_shape(primary: &Response, secondary: Option<&Response>) -> ResultRow {
+    let mut row = row(
+        "native-http-cache-key-shape",
+        "HTTP cache-key shape projection",
+        "Vary field-names and selected Cache-Control, CDN-Cache-Control, Surrogate-Control, Age, ETag and Last-Modified signals on complete selected GET responses project a conservative cache-key shape as bounded labels. Authorization, Cookie, Accept*, Origin and declared X-* request properties are labeled when advertised. Bodies, cookie values and header values are discarded. This is key-shape modeling only, not proof of cache presence, poisoning or exploitation.",
+    );
+    let vary = header(primary, "vary").and_then(vary_fields);
+    let control = header(primary, "cache-control")
+        .map(cache_flags)
+        .unwrap_or_default();
+    let mut labels = vec![
+        "request-target".to_string(),
+        if shared_cache_admissible(&control, primary) {
+            "shared-store-admissible".to_string()
+        } else if control.contains("no-store") {
+            "no-store".to_string()
+        } else if control.contains("private") {
+            "private".to_string()
+        } else {
+            "disposition-unknown".to_string()
+        },
+    ];
+    match vary.as_deref() {
+        Some(fields) if fields.iter().any(|f| f == "*") => labels.push("vary:*".into()),
+        Some(fields) => {
+            for field in fields.iter().filter(|f| *f != "*").take(8) {
+                let label = cache_key_property(field);
+                if !labels.contains(&label) {
+                    labels.push(label);
+                }
+            }
+        }
+        None if primary.ambiguous.contains("vary") => labels.push("vary-ambiguous".into()),
+        None => labels.push("vary-absent".into()),
+    }
+    for (name, label) in [
+        ("etag", "validator:etag"),
+        ("last-modified", "validator:last-modified"),
+        ("age", "intermediary-age"),
+    ] {
+        if header(primary, name).is_some() && !labels.contains(&label.to_string()) {
+            labels.push(label.into());
+        }
+    }
+    if let Some(secondary) = secondary {
+        let stable = header(primary, "etag").is_some()
+            && header(primary, "etag") == header(secondary, "etag");
+        labels.push(if stable {
+            "etag-stable-across-gets".into()
+        } else {
+            "etag-not-stable-across-gets".into()
+        });
+    }
+    labels.truncate(12);
+    observed(&mut row, false);
+    note(&mut row, "Cache key shape", labels.join(", "));
+    note(
+        &mut row,
+        "Cache signals",
+        format!(
+            "Vary {}; cache-control flags {}; cdn-cache-control {}; surrogate-control {}; age {}; etag {}; last-modified {}",
+            if primary.ambiguous.contains("vary") {
+                "ambiguous"
+            } else if vary.is_some() {
+                "parsed"
+            } else {
+                "absent"
+            },
+            control.len(),
+            header(primary, "cdn-cache-control").is_some(),
+            header(primary, "surrogate-control").is_some(),
+            header(primary, "age").is_some(),
+            header(primary, "etag").is_some(),
+            header(primary, "last-modified").is_some(),
+        ),
+    );
+    row
+}
+fn authorization_boundary(response: &Response) -> ResultRow {
+    let mut row = row(
+        "native-http-authorization-boundary",
+        "Shared-cache authorization boundary indicators",
+        "Vary and shared-cache advertisements on the selected complete GET are compared with modeled Authorization and Cookie request properties. Vary: * or missing Vary while a shared cache could store the response is a conservative authorization-boundary indicator only. Confirmed cache poisoning, credential leakage and exploitation are not established; no authenticated or credentialed request was used.",
+    );
+    let vary = header(response, "vary").and_then(vary_fields);
+    let control = header(response, "cache-control")
+        .map(cache_flags)
+        .unwrap_or_default();
+    let vary_star = vary
+        .as_ref()
+        .is_some_and(|fields| fields.contains(&"*".to_string()));
+    let vary_missing =
+        response.ambiguous.contains("vary") || vary.as_ref().is_none_or(Vec::is_empty);
+    let shared = shared_cache_admissible(&control, response);
+    let credential_in_key = vary
+        .as_ref()
+        .is_some_and(|fields| fields.iter().any(|f| f == "authorization" || f == "cookie"));
+    let cookie_property = !response.cookies.is_empty() || credential_in_key;
+    let risk = vary_star || (vary_missing && shared);
+    observed(&mut row, risk);
+    note(
+        &mut row,
+        "Authorization boundary",
+        format!(
+            "Vary * {vary_star}; Vary missing/empty {vary_missing}; shared-cache admissible {shared}; Authorization/Cookie in projected key {credential_in_key}; Cookie request property modeled {cookie_property}; inconclusive indicator only, not exploitation proof",
+        ),
+    );
+    row
+}
+fn ambiguous_security_headers(response: &Response) -> ResultRow {
+    let mut row = row(
+        "native-http-ambiguous-headers",
+        "Security-relevant duplicate response headers",
+        "Selected security-relevant response headers already marked ambiguous by the complete-response parser are reported as inconclusive outcomes. No duplicate value is selected or validated. Missing duplicates remain inventory, not proof of correct single-valued headers. Bodies, cookies and header values are discarded; this is not exploitation proof.",
+    );
+    let mut ambiguous = Vec::new();
+    for name in [
+        "set-cookie",
+        "content-security-policy",
+        "strict-transport-security",
+        "location",
+        "access-control-allow-origin",
+        "content-length",
+        "content-type",
+        "transfer-encoding",
+        "content-encoding",
+    ] {
+        if response.ambiguous.contains(name) {
+            ambiguous.push(name.to_string());
+        }
+    }
+    let risk = !ambiguous.is_empty();
+    observed(&mut row, risk);
+    note(
+        &mut row,
+        "ambiguous_headers",
+        if risk {
+            format!(
+                "inconclusive duplicates: {}; values not selected; Set-Cookie count {}",
+                ambiguous.join(", "),
+                response.cookies.len().min(16)
+            )
+        } else {
+            format!(
+                "no security-relevant duplicate response headers among the selected names; Set-Cookie count {}",
+                response.cookies.len().min(16)
+            )
+        },
+    );
+    row
+}
+fn host_header_handling(
+    p: &mut Probes<'_, '_>,
+    path: &str,
+    primary: Option<&Response>,
+    virtual_hosts: &[String],
+) -> ResultRow {
+    let mut row = row(
+        "native-http-host-header-handling",
+        "Host-header and virtual-host response handling",
+        "When an operator-supplied virtual-host name exists, one bounded GET with that Host name is compared with the default-host GET at the same selected path on the pinned peer. Different complete body hashes surface host_header_reflection/vhost_escape as unconfirmed indicators only. Redirects are not followed and no new origin is contacted. Identical bodies remain consistent with wildcard/shared routing; neither outcome is exploitation proof.",
+    );
+    let Some(name) = virtual_hosts
+        .iter()
+        .find(|host| crate::native_http_vhosts::validate(std::slice::from_ref(*host)).is_ok())
+    else {
+        note(
+            &mut row,
+            "Host header assessment",
+            "No operator-supplied virtual host; host_header_reflection and vhost_escape unassessed"
+                .into(),
+        );
+        return row;
+    };
+    let owned;
+    let default = match primary {
+        Some(response) => response,
+        None => match p.fetch(path, "GET") {
+            Ok(response) => {
+                owned = response;
+                &owned
+            }
+            Err(_) => {
+                note(
+                    &mut row,
+                    "Host header assessment",
+                    "Default-host GET incomplete; host_header_reflection and vhost_escape unassessed".into(),
+                );
+                return row;
+            }
+        },
+    };
+    let alternate = match p.fetch_host(path, name) {
+        Ok(response) => response,
+        Err(_) => {
+            note(
+                &mut row,
+                "Host header assessment",
+                format!(
+                    "Virtual-host GET incomplete for {name}; host_header_reflection and vhost_escape unassessed"
+                ),
+            );
+            return row;
+        }
+    };
+    let default_hash = crate::operations::hash(&default.body);
+    let alternate_hash = crate::operations::hash(&alternate.body);
+    let differs = default_hash != alternate_hash;
+    let reflected = name.len() <= 253
+        && alternate
+            .body
+            .windows(name.len())
+            .any(|w| w.eq_ignore_ascii_case(name.as_bytes()));
+    observed(&mut row, differs || reflected);
+    note(
+        &mut row,
+        "host_header_reflection",
+        format!(
+            "virtual host {name}; hostname bytes in alternate body {reflected}; unconfirmed indicator, not exploitation proof"
+        ),
+    );
+    note(
+        &mut row,
+        "vhost_escape",
+        format!(
+            "same path {path}; body-hash equal {}; default status {}; alternate status {}; unconfirmed indicator, not exploitation proof",
+            !differs, default.status, alternate.status
+        ),
+    );
+    note(
+        &mut row,
+        "Body hash labels",
+        format!(
+            "default {}...; alternate {}...; values discarded",
+            &default_hash[..12],
+            &alternate_hash[..12]
+        ),
+    );
+    row
+}
+/// Cache/intermediary diagnostics from collected same-path GETs plus an optional
+/// single virtual-host Host comparison. Rows are bounded and read-only.
+fn cache_diagnostics(
+    p: &mut Probes<'_, '_>,
+    path: &str,
+    primary: Option<&Response>,
+    secondary: Option<&Response>,
+    virtual_hosts: &[String],
+) -> Vec<ResultRow> {
+    let mut rows = Vec::new();
+    if let Some(primary) = primary {
+        rows.push(cache_key_shape(primary, secondary));
+        rows.push(authorization_boundary(primary));
+        rows.push(ambiguous_security_headers(primary));
+    } else {
+        rows.push(row(
+            "native-http-cache-key-shape",
+            "HTTP cache-key shape projection",
+            "No complete selected GET response was available for cache-key projection; missing response is not proof that caches are disabled or that an authorization boundary is sound",
+        ));
+    }
+    rows.push(host_header_handling(p, path, primary, virtual_hosts));
+    rows.truncate(4);
+    rows
+}
 /// Single production entrypoint for the extended read-only HTTP workflows.
 /// The request cap and deadline are shared; no completed negative stage means no finding.
-pub fn complete(
+/// Virtual-host names are optional; an empty slice skips host-header diagnostics.
+pub fn complete_with_vhosts(
     endpoint: Endpoint<'_>,
     paths: &[String],
+    virtual_hosts: &[String],
     timeout: Duration,
     active: &mut dyn FnMut() -> bool,
 ) -> Vec<ResultRow> {
-    if !endpoint.is_unicast() || super::validate_paths(paths).is_err() {
+    if !endpoint.is_unicast()
+        || super::validate_paths(paths).is_err()
+        || crate::native_http_vhosts::validate(virtual_hosts).is_err()
+    {
         return vec![crate::native_wire::failed(
             "native-http-workflows",
             "Extended HTTP discovery workflows",
@@ -1167,6 +1546,13 @@ pub fn complete(
         rows.push(cookies(source));
         rows.push(policies(source, endpoint.tls));
     }
+    rows.extend(cache_diagnostics(
+        &mut p,
+        &final_path,
+        source.as_ref(),
+        None,
+        virtual_hosts,
+    ));
     rows.push(cors(&mut p, seed));
     let negative = p.fetch(&format!("/.cumo-missing-{nonce}"), "GET").ok();
     rows.extend(method_flow(

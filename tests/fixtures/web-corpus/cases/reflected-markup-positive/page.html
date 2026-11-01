@@ -1,0 +1,14 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Fixture reflected markup positive</title></head>
+<body>
+  <h1>Query echo fixture</h1>
+  <form id="search-form" method="get" action="/search">
+    <label for="q">Query</label>
+    <input id="q" name="q" type="search" data-typed-input="query">
+    <button type="submit">Search</button>
+  </form>
+  <section id="result" aria-live="polite"></section>
+  <script src="reflect.js"></script>
+</body>
+</html>

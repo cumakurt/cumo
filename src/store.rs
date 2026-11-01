@@ -17,6 +17,8 @@ pub fn now() -> u64 {
 }
 
 pub struct Store {
+    /// Workspace-scoped runtime values are never part of serialized Workspace data.
+    pub web_sessions: std::sync::Arc<crate::web_sessions::Registry>,
     pub detection_busy: bool,
     pub workspace: Workspace,
     /// Absolute path to workspace.json (parent is the data directory).
@@ -28,6 +30,11 @@ pub struct Store {
     pub nuclei: crate::nuclei::Runtime,
     pub nvd_mirror: crate::nvd_mirror::Mirror,
     _lock: WorkspaceLock,
+}
+impl Drop for Store {
+    fn drop(&mut self) {
+        self.web_sessions.revoke_all();
+    }
 }
 
 struct WorkspaceLock(File);
@@ -193,6 +200,7 @@ impl Store {
         crate::assurance::validate(&workspace.assurance)?;
         crate::operations::bootstrap(&mut workspace);
         Ok(Self {
+            web_sessions: Default::default(),
             workspace,
             detection_busy: false,
             path,
@@ -205,6 +213,7 @@ impl Store {
     }
 
     pub fn request_shutdown(&self) {
+        self.web_sessions.revoke_all();
         self.shutting_down.store(true, Ordering::SeqCst);
     }
 

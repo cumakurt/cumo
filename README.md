@@ -552,7 +552,7 @@ Schedules for NVD, CISA KEV, FIRST EPSS and Nuclei templates use an interval of 
 
 **Assess next 8 packages with OSV** queries eight supported records at a time. Debian packages use `Debian:<release>`. Windows registry applications stay inventoried and are marked as having no OSV mapping. Cache keys are ecosystem, name and version, with a 24-hour TTL.
 
-**API role checks** on an observed HTTPS endpoint accept ephemeral Authorization or Cookie headers and at most 20 same-origin GET routes. OpenAPI 3 or Swagger 2 JSON can preview GET routes. Path parameters are replaced explicitly. Redirects are not followed. Plain HTTP is limited to literal loopback. There is no login flow and no token extraction.
+**API role checks** on an observed HTTPS endpoint accept ephemeral Authorization/Cookie headers or verified temporary session references and at most 20 same-origin GET routes. The Rust collector pins the observed address and verifies TLS before sending credentials. OpenAPI 3 or Swagger 2 JSON can preview GET routes. Path parameters are replaced explicitly; redirects are not followed. Plain HTTP is limited to literal loopback. The session panel supports explicit form/JSON login and refresh steps, token/CSRF extraction and required identity assertions. Sessions stay in this workspace’s memory and disappear on restart. See [DETECTION.md](docs/DETECTION.md#temporary-verified-sessions-m5-foundation) for request shapes and limits. Live references can also be selected for explicitly scoped static web discovery; bounded authenticated browser discovery and explicit private journeys are available; browser-recorded login replay remains in progress.
 
 Collection is blocked while scans, verification or template updates run, and while the central external-tool policy is enforced. Runtime is 45 seconds, output 8 MiB, results 5000 packages.
 
@@ -772,3 +772,73 @@ Node UI contracts need the system `postcss` package (`node-postcss` on Debian). 
 Implementation coordination lives in `src/scanner.rs`. Persistence and HTTP routing live in `src/store.rs`, `src/engine.rs` and `src/api.rs`. Chromium is driven over the DevTools pipe. `build.rs` tracks inputs for reproducible builds.
 
 Primary references: [Chrome DevTools Protocol](https://chromedevtools.github.io/devtools-protocol/), [curl](https://curl.se/docs/manpage.html), [FreeRDP](https://github.com/FreeRDP/FreeRDP/blob/master/client/common/cmdline.h), [RDP negotiation](https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-rdpbcgr/902b090b-9cb3-4efc-92bf-ee13373371e3).
+
+### Web security workspace
+
+Open **Web security** in the main navigation for Cumo and Nuclei web findings in one
+register. Source, assessment type, severity, review status, confidence, scan task and search
+filters apply together. Review the original finding or export all filtered rows as CSV;
+large lists use 50-row pages and mobile layouts show individual records. The view preserves
+source evidence and confidence, including policy indicators, template matches and version
+candidates. Classification uses explicit web checks and observed HTTP context; a conventional
+web port alone does not include unrelated protocol findings. See
+[DETECTION.md](docs/DETECTION.md#web-security-workspace).
+
+### Native web scanner development
+
+The scan wizard's Checks step includes an opt-in **Cumo native web scanner**, independent
+of Nuclei. The Rust engine adds bounded same-origin HTML/API discovery and per-page passive assessments
+using existing parsers/checks. Optional isolated Chromium discovery executes application
+JavaScript through the pinned Rust transport. It does not yet replay authenticated workflows
+or verify injection vulnerabilities. The detailed design,
+implementation ledger and staged competitive-validation program are in [webplan.md](webplan.md).
+
+M2 adds optional robots/sitemap discovery, path policies, identifier masking, query and
+pagination limits, catch-all controls, bounded HTTP retries and explicit continuation
+from finalized scan checkpoints. Coverage counters and skipped work remain visible.
+
+M3 adds bounded OpenAPI 2/3 JSON, GraphQL introspection/SDL subset, WSDL interfaces and
+OpenRPC inventories. In **API contracts and discovery**, preview a local contract offline
+and explicitly apply its sanitized catalog. Optional eligible GET discovery obeys the
+existing scope, path, robots and run budgets; supply concrete paths for templates. Each
+operation and concrete binding separates declarations, skipped work and HTTP observations.
+Schema annotations and HTTP 200 responses do not establish authorization or vulnerability.
+
+M4 adds **Isolated browser discovery** for client/history/hash routes, fetch/XHR, same-origin
+frames, shadow DOM, worker requests and service-worker/WebSocket advertisements. It is off
+by default. Linux network restrictions and an independent process watchdog are mandatory;
+unavailable isolation stays unassessed. Browser requests share the scan budgets and use
+anonymous GETs by default; M5 adds explicitly selected role contexts. Configure total/per-resource limits for larger application bundles;
+browser mode supports up to 8 MiB total and 2 MiB per resource. Raw DOM/session/input values
+are not retained, and browser states require fresh scans rather than static checkpoints.
+
+M5 session foundations are available in the existing authenticated role tool: temporary
+workspace/origin/path-bound sessions, explicit login/refresh, required identity assertions
+and native pinned verified transport. **Authenticated static discovery** accepts up to three
+live role references for one explicit HTTP(S) URL and TCP port. Each role has its own frontier,
+API observations and generation-bound evidence; the anonymous baseline and all roles share
+page/request/body/time budgets, including assertions and refresh. Missing references remain
+unassessed. Select **Prepare static discovery** in the session panel or load available sessions
+in the wizard; preparation performs no target request. Selected references also work with
+**Isolated browser discovery**, using fresh per-role incognito profiles, generation-bound
+caches and live identity checks. Explicit localStorage/sessionStorage seeds and cookie
+projection stay in memory. Browser state/event/interaction/CPU budgets are shared across
+contexts. Verified refresh stops the old renderer and restarts from the scoped seed in a
+fresh context with current variables/cookies, only within the original cumulative budgets
+and session lifetime. Reports retain per-context generations and counters; old DOM/cache
+evidence is never relabeled. Optional private `browser_journey` session programs execute
+typed navigation/click/fill steps with an initial and per-step URL/DOM checkpoint, including
+same-origin frame/open-shadow locators. Refresh replays from the initial checkpoint with
+current variables. Only public outcomes reach reports. Browser-recorded login and broader
+mutation-aware workflows remain M5 work.
+The default **Bounded** browser profile keeps its 8-state/16-interaction/64-request ceilings.
+Explicit **Workflow** permits 32 states, 32 interactions and 256 HTTP attempts without
+changing entered budgets or the shared time/CPU/body/page limits. Known program needs are
+reserved for later roles before spare allowance is distributed. Its declared steps use the
+finite program bound; discovered navigation still obeys crawl depth. The wizard shows
+declared minima and warns when selected budgets leave steps unassessed.
+A separate private `browser_login` creation program supports explicit form or flat-string
+JSON POST permissions and mandatory final identity verification. This finite replay is a
+prerequisite for the pending live recorder; it does not broaden discovery mutation scope.
+Browser-added credentials and discovered mutations are not forwarded.
+See [authenticated browser discovery](docs/DETECTION.md#authenticated-browser-discovery).

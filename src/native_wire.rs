@@ -213,6 +213,22 @@ impl<'a> Session<'a> {
         }
         Self::connect_with_trust(endpoint, Some(ca_pem), deadline, active)
     }
+    /// Explicit HTTP allowance; protocol sessions retain their 64 KiB default.
+    pub(crate) fn connect_http(
+        endpoint: Endpoint<'_>,
+        ca_pem: &str,
+        body_limit: usize,
+        deadline: Instant,
+        active: &'a mut dyn FnMut() -> bool,
+    ) -> Result<Self, Error> {
+        if !(1024..=2097152).contains(&body_limit) {
+            return Err(Error::ByteLimit);
+        }
+        let mut session =
+            Self::connect_with_trust(endpoint, endpoint.tls.then_some(ca_pem), deadline, active)?;
+        session.remaining = body_limit + 32768;
+        Ok(session)
+    }
     fn connect_with_trust(
         endpoint: Endpoint<'_>,
         trust: Option<&str>,

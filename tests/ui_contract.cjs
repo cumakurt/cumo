@@ -40,6 +40,7 @@ vm.runInContext(fs.readFileSync(path.join(root,'ui/assurance.js'),'utf8'),sandbo
 vm.runInContext(fs.readFileSync(path.join(root,'ui/detection.js'),'utf8'),sandbox);
 vm.runInContext(fs.readFileSync(path.join(root,'ui/ad.js'),'utf8'),sandbox);
 vm.runInContext(fs.readFileSync(path.join(root,'ui/surface.js'),'utf8'),sandbox);
+vm.runInContext(fs.readFileSync(path.join(root,'ui/web-findings.js'),'utf8'),sandbox);
 const source=fs.readFileSync(path.join(root,'ui/app.js'),'utf8');
 // Leave initialization to a real browser; test the same view/export functions directly.
 vm.runInContext(source.replace('hydrateIcons();refresh();setInterval(', 'hydrateIcons();setInterval('),sandbox);
@@ -85,7 +86,7 @@ assert(certHtml.includes('12ab')&&certHtml.includes('2048')&&certHtml.includes('
 assert(!certHtml.includes('<script>')&&!certHtml.includes('<img src=x'));
 checks+=31;
 
-for(const view of ['assuranceView','operationsView','analysisView','iconCatalogView','overviewView','assetsView','findingsView','nvdView','accountsView','tasksView','networkView','webView','screenshotsView','rulesView','reportsView','activityView','settingsView','capabilitiesView','connectedServicesView','aboutView']) {
+for(const view of ['assuranceView','operationsView','analysisView','iconCatalogView','overviewView','assetsView','findingsView','webSecurityView','webScanView','nvdView','accountsView','tasksView','networkView','webView','screenshotsView','rulesView','reportsView','activityView','settingsView','capabilitiesView','connectedServicesView','aboutView']) {
   const html=run(`${view}()`);assert.ok(html.includes('<h1>'),view);assert.ok(!html.includes('undefined'),view);checks++;
 }
 // The operations view uses scoped, observed records and actionable priority order.
@@ -132,7 +133,7 @@ fixture.tasks[0].assets[0].notes='</textarea><script>alert(1)</script>';
 fixture.tasks[0].assets[0].tags='=HYPERLINK("bad")';
 sandbox.fixture=fixture;
 run('state.tasks=fixture.tasks;state.events=[{timestamp:1,message:"<script>bad</script>"}];');
-for(const view of ['assuranceView','operationsView','analysisView','iconCatalogView','overviewView','assetsView','findingsView','tasksView','networkView','webView','screenshotsView','activityView']) {
+for(const view of ['assuranceView','operationsView','analysisView','iconCatalogView','overviewView','assetsView','findingsView','webSecurityView','webScanView','tasksView','networkView','webView','screenshotsView','activityView']) {
   const html=run(`${view}()`);assert.ok(!html.includes('<img src=x'),view);assert.ok(!html.includes('<script>'),view);assert.ok(!html.includes('undefined'),view);checks++;
 }
 {
@@ -661,6 +662,118 @@ assert.ok(node('dialog-content').innerHTML.includes('current-rdp.png'));assert.o
 assert.ok(node('dialog-content').innerHTML.includes('remote desktop protocol'));assert.ok(!node('dialog-content').innerHTML.includes('HTTP undefined'));
 run('state.settings.language="tr"');assert.equal(run('tr("Screenshots")'),'Ekran Görüntüleri');
 run('state.settings.language="en";captureViewer=null');checks+=12;
+// Dedicated web scan page v2: no-limit prepare contract, profiles, target file parsing,
+// phase timeline, live feed, source tags, explorer and web reports.
+sandbox.webScanFixture={
+ id:'web-scan-fixture',name:'<img src=x onerror=alert(1)> web scan',targets:'https://example.test/ + app.test',status:'running',phase:'<script>phase</script>',checked:4,total:20,created_at:1000,
+ web_scan:true,
+ assets:[{host:'example.test',services:[{port:443,web_pages:[{url:'https://example.test/'}],fingerprint:{web_scans:[{requests:12,pages:[{url:'https://example.test/a'}]}]}}]}],
+ findings:[
+  {id:'cumo-1',host:'example.test',port:443,title:'<img src=x onerror=alert(1)> Cumo finding',severity:'critical',status:'open',rule_id:'web-xss',finding_type:'web_xss_execution',created_at:1001},
+  {id:'nuclei-1',host:'example.test',port:443,title:'Nuclei <script>bad</script>',severity:'high',status:'open',rule_id:'CVE-2026-0001',finding_type:'nuclei_template_match',created_at:1002}
+ ],
+ nuclei_report:{requests:5}
+};
+run(`state.tasks=[webScanFixture];webScanKnownTaskIds=["web-scan-fixture"];webScanTaskId="web-scan-fixture";
+webScanPreview={request:{name:'<img src=x onerror=alert(1)> scan',targets:['<img src=x onerror=alert(1)>','app.test'],scheme:'auto',port:null,nuclei:true,profile:'full'},effective:{targets:['<img src=x onerror=alert(1)>','app.test'],ports:null,scheme:'auto',profile:'full',families:['headers','xss','sqli'],crawl:true,nuclei:true},warnings:['<script>warn</script>']};
+webScanFilters=webScanFilterDefaults("web-scan-fixture")`);
+const webScanHtml=run('webScanView()');
+for(const needle of ['id="web-scan-form"','id="web-scan-name"','id="web-scan-targets"','id="web-scan-target-file"','id="web-scan-target-count"','data-action="web-scan-load-file"','id="web-scan-profile"','data-action="web-scan-preview"','data-action="web-scan-start"','data-action="web-scan-refresh"','data-action="web-scan-report-html"','data-action="web-scan-report-pdf"','data-action="web-scan-sort"','web-scan-source-badge','data-source="cumo"','data-source="nuclei"','id="web-scan-source-filter"','id="web-scan-family-filter"','Live scan flow','Findings explorer','Web scan analysis','Cumo engine','Nuclei','web-scan-timeline','data-phase="queued"','data-phase="crawling"','data-phase="detection"','data-phase="completed"','web-scan-feed','Latest findings','web-scan-chip','data-family="headers"','data-family="xss"','data-family="sqli"','Profile policy','Target count','Effective targets','Effective ports','Crawl and path discovery'])assert.ok(webScanHtml.includes(needle),needle);
+assert.ok(webScanHtml.includes('data-action="finding-detail"'));
+assert.ok(webScanHtml.includes('web-scan-phase active" data-phase="crawling" aria-current="step"'));
+for(const legacy of ['id="web-scan-target"','id="web-scan-pages"','id="web-scan-requests"','id="web-scan-depth"','id="web-scan-kib"','id="web-scan-seconds"','class="web-scan-limits"'])assert.ok(!webScanHtml.includes(legacy),legacy);
+for(const profile of ['full','discovery','headers','xss','sqli','sql_diff','sql_timing','traversal','template','nosql','ssrf','xss_execution','command','ldap','xpath','crlf'])assert.ok(webScanHtml.includes(`<option value="${profile}"`),profile);
+assert.ok(webScanHtml.includes('Full automated scan'));
+assert.ok(webScanHtml.includes('Crawl and path discovery only'));
+assert.ok(!webScanHtml.includes('<img src=x'));assert.ok(!webScanHtml.includes('<script>'));assert.ok(!webScanHtml.includes('undefined'));
+assert.equal(run("webScanFindingSource({finding_type:'nuclei_template_match'})"),'nuclei');
+assert.equal(run("webScanFindingSource({finding_type:'web_policy_indicator'})"),'cumo');
+assert.equal(run("webScanFindingSource({finding_type:'exposure_observation'})"),'');
+assert.equal(run("webScanFindingsFor(webScanFixture).length"),2);
+assert.ok(run("renderNavigation()").includes('href="#web-scan"'));
+assert.equal(run('pageNames["web-scan"]'),'Web scan');
+// Phase mapping tolerates unknown phases and reports explicit terminal states.
+assert.equal(run("webScanPhaseIndex({status:'queued'})"),0);
+assert.equal(run("webScanPhaseIndex({status:'running',phase:'crawling'})"),1);
+assert.equal(run("webScanPhaseIndex({status:'running',phase:'detection'})"),2);
+assert.equal(run("webScanPhaseIndex({status:'running',phase:'unrecognised-phase'})"),1);
+assert.equal(run("webScanPhaseIndex({status:'completed'})"),3);
+assert.equal(run("webScanPhaseIndex({status:'failed',phase:'crawling'})"),3);
+assert.ok(run("webScanTimeline({status:'running',phase:'detection'})").includes('web-scan-phase active" data-phase="detection" aria-current="step"'));
+assert.ok(run("webScanTimeline({status:'queued'})").includes('web-scan-phase active" data-phase="queued"'));
+assert.ok(run("webScanTimeline({status:'completed'})").includes('web-scan-phase terminal success" data-phase="completed"'));
+assert.ok(run("webScanTimeline({status:'failed',phase:'crawling'})").includes('web-scan-phase terminal error" data-phase="completed"'));
+assert.ok(run("webScanTimeline({status:'limited'})").includes('web-scan-phase terminal warning" data-phase="completed"'));
+assert.ok(run("webScanStateNotice({status:'partial'})").includes('Scan partial'));
+// Profile policy derives all non-fixture families for `full` and crawl-only for `discovery`.
+run("webScanPreview=null;webScanDraft.profile='full'");
+assert.equal(run('webScanPolicyState().families.length'),14);
+run("webScanDraft.profile='discovery'");
+assert.equal(run('webScanPolicyState().families.length'),0);
+assert.ok(run('webScanPolicyCard()').includes('Crawl and path discovery only'));
+run("webScanDraft.profile='full'");
+// Live feed is bounded to the latest ten findings, newest first.
+sandbox.feedFixture={id:'feed-fixture',status:'running',findings:Array.from({length:12},(_,index)=>({id:`f-${index}`,host:'example.test',port:443,title:`Feed ${index}`,severity:'medium',status:'open',finding_type:'web_xss_execution',created_at:index+1}))};
+assert.equal(run("webScanRecentFindings(feedFixture).length"),10);
+assert.equal(run("webScanRecentFindings(feedFixture)[0].id"),'f-11');
+assert.equal(run("webScanRecentFindings(feedFixture)[9].id"),'f-2');
+assert.ok(run("webScanLiveFeed(feedFixture)").includes('data-id="f-11"'));
+// Missing live metrics are labelled, never filled with fabricated values.
+assert.ok(run("webScanLivePanel({id:'empty-metrics',name:'Empty metrics',targets:'example.test',status:'running',findings:[]})").includes('Not reported yet'));
+assert.equal(run("webScanPageCount({id:'no-assets'})"),null);
+assert.equal(run("webScanRequestCounts({id:'no-requests'})"),null);
+// Target list and file parsing are client-side, trimmed, de-duplicated and bounded.
+assert.deepEqual(JSON.parse(JSON.stringify(run("parseWebScanTargetText(' example.com\\nhttps://app.test/x, example.com;second.test ')"))),['example.com','https://app.test/x','second.test']);
+assert.deepEqual(JSON.parse(JSON.stringify(run("parseWebScanTargetFile('example.com\\nhttps://app.test/x\\nexample.com\\n')"))),['example.com','https://app.test/x']);
+assert.throws(()=>run("parseWebScanTargetFile('good\\u0000bad')"),/binary/i);
+assert.throws(()=>run("parseWebScanTargetFile('')"),/did not contain/i);
+sandbox.manyLines=Array.from({length:1001},()=> 'example.test').join(String.fromCharCode(10));
+assert.throws(()=>run('parseWebScanTargetFile(manyLines)'),/1000/);
+run("state.settings.language='tr'");
+assert.equal(run("tr('Web scan')"),'Web taraması');
+assert.equal(run("tr('Web scan launcher')"),'Web taraması başlatıcı');
+assert.equal(run("tr('Findings explorer')"),'Bulgu gezgini');
+assert.equal(run("tr('Full automated scan')"),'Tam otomatik tarama');
+assert.equal(run("tr('Latest findings')"),'Son bulgular');
+run("state.settings.language='en'");
+run('page="web-scan";render()');
+assert.equal(node('breadcrumb').textContent,'Web scan');
+assert.ok(node('navigation').innerHTML.includes('href="#web-scan" aria-current="page"'));
+assert.ok(node('content').innerHTML.includes('id="web-scan-form"'));
+run('page="overview"');
+sandbox.calls=[];
+sandbox.fetch=async(url,request)=>{sandbox.calls.push({url,body:JSON.parse(request.body)});return {ok:true,json:async()=>({request:{name:'Fixture scan',targets:['https://example.test/','app.test','example.com'],scheme:'auto',port:null,nuclei:true,profile:'discovery'},effective:{targets:['https://example.test/','app.test','example.com'],ports:null,scheme:'auto',profile:'discovery',families:[],crawl:true,nuclei:true},warnings:[]})};};
+for(const [id,value] of [['web-scan-name','Fixture scan'],['web-scan-targets','https://example.test/'+String.fromCharCode(10)+'app.test, example.com'],['web-scan-scheme','auto'],['web-scan-port',''],['web-scan-profile','discovery']])node(id).value=value;
+node('web-scan-nuclei').checked=true;
+await listeners.get('click')({target:{closest:()=>({dataset:{action:'web-scan-preview'},disabled:false,isConnected:true})}});
+assert.equal(sandbox.calls.length,1);
+assert.equal(sandbox.calls[0].url,'/api/web-scan/prepare');
+assert.deepEqual(sandbox.calls[0].body,{name:'Fixture scan',targets:['https://example.test/','app.test','example.com'],scheme:'auto',port:null,nuclei:true,profile:'discovery'});
+assert.ok(!('limits' in sandbox.calls[0].body));
+assert.ok(run('webScanPolicyCard()').includes('Crawl and path discovery only'));
+sandbox.calls=[];
+sandbox.fetch=async(url,request)=>{const body=JSON.parse(request.body);sandbox.calls.push({url,body});return url==='/api/web-scan/prepare'?{ok:true,json:async()=>({request:{name:'Prepared web scan',targets:['example.test'],web_scan:true},effective:{targets:['example.test'],ports:[443],scheme:'https',profile:'full',families:['headers','xss'],crawl:true,nuclei:false},warnings:[]})}:{ok:true,json:async()=>({id:'created-web-task'})};};
+await listeners.get('click')({target:{closest:()=>({dataset:{action:'web-scan-start'},disabled:false,isConnected:true})}});
+assert.equal(sandbox.calls[0].url,'/api/web-scan/prepare');
+assert.equal(sandbox.calls[1].url,'/api/tasks');
+assert.deepEqual(sandbox.calls[1].body,{name:'Prepared web scan',targets:['example.test'],web_scan:true});
+assert.equal(run('webScanTaskId'),'created-web-task');
+assert.equal(run('webScanRememberedTaskIds()')[0],'created-web-task');
+run('webScanTaskId="web-scan-fixture"');
+sandbox.reportUrl='';sandbox.reportHeaders={};
+sandbox.fetch=async(url,options={})=>{sandbox.reportUrl=url;sandbox.reportHeaders=options.headers||{};return {ok:true,blob:async()=>new Blob(['report'])};};
+await listeners.get('click')({target:{closest:()=>({dataset:{action:'web-scan-report-pdf'},disabled:false,isConnected:true})}});
+assert.equal(sandbox.reportUrl,'/api/report.pdf?tasks=web-scan-fixture&template=web');
+assert.equal(sandbox.reportHeaders['X-Cumo-Workspace'],run('currentWorkspaceId()'));
+// Remembered created-task ids are bounded and owned per workspace.
+run("localStorage.setItem('cumo.workspaceId','ws-a');for(let i=0;i<55;i++)rememberWebScanTaskId('task-'+i);");
+assert.equal(run("webScanRememberedTaskIds('ws-a').length"),50);
+assert.equal(run("webScanRememberedTaskIds('ws-a')[0]"),'task-54');
+run("localStorage.setItem('cumo.workspaceId','ws-b');rememberWebScanTaskId('ws-b-task');");
+assert.deepEqual(JSON.parse(JSON.stringify(run("webScanRememberedTaskIds('ws-b')"))),['ws-b-task']);
+assert.equal(run("webScanRememberedTaskIds('ws-a').length"),50);
+run("localStorage.values.delete('cumo.workspaceId')");
 const postcss=require('postcss');postcss.parse(fs.readFileSync(path.join(root,'ui/style.css'),'utf8'));
+checks+=45;
 console.log(`UI contracts passed: ${checks} empty/populated views, reference wrapper/paging/filters, custom editor/offline validation, XSS escaping, CSV/report flow and CSS syntax.`);
 })().catch(error=>{console.error(error);process.exitCode=1;});

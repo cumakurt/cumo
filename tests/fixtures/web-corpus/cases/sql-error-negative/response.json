@@ -1,0 +1,8 @@
+{
+  "status": 400,
+  "headers": {
+    "Content-Type": "text/html; charset=utf-8"
+  },
+  "body": "body.html",
+  "notes": "Generic user-facing error body without database signatures."
+}

@@ -9,6 +9,7 @@ use std::{
 #[derive(Default)]
 struct Response {
     status: u16,
+    collected_bytes: usize,
     headers: std::collections::BTreeMap<String, String>,
     body: Vec<u8>,
     cookies: Vec<String>,
@@ -393,6 +394,7 @@ fn parse_message_bounded(
     } else if !eof || body.len() > body_limit {
         return None;
     }
+    let collected_bytes = body.len();
     if ambiguous_headers.contains("content-encoding")
         || fields
             .get("content-encoding")
@@ -402,6 +404,7 @@ fn parse_message_bounded(
     }
     Some(Response {
         status: code,
+        collected_bytes,
         headers: fields,
         body,
         cookies,
@@ -422,12 +425,46 @@ fn request(
     timeout: Duration,
     active: &mut dyn FnMut() -> bool,
 ) -> Result<Response, String> {
+    let body_limit = if request_target.0 == Method::MetricsGet {
+        1_048_576
+    } else {
+        32768
+    };
+    request_with_budget(
+        address,
+        target,
+        scheme,
+        interface,
+        request_target,
+        RequestBudget {
+            timeout,
+            connect_timeout: timeout,
+            body_limit,
+        },
+        active,
+    )
+}
+struct RequestBudget {
+    timeout: Duration,
+    connect_timeout: Duration,
+    body_limit: usize,
+}
+fn request_with_budget(
+    address: SocketAddr,
+    target: &crate::targets::Target,
+    scheme: &str,
+    interface: &str,
+    request_target: (Method, &str, bool, bool),
+    budget: RequestBudget,
+    active: &mut dyn FnMut() -> bool,
+) -> Result<Response, String> {
+    let timeout = budget.timeout;
     let deadline = Instant::now() + timeout;
     if !active() {
         return Err("HTTP diagnostic cancelled".into());
     }
     let (method, path, origin, ntlm) = request_target;
-    let socket = crate::net_policy::tcp_connect(address, timeout, interface)?;
+    let socket = crate::net_policy::tcp_connect(address, budget.connect_timeout, interface)?;
     let control = socket.try_clone().map_err(|e| e.to_string())?;
     socket
         .set_read_timeout(Some(timeout))
@@ -648,11 +685,7 @@ fn request(
     let mut bytes = Vec::new();
     let mut eof = false;
     let mut block = [0u8; 4096];
-    let body_limit = if method == Method::MetricsGet {
-        1_048_576
-    } else {
-        32768
-    };
+    let body_limit = budget.body_limit;
     let wire_limit = body_limit + 16384;
     while bytes.len() < wire_limit && Instant::now() < deadline && active() {
         control
@@ -839,11 +872,212 @@ pub(crate) fn sap_control_resource(
 
 /// Bounded read-only workflow response. Raw values stay in memory until projection.
 pub(crate) struct WorkflowResponse {
+    pub collected_bytes: usize,
     pub status: u16,
     pub headers: std::collections::BTreeMap<String, String>,
     pub ambiguous: std::collections::BTreeSet<String>,
     pub cookies: Vec<String>,
     pub body: Vec<u8>,
+}
+/// Explicit session traffic. Credentials are supplied only after endpoint/scope validation.
+pub(crate) struct CredentialRequest<'a> {
+    pub path: &'a str,
+    pub method: &'a str,
+    pub headers: &'a [(String, String)],
+    pub body: &'a [u8],
+    pub content_type: &'a str,
+}
+/// Names reserved by this transport or by message framing. Declaring them would
+/// duplicate derived headers, enable request smuggling or let a step take over
+/// cookie/origin handling that the session runtime owns.
+const RESERVED_CREDENTIAL_HEADERS: [&str; 18] = [
+    "host",
+    "content-length",
+    "content-type",
+    "content-encoding",
+    "transfer-encoding",
+    "connection",
+    "keep-alive",
+    "proxy-authenticate",
+    "proxy-authorization",
+    "proxy-connection",
+    "te",
+    "trailer",
+    "upgrade",
+    "expect",
+    "cookie",
+    "origin",
+    "user-agent",
+    "accept-encoding",
+];
+/// Operators declare step headers explicitly, so any bounded lowercase HTTP
+/// field name is accepted unless it is reserved above.
+/// Only the exact canonical multipart content type emitted by the session permit is
+/// forwarded. Files, extra parameters and non-token boundaries never reach framing.
+pub(crate) fn canonical_multipart_content_type(value: &str) -> bool {
+    let Some(boundary) = value.strip_prefix("multipart/form-data; boundary=") else {
+        return false;
+    };
+    (!boundary.is_empty() && boundary.len() <= 70 && !boundary.ends_with(' '))
+        && boundary
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"'()+_,-./:=? ".contains(&b))
+}
+
+pub(crate) fn credential_header_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 64
+        && name.bytes().all(|b| {
+            b.is_ascii_lowercase() || b.is_ascii_digit() || b"!#$%&'*+-.^_`|~".contains(&b)
+        })
+        && !RESERVED_CREDENTIAL_HEADERS.contains(&name)
+}
+pub(crate) fn credential_resource(
+    endpoint: crate::native_wire::Endpoint<'_>,
+    request: CredentialRequest<'_>,
+    ca_pem: &str,
+    deadline: Instant,
+    active: &mut dyn FnMut() -> bool,
+) -> Result<WorkflowResponse, crate::native_wire::Error> {
+    credential_request(endpoint, request, 32768, false, ca_pem, deadline, active)
+}
+/// Canonical crawler GETs may carry an admitted query and an explicit asset bound.
+pub(crate) fn credential_discovery_resource(
+    endpoint: crate::native_wire::Endpoint<'_>,
+    request: CredentialRequest<'_>,
+    body_limit: usize,
+    ca_pem: &str,
+    deadline: Instant,
+    active: &mut dyn FnMut() -> bool,
+) -> Result<WorkflowResponse, crate::native_wire::Error> {
+    if request.method != "GET" {
+        return Err(crate::native_wire::Error::InvalidResponse);
+    }
+    credential_request(
+        endpoint, request, body_limit, true, ca_pem, deadline, active,
+    )
+}
+fn credential_request(
+    endpoint: crate::native_wire::Endpoint<'_>,
+    request: CredentialRequest<'_>,
+    body_limit: usize,
+    discovery: bool,
+    ca_pem: &str,
+    deadline: Instant,
+    active: &mut dyn FnMut() -> bool,
+) -> Result<WorkflowResponse, crate::native_wire::Error> {
+    use crate::native_wire::{Error, Session};
+    let host = crate::targets::Target::parse(endpoint.host)
+        .map_err(|_| Error::InvalidResponse)?
+        .host;
+    if !endpoint.is_unicast()
+        || !(1024..=2097152).contains(&body_limit)
+        || if discovery {
+            !crate::web_scanner::valid_session_request(request.path)
+        } else {
+            !crate::web_assessment::valid_path(request.path)
+        }
+        || !["GET", "POST"].contains(&request.method)
+        || (request.method == "GET"
+            && (!request.body.is_empty() || !request.content_type.is_empty()))
+        || (request.method == "POST" && request.content_type.is_empty())
+        || !(["", "application/json", "application/x-www-form-urlencoded"]
+            .contains(&request.content_type)
+            || canonical_multipart_content_type(request.content_type))
+        || request.body.len() > 8192
+        || request.headers.len() > 4
+        || request.headers.iter().any(|(name, value)| {
+            !(credential_header_name(name) || name == "cookie" || name == "origin")
+                || (name == "origin"
+                    && (request.method != "POST"
+                        || *value
+                            != crate::targets::http_origin(
+                                if endpoint.tls { "https" } else { "http" },
+                                endpoint.host,
+                                endpoint.address.port(),
+                            )))
+                || value.len() > 8192
+                || value.bytes().any(|b| !b.is_ascii_graphic() && b != b' ')
+        })
+        || request
+            .headers
+            .iter()
+            .map(|h| &h.0)
+            .collect::<std::collections::BTreeSet<_>>()
+            .len()
+            != request.headers.len()
+        || (!endpoint.tls
+            && (!endpoint.address.ip().is_loopback()
+                || !host
+                    .parse::<std::net::IpAddr>()
+                    .is_ok_and(|ip| ip.is_loopback())))
+    {
+        return Err(Error::InvalidResponse);
+    }
+    let mut bytes = format!(
+        "{} {} HTTP/1.1\r\nHost: {}:{}\r\nUser-Agent: Cumo/0.1\r\nAccept-Encoding: identity\r\nConnection: close\r\n",
+        request.method,
+        request.path,
+        crate::targets::authority(&host),
+        endpoint.address.port()
+    );
+    for (name, value) in request.headers {
+        bytes.push_str(&format!("{name}: {value}\r\n"));
+    }
+    if request.method == "POST" {
+        bytes.push_str(&format!(
+            "Content-Type: {}\r\nContent-Length: {}\r\n",
+            request.content_type,
+            request.body.len()
+        ));
+    }
+    bytes.push_str("\r\n");
+    if bytes.len() + request.body.len() > 16384 {
+        return Err(Error::ByteLimit);
+    }
+    let deadline = deadline.min(Instant::now() + Duration::from_secs(3));
+    let mut io = Session::connect_http(endpoint, ca_pem, body_limit, deadline, active)?;
+    io.send(bytes.as_bytes())?;
+    if !request.body.is_empty() {
+        io.send(request.body)?;
+    }
+    let mut bytes = Vec::new();
+    let response = loop {
+        if let Some(response) = parse_message_bounded(&bytes, false, false, body_limit) {
+            break response;
+        }
+        if bytes.len() >= body_limit + 16384 {
+            return Err(Error::ByteLimit);
+        }
+        match io.chunk((body_limit + 16384 - bytes.len()).min(8192)) {
+            Ok(block) => bytes.extend_from_slice(&block),
+            Err(Error::InvalidResponse) => {
+                break parse_message_bounded(&bytes, false, true, body_limit)
+                    .ok_or(Error::InvalidResponse)?;
+            }
+            Err(error) => return Err(error),
+        }
+    };
+    drop(io);
+    if !active() {
+        return Err(Error::Cancelled);
+    }
+    if !response.ambiguous_headers.is_empty()
+        || response
+            .headers
+            .get("content-encoding")
+            .is_some_and(|v| !v.eq_ignore_ascii_case("identity"))
+    {
+        return Err(Error::InvalidResponse);
+    }
+    Ok(WorkflowResponse {
+        collected_bytes: response.collected_bytes,
+        status: response.status,
+        headers: response.headers,
+        ambiguous: response.ambiguous_headers,
+        cookies: response.cookies,
+        body: response.body,
+    })
 }
 pub(crate) fn workflow_resource(
     endpoint: crate::native_wire::Endpoint<'_>,
@@ -884,6 +1118,69 @@ pub(crate) fn workflow_resource(
         _ => return Err(Error::InvalidResponse),
     };
     workflow_request(endpoint, path, method, budget, active)
+}
+/// Explicit browser-asset budget; existing workflow/protocol ceilings remain unchanged.
+pub(crate) fn browser_resource(
+    endpoint: crate::native_wire::Endpoint<'_>,
+    path: &str,
+    body_limit: usize,
+    deadline: Instant,
+    active: &mut dyn FnMut() -> bool,
+) -> Result<WorkflowResponse, crate::native_wire::Error> {
+    use crate::native_wire::Error;
+    if !endpoint.is_unicast()
+        || !(1024..=2097152).contains(&body_limit)
+        || !path.starts_with('/')
+        || path.starts_with("//")
+        || path.len() > 1024
+        || !path.bytes().all(|b| b.is_ascii_graphic())
+        || path.contains(['#', '\\'])
+    {
+        return Err(Error::InvalidResponse);
+    }
+    if !active() {
+        return Err(Error::Cancelled);
+    }
+    let timeout = deadline
+        .checked_duration_since(Instant::now())
+        .ok_or(Error::Deadline)?
+        .min(Duration::from_secs(2));
+    let target = crate::targets::Target {
+        host: endpoint.host.into(),
+        scheme: Some(if endpoint.tls { "https" } else { "http" }.into()),
+        port: Some(endpoint.address.port()),
+        path: path.into(),
+    };
+    let response = request_with_budget(
+        endpoint.address,
+        &target,
+        if endpoint.tls { "https" } else { "http" },
+        endpoint.interface,
+        (Method::Get, path, false, false),
+        RequestBudget {
+            timeout,
+            connect_timeout: timeout.min(Duration::from_millis(250)),
+            body_limit,
+        },
+        active,
+    )
+    .map_err(|_| {
+        if !active() {
+            Error::Cancelled
+        } else if Instant::now() >= deadline {
+            Error::Deadline
+        } else {
+            Error::InvalidResponse
+        }
+    })?;
+    Ok(WorkflowResponse {
+        collected_bytes: response.collected_bytes,
+        status: response.status,
+        headers: response.headers,
+        ambiguous: response.ambiguous_headers,
+        cookies: response.cookies,
+        body: response.body,
+    })
 }
 /// This fixed read-only RPC cannot be used to submit arbitrary author commands.
 pub(crate) fn frontpage_open_service(
@@ -932,6 +1229,7 @@ fn workflow_request(
         return Err(Error::Cancelled);
     }
     Ok(WorkflowResponse {
+        collected_bytes: response.collected_bytes,
         status: response.status,
         headers: response.headers,
         ambiguous: response.ambiguous_headers,
@@ -2082,6 +2380,26 @@ pub fn run(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn multipart_transport_accepts_only_the_canonical_bounded_boundary() {
+        assert!(canonical_multipart_content_type(
+            "multipart/form-data; boundary=cumo-1"
+        ));
+        assert!(canonical_multipart_content_type(
+            "multipart/form-data; boundary='()+_,-./:=?abc"
+        ));
+        for value in [
+            "multipart/form-data",
+            "multipart/form-data; boundary=",
+            "multipart/form-data; boundary=abc; boundary=def",
+            "multipart/form-data; charset=utf-8; boundary=abc",
+            "multipart/mixed; boundary=abc",
+            "multipart/form-data; boundary=abc\r\nInjected: 1",
+            "multipart/form-data; boundary=abcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvw",
+        ] {
+            assert!(!canonical_multipart_content_type(value), "{value}");
+        }
+    }
     #[test]
     fn all_http_diagnostic_request_labels_omit_queries_without_changing_wire_scope() {
         for method in [

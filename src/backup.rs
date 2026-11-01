@@ -459,6 +459,7 @@ pub fn restore(db: &mut Store, id: &str, pass: &str, expected: &str) -> Result<V
         }
         fs::rename(&stage, &screenshots).map_err(|e| e.to_string())?;
         sync_directory(db.directory())?;
+        db.web_sessions.revoke_all();
         db.workspace = snapshot.workspace;
         crate::operations::bootstrap(&mut db.workspace);
         db.event("Workspace restored from an authenticated encrypted backup; automatic operations disabled".into());

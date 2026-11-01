@@ -188,6 +188,38 @@ impl Default for FindingEvent {
     }
 }
 
+/// Append-only finding-history action recorded by the finding recheck endpoint.
+pub const FINDING_RECHECK_ACTION: &str = "recheck";
+
+impl Finding {
+    /// Append one bounded recheck outcome to the immutable history.
+    ///
+    /// Triage is monotonic: `status` and `evidence` are never rewritten here, so
+    /// a passing recheck cannot silently erase prior proof. The event carries the
+    /// finding's status after the call. `summary` must already be bounded
+    /// (hashes/counters only; no bodies or secrets).
+    pub fn record_recheck(&mut self, timestamp: u64, summary: impl Into<String>) {
+        self.history.push(FindingEvent {
+            timestamp,
+            action: FINDING_RECHECK_ACTION.into(),
+            status: self.status.clone(),
+            evidence: summary.into(),
+        });
+        if self.history.len() > 64 {
+            self.history.drain(..self.history.len() - 64);
+        }
+    }
+
+    /// Latest recheck summary from history, if any.
+    pub fn latest_recheck_summary(&self) -> Option<&str> {
+        self.history
+            .iter()
+            .rev()
+            .find(|event| event.action == FINDING_RECHECK_ACTION)
+            .map(|event| event.evidence.as_str())
+    }
+}
+
 #[derive(Clone, Serialize, Deserialize, Debug)]
 pub struct Task {
     #[serde(default)]
@@ -594,6 +626,9 @@ fn validate_inventory_credentials(request: &NewTask) -> Result<(), String> {
 /// Enqueue paths use task_endpoints and retain strict credential requirements.
 pub fn preview_task_endpoints(request: &NewTask) -> Result<(Vec<String>, Vec<u16>), String> {
     crate::advanced::validate(&request.advanced)?;
+    if request.advanced.web_scanner.enabled && !request.assessments {
+        return Err("Native web scanning requires vulnerability assessment".into());
+    }
     let hosts = crate::targets::expand_with_exclusions(&request.targets, &request.exclusions)?;
     if request.advanced.trace_route && hosts.len() > 256 {
         return Err("Path probing is limited to 256 explicit targets per task".into());
@@ -618,6 +653,7 @@ pub fn preview_task_endpoints(request: &NewTask) -> Result<(Vec<String>, Vec<u16
     if hosts.is_empty() {
         return Err("Exclusions remove every target".into());
     }
+    crate::web_scanner::validate_resume_targets(&request.advanced.web_scanner, &hosts, &ports)?;
     let tcp_count = hosts
         .iter()
         .map(|host| crate::targets::port_count(host, &ports))
@@ -673,6 +709,69 @@ mod tests {
         )
         .unwrap();
         assert!(finding.history.is_empty());
+    }
+
+    fn recheck_fixture(status: &str) -> Finding {
+        Finding {
+            id: "f".into(),
+            host: "192.0.2.1".into(),
+            port: 80,
+            title: "Fixture".into(),
+            severity: "low".into(),
+            evidence: "original evidence body".into(),
+            recommendation: "Review".into(),
+            rule_id: "rule".into(),
+            status: status.into(),
+            history: Vec::new(),
+            finding_type: "exposure_observation".into(),
+            confidence: "observed".into(),
+            vulnerability_id: None,
+            cvss_score: None,
+            known_exploited: false,
+            epss_score: None,
+            epss_percentile: None,
+            references: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn record_recheck_is_append_only_and_preserves_triage() {
+        let mut finding = recheck_fixture("reviewed");
+        finding.record_recheck(10, "recheck=confirmed rule_matches=1");
+        finding.record_recheck(20, "recheck=not_reproduced rule_matches=0");
+        assert_eq!(finding.history.len(), 2);
+        assert_eq!(finding.history[0].action, FINDING_RECHECK_ACTION);
+        assert_eq!(finding.history[0].status, "reviewed");
+        assert_eq!(finding.history[1].action, FINDING_RECHECK_ACTION);
+        assert_eq!(finding.history[1].status, "reviewed");
+        assert_eq!(finding.status, "reviewed");
+        assert_eq!(finding.evidence, "original evidence body");
+        assert_eq!(
+            finding.latest_recheck_summary(),
+            Some("recheck=not_reproduced rule_matches=0")
+        );
+    }
+
+    #[test]
+    fn record_recheck_keeps_monotonic_status_for_every_lifecycle_state() {
+        for status in ["open", "reviewed", "accepted", "resolved", "not_applicable"] {
+            let mut finding = recheck_fixture(status);
+            finding.record_recheck(1, "recheck=confirmed rule_matches=1");
+            assert_eq!(finding.status, status);
+            assert_eq!(finding.history[0].status, status);
+            assert_eq!(finding.evidence, "original evidence body");
+        }
+    }
+
+    #[test]
+    fn record_recheck_history_is_bounded_to_sixty_four_events() {
+        let mut finding = recheck_fixture("open");
+        for stamp in 0..70 {
+            finding.record_recheck(stamp, format!("recheck=confirmed n={stamp}"));
+        }
+        assert_eq!(finding.history.len(), 64);
+        assert!(finding.history[0].evidence.ends_with("n=6"));
+        assert!(finding.history[63].evidence.ends_with("n=69"));
     }
 
     #[test]

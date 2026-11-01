@@ -1,0 +1,348 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+use super::{Config, MAX_DEPTH_CEILING, MAX_PAGES_CEILING, policy, scope};
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Coverage {
+    pub candidates: usize,
+    pub api_deferred: usize,
+    pub admitted: usize,
+    pub sitemaps: usize,
+    pub unsupported_documents: usize,
+    pub duplicates: usize,
+    pub rejected_scope: usize,
+    pub rejected_policy: usize,
+    pub rejected_robots: usize,
+    pub query_suppressed: usize,
+    pub query_limited: usize,
+    pub depth_limited: usize,
+    pub frontier_limited: usize,
+    pub template_limited: usize,
+    pub retries: usize,
+    pub failures: usize,
+    pub soft404_candidates: usize,
+    pub omitted_surfaces: usize,
+    pub checkpoint_omitted: usize,
+    pub inherited_omissions: usize,
+    pub pending: usize,
+    pub discarded_bytes: usize,
+    pub unknown_body_reserve: usize,
+    #[serde(skip_serializing_if = "is_zero")]
+    pub maintenance_requests: usize,
+    #[serde(skip_serializing_if = "is_zero")]
+    pub maintenance_bytes: usize,
+}
+fn is_zero(value: &usize) -> bool {
+    *value == 0
+}
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Kind {
+    #[default]
+    Page,
+    Robots,
+    Sitemap,
+    Control,
+    Asset,
+}
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Pending {
+    pub path: String,
+    pub depth: u8,
+    pub source: String,
+}
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Checkpoint {
+    pub version: u8,
+    pub origin: String,
+    pub root: String,
+    pub policy_hash: String,
+    pub omitted: usize,
+    pub seen: Vec<String>,
+    pub pending: Vec<Pending>,
+    pub templates: BTreeMap<String, usize>,
+    pub queries: BTreeMap<String, usize>,
+}
+pub fn hash(value: &str) -> String {
+    crate::operations::hash(value.as_bytes())
+}
+fn digest(value: &str) -> bool {
+    value.len() == 64 && value.bytes().all(|b| b.is_ascii_hexdigit())
+}
+impl Checkpoint {
+    pub fn validate(&self) -> Result<(), String> {
+        let origin =
+            crate::targets::Target::parse(&self.origin).map_err(|_| "Invalid checkpoint origin")?;
+        if self.version != 1
+            || self.origin.len() > 320
+            || origin.scheme.is_none()
+            || origin.path != "/"
+            || !digest(&self.policy_hash)
+            || self.seen.len() > MAX_PAGES_CEILING
+            || self.pending.len() > MAX_PAGES_CEILING
+            || self.templates.len() > MAX_PAGES_CEILING
+            || self.queries.len() > MAX_PAGES_CEILING
+            || !self.seen.iter().all(|value| digest(value))
+            || self.seen.iter().collect::<BTreeSet<_>>().len() != self.seen.len()
+            || self.pending.is_empty()
+            || self.omitted > 16384
+        {
+            return Err("Invalid native web checkpoint envelope".into());
+        }
+        let root = if self.root.is_empty() {
+            "/"
+        } else {
+            &self.root
+        };
+        if scope::normalize(root).as_deref() != Some(root)
+            || root.contains('?')
+            || self.root.contains('{')
+        {
+            return Err("Invalid checkpoint root".into());
+        }
+        let mut keys = BTreeSet::new();
+        for job in &self.pending {
+            if scope::normalize(&job.path).as_deref() != Some(&job.path)
+                || job.path.contains('?')
+                || job.depth > MAX_DEPTH_CEILING
+                || !["seed", "link", "pagination", "sitemap"].contains(&job.source.as_str())
+                || !scope::navigable(&job.path)
+                || !self.seen.contains(&hash(&job.path))
+                || !keys.insert(&job.path)
+                || (!self.root.is_empty()
+                    && job.path != self.root
+                    && !job.path.starts_with(&format!("{}/", self.root)))
+            {
+                return Err("Invalid checkpoint pending path".into());
+            }
+        }
+        if self.templates.iter().any(|(path, count)| {
+            scope::normalize(path).as_deref() != Some(path)
+                || path.contains('?')
+                || *count == 0
+                || *count > MAX_PAGES_CEILING
+        }) || self
+            .queries
+            .iter()
+            .any(|(key, count)| !digest(key) || *count == 0 || *count > 8)
+        {
+            return Err("Invalid checkpoint frontier accounting".into());
+        }
+        Ok(())
+    }
+}
+#[derive(Clone)]
+pub struct Job {
+    pub path: String,
+    pub depth: u8,
+    pub source: String,
+    pub kind: Kind,
+    pub attempt: u8,
+}
+impl Job {
+    pub fn new(path: String, depth: u8, source: &str, kind: Kind) -> Self {
+        Self {
+            path,
+            depth,
+            source: source.into(),
+            kind,
+            attempt: 0,
+        }
+    }
+}
+pub struct Frontier {
+    pub queue: VecDeque<Job>,
+    pub seen: BTreeSet<String>,
+    pub templates: BTreeMap<String, usize>,
+    pub queries: BTreeMap<String, usize>,
+    generation_seen: Option<BTreeSet<String>>,
+}
+impl Frontier {
+    pub fn new(config: &Config) -> Self {
+        let mut result = Self {
+            queue: VecDeque::new(),
+            seen: BTreeSet::new(),
+            templates: BTreeMap::new(),
+            queries: BTreeMap::new(),
+            generation_seen: None,
+        };
+        if let Some(checkpoint) = &config.resume {
+            result.seen.extend(checkpoint.seen.clone());
+            result.templates = checkpoint.templates.clone();
+            result.queries = checkpoint.queries.clone();
+            result.queue.extend(
+                checkpoint
+                    .pending
+                    .iter()
+                    .map(|job| Job::new(job.path.clone(), job.depth, &job.source, Kind::Page)),
+            );
+        }
+        result
+    }
+    pub fn offer(
+        &mut self,
+        path: String,
+        depth: u8,
+        source: &str,
+        kind: Kind,
+        config: &Config,
+        coverage: &mut Coverage,
+    ) {
+        coverage.candidates += 1;
+        if !policy::allows(config, &path) {
+            coverage.rejected_policy += 1;
+            return;
+        }
+        if !scope::navigable(scope::location(&path).as_str()) {
+            coverage.rejected_policy += 1;
+            return;
+        }
+        if source != "seed"
+            && path.contains('?')
+            && (kind != Kind::Page
+                || config.max_query_variants == 0
+                || !policy::query_allowed(&path, config))
+        {
+            coverage.query_suppressed += 1;
+            return;
+        }
+        let key = hash(&path);
+        if self
+            .generation_seen
+            .as_ref()
+            .unwrap_or(&self.seen)
+            .contains(&key)
+        {
+            coverage.duplicates += 1;
+            return;
+        }
+        if depth > config.max_depth {
+            coverage.depth_limited += 1;
+            return;
+        }
+        let known = self.seen.contains(&key);
+        if !known && self.seen.len() >= MAX_PAGES_CEILING {
+            coverage.frontier_limited += 1;
+            return;
+        }
+        let template = policy::display(&path, config, true);
+        if !known
+            && self.templates.get(&template).copied().unwrap_or(0) >= config.max_template_variants
+        {
+            coverage.template_limited += 1;
+            return;
+        }
+        let query = policy::query_key(&path);
+        if source != "seed"
+            && path.contains('?')
+            && !known
+            && self.queries.get(&query).copied().unwrap_or(0) >= config.max_query_variants
+        {
+            coverage.query_limited += 1;
+            return;
+        }
+        if !known {
+            *self.templates.entry(template).or_default() += 1;
+        }
+        if !known && path.contains('?') {
+            *self.queries.entry(query).or_default() += 1;
+        }
+        coverage.admitted += 1;
+        self.seen.insert(key.clone());
+        if let Some(seen) = &mut self.generation_seen {
+            seen.insert(key);
+        }
+        self.queue.push_back(Job::new(path, depth, source, kind));
+    }
+    /// Recollect a seed in a fresh renderer while retaining unique path/variant limits
+    /// and outstanding admissions. No old response is reusable in the new generation.
+    pub fn restart_generation(
+        &mut self,
+        seed: &str,
+        config: &Config,
+        coverage: &mut Coverage,
+    ) -> bool {
+        self.generation_seen = Some(self.queue.iter().map(|job| hash(&job.path)).collect());
+        if let Some(index) = self.queue.iter().position(|job| job.path == seed) {
+            let job = self.queue.remove(index).expect("existing queued seed");
+            self.queue.push_front(job);
+            return true;
+        }
+        self.offer(seed.into(), 0, "seed", Kind::Page, config, coverage);
+        if let Some(index) = self.queue.iter().position(|job| job.path == seed) {
+            let job = self.queue.remove(index).expect("admitted queued seed");
+            self.queue.push_front(job);
+            return true;
+        }
+        false
+    }
+    pub fn checkpoint(
+        &self,
+        origin: &str,
+        root: &str,
+        config: &Config,
+        coverage: &mut Coverage,
+    ) -> Option<Checkpoint> {
+        coverage.pending = self.queue.len();
+        if config.browser.enabled {
+            coverage.checkpoint_omitted += self.queue.len();
+            return None;
+        }
+        if policy::display(root, config, false) != root {
+            coverage.checkpoint_omitted += self.queue.len();
+            return None;
+        }
+        let pending = self
+            .queue
+            .iter()
+            .filter_map(|job| {
+                if job.kind != Kind::Page
+                    || job.source == "api"
+                    || job.path.contains('?')
+                    || policy::display(&job.path, config, false) != job.path
+                {
+                    coverage.checkpoint_omitted += 1;
+                    None
+                } else {
+                    Some(Pending {
+                        path: job.path.clone(),
+                        depth: job.depth,
+                        source: job.source.clone(),
+                    })
+                }
+            })
+            .collect::<Vec<_>>();
+        if pending.is_empty() {
+            return None;
+        }
+        let omitted = config
+            .resume
+            .as_ref()
+            .map_or(0, |checkpoint| checkpoint.omitted)
+            + coverage.checkpoint_omitted
+            + coverage.depth_limited
+            + coverage.frontier_limited
+            + coverage.template_limited
+            + coverage.query_limited
+            + coverage.failures
+            + coverage.unsupported_documents;
+        if omitted > 16384 {
+            coverage.checkpoint_omitted = coverage.pending;
+            return None;
+        }
+        Some(Checkpoint {
+            version: 1,
+            origin: origin.into(),
+            root: root.into(),
+            policy_hash: policy::fingerprint(config),
+            omitted,
+            seen: self.seen.iter().cloned().collect(),
+            pending,
+            templates: self.templates.clone(),
+            queries: self.queries.clone(),
+        })
+    }
+}

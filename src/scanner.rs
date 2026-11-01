@@ -1256,6 +1256,20 @@ fn analyze_open(
                                 service.basis
                             );
                         }
+                        if assessments && !printer_skip && task.advanced.web_scanner.enabled {
+                            service.fingerprint.web_scans.clear();
+                            let mut schemes = std::collections::BTreeSet::new();
+                            for page in &service.web_pages {
+                                if !schemes.insert(page.scheme.clone()) || !wait_until_runnable(store,id) {continue;}
+                                if !task.advanced.web_scanner.sessions.is_empty() && target.scheme.as_deref()!=Some(&page.scheme) {continue;}
+                                let registry=match lock_store(store) {Ok(db)=>db.web_sessions.clone(),Err(_)=>{eprintln!("Native web session context unavailable: workspace lock failed");break;}};
+                                let reports=crate::web_scanner::run_contexts(
+                                    crate::web_scanner::RunRequest {endpoint:crate::native_wire::Endpoint {address, host:&target.host, interface:&task.network_interface, tls:page.scheme=="https"},seed:&target.path,restricted:target.scheme.is_some(),proxy:&task.http_proxy,config:&task.advanced.web_scanner},
+                                    &registry,&|source|crate::web_sessions::binding_live(store,source),&mut ||wait_until_runnable(store,id),
+                                );
+                                service.fingerprint.web_scans.extend(reports);
+                            }
+                        }
                         if assessments && !printer_skip && wait_until_runnable(store, id) {
                             let mut config = crate::safe_scan::Config::default();
                             if let Some(protocol) =
@@ -1529,10 +1543,18 @@ fn analyze_open(
                                     crate::native_wire::Endpoint { address, host: &target.host, interface: &task.network_interface, tls: scheme == "https" },
                                     &task.advanced.http_metadata_paths, Duration::from_millis(settings.timeout_ms), &mut ||wait_until_runnable(store,id),
                                 ));
-                                rows.extend(crate::native_http_resources::complete(
+                                rows.extend(crate::native_http_resources::complete_with_vhosts(
                                     crate::native_wire::Endpoint { address, host: &target.host, interface: &task.network_interface, tls: scheme == "https" },
-                                    &task.advanced.http_metadata_paths, Duration::from_millis(settings.timeout_ms), &mut ||wait_until_runnable(store,id),
+                                    &task.advanced.http_metadata_paths, &task.advanced.http_virtual_hosts, Duration::from_millis(settings.timeout_ms), &mut ||wait_until_runnable(store,id),
                                 ));
+                                if task.advanced.extended_checks {
+                                    let capability = crate::native_http2::probe(
+                                        crate::native_wire::Endpoint { address, host: &target.host, interface: &task.network_interface, tls: scheme == "https" },
+                                        Duration::from_millis(settings.timeout_ms),
+                                        || wait_until_runnable(store, id),
+                                    );
+                                    rows.push(crate::native_http2::observation(&capability));
+                                }
                                 rows.extend(crate::native_http_resources::run(
                                     crate::native_wire::Endpoint { address, host: &target.host, interface: &task.network_interface, tls: scheme == "https" },
                                     &task.advanced.http_metadata_paths, Duration::from_millis(settings.timeout_ms), &mut ||wait_until_runnable(store,id),
@@ -1984,6 +2006,7 @@ fn analyze_open(
                                     &endpoint.host,
                                     &service,
                                 ));
+                                next.extend(crate::web_scanner::findings(&endpoint.host, &service));
                                 next
                             };
                             if task.append_mode {
@@ -2009,6 +2032,7 @@ fn analyze_open(
                             {
                                 let prior_pages = existing.web_pages.clone();
                                 let prior_captures = existing.desktop_captures.clone();
+                                crate::web_scanner::retain_previous(&mut service.fingerprint.web_scans,&existing.fingerprint.web_scans);
                                 *existing = service;
                                 merge_web_page_screenshots(&mut existing.web_pages, &prior_pages);
                                 for capture in prior_captures {
@@ -2132,6 +2156,10 @@ fn upsert_service(
             // Keep screenshots already written by a concurrent capture.
             let prior_pages = existing.web_pages.clone();
             let prior_captures = existing.desktop_captures.clone();
+            crate::web_scanner::retain_previous(
+                &mut service.fingerprint.web_scans,
+                &existing.fingerprint.web_scans,
+            );
             *existing = service;
             merge_web_page_screenshots(&mut existing.web_pages, &prior_pages);
             for capture in prior_captures {
@@ -2944,6 +2972,9 @@ fn retire_closed_append_endpoints(task: &mut Task, open: &[OpenPort], scanned_ho
     }
     let stamp = now();
     for finding in &mut task.findings {
+        if finding.finding_type == "web_policy_indicator" {
+            continue;
+        }
         if !scanned.contains(finding.host.as_str()) {
             continue;
         }
@@ -2993,6 +3024,10 @@ fn merge_append_findings(
     // Rules that no longer match must not erase operator triage.
     let stamp = now();
     for mut leftover in prior.into_values() {
+        if leftover.finding_type == "web_policy_indicator" {
+            findings.push(leftover);
+            continue;
+        }
         match leftover.status.as_str() {
             "accepted" | "not_applicable" => findings.push(leftover),
             "open" | "reviewed" => {
@@ -4258,8 +4293,22 @@ mod tests {
             epss_percentile: None,
             references: vec![],
         }];
+        let mut web = findings[0].clone();
+        web.id = "keep-web".into();
+        web.rule_id = "web-policy-location".into();
+        web.finding_type = "web_policy_indicator".into();
+        web.status = "open".into();
+        findings.push(web);
         merge_append_findings(&mut findings, "192.0.2.1", 80, regenerated);
-        assert_eq!(findings.len(), 2);
+        assert_eq!(findings.len(), 3);
+        assert_eq!(
+            findings
+                .iter()
+                .find(|finding| finding.id == "keep-web")
+                .unwrap()
+                .status,
+            "open"
+        );
         let exposure = findings
             .iter()
             .find(|finding| finding.rule_id == "exposure-http")
@@ -4443,6 +4492,10 @@ mod tests {
                 references: vec![],
             },
         ];
+        let mut web = task.findings[0].clone();
+        web.id = "web-no-coverage".into();
+        web.finding_type = "web_policy_indicator".into();
+        task.findings.push(web);
         let open = vec![OpenPort {
             host: "192.0.2.1".into(),
             ip: IpAddr::V4(Ipv4Addr::new(192, 0, 2, 1)),
@@ -4450,6 +4503,14 @@ mod tests {
             tcp_stack: None,
         }];
         retire_closed_append_endpoints(&mut task, &open, &["192.0.2.1".into()]);
+        assert_eq!(
+            task.findings
+                .iter()
+                .find(|finding| finding.id == "web-no-coverage")
+                .unwrap()
+                .status,
+            "open"
+        );
         assert_eq!(task.assets[0].services.len(), 1);
         assert_eq!(task.assets[0].services[0].port, 80);
         let closed = task

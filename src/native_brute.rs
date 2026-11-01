@@ -13,8 +13,7 @@ use std::{
 };
 
 pub const REDACTED: &str = "[redacted]";
-const EVIDENCE_TAIL: &str =
-    "Explicit brute_force with a custom audit dictionary, factory defaults disabled on sensitive paths, attempts capped by audit.max_attempts with audit.delay_ms spacing. Passwords never enter evidence or export ([redacted] only).";
+const EVIDENCE_TAIL: &str = "Explicit brute_force with a custom audit dictionary, factory defaults disabled on sensitive paths, attempts capped by audit.max_attempts with audit.delay_ms spacing. Passwords never enter evidence or export ([redacted] only).";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AttemptClass {
@@ -94,7 +93,9 @@ pub fn validate_brute_audit(audit: &AuditConfig, username_only: bool) -> Result<
         || audit.dictionary_source != "custom"
         || audit.max_attempts == 0
     {
-        return Err("Brute requires enabled custom audit, factory defaults off and max_attempts > 0".into());
+        return Err(
+            "Brute requires enabled custom audit, factory defaults off and max_attempts > 0".into(),
+        );
     }
     if username_only {
         if audit.usernames.is_empty() || audit.usernames.len() > 8 {
@@ -166,7 +167,11 @@ fn summary_row(spec: &Spec, accepted: usize, denied: usize, other: usize) -> Res
         } else {
             "not_assessed".into()
         },
-        severity: if accepted > 0 { "medium".into() } else { "info".into() },
+        severity: if accepted > 0 {
+            "medium".into()
+        } else {
+            "info".into()
+        },
         details: BTreeMap::from([
             ("Accepted attempts".into(), vec![accepted.to_string()]),
             ("Denied attempts".into(), vec![denied.to_string()]),
@@ -177,7 +182,9 @@ fn summary_row(spec: &Spec, accepted: usize, denied: usize, other: usize) -> Res
             ),
         ]),
         evidence: format!("{}. {EVIDENCE_TAIL}", spec.title),
-        recommendation: "Restrict exposed authentication surfaces and review suggested accounts independently.".into(),
+        recommendation:
+            "Restrict exposed authentication surfaces and review suggested accounts independently."
+                .into(),
     }
 }
 
@@ -279,7 +286,10 @@ fn auth_probe(
     let request = json!({"host":host,"port":port,"protocol":protocol,"username":user,"password":pass,"path":path});
     let (tx, rx) = std::sync::mpsc::channel();
     thread::spawn(move || {
-        let _ = tx.send(crate::auth_attempt::perform_with_evidence(&request, &mut || true));
+        let _ = tx.send(crate::auth_attempt::perform_with_evidence(
+            &request,
+            &mut || true,
+        ));
     });
     let deadline = Instant::now() + Duration::from_secs(10);
     while active() && Instant::now() < deadline {

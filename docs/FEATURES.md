@@ -75,3 +75,361 @@ validation and intentionally deferred work.
 - Required HTTP, HTTPS, RDP and VNC identification on selected reachable TCP
   endpoints, including read-only scans and arbitrary ports; no mutable off switch.
 - See [SCAN-PROFILES.md](SCAN-PROFILES.md) for provenance, scope, UI behavior and limits.
+
+## First-party native web engine · M1 and M2
+
+The Checks step offers **Cumo native web scanner**, independently of Nuclei and extended
+native checks. This explicit opt-in performs bounded same-origin static GET discovery,
+form/query-input-name inventory and reused per-page cookie/security-policy checks.
+Fingerprint inspection and technical reports retain redacted, timestamped coverage;
+missing coverage never implies successful remediation. JavaScript execution, login
+journeys and injection verification are not implemented in this first milestone.
+See [webplan.md](../webplan.md) for the complete program and implementation ledger.
+
+M2 adds opt-in origin-root robots/sitemap discovery, scoped path rules, query/pagination
+and endpoint-template budgets, policy-aware identifier masking, matched missing-path
+controls and bounded HTTP retry/backoff. Versioned coverage reports expose exclusions
+and omissions. **Prepare continuation** opens a new task form from a validated safe
+checkpoint; it does not automatically scan. Query values/masked paths are not replayed,
+and live stop/crash checkpoint streaming remains a later lifecycle milestone.
+
+M6 starts a typed input inventory: each retained surface records whether every input name
+is a `query` or `form` placement. Rows are bounded, validated on import and rendered in the
+asset report; a row may never name an input absent from the retained surface.
+
+M6 also adds an explicit opt-in query verification ledger (`reflection_checks`, default
+off; 1..8 insertion points). For retained GET query inputs it issues bounded native GET
+baseline/control/test requests with distinct benign markers and records status, body hash,
+length, complete-response state and an evidence hash. Reflection is only `unconfirmed`;
+unstable baseline/control is `inconclusive`; `confirmed` is not produced or accepted in
+this increment. This is evidence-oriented reflection observation, not XSS, SQL injection or
+any vulnerability detection. Probe requests and bytes count against the run and maintenance
+budgets, omissions are explicit, and the UI renders escaped EN/TR confidence labels. The
+pure rerun API re-evaluates a row from fresh observations. No clear-text bodies or marker
+values are retained.
+
+The first M7 detector family is an independent opt-in reflected-markup check
+(`markup_checks`, default off; 1..4 insertion points). For eligible GET query inputs it
+sends a stable baseline/control pair and two independent benign balanced-element probes,
+then confirms only when both exact payloads appear verbatim as HTML element markup in a
+conservative context classifier and both responses match the baseline status. Escaped,
+attribute/quoted, script/style/raw-text, comment, CDATA and single-marker reflections stay
+unconfirmed. A confirmed row means reflected HTML markup only; script execution, XSS and
+SQL injection are not established. Confirmed rows become low-severity web findings with a
+CWE-79 reference and an explicit non-execution caveat. Payloads and bodies are not retained,
+and the disabled default keeps report/config wire output unchanged.
+
+The second M7 family is an independent opt-in SQL error-signature check
+(`sql_checks`, default off; 1..4 insertion points). For eligible GET query inputs it sends
+a stable baseline/control pair and two independent syntactically inert SQL-metacharacter
+probes, then confirms only when both probes share one stable response class and produce
+the same bounded database error-class signature while the controls carry none. Echoed
+input without a signature, one of two signatures, unstable controls and incomplete or
+encoded responses stay unconfirmed. A confirmed row means a stable SQL error-signature
+reflection only; injection, exploitation and data access are not established. Confirmed
+rows become low-severity web findings with a CWE-89 reference and an explicit
+injection-unverified caveat. Payloads, matched text and bodies are not retained.
+
+The execution-backed XSS family is the first opt-in check that proves script execution
+rather than markup (`xss_execution_checks`, default off; 1..4 insertion points). Matched
+baseline/control pages are fetched through the pinned native transport, then two independent
+inert payloads (attribute-break and tag-context) are executed in a freshly launched isolated
+Chromium renderer. Each payload only calls a bounded `cumoXss` marker oracle; it reads no
+cookie, storage value, DOM text or page data and sends no external request. The renderer may
+load only the one scoped same-origin probe URL and bounded same-origin subresources; POST,
+workers, popups, downloads, permission prompts, redirects and cross-origin requests are
+denied by the existing egress restriction and handler. A reflected row confirms only when
+both payloads are verbatim in executable contexts, both markers fire, and the marker-free
+control pair is stable and identical; a non-reflected row confirms `dom_executed` only with
+the same two-marker and control rules. CSP-blocked, escaped, attribute-only, one-of-two,
+unstable, non-200, encoded, truncated, timed-out and renderer-failure cases never confirm.
+Confirmed rows become medium-severity CWE-79 findings with an explicit "inert marker, no
+data extraction or exploitation" caveat. Payloads, bodies and cookies are never retained.
+
+The first M8 family is an independent opt-in role/object authorization-expectation
+check (`authorization_checks`, default off; 1..8 checks). It is valid only with at least
+two distinct session references and without a static checkpoint. Operators declare
+explicit object expectations: a retained GET path, either `allowed_roles` or
+`denied_roles`, and an optional `contains` success marker. Nothing is inferred and no
+object id is guessed. Each declared (expectation, role) pair receives at most one bounded
+GET through the existing authenticated transport. Classification is strict: a denied
+role that receives a login form, 401/403 or a login-page marker is `denied_observed`; a
+complete 200 whose body differs from the anonymous/login baseline and carries the
+declared success marker is `unexpectedly_allowed`. Identical login/error pages, identical
+bodies to the anonymous baseline, redirects and incomplete/encoded responses are never
+evidence. A confirmed expectation violation becomes one finding with stable
+origin/path/role identity, conservative severity and an explicit unverified-access
+caveat (CWE-285 or CWE-862). No body, secret, cookie or session id is retained.
+
+An independent `bfla_checks` opt-in (1..8 expectations) verifies operator-declared BFLA
+endpoint/method expectations over GET: one or two allowed roles, one denied role and a
+unique marker per role. A violation is confirmed only when an allowed role proved the
+endpoint and the denied role received a complete 200 carrying its own marker with a body
+different from the anonymous and login/error baselines. Missing allowed-role proof or an
+identical login/error page never confirms. Confirmed rows produce a medium CWE-285/639
+finding with an explicit "expectation violation, not access proof" caveat. POST
+expectations, mass assignment and workflow ordering remain engine-blocked because the
+scanner's authenticated transport is GET-only.
+
+Optional BOLA/IDOR object fixtures extend the same expectation model (no parallel model).
+Each expectation may declare up to eight objects with a stable operator `object_id` label
+(never an inferred id), the `owner_role` and a unique per-role object marker. Validation
+bounds and de-duplicates labels and markers, requires an owner marker and a marker for
+every declared role, and keeps the path a retained GET surface. The scanner sends the
+owner GET first, then at most one bounded GET per declared non-owner role. A non-owner
+`unexpectedly_allowed` violation requires **all** of: a complete 200; a body different
+from the anonymous baseline and any observed login/error baseline; the role-specific
+object marker verbatim; and prior owner proof (a complete 200 carrying the owner marker).
+If the owner never proved the object, the non-owner result is `unassessed`, never a
+violation. Identical login/error pages and response similarity are never evidence. No
+POST, object creation, state change or mass-assignment probe is sent. Object findings are
+at most medium severity, include the redacted object label/role/hashes (never the marker
+or body) and reference CWE-285 and CWE-639 with an "expectation violation, not proof of
+data access" caveat. Mass assignment and workflow-ordering tests remain planned (M8
+continuation).
+
+Two SQL differential opt-ins extend the error-signature family: `sql_diff_checks` confirms
+only when the same true/false class separation reproduces across two independent rounds
+with identical baseline/control, and `sql_timing_checks` confirms only when delay/no-delay
+separation reproduces twice within a strict threshold and jitter rule. One slow or one
+differing response never confirms; data extraction is not attempted and is not claimed.
+
+Four further M7 families share the same opt-in, GET-only shape and never claim exploitation:
+`traversal_checks` (two traversal-shaped probes confirmed only by one stable known
+sensitive-file signature in both tests), `template_checks` (both probes must reflect the
+evaluated `49` token with no raw echo), `nosql_checks` (one stable NoSQL/XML error-class
+signature absent from controls) and `ssrf_checks` (one stable metadata-endpoint fingerprint
+after host-shaped query values; no external request is ever sent). Each family has an
+independent default-off control and 1..4 limit, an escaped ledger panel, and low-severity
+findings with CWE-22/1336/943/918 references and explicit "not verified" caveats. Like the
+markup and SQL families, a reflected probe, a single matching test, unstable controls,
+login/error pages and incomplete responses never confirm.
+
+Six W4 families close the remaining injection gaps under the same conservative rules.
+`command_checks` confirms only when two inert shell-metacharacter probes produce one
+stable command-engine output class with one shared body hash and controls do not.
+`ldap_checks` and `xpath_checks` use two interleaved rounds and confirm only when the same
+stable directory-XPath-class or result-differential signature reproduces twice.
+`crlf_checks` confirms only when both percent-encoded CRLF probes inject the same bounded
+response header. `xxe_checks` requires an explicit XML endpoint fixture and confirms only
+local entity expansion, never external entities, network calls or file reads.
+`stored_xss_checks` requires an explicit write/read fixture with an approved one-use
+permit and either successful restoration or a disposable declaration; two inert payloads
+are written, read back and executed in the isolated browser, and a failed restoration is
+never confirmed. Each family is independently default-off with a 1..4 ceiling, has a UI
+ledger with EN/TR labels, and produces one low-severity finding (CWE-78/90/643/113/611/79)
+that states it is not exploitation proof. Every payload, body, marker and header value is
+kept out of the report.
+
+When extended checks are enabled, HTTPS endpoints also receive one bounded ALPN probe
+(`native_http2`). It records `h2`/`http/1.1` selection without sending application bytes:
+an `h2` selection is `http2_capable_unassessed`, never a claim of working HTTP/2, and no
+HTTP/1.1 bytes are written on that socket. HTTP/2 framing and HTTP/3 remain unimplemented.
+
+### Native web API inventory (M3)
+
+- Shared bounded Rust contract parser for OpenAPI 2/3 JSON, GraphQL introspection and a
+  conservative SDL subset, WSDL 1.1/2.0 abstract interfaces and OpenRPC 1.x descriptions.
+- Offline contract preview in Checks and explicit application to the task; preview/apply
+  never queues a task. Stored catalogs contain input names/type/constraint summaries,
+  example kinds and enum counts, not example/default/enum/pattern values or server URLs.
+- Already-fetched supported contract responses feed the same inventory. Local JSON
+  references are bounded and cycle checked; encountered remote refs/XML imports are counted
+  without fetching. YAML, composed JSON Schema resolution and full GraphQL SDL are not claimed.
+- Extra API GET discovery defaults off. Only complete declared-public OpenAPI GETs with
+  no body/required unbound inputs and compatible origin are eligible. Template paths use
+  explicit operator paths; existing scope/path/action/robots/template/request budgets apply.
+- Reports show not-assessed reasons, each redacted concrete binding and response observations
+  separately. Partial template coverage remains partial. POST/mutation/SOAP/RPC invocation,
+  role inference and vulnerability verification are not implemented by this milestone.
+- Existing ephemeral role/GET import reuses the parser and preserves the full typed catalog
+  alongside its explicit role checks. External/unknown servers and required inputs are not
+  silently converted into GET paths. Technical HTML/JSON reports, import and restart retain
+  the inventory. API-only frontier jobs are not serialized as blind continuation paths.
+
+### Native web browser discovery (M4)
+
+- Opt-in Chromium/CDP discovery follows bounded document states and visible link/button
+  interactions, including history and hash routes. Same-origin frame/shadow DOM inputs,
+  links and forms are inventoried without submitting forms.
+- Browser-wide Fetch interception routes document/script/style/fetch/XHR/worker GETs through
+  the same pinned Rust HTTP/TLS transport and interface binding. Browser-supplied cookies,
+  authorization and other custom request headers are not forwarded. Non-GET methods and
+  out-of-scope targets never reach the target through this mode.
+- Child-only Linux seccomp restrictions deny non-UNIX sockets and alternate descriptor/
+  io_uring paths, with no direct-browser fallback. Chromium's own sandbox remains enabled;
+  discovery also disables Chromium DNS resolution. Screenshot/PDF modes keep their existing
+  behavior. Kernel constants cover Linux x86_64/aarch64; runtime validation here is x86_64.
+- One discovery browser runs per Cumo process. An independent watchdog checks aggregate
+  process-group RSS/CPU, deadline, process count and profile storage, terminates the group
+  on limits, and remains active while a scan callback waits. RSS is an observed threshold,
+  not a hard cgroup memory ceiling. Normal exits/errors/cancellation remove the private throwaway profile; abrupt crash recovery remains M12.
+- Browser mode shares the page/request/depth/query/template/path/robots/time budgets;
+  assets count as collected responses. Total body data can be raised to 8 MiB and individual
+  resources to 2 MiB. Static mode and existing protocol-workflow limits remain unchanged.
+  Bounded retries count attempts/bytes and retain the final response when no retry fits.
+- Reports preserve per-state DOM hashes, virtual routes and parameter names, per-event
+  source/context/outcome, actual HTTP attempts, context-bound cache replays, omitted work and
+  CPU/RSS metrics. Each retained HTTP observation must match a collected page. No raw DOM,
+  input values, query values, session headers or response dumps are persisted in workspace evidence.
+- Browser state/HTTP evidence survives workspace export/import/restart and technical HTML;
+  the EN/TR asset view renders state/event coverage separately from vulnerability findings.
+  A response or client state does not prove an authorization/injection flaw.
+- WebSocket messages, service-worker offline-cache semantics and browser-recorded login
+  replay remain unassessed. Registrations/worker requests and socket attempts are separate events.
+  Encoded or ambiguous responses are not executed, CSP is preserved, and large structured
+  responses disclose the existing 32 KiB contract-parser boundary. Browser jobs do not
+  become static resume checkpoints; live state/session persistence remains M12.
+
+### Web security workspace
+
+- Dedicated **Web security** navigation combines Cumo native web checks/policies, web
+  exposure rules, Nuclei HTTP/TLS/headless matches and web-endpoint TLS/advisory candidates.
+  Conventional port numbers and titles alone do not classify unrelated protocol findings.
+- Source/assessment type/task/severity/status/confidence/search filters, scoped summary
+  counts, 50-row pagination and responsive light/dark EN/TR layouts reuse the application
+  design and inspection flow. Existing review decisions update the original finding.
+- Filtered CSV exports include every matching row across pages, preserve original evidence/
+  confidence and use existing formula escaping. No new scan or target request is triggered
+  by navigation, filtering or export. Scan preparation still requires the normal review.
+- `/api/state` derives `web_finding_contexts` per task. Contexts are not duplicate findings
+  or stored workspace/export fields; restart/import recomputes them from existing records,
+  rule snapshots and observed web endpoints.
+
+### Dedicated web scan page
+
+- **Web scan** is a separate navigation page (`#web-scan`) with its own v2 launcher, live
+  flow, findings explorer, analysis and web-report exports. It is distinct from the
+  ordinary network scan form and from the Web security register.
+- The launcher accepts an optional **scan name** (at most 120 characters) and one or more
+  targets typed one per line, or separated with commas or semicolons. **Load target file**
+  reads a local `.txt`/`.csv` file in the browser only: the file is never uploaded or sent
+  anywhere, binary/NUL content is rejected, blank lines are trimmed, duplicates are
+  removed and the list is capped at 1,000 targets (1 MiB and 1,000 lines per file). A live
+  counter shows the parsed target count. The launcher also exposes a scheme (`auto`,
+  `http`, `https`), an optional port, an optional **Nuclei** switch and a **scan profile**.
+- Profiles are policy presets: `full` enables every detection family that needs no
+  operator fixture, `discovery` runs crawl and path discovery only, and `headers`, `xss`,
+  `sqli`, `sql_diff`, `sql_timing`, `traversal`, `template`, `nosql`, `ssrf`,
+  `xss_execution`, `command`, `ldap`, `xpath` and `crlf` enable their single family. A
+  compact policy card shows the selected profile and chips for every enabled family.
+  Stored-XSS and XXE fixtures remain separate opt-ins.
+- There are **no operator limits** in the launcher: page, request, depth, body and time
+  inputs were removed. Scans keep internal safety ceilings and can be stopped at any time.
+  Crawling always completes before detection begins; detection consumes the crawl
+  inventory.
+- **Preview** calls `POST /api/web-scan/prepare` with
+  `{name?, targets, scheme, port, nuclei, profile}` and shows the scan name, target count,
+  effective targets and ports, profile with enabled families, crawl and path discovery,
+  Nuclei state and warnings. Preview never contacts the target. **Start web scan** performs
+  the same prepare call and posts the returned `request` unchanged to `POST /api/tasks`;
+  backend validation messages are shown as-is and the UI never fabricates a task payload.
+- Scope is bound to the prepared target set and origin. The page does not widen the target
+  set or reuse an unrelated task's scope. Nuclei is optional and off unless selected; when
+  enabled, template matches are recorded with their own source tag.
+- Once a web-scan task exists it is selected automatically and can be changed from the
+  task picker. Created task ids are remembered per workspace (bounded to the last 50) in
+  local storage, so custom names survive reloads without the default `Web scan ·` prefix.
+  Workspace changes reset that list from the new workspace's own key.
+- The live area polls the existing state endpoint every two seconds only while the page is
+  visible and the task is queued, running or paused, and stops on completion, failure,
+  cancellation or hidden visibility. It shows a phase timeline (`Queued → Crawling →
+  Detection → Completed`) with an active step, elapsed time, a checked/total probes ratio
+  bar, discovered HTTP page and request counters where reported, and Cumo/Nuclei finding
+  counters. A bounded live feed lists the latest 10 findings, newest first, and opens the
+  existing finding inspection. Missing fields show **Not reported yet** instead of a
+  fabricated zero. Existing task actions provide pause, resume and stop. Unfinished,
+  partial, limited, cancelled, interrupted and failed scans are labelled as partial;
+  recorded evidence is never presented as complete coverage.
+- The findings explorer reads the selected task's recorded findings across every target in
+  the task and with the scan name. The source badge is derived from the recorded finding
+  type: `nuclei_template_match` is **Nuclei** and first-party `web_*` types are **Cumo
+  engine**. Search, source, severity, review-status and rule/family filters, sortable
+  columns and 25-row pagination operate on local records only. Row activation opens the
+  existing finding inspection/triage dialog and keeps its review actions. The analysis
+  panel groups counts by source, severity and rule/family and lists the highest-severity
+  open items; navigation and filtering issue no scan or network write.
+- **HTML report** and **PDF report** call `/api/report.html` and `/api/report.pdf` with
+  the selected task and `template=web`, keep the workspace header and error handling of
+  the existing report flow, use web-scan-specific filenames and label the output as a
+  web-scan report. Both languages (EN/TR), escaped dynamic values and the responsive
+  light/dark layout (including 900 px and 700 px breakpoints) reuse the existing
+  application design.
+
+### Temporary verified sessions (M5 foundation; integration in progress)
+
+- The existing authenticated role tool now collects with Rust, pins the observed address
+  and task interface, and verifies HTTPS chain and DNS/IP identity before sending session
+  values. Raw Authorization/Cookie roles remain supported; curl is no longer its collector.
+- Workspace-owned memory-only sessions accept explicit scoped GET and form/JSON POST
+  programs, JSON/header/hidden-input token extraction, cookie rotation, bearer variables
+  and required response assertions. HTTP 200 or a login form does not establish success.
+- Public references work only with the bound role/origin/path and live observed context.
+  Expiry, revoke, Store shutdown/drop, source-task deletion/rerun/stop and backup replacement
+  invalidate them. Restart leaves historical references unassessed, never anonymously
+  substituted as a successful session. A separately configured anonymous control may run.
+- One operation budget covers maintenance and collection; response framing and unknown
+  byte reserves are explicit. No automatic redirects, proxy bypass or blind mutation retry.
+  Public-only metadata, EN/TR controls and escaped reports reuse the existing role UI.
+- Static discovery accepts up to three live references for one explicit URL/TCP port. An
+  anonymous baseline and separate role frontiers/API inventories share all configured
+  budgets, including identity assertions, explicit refresh and failed-byte reserves.
+  Page, API response and finding identities retain role/reference/generation evidence.
+  Robots/sitemap metadata remains anonymous. Protected GET declarations require explicit
+  API discovery and a live selected role; responses do not prove authorization correctness.
+- The wizard loads public session metadata, preserves selected roles and disables conflicts
+  without replacing choices or increasing budgets. Missing references never receive an
+  anonymous authenticated fallback. Earlier evidence remains dated and explicitly historical.
+- The same references work with isolated browser discovery. Every role gets a fresh
+  incognito profile, generation-bound states/events/cache and identity checks before
+  states, snapshots and cache reuse. Native verified transport collects admitted GETs;
+  browser-added credentials and mutation requests are not forwarded.
+- Browser state/event/interaction and sampled CPU allowances are shared across anonymous
+  and role contexts. The independent watchdog also observes the session's earlier expiry.
+  Explicit localStorage/sessionStorage seeds and authoritative cookie projection remain
+  in memory; HttpOnly, Secure, SameSite, paths and expiry are preserved. Raw imported
+  cookies default to HttpOnly because header values do not establish JavaScript access.
+- Refresh invalidates the current browser context before new-generation collection.
+  Existing pages retain their exact generation; no old DOM or cache becomes new coverage.
+  A fresh renderer restarts at the scoped seed with current variables/cookies when the
+  shared state/event/interaction/CPU/HTTP/body/time allowances and original session lifetime
+  permit. Unique path/query/template limits remain cumulative. Catch-all controls are
+  recollected in the new generation; old control signatures are not reused. Version-3 browser
+  context summaries preserve generation/state ranges and cumulative counter validation.
+  Optional private `browser_journey` programs add one to six typed navigation/click/fill
+  steps and required initial/per-step URL/DOM checkpoints. CSS targets must be unique and
+  rendered; bounded same-origin frame/open-shadow locators are supported. Native identity
+  checks guard each primitive and checkpoint. Failed, ambiguous, hidden or unsupported
+  targets stop later steps without a generic-interaction fallback. Instructions/values stay
+  in memory; version-4 public evidence retains only checkpoint/state/generation outcomes.
+  Refresh restarts at the initial checkpoint using current variables. All existing limits
+  remain cumulative and values are not silently increased. Browser-added credentials,
+  browser POSTs and form submissions remain blocked. Browser-recorded login and broader
+  mutation-aware replay remain M5 work.
+- Session creation also accepts a finite private `browser_login` program with one-use
+  exact-path form/declared JSON POST permissions. The native jar, verified transport,
+  bounded resource budgets and final protected-GET assertion remain authoritative.
+  Browser headers are not forwarded; the native binding supplies POST Origin. Unknown
+  fields, workers and mutation retries are blocked.
+- An operator-driven live recorder builds that program interactively: start, preview the
+  isolated renderer, navigate/fill/click/submit through the same typed primitives and
+  one-use permits, then finish. Commands carry the exact sequence the operator observed, so
+  duplicate clicks, stale tabs and late replies are rejected. Preview pixels, locators and
+  typed values stay in memory; public state shows only step/request/byte counters and the
+  recording state. Finish destroys the renderer and proves the protected GET before the
+  session becomes ready; a separate explicit replay re-runs the verified program in a fresh
+  renderer. Cancel, revoke, task deletion and expiry stop the recording without retrying a
+  mutation. Declared login/refresh steps may add bounded custom authentication headers and
+  nested typed JSON POST bodies; browser responses can yield declared bearer tokens and
+  POST permits accept plain-field multipart bodies. File uploads and general
+  mutation-aware journeys remain open.
+- Browser execution profiles preserve the default Bounded limits (8 states, 16 interactions,
+  64 attempts). Explicit Workflow allows 32 states, 32 interactions and 256 HTTP attempts;
+  entered values, 30-second/20-CPU-second/8-MiB/32-page boundaries and origin backoff remain
+  unchanged. Allocation reserves known state/interaction/native-assertion needs for later
+  roles, then distributes spare allowance. Declared steps in Workflow use their finite
+  program bound independently of discovered-link recursion depth. Public scalar minima,
+  profile provenance, EN/TR shortages and incompatible-profile keyboard locks are visible
+  without exposing private instructions. Low budgets retain explicit partial outcomes.
+- Limits and API examples: [DETECTION.md](DETECTION.md#authenticated-browser-discovery).
+  This increment does not complete M5.

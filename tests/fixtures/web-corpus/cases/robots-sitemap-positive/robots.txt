@@ -1,0 +1,6 @@
+User-agent: *
+Disallow: /internal/
+Disallow: /backup/
+Allow: /
+
+Sitemap: https://app.fixture.test/sitemap.xml

@@ -1,6 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 //! Self-contained assessment report. Passwords and dictionary rows are never included.
-use crate::{model::Task, scanner::SharedStore, store::Store};
+use crate::{
+    model::{Finding, Task},
+    scanner::SharedStore,
+    store::Store,
+};
+use std::collections::{BTreeMap, BTreeSet};
 
 pub fn html_report(store: &SharedStore, path: &str) -> Result<String, String> {
     let db = store
@@ -18,6 +23,570 @@ pub fn pdf_report(store: &SharedStore, path: &str) -> Result<Vec<u8>, String> {
     Ok(bytes)
 }
 
+/// Bounded report packs rendered over the existing workspace store.
+///
+/// Scopes are pure views: they add no data collection, perform no network
+/// access and never read a clock, so two renders of the same workspace are
+/// byte-identical.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ReportScope {
+    Executive,
+    Developer,
+    Compliance,
+}
+
+impl ReportScope {
+    pub fn parse(value: &str) -> Option<Self> {
+        match value {
+            "executive" => Some(Self::Executive),
+            "developer" => Some(Self::Developer),
+            "compliance" => Some(Self::Compliance),
+            _ => None,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Executive => "executive",
+            Self::Developer => "developer",
+            Self::Compliance => "compliance",
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Executive => "Executive pack",
+            Self::Developer => "Developer pack",
+            Self::Compliance => "Compliance mapping pack",
+        }
+    }
+
+    fn description(self) -> &'static str {
+        match self {
+            Self::Executive => {
+                "Risk summary by severity, finding family and task, verified versus unconfirmed evidence, coverage and trend."
+            }
+            Self::Developer => {
+                "Per-finding technical detail with evidence hashes, verification history and remediation."
+            }
+            Self::Compliance => "Mapping aid only. It is not a certification or audit result.",
+        }
+    }
+}
+
+/// Pure scope renderer over an already locked store.
+///
+/// `task_id` restricts the pack to one task; `baseline_id` adds an executive
+/// trend against an existing task.
+pub fn render_scope(
+    db: &Store,
+    scope: ReportScope,
+    task_id: Option<&str>,
+    baseline_id: Option<&str>,
+) -> Result<String, String> {
+    let tasks: Vec<&Task> = match task_id {
+        Some(id) => vec![
+            db.workspace
+                .tasks
+                .iter()
+                .find(|task| task.id == id)
+                .ok_or_else(|| "Task not found".to_string())?,
+        ],
+        None => db.workspace.tasks.iter().collect(),
+    };
+    let baseline = match baseline_id {
+        Some(id) => Some(
+            db.workspace
+                .tasks
+                .iter()
+                .find(|task| task.id == id)
+                .ok_or_else(|| "Baseline task not found".to_string())?,
+        ),
+        None => None,
+    };
+    if baseline.is_some() && tasks.len() != 1 {
+        return Err("Baseline comparison requires one current task".into());
+    }
+    let mut document = String::from(STYLE);
+    document.push_str(&scope_cover(db, scope, &tasks));
+    match scope {
+        ReportScope::Executive => document.push_str(&executive_pack(&tasks, baseline)),
+        ReportScope::Developer => document.push_str(&developer_pack(&tasks)),
+        ReportScope::Compliance => document.push_str(&compliance_pack(&tasks)),
+    }
+    document.push_str("</body></html>");
+    Ok(document)
+}
+
+fn scope_cover(db: &Store, scope: ReportScope, tasks: &[&Task]) -> String {
+    let settings = &db.workspace.settings;
+    let org = if settings.report_org_name.trim().is_empty() {
+        String::new()
+    } else {
+        format!(
+            "<p class=\"cover-org\">{}</p>",
+            esc(settings.report_org_name.trim())
+        )
+    };
+    let count = if tasks.len() == 1 {
+        format!("1 assessment task · {}", esc(&tasks[0].name))
+    } else {
+        format!("{} assessment tasks", tasks.len())
+    };
+    format!(
+        "<section class=\"cover\">{org}<p class=\"eyebrow\">Cumo · Report pack</p><h1>{label}</h1><p class=\"lede\">{count}</p><p>{description}</p><p class=\"prepared\">Cumo 0.1.0 · Cuma KURT · AGPL-3.0-only</p></section>",
+        label = scope.label(),
+        description = scope.description(),
+    )
+}
+
+const REPORT_PACK_LIMITATIONS: &str = "UDP discovery is opt-in; silence means unknown, not open. ICMP silence does not establish a down host. A conventional port name or version header is not proof of the service. Exposure findings are observations; only evidence classes recorded as verified are presented as independently confirmed. Absence of a finding does not establish absence of a vulnerability.";
+
+fn severity_index(value: &str) -> usize {
+    match value {
+        "critical" => 0,
+        "high" => 1,
+        "medium" => 2,
+        "low" => 3,
+        _ => 4,
+    }
+}
+
+fn is_verified(finding: &Finding) -> bool {
+    finding.confidence.starts_with("verified_")
+}
+
+fn hallmark(total: usize, label: &str) -> String {
+    format!("<div><b>{total}</b><span>{label}</span></div>")
+}
+
+fn executive_pack(tasks: &[&Task], baseline: Option<&Task>) -> String {
+    let findings: Vec<&Finding> = tasks.iter().flat_map(|task| &task.findings).collect();
+    let mut severity = [0usize; 5];
+    let mut families: BTreeMap<&str, (usize, usize, usize)> = BTreeMap::new();
+    for finding in &findings {
+        severity[severity_index(&finding.severity)] += 1;
+        let entry = families.entry(finding_family(finding)).or_insert((0, 0, 0));
+        entry.0 += 1;
+        if is_verified(finding) {
+            entry.1 += 1;
+        } else {
+            entry.2 += 1;
+        }
+    }
+    let verified = findings
+        .iter()
+        .filter(|finding| is_verified(finding))
+        .count();
+    let unconfirmed = findings.len() - verified;
+    let hosts: usize = tasks
+        .iter()
+        .map(|task| {
+            task.assets
+                .iter()
+                .filter(|asset| !asset.host.starts_with("local-link:"))
+                .count()
+        })
+        .sum();
+    let services: usize = tasks
+        .iter()
+        .flat_map(|task| &task.assets)
+        .map(|asset| {
+            asset
+                .services
+                .iter()
+                .filter(|service| service.is_endpoint())
+                .count()
+        })
+        .sum();
+    let mut family_rows = String::new();
+    for (family, (total, verified, unconfirmed)) in &families {
+        family_rows.push_str(&format!(
+            "<tr><td>{}</td><td>{total}</td><td>{verified}</td><td>{unconfirmed}</td></tr>",
+            esc(family)
+        ));
+    }
+    if family_rows.is_empty() {
+        family_rows.push_str("<tr><td>None recorded</td><td>0</td><td>0</td><td>0</td></tr>");
+    }
+    let mut task_rows = String::new();
+    for task in tasks {
+        let mut counts = [0usize; 5];
+        for finding in &task.findings {
+            counts[severity_index(&finding.severity)] += 1;
+        }
+        let task_verified = task.findings.iter().filter(|f| is_verified(f)).count();
+        task_rows.push_str(&format!(
+            "<tr><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td></tr>",
+            esc(&task.name),
+            esc(&task.status),
+            task.findings.len(),
+            counts[0],
+            counts[1],
+            counts[2],
+            counts[3],
+            task_verified,
+            task.findings.len() - task_verified,
+        ));
+    }
+    if task_rows.is_empty() {
+        task_rows.push_str("<tr><td>No tasks</td><td>—</td><td>0</td><td>0</td><td>0</td><td>0</td><td>0</td><td>0</td><td>0</td></tr>");
+    }
+    let completed = tasks
+        .iter()
+        .filter(|task| matches!(task.status.as_str(), "completed" | "imported"))
+        .count();
+    let assessed = tasks.iter().filter(|task| task.assessments).count();
+    let trend = match baseline {
+        Some(baseline) => executive_trend(baseline, tasks[0]),
+        None => "<p class=\"note\">No baseline task was supplied. Pass <code>baseline=&lt;task-id&gt;</code> to add a trend.</p>".to_owned(),
+    };
+    format!(
+        "<section class=\"chapter\"><h2>Executive pack · risk summary</h2><div class=\"stats\">{tasks}{hosts}{services}{findings}{verified}{unconfirmed}</div><h3>Findings by severity</h3><table><thead><tr><th>Critical</th><th>High</th><th>Medium</th><th>Low</th><th>Info</th></tr></thead><tbody><tr><td>{c0}</td><td>{c1}</td><td>{c2}</td><td>{c3}</td><td>{c4}</td></tr></tbody></table><h3>Findings by family</h3><table><thead><tr><th>Family</th><th>Total</th><th>Verified</th><th>Unconfirmed</th></tr></thead><tbody>{family_rows}</tbody></table><h3>Findings by task</h3><table><thead><tr><th>Task</th><th>Status</th><th>Findings</th><th>Critical</th><th>High</th><th>Medium</th><th>Low</th><th>Verified</th><th>Unconfirmed</th></tr></thead><tbody>{task_rows}</tbody></table><h3>Coverage and limitations</h3><p>{completed} of {tasks_len} tasks completed or imported; {assessed} of {tasks_len} ran vulnerability assessment.</p><p class=\"note\">{limitations}</p>{trend}</section>",
+        tasks = hallmark(tasks.len(), "Tasks"),
+        hosts = hallmark(hosts, "Target evidence records"),
+        services = hallmark(services, "Open services"),
+        findings = hallmark(findings.len(), "Findings"),
+        verified = hallmark(verified, "Verified evidence classes"),
+        unconfirmed = hallmark(unconfirmed, "Unconfirmed observations"),
+        c0 = severity[0],
+        c1 = severity[1],
+        c2 = severity[2],
+        c3 = severity[3],
+        c4 = severity[4],
+        tasks_len = tasks.len(),
+        limitations = REPORT_PACK_LIMITATIONS,
+    )
+}
+
+fn executive_trend(baseline: &Task, current: &Task) -> String {
+    let comparison = match crate::comparison::compare(baseline, current) {
+        Ok(comparison) => comparison,
+        Err(error) => {
+            return format!(
+                "<h3>Trend against baseline</h3><p class=\"warn\">Trend unavailable: {}</p>",
+                esc(&error)
+            );
+        }
+    };
+    let mut changes: BTreeMap<&str, usize> = BTreeMap::new();
+    for change in &comparison.finding_changes {
+        *changes.entry(change.change.as_str()).or_insert(0) += 1;
+    }
+    let mut change_rows = String::new();
+    for (kind, count) in &changes {
+        change_rows.push_str(&format!("<tr><td>{}</td><td>{count}</td></tr>", esc(kind)));
+    }
+    if change_rows.is_empty() {
+        change_rows.push_str("<tr><td>No finding deltas</td><td>0</td></tr>");
+    }
+    let scope_note = if comparison.same_scope {
+        "The two tasks declare the same scope, so missing observations may be read as removals."
+    } else {
+        "The tasks declare different scope; missing observations are not reported as removals."
+    };
+    format!(
+        "<h3>Trend against baseline</h3><table class=\"facts\"><tbody><tr><th>Baseline</th><td>{} · {}</td></tr><tr><th>Current</th><td>{} · {}</td></tr></tbody></table><table><thead><tr><th>Finding change</th><th>Count</th></tr></thead><tbody>{change_rows}</tbody></table><p class=\"note\">{scope_note} Added hosts {added_hosts}; missing hosts {missing_hosts}; added services {added_services}; missing services {missing_services}; changed services {changed_services}.</p>",
+        esc(&comparison.baseline_name),
+        esc(&comparison.baseline_id),
+        esc(&comparison.current_name),
+        esc(&comparison.current_id),
+        added_hosts = comparison.added_hosts.len(),
+        missing_hosts = comparison.missing_hosts.len(),
+        added_services = comparison.added_services.len(),
+        missing_services = comparison.missing_services.len(),
+        changed_services = comparison.changed_services.len(),
+    )
+}
+
+fn finding_family(finding: &Finding) -> &str {
+    if finding.finding_type.is_empty() {
+        "unknown"
+    } else {
+        &finding.finding_type
+    }
+}
+
+fn developer_pack(tasks: &[&Task]) -> String {
+    let mut articles = String::new();
+    for task in tasks {
+        for finding in &task.findings {
+            articles.push_str(&developer_finding(task, finding));
+        }
+    }
+    if articles.is_empty() {
+        articles.push_str("<p>No exposure findings were recorded in this scope.</p>");
+    }
+    format!(
+        "<section class=\"chapter\"><h2>Developer pack · finding detail</h2><p class=\"note\">Evidence bodies are not reproduced. Each finding carries a SHA-256 hash of its retained evidence and the bounded recheck history.</p>{articles}</section><section class=\"chapter\"><h2>Unassessed and inconclusive</h2>{unassessed}</section>",
+        unassessed = developer_unassessed(tasks),
+    )
+}
+
+fn developer_finding(task: &Task, finding: &Finding) -> String {
+    let evidence_sha256 = crate::operations::hash(finding.evidence.as_bytes());
+    let cwes = cwe_ids(finding);
+    let cwe = if cwes.is_empty() {
+        "Not recorded".to_owned()
+    } else {
+        esc(&cwes.join(", "))
+    };
+    let mut history = String::new();
+    if finding.history.is_empty() {
+        history.push_str("<p>No recheck history was recorded.</p>");
+    } else {
+        let mut rows = String::new();
+        for event in &finding.history {
+            rows.push_str(&format!(
+                "<tr><td>{}</td><td>{}</td><td>{}</td><td>{}</td></tr>",
+                format_unix(event.timestamp),
+                esc(&event.action),
+                esc(&event.status),
+                esc(&event.evidence)
+            ));
+        }
+        history.push_str(&format!(
+            "<table><thead><tr><th>Time (UTC)</th><th>Action</th><th>Status</th><th>Recorded summary</th></tr></thead><tbody>{rows}</tbody></table>"
+        ));
+    }
+    format!(
+        "<article class=\"card\"><h4><span class=\"severity {severity_class}\">{severity}</span> {title}</h4><table class=\"facts\"><tbody><tr><th>Task</th><td>{task_name} · {task_id}</td></tr><tr><th>Endpoint</th><td class=\"mono\">{host}:{port}</td></tr><tr><th>Location or path</th><td class=\"mono\">{location}</td></tr><tr><th>Status</th><td>{status}</td></tr><tr><th>Finding family</th><td>{family}</td></tr><tr><th>Verification</th><td>{confidence} · {verified}</td></tr><tr><th>Rule</th><td>{rule}</td></tr><tr><th>CWE</th><td>{cwe}</td></tr><tr><th>WSTG</th><td>Not recorded in rule metadata</td></tr><tr><th>CVE</th><td>{cve}</td></tr><tr><th>CVSS</th><td>{cvss}</td></tr><tr><th>EPSS</th><td>{epss}</td></tr><tr><th>CISA KEV</th><td>{kev}</td></tr><tr><th>Evidence SHA-256</th><td class=\"mono\">{evidence_sha256}</td></tr></tbody></table><h5>Recheck history</h5>{history}<h5>Recommended remediation</h5><p>{recommendation}</p></article>",
+        severity_class = severity_class(&finding.severity),
+        severity = esc(&finding.severity),
+        title = esc(&finding.title),
+        task_name = esc(&task.name),
+        task_id = esc(&task.id),
+        host = esc(&finding.host),
+        port = finding.port,
+        location = esc(&finding_location(finding)),
+        status = esc(&finding.status),
+        family = esc(finding_family(finding)),
+        confidence = esc(&finding.confidence),
+        verified = if is_verified(finding) {
+            "verified evidence class"
+        } else {
+            "observation, not independently confirmed"
+        },
+        rule = esc(&finding.rule_id),
+        cwe = cwe,
+        cve = esc(finding.vulnerability_id.as_deref().unwrap_or("—")),
+        cvss = finding
+            .cvss_score
+            .map_or_else(|| "—".into(), |score| score.to_string()),
+        epss = finding
+            .epss_score
+            .map_or_else(|| "—".into(), |score| format!("{score:.4}")),
+        kev = if finding.known_exploited { "yes" } else { "no" },
+        recommendation = esc(&finding.recommendation),
+    )
+}
+
+fn developer_unassessed(tasks: &[&Task]) -> String {
+    let mut items = String::new();
+    for task in tasks {
+        if !matches!(task.status.as_str(), "completed" | "imported") {
+            items.push_str(&format!(
+                "<li>Task {} is {}; discovery coverage is incomplete.</li>",
+                esc(&task.name),
+                esc(&task.status)
+            ));
+        }
+        if let Some(error) = task.error.as_deref() {
+            items.push_str(&format!(
+                "<li>Task {} recorded an error: {}.</li>",
+                esc(&task.name),
+                esc(error)
+            ));
+        }
+        if !task.assessments {
+            items.push_str(&format!(
+                "<li>Task {} ran without vulnerability assessment.</li>",
+                esc(&task.name)
+            ));
+        }
+        for finding in &task.findings {
+            if !is_verified(finding) {
+                items.push_str(&format!(
+                    "<li>{}:{} · {} · evidence class {} is an observation, not an independently confirmed issue.</li>",
+                    esc(&finding.host),
+                    finding.port,
+                    esc(&finding.title),
+                    esc(&finding.confidence)
+                ));
+            }
+        }
+    }
+    if items.is_empty() {
+        "<p>No unassessed or inconclusive items were recorded in this scope.</p>".to_owned()
+    } else {
+        format!("<ul>{items}</ul>")
+    }
+}
+
+fn cwe_ids(finding: &Finding) -> Vec<String> {
+    let mut ids = BTreeSet::new();
+    for reference in &finding.references {
+        let reference = reference
+            .strip_prefix("https://")
+            .or_else(|| reference.strip_prefix("http://"))
+            .unwrap_or(reference);
+        let Some(rest) = reference.strip_prefix("cwe.mitre.org/data/definitions/") else {
+            continue;
+        };
+        let Some(number) = rest.strip_suffix(".html") else {
+            continue;
+        };
+        if number.is_empty()
+            || number.len() > 6
+            || !number.chars().all(|character| character.is_ascii_digit())
+        {
+            continue;
+        }
+        ids.insert(format!("CWE-{number}"));
+    }
+    ids.into_iter().collect()
+}
+
+fn mapping_for(
+    cwes: &[String],
+    table: &'static [(&'static str, &'static str)],
+) -> Vec<&'static str> {
+    let mut mapped = BTreeSet::new();
+    for cwe in cwes {
+        for (key, value) in table {
+            if key == cwe {
+                mapped.insert(*value);
+            }
+        }
+    }
+    mapped.into_iter().collect()
+}
+
+/// Published CWE-to-OWASP Top 10 (2021) pairs used by rule references that
+/// already carry a CWE link. Unlisted CWEs stay unmapped.
+const CWE_OWASP: &[(&str, &str)] = &[
+    ("CWE-22", "A01:2021 Broken Access Control"),
+    ("CWE-79", "A03:2021 Injection"),
+    ("CWE-89", "A03:2021 Injection"),
+    ("CWE-285", "A01:2021 Broken Access Control"),
+    ("CWE-639", "A01:2021 Broken Access Control"),
+    ("CWE-862", "A01:2021 Broken Access Control"),
+    ("CWE-918", "A10:2021 Server-Side Request Forgery"),
+    ("CWE-943", "A03:2021 Injection"),
+    ("CWE-1336", "A03:2021 Injection"),
+];
+
+/// WSTG families are only derived from the same CWE links. No test identifier
+/// is invented when the rule metadata does not carry one.
+const CWE_WSTG: &[(&str, &str)] = &[
+    ("CWE-22", "WSTG-ATHZ"),
+    ("CWE-79", "WSTG-INPV"),
+    ("CWE-89", "WSTG-INPV"),
+    ("CWE-285", "WSTG-ATHZ"),
+    ("CWE-639", "WSTG-ATHZ"),
+    ("CWE-862", "WSTG-ATHZ"),
+    ("CWE-918", "WSTG-INPV"),
+    ("CWE-943", "WSTG-INPV"),
+    ("CWE-1336", "WSTG-INPV"),
+];
+
+const COMPLIANCE_BANNER: &str = "<section class=\"chapter\"><h2>Compliance mapping pack</h2><p class=\"warn\"><strong>Mapping aid, not a certification or audit result.</strong> Mappings are derived only from CWE identifiers already recorded in finding references. PCI DSS and ISO controls are not mapped because the current rule metadata does not carry a defensible control mapping. A mapping does not assert control effectiveness, coverage or compliance.</p>";
+
+struct FamilyMapping {
+    count: usize,
+    cwes: BTreeSet<String>,
+    owasp: BTreeSet<&'static str>,
+    wstg: BTreeSet<&'static str>,
+}
+
+fn compliance_pack(tasks: &[&Task]) -> String {
+    let mut rows = String::new();
+    let mut families: BTreeMap<&str, FamilyMapping> = BTreeMap::new();
+    for task in tasks {
+        for finding in &task.findings {
+            let cwes = cwe_ids(finding);
+            let owasp = mapping_for(&cwes, CWE_OWASP);
+            let wstg = mapping_for(&cwes, CWE_WSTG);
+            let cwe_text = joined_or_unmapped(&cwes);
+            let owasp_text = joined_or_unmapped(&owasp);
+            let wstg_text = joined_or_unmapped(&wstg);
+            rows.push_str(&format!(
+                "<tr><td>{}</td><td class=\"mono\">{}:{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>Not mapped by current rule metadata</td></tr>",
+                esc(&task.name),
+                esc(&finding.host),
+                finding.port,
+                esc(&finding.title),
+                esc(&finding.severity),
+                esc(&cwe_text),
+                esc(&owasp_text),
+                esc(&wstg_text),
+            ));
+            let entry = families
+                .entry(finding_family(finding))
+                .or_insert_with(|| FamilyMapping {
+                    count: 0,
+                    cwes: BTreeSet::new(),
+                    owasp: BTreeSet::new(),
+                    wstg: BTreeSet::new(),
+                });
+            entry.count += 1;
+            entry.cwes.extend(cwes);
+            entry.owasp.extend(owasp);
+            entry.wstg.extend(wstg);
+        }
+    }
+    if rows.is_empty() {
+        rows.push_str("<tr><td>No findings</td><td>—</td><td>—</td><td>—</td><td>—</td><td>—</td><td>—</td><td>—</td></tr>");
+    }
+    let mut family_rows = String::new();
+    for (family, mapping) in &families {
+        let cwes: Vec<String> = mapping.cwes.iter().cloned().collect();
+        let owasp: Vec<&str> = mapping.owasp.iter().copied().collect();
+        let wstg: Vec<&str> = mapping.wstg.iter().copied().collect();
+        family_rows.push_str(&format!(
+            "<tr><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td></tr>",
+            esc(family),
+            mapping.count,
+            esc(&joined_or_unmapped(&cwes)),
+            esc(&joined_or_unmapped(&owasp)),
+            esc(&joined_or_unmapped(&wstg)),
+        ));
+    }
+    if family_rows.is_empty() {
+        family_rows
+            .push_str("<tr><td>No findings</td><td>0</td><td>—</td><td>—</td><td>—</td></tr>");
+    }
+    format!(
+        "{COMPLIANCE_BANNER}<section class=\"chapter\"><h2>Finding mappings</h2><p>Each row is a mapping aid derived from the CWE links stored on the finding. A blank mapping means the current metadata does not support one.</p><table><thead><tr><th>Task</th><th>Endpoint</th><th>Finding</th><th>Severity</th><th>CWE</th><th>OWASP Top 10 (aid)</th><th>WSTG family (aid)</th><th>PCI DSS / ISO</th></tr></thead><tbody>{rows}</tbody></table><h3>Mapping coverage by family</h3><table><thead><tr><th>Family</th><th>Findings</th><th>CWE</th><th>OWASP Top 10 (aid)</th><th>WSTG family (aid)</th></tr></thead><tbody>{family_rows}</tbody></table><h3>Controls not mapped</h3><p class=\"note\">PCI DSS and ISO 27001 control mappings are not generated. The finding and rule metadata does not carry control identifiers, and inferring them would create unsupported compliance claims.</p></section>"
+    )
+}
+
+fn joined_or_unmapped(values: &[impl AsRef<str>]) -> String {
+    if values.is_empty() {
+        "Not mapped".to_owned()
+    } else {
+        values
+            .iter()
+            .map(|value| value.as_ref())
+            .collect::<Vec<_>>()
+            .join(", ")
+    }
+}
+
+fn finding_location(finding: &Finding) -> String {
+    let endpoint = format!("{}:{}", finding.host, finding.port);
+    first_http_location(&finding.evidence).unwrap_or(endpoint)
+}
+
+fn first_http_location(evidence: &str) -> Option<String> {
+    evidence
+        .split_whitespace()
+        .find(|token| {
+            (token.starts_with("http://") || token.starts_with("https://")) && token.len() <= 512
+        })
+        .map(|token| token.trim_end_matches([',', ';', ')', ']', '.']).to_owned())
+}
+
 fn report_template(path: &str) -> &'static str {
     let Some(query) = path.split_once('?').map(|(_, query)| query) else {
         return "technical";
@@ -31,6 +600,7 @@ fn report_template(path: &str) -> &'static str {
                 "executive" => "executive",
                 "remediation" => "remediation",
                 "technical" => "technical",
+                "web" => "web",
                 _ => "technical",
             };
         }
@@ -41,6 +611,17 @@ fn report_template(path: &str) -> &'static str {
 fn render_html(db: &Store, path: &str) -> Result<String, String> {
     let tasks = selected_tasks(db, path)?;
     let template = report_template(path);
+    if template == "web" {
+        let mut document = String::from(STYLE);
+        document.push_str(&web_cover(db, &tasks));
+        document.push_str(&web_scope_and_engine(&tasks));
+        document.push_str(&web_discovery_coverage(&tasks));
+        document.push_str(&web_surfaces(&tasks));
+        document.push_str(&web_findings_table(&tasks));
+        document.push_str(web_limitations());
+        document.push_str("</body></html>");
+        return Ok(document);
+    }
     let mut document = String::new();
     document.push_str(STYLE);
     document.push_str(&cover(db, &tasks));
@@ -63,24 +644,356 @@ fn render_html(db: &Store, path: &str) -> Result<String, String> {
     Ok(document)
 }
 
+const WEB_ENDPOINT_LIMIT: usize = 200;
+const WEB_FAMILY_LIMIT: usize = 400;
+const WEB_FINDING_LIMIT: usize = 500;
+
+/// Deterministic web scan cover. It never reads a clock, so the web template
+/// renders byte-identically for an unchanged workspace.
+fn web_cover(db: &Store, tasks: &[&Task]) -> String {
+    let settings = &db.workspace.settings;
+    let org = if settings.report_org_name.trim().is_empty() {
+        String::new()
+    } else {
+        format!(
+            "<p class=\"cover-org\">{}</p>",
+            esc(settings.report_org_name.trim())
+        )
+    };
+    let count = if tasks.len() == 1 {
+        format!("1 web scan task · {}", esc(&tasks[0].name))
+    } else {
+        format!("{} web scan tasks", tasks.len())
+    };
+    format!(
+        "<section class=\"cover\">{org}<p class=\"eyebrow\">Cumo · Web assessment</p><h1>Web scan report</h1><p class=\"lede\">{count}</p><p>First-party web-engine findings and optional Nuclei template observations. Service discovery always precedes the web engine.</p><p class=\"prepared\">Cumo 0.1.0 · Cuma KURT · AGPL-3.0-only</p></section>"
+    )
+}
+
+fn web_scope_and_engine(tasks: &[&Task]) -> String {
+    let mut rows = String::new();
+    for task in tasks {
+        let engine = &task.advanced.web_scanner;
+        let config = bounded(
+            &serde_json::to_string_pretty(engine).unwrap_or_default(),
+            4000,
+        );
+        rows.push_str(&format!(
+            "<tr><td>{}</td><td>{}</td><td><pre>{}</pre></td><td><pre>{}</pre></td><td>{}</td><td>{}</td><td>{}</td><td><pre>{}</pre></td></tr>",
+            esc(&task.name),
+            esc(&task.status),
+            esc(&task.targets),
+            esc(if task.exclusions.is_empty() {
+                "None"
+            } else {
+                &task.exclusions
+            }),
+            esc(if task.advanced.tcp {
+                &task.ports
+            } else {
+                "TCP discovery disabled"
+            }),
+            on_off(task.assessments),
+            if task.nuclei.is_some() { "Enabled" } else { "Disabled" },
+            esc(&config),
+        ));
+    }
+    if rows.is_empty() {
+        rows.push_str("<tr><td>No tasks</td><td>—</td><td>—</td><td>—</td><td>—</td><td>—</td><td>—</td><td>—</td></tr>");
+    }
+    format!(
+        "<section class=\"chapter\"><h2>Web scan report · target and engine configuration</h2><p>Each row shows the scan scope and the effective native web engine configuration stored on the task. Nuclei is optional; the Cumo web engine runs whether or not Nuclei is enabled.</p><table><thead><tr><th>Task</th><th>Status</th><th>Targets</th><th>Exclusions</th><th>Ports</th><th>Assessment</th><th>Nuclei</th><th>Native web engine</th></tr></thead><tbody>{rows}</tbody></table></section>"
+    )
+}
+
+fn observed_web_service(service: &crate::model::Service) -> bool {
+    !service.web_pages.is_empty()
+        || service
+            .fingerprint
+            .web_scans
+            .iter()
+            .any(|report| !report.pages.is_empty())
+}
+
+fn web_discovery_coverage(tasks: &[&Task]) -> String {
+    let mut items = String::new();
+    for task in tasks {
+        let mut endpoints = 0usize;
+        let mut pages = 0usize;
+        let mut authenticated = 0usize;
+        for asset in &task.assets {
+            for service in asset
+                .services
+                .iter()
+                .filter(|service| service.is_endpoint())
+            {
+                if observed_web_service(service) {
+                    endpoints += 1;
+                    pages += service.web_pages.len();
+                    authenticated += service
+                        .web_pages
+                        .iter()
+                        .filter(|page| page.authenticated)
+                        .count();
+                }
+            }
+        }
+        let nuclei = task
+            .findings
+            .iter()
+            .filter(|finding| web_source(finding) == "Nuclei")
+            .count();
+        let cumo = task
+            .findings
+            .iter()
+            .filter(|finding| web_source(finding) == "Cumo")
+            .count();
+        items.push_str(&format!(
+            "<li><strong>{name}</strong> · status {status} · {checked}/{total} discovery units · phase {phase}<br>Observed HTTP endpoints {endpoints}; retained responses {pages} ({authenticated} authenticated); Cumo findings {cumo}; Nuclei template observations {nuclei}.</li>",
+            name = esc(&task.name),
+            status = esc(&task.status),
+            checked = task.checked,
+            total = task.total,
+            phase = esc(if task.phase.is_empty() {
+                "discovery"
+            } else {
+                &task.phase
+            }),
+        ));
+        if !matches!(task.status.as_str(), "completed" | "imported") {
+            items.push_str(&format!(
+                "<li class=\"warn\">Task {} is {}; this report is partial and discovery coverage is incomplete.</li>",
+                esc(&task.name),
+                esc(&task.status)
+            ));
+        } else if task.checked < task.total {
+            items.push_str(&format!(
+                "<li class=\"warn\">Task {} recorded {} of {} discovery units; the report covers only the observed subset.</li>",
+                esc(&task.name),
+                task.checked,
+                task.total
+            ));
+        }
+        if let Some(error) = task.error.as_deref() {
+            items.push_str(&format!(
+                "<li class=\"warn\">Task {} recorded an error: {}.</li>",
+                esc(&task.name),
+                esc(error)
+            ));
+        }
+    }
+    if items.is_empty() {
+        items.push_str("<li>No tasks were selected.</li>");
+    }
+    format!(
+        "<section class=\"chapter\"><h2>Discovery coverage and limitations</h2><p>Endpoint identification and port discovery run before the web engine. The engine only assesses an HTTP(S) service that discovery observed, so an endpoint missing from this report is unobserved, not proven absent.</p><ul>{items}</ul></section>"
+    )
+}
+
+fn web_source(finding: &Finding) -> &'static str {
+    if finding.finding_type == "nuclei_template_match" || finding.rule_id.starts_with("nuclei-") {
+        "Nuclei"
+    } else {
+        "Cumo"
+    }
+}
+
+fn severity_label(index: usize) -> &'static str {
+    match index {
+        0 => "critical",
+        1 => "high",
+        2 => "medium",
+        3 => "low",
+        _ => "info",
+    }
+}
+
+fn web_surfaces(tasks: &[&Task]) -> String {
+    let mut page_rows = String::new();
+    let mut family_rows = String::new();
+    let mut endpoints_shown = 0usize;
+    let mut endpoints_total = 0usize;
+    let mut families_shown = 0usize;
+    for task in tasks {
+        for asset in &task.assets {
+            for service in asset
+                .services
+                .iter()
+                .filter(|service| service.is_endpoint())
+            {
+                if !observed_web_service(service) {
+                    continue;
+                }
+                endpoints_total += 1;
+                if endpoints_shown >= WEB_ENDPOINT_LIMIT {
+                    continue;
+                }
+                endpoints_shown += 1;
+                let endpoint = format!("{}:{}", asset.host, service.port);
+                if service.web_pages.is_empty() {
+                    page_rows.push_str(&format!(
+                        "<tr><td>{}</td><td class=\"mono\">{}</td><td>—</td><td>—</td><td>—</td><td>No retained page response</td></tr>",
+                        esc(&task.name),
+                        esc(&endpoint)
+                    ));
+                }
+                let mut ordered_pages: Vec<_> = service.web_pages.iter().collect();
+                ordered_pages.sort_by(|left, right| left.url.cmp(&right.url));
+                for page in ordered_pages {
+                    page_rows.push_str(&format!(
+                        "<tr><td>{}</td><td class=\"mono\">{}</td><td class=\"mono\">{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td></tr>",
+                        esc(&task.name),
+                        esc(&endpoint),
+                        esc(&page.url),
+                        page.status_code,
+                        esc(&page.content_type),
+                        esc(if page.title.is_empty() { "Untitled" } else { &page.title }),
+                        if page.authenticated { "yes" } else { "no" },
+                    ));
+                }
+                let mut families: BTreeMap<(&str, &str), (usize, usize)> = BTreeMap::new();
+                for finding in task
+                    .findings
+                    .iter()
+                    .filter(|finding| finding.host == asset.host && finding.port == service.port)
+                {
+                    let entry = families
+                        .entry((finding_family(finding), web_source(finding)))
+                        .or_insert((0, 4));
+                    entry.0 += 1;
+                    entry.1 = entry.1.min(severity_index(&finding.severity));
+                }
+                if families.is_empty() && families_shown < WEB_FAMILY_LIMIT {
+                    families_shown += 1;
+                    family_rows.push_str(&format!(
+                        "<tr><td>{}</td><td class=\"mono\">{}</td><td>No web check finding recorded</td><td>—</td><td>0</td><td>—</td></tr>",
+                        esc(&task.name),
+                        esc(&endpoint)
+                    ));
+                }
+                for ((family, source), (count, severity)) in families {
+                    if families_shown >= WEB_FAMILY_LIMIT {
+                        break;
+                    }
+                    families_shown += 1;
+                    family_rows.push_str(&format!(
+                        "<tr><td>{}</td><td class=\"mono\">{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td></tr>",
+                        esc(&task.name),
+                        esc(&endpoint),
+                        esc(family),
+                        esc(source),
+                        count,
+                        esc(severity_label(severity)),
+                    ));
+                }
+            }
+        }
+    }
+    let page_note = if endpoints_total > endpoints_shown {
+        format!(
+            "<p class=\"warn\">This table is limited to the first {} of {} observed HTTP endpoints.</p>",
+            endpoints_shown, endpoints_total
+        )
+    } else {
+        String::new()
+    };
+    let family_note = if families_shown >= WEB_FAMILY_LIMIT {
+        format!(
+            "<p class=\"warn\">The per-family table is limited to the first {WEB_FAMILY_LIMIT} rows.</p>"
+        )
+    } else {
+        String::new()
+    };
+    if page_rows.is_empty() {
+        page_rows.push_str("<tr><td>No observed HTTP endpoint</td><td>—</td><td>—</td><td>—</td><td>—</td><td>—</td><td>—</td></tr>");
+    }
+    if family_rows.is_empty() {
+        family_rows
+            .push_str("<tr><td>No observed HTTP endpoint</td><td>—</td><td>—</td><td>—</td><td>0</td><td>—</td></tr>");
+    }
+    format!(
+        "<section class=\"chapter\"><h2>Discovered HTTP surfaces</h2><p>Pages retained by discovery and the web engine. Response bodies, cookies and request headers are not reproduced.</p>{page_note}<table><thead><tr><th>Task</th><th>Endpoint</th><th>URL</th><th>Status</th><th>Content type</th><th>Title</th><th>Authenticated</th></tr></thead><tbody>{page_rows}</tbody></table><h3>Checks by finding family</h3><p>Rows group recorded findings on each observed endpoint by finding family and source. A blank family row means the endpoint was observed but no check recorded a finding.</p>{family_note}<table><thead><tr><th>Task</th><th>Endpoint</th><th>Family</th><th>Source</th><th>Findings</th><th>Highest severity</th></tr></thead><tbody>{family_rows}</tbody></table></section>"
+    )
+}
+
+fn web_findings_table(tasks: &[&Task]) -> String {
+    let mut rows = String::new();
+    let mut total = 0usize;
+    for task in tasks {
+        for finding in &task.findings {
+            total += 1;
+            if total > WEB_FINDING_LIMIT {
+                continue;
+            }
+            let recheck = finding.latest_recheck_summary().unwrap_or("Not rechecked");
+            rows.push_str(&format!(
+                "<tr><td>{}</td><td><span class=\"severity {}\">{}</span></td><td class=\"mono\">{}:{}</td><td>{}</td><td>{} · {}</td><td class=\"mono\">{}</td><td>{}</td><td>{}</td></tr>",
+                esc(web_source(finding)),
+                severity_class(&finding.severity),
+                esc(&finding.severity),
+                esc(&finding.host),
+                finding.port,
+                esc(&finding.title),
+                esc(&finding.confidence),
+                if is_verified(finding) {
+                    "verified evidence class"
+                } else {
+                    "observation, not independently confirmed"
+                },
+                esc(&crate::operations::hash(finding.evidence.as_bytes())),
+                esc(recheck),
+                esc(&finding.recommendation),
+            ));
+        }
+    }
+    let note = if total > WEB_FINDING_LIMIT {
+        format!(
+            "<p class=\"warn\">This table is limited to the first {WEB_FINDING_LIMIT} of {total} findings.</p>"
+        )
+    } else {
+        String::new()
+    };
+    if rows.is_empty() {
+        rows.push_str("<tr><td>—</td><td>—</td><td>—</td><td>No web finding was recorded. This does not establish the absence of vulnerabilities.</td><td>—</td><td>—</td><td>—</td><td>—</td></tr>");
+    }
+    format!(
+        "<section class=\"chapter\"><h2>Findings</h2><p><strong>Source</strong> distinguishes first-party Cumo web findings from Nuclei template observations. Evidence bodies are not reproduced; each row carries the SHA-256 hash of the retained evidence and the bounded recheck summary.</p>{note}<table><thead><tr><th>Source</th><th>Severity</th><th>Endpoint</th><th>Title</th><th>Verification</th><th>Evidence SHA-256</th><th>Recheck summary</th><th>Remediation</th></tr></thead><tbody>{rows}</tbody></table></section>"
+    )
+}
+
+fn web_limitations() -> &'static str {
+    "<section class=\"chapter\"><h2>Limitations</h2><ul><li>Port discovery and endpoint identification run before the web engine. The engine only assesses an HTTP(S) service that discovery observed; an unobserved endpoint is not proof that no web service exists.</li><li>The native web engine reports bounded observations from its configured check families. A missing finding is not proof that a weakness is absent.</li><li>Nuclei rows are template matches against the installed templates. They are observations, not confirmed exploitability.</li><li>Response bodies, request headers, cookies, passwords and API tokens are never included. Evidence is represented by a SHA-256 hash and a bounded recheck summary.</li><li>Large workspaces are truncated to bounded endpoint and finding row counts; each truncation is stated in its chapter.</li></ul></section>"
+}
+
+fn bounded(text: &str, limit: usize) -> String {
+    if text.chars().count() <= limit {
+        return text.to_owned();
+    }
+    let mut bounded: String = text.chars().take(limit).collect();
+    bounded.push_str(" … (truncated)");
+    bounded
+}
+
 fn remediation_chapter(tasks: &[&Task]) -> String {
     let mut rows = String::new();
     for task in tasks {
         for finding in &task.findings {
+            let recheck = finding.latest_recheck_summary().unwrap_or("Not rechecked");
             rows.push_str(&format!(
-                "<tr><td>{}</td><td class=\"mono\">{}:{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td></tr>",
+                "<tr><td>{}</td><td class=\"mono\">{}:{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td></tr>",
                 esc(&finding.severity),
                 esc(&finding.host),
                 finding.port,
                 esc(&finding.title),
                 esc(&finding.status),
                 esc(&finding.evidence),
+                esc(recheck),
                 esc(&finding.recommendation)
             ));
         }
     }
     format!(
-        "<section class=\"chapter\"><h2>Remediation plan</h2><p>Findings selected for operator follow-up. Passwords are never included.</p><table><thead><tr><th>Severity</th><th>Endpoint</th><th>Finding</th><th>Status</th><th>Evidence</th><th>Recommended action</th></tr></thead><tbody>{rows}</tbody></table></section>"
+        "<section class=\"chapter\"><h2>Remediation plan</h2><p>Findings selected for operator follow-up. Passwords are never included. Recheck rows carry hashes and counters only.</p><table><thead><tr><th>Severity</th><th>Endpoint</th><th>Finding</th><th>Status</th><th>Evidence</th><th>Recheck</th><th>Recommended action</th></tr></thead><tbody>{rows}</tbody></table></section>"
     )
 }
 
@@ -588,7 +1501,7 @@ fn service_detail(db: &Store, service: &crate::model::Service) -> String {
         name = esc(&service.name),
         basis = esc(&service.basis),
         evidence = esc(&service.evidence),
-        advanced_identity=esc(&serde_json::json!({"service_detection":fingerprint.service_detection,"tcp_stack":fingerprint.tcp_stack,"protocol_checks":fingerprint.protocol_checks,"identity_evidence":fingerprint.identity_evidence,"os_hints":fingerprint.os_hints,"cdn_waf":fingerprint.edge_services,"web_feature_ids":fingerprint.web_fids,"safe_observation":fingerprint.safe_observation,"inventory_checks":fingerprint.inventory_checks}).to_string()),
+        advanced_identity=esc(&serde_json::json!({"service_detection":fingerprint.service_detection,"tcp_stack":fingerprint.tcp_stack,"protocol_checks":fingerprint.protocol_checks,"native_web_scans":fingerprint.web_scans,"identity_evidence":fingerprint.identity_evidence,"os_hints":fingerprint.os_hints,"cdn_waf":fingerprint.edge_services,"web_feature_ids":fingerprint.web_fids,"safe_observation":fingerprint.safe_observation,"inventory_checks":fingerprint.inventory_checks}).to_string()),
         verified = esc(fingerprint.service_name.as_deref().unwrap_or("Unknown")),
         product = esc(if product.is_empty() {
             "Unknown"
@@ -803,6 +1716,56 @@ mod tests {
     }
 
     #[test]
+    fn remediation_report_escapes_recheck_summary_and_omits_secrets() {
+        let directory =
+            std::env::temp_dir().join(format!("cumo-report-recheck-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&directory);
+        let store = Arc::new(Mutex::new(Store::open(&directory).unwrap()));
+        {
+            let mut db = store.lock().unwrap();
+            let mut task = empty_task();
+            task.audit.passwords.push("secret-recheck-value".into());
+            let mut finding = Finding {
+                id: "f-recheck".into(),
+                host: "203.0.113.10".into(),
+                port: 80,
+                title: "Recheck <row>".into(),
+                severity: "medium".into(),
+                evidence: "body <marker>".into(),
+                recommendation: "Review.".into(),
+                rule_id: "example".into(),
+                status: "open".into(),
+                history: Vec::new(),
+                finding_type: "exposure_observation".into(),
+                confidence: "observed".into(),
+                vulnerability_id: None,
+                cvss_score: None,
+                known_exploited: false,
+                epss_score: None,
+                epss_percentile: None,
+                references: Vec::new(),
+            };
+            finding.record_recheck(
+                5,
+                "recheck=confirmed rule_matches=1 evidence_sha256=abc \"quoted\" <tag>",
+            );
+            task.findings.push(finding);
+            db.workspace.tasks.push(task);
+        }
+        let remediation =
+            html_report(&store, "/api/report.html?tasks=task-1&template=remediation").unwrap();
+        assert!(remediation.contains("Recheck &lt;row&gt;"));
+        assert!(remediation.contains("body &lt;marker&gt;"));
+        assert!(remediation.contains("evidence_sha256=abc &quot;quoted&quot; &lt;tag&gt;"));
+        assert!(!remediation.contains("Not rechecked"));
+        assert!(remediation.contains("<th>Recheck</th>"));
+        assert!(!remediation.contains("secret-recheck-value"));
+        assert!(!remediation.contains("<tag>"));
+        drop(store);
+        fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
     fn task_selection_is_unique_and_scopes_activity() {
         let directory = std::env::temp_dir().join(crate::operations::id("cumo-report-scope"));
         let mut db = Store::open(&directory).unwrap();
@@ -835,6 +1798,279 @@ mod tests {
         assert!(pdf.len() > 1000);
         drop(store);
         fs::remove_dir_all(directory).unwrap();
+    }
+
+    fn scope_fixture(prefix: &str) -> (std::path::PathBuf, Arc<Mutex<Store>>) {
+        let directory = std::env::temp_dir().join(crate::operations::id(prefix));
+        let _ = fs::remove_dir_all(&directory);
+        let store = Arc::new(Mutex::new(Store::open(&directory).unwrap()));
+        {
+            let mut db = store.lock().unwrap();
+            let mut task = empty_task();
+            task.audit.passwords.push("secret-audit-password".into());
+            let mut finding = Finding {
+                id: "f-scope".into(),
+                host: "203.0.113.10".into(),
+                port: 443,
+                title: "<img src=x onerror=alert(1)> hostile title".into(),
+                severity: "high".into(),
+                evidence:
+                    "evidence body contains secret-password-marker and cookie session-token-marker"
+                        .into(),
+                recommendation: "Escape <script>hostile</script> recommendation.".into(),
+                rule_id: "example".into(),
+                status: "open".into(),
+                history: Vec::new(),
+                finding_type: "web_reflected_markup".into(),
+                confidence: "verified_markup_reflection".into(),
+                vulnerability_id: None,
+                cvss_score: None,
+                known_exploited: false,
+                epss_score: None,
+                epss_percentile: None,
+                references: vec![
+                    "https://cwe.mitre.org/data/definitions/79.html".into(),
+                    "https://cwe.mitre.org/data/definitions/99999.html".into(),
+                ],
+            };
+            finding.record_recheck(86_400, "evidence_sha256=abc <recheck> \"quoted\"");
+            task.findings.push(finding);
+            db.workspace.tasks.push(task);
+        }
+        (directory, store)
+    }
+
+    #[test]
+    fn scoped_packs_render_escape_and_omit_secrets() {
+        let (directory, store) = scope_fixture("cumo-report-packs");
+        let db = store.lock().unwrap();
+        let developer = render_scope(&db, ReportScope::Developer, None, None).unwrap();
+        assert!(developer.contains("Developer pack"));
+        assert!(developer.contains("Evidence SHA-256"));
+        assert!(developer.contains("verified_markup_reflection"));
+        assert!(developer.contains("CWE-79"));
+        assert!(developer.contains("Unassessed and inconclusive"));
+        assert!(developer.contains("&lt;img src=x onerror=alert(1)&gt; hostile title"));
+        assert!(!developer.contains("<img src=x onerror=alert(1)>"));
+        assert!(developer.contains("Escape &lt;script&gt;hostile&lt;/script&gt; recommendation."));
+        assert!(developer.contains("evidence_sha256=abc &lt;recheck&gt; &quot;quoted&quot;"));
+        assert!(!developer.contains("<recheck>"));
+        assert!(!developer.contains("secret-password-marker"));
+        assert!(!developer.contains("session-token-marker"));
+        assert!(!developer.contains("secret-audit-password"));
+
+        let executive = render_scope(&db, ReportScope::Executive, None, None).unwrap();
+        assert!(executive.contains("Executive pack"));
+        assert!(executive.contains("Verified evidence classes"));
+        assert!(executive.contains("web_reflected_markup"));
+        assert!(!executive.contains("hostile title"));
+        assert!(!executive.contains("secret-password-marker"));
+
+        let compliance = render_scope(&db, ReportScope::Compliance, None, None).unwrap();
+        assert!(compliance.contains("Compliance mapping pack"));
+        assert!(compliance.contains("Mapping aid, not a certification or audit result."));
+        assert!(compliance.contains("A03:2021 Injection"));
+        assert!(compliance.contains("WSTG-INPV"));
+        assert!(compliance.contains("Not mapped by current rule metadata"));
+        assert!(!compliance.contains("secret-password-marker"));
+        drop(db);
+        drop(store);
+        fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn scope_render_is_deterministic_and_default_report_is_unchanged() {
+        let (directory, store) = scope_fixture("cumo-report-deterministic");
+        let db = store.lock().unwrap();
+        for scope in [
+            ReportScope::Executive,
+            ReportScope::Developer,
+            ReportScope::Compliance,
+        ] {
+            let first = render_scope(&db, scope, None, None).unwrap();
+            let second = render_scope(&db, scope, None, None).unwrap();
+            assert_eq!(first, second);
+            assert!(!first.contains("Generated "));
+        }
+        let default_first = render_html(&db, "/api/report.html").unwrap();
+        let default_second = render_html(&db, "/api/report.html").unwrap();
+        assert_eq!(default_first, default_second);
+        assert!(default_first.contains("Network assessment report"));
+        assert!(!default_first.contains("Developer pack"));
+        assert!(!default_first.contains("Compliance mapping pack"));
+        drop(db);
+        drop(store);
+        fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn scope_render_validates_task_and_baseline() {
+        let (directory, store) = scope_fixture("cumo-report-scope-errors");
+        let mut db = store.lock().unwrap();
+        assert!(render_scope(&db, ReportScope::Developer, Some("missing"), None).is_err());
+        assert!(
+            render_scope(&db, ReportScope::Executive, Some("task-1"), Some("missing")).is_err()
+        );
+        let mut second = empty_task();
+        second.id = "task-2".into();
+        db.workspace.tasks.push(second);
+        assert!(render_scope(&db, ReportScope::Executive, None, Some("task-1")).is_err());
+        assert!(ReportScope::parse("technical").is_none());
+        assert!(ReportScope::parse("unknown").is_none());
+        drop(db);
+        drop(store);
+        fs::remove_dir_all(directory).unwrap();
+    }
+
+    fn web_finding(id: &str, kind: &str, rule: &str, title: &str, evidence: &str) -> Finding {
+        Finding {
+            id: id.into(),
+            host: "203.0.113.10".into(),
+            port: 443,
+            title: title.into(),
+            severity: "high".into(),
+            evidence: evidence.into(),
+            recommendation: "Replace <unsafe> output.".into(),
+            rule_id: rule.into(),
+            status: "open".into(),
+            history: Vec::new(),
+            finding_type: kind.into(),
+            confidence: "verified_markup_reflection".into(),
+            vulnerability_id: None,
+            cvss_score: None,
+            known_exploited: false,
+            epss_score: None,
+            epss_percentile: None,
+            references: Vec::new(),
+        }
+    }
+
+    fn web_task() -> Task {
+        let mut task = empty_task();
+        task.audit.passwords.push("secret-audit-password".into());
+        task.nuclei = Some(crate::nuclei::Config::default());
+        task.advanced.web_scanner.enabled = true;
+        task.advanced.web_scanner.max_pages = 4;
+        task.advanced.web_scanner.max_requests = 16;
+        task.advanced.web_scanner.max_bytes = 131072;
+        let service: crate::model::Service = serde_json::from_value(serde_json::json!({
+            "port": 443,
+            "protocol": "tcp",
+            "name": "HTTPS",
+            "evidence": "tls banner",
+            "basis": "probe",
+            "web_pages": [{
+                "url": "https://203.0.113.10/",
+                "scheme": "https",
+                "status_code": 200,
+                "content_type": "text/html",
+                "title": "<b>Hostile page</b>"
+            }]
+        }))
+        .unwrap();
+        task.assets.push(Asset {
+            host: "203.0.113.10".into(),
+            services: vec![service],
+            notes: String::new(),
+            tags: String::new(),
+            discovery: Default::default(),
+        });
+        task.findings.push(web_finding(
+            "cumo-web",
+            "web_reflected_markup",
+            "native-http-reflected-markup",
+            "<script>alert(1)</script>",
+            "response body contains secret-response-body-marker and cookie session-token-marker",
+        ));
+        task.findings[0].record_recheck(5, "recheck=confirmed evidence_sha256=abc");
+        task.findings.push(web_finding(
+            "nuclei-web",
+            "nuclei_template_match",
+            "nuclei-example",
+            "Template <match>",
+            "matched body marker only",
+        ));
+        task
+    }
+
+    #[test]
+    fn web_template_tags_sources_escapes_and_omits_body_and_secrets() {
+        let directory =
+            std::env::temp_dir().join(crate::operations::id("cumo-report-web-template"));
+        let mut db = Store::open(&directory).unwrap();
+        db.workspace.tasks.push(web_task());
+        let html = render_html(&db, "/api/report.html?tasks=task-1&template=web").unwrap();
+
+        assert!(html.starts_with("<!doctype html>"));
+        assert!(html.contains("Web scan report"));
+        assert!(html.contains("target and engine configuration"));
+        assert!(html.contains("<th>Source</th>"));
+        assert!(html.contains("<td>Cumo</td>"));
+        assert!(html.contains("<td>Nuclei</td>"));
+        assert!(html.contains("203.0.113.10:443"));
+        assert!(html.contains("web_reflected_markup"));
+        assert!(html.contains("nuclei_template_match"));
+        assert!(html.contains("&lt;script&gt;alert(1)&lt;/script&gt;"));
+        assert!(html.contains("Template &lt;match&gt;"));
+        assert!(html.contains("&lt;b&gt;Hostile page&lt;/b&gt;"));
+        assert!(html.contains("Replace &lt;unsafe&gt; output."));
+        assert!(html.contains("verified evidence class"));
+        let expected_hash = crate::operations::hash(
+            b"response body contains secret-response-body-marker and cookie session-token-marker",
+        );
+        assert!(html.contains(&expected_hash));
+        assert!(html.contains("recheck=confirmed evidence_sha256=abc"));
+
+        assert!(!html.contains("<script>alert(1)"));
+        assert!(!html.contains("secret-response-body-marker"));
+        assert!(!html.contains("session-token-marker"));
+        assert!(!html.contains("secret-audit-password"));
+        assert!(!html.contains("matched body marker only"));
+        assert!(!html.contains("tls banner"));
+
+        // Deterministic: no clock, no unstable ordering.
+        let second = render_html(&db, "/api/report.html?tasks=task-1&template=web").unwrap();
+        assert_eq!(html, second);
+        assert!(!html.contains("Generated "));
+
+        // Existing templates keep their previous output.
+        let technical =
+            render_html(&db, "/api/report.html?tasks=task-1&template=technical").unwrap();
+        let default_template = render_html(&db, "/api/report.html?tasks=task-1").unwrap();
+        assert_eq!(technical, default_template);
+        assert!(technical.contains("Network assessment report"));
+        assert!(!technical.contains("Web scan report ·"));
+        let executive =
+            render_html(&db, "/api/report.html?tasks=task-1&template=executive").unwrap();
+        assert!(executive.contains("Executive summary"));
+        assert!(!executive.contains("Web scan report ·"));
+        drop(db);
+        std::fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn web_template_bounds_finding_rows_and_states_the_limit() {
+        let directory = std::env::temp_dir().join(crate::operations::id("cumo-report-web-bounded"));
+        let mut db = Store::open(&directory).unwrap();
+        let mut task = empty_task();
+        for index in 0..=WEB_FINDING_LIMIT {
+            task.findings.push(web_finding(
+                &format!("f-{index}"),
+                "web_reflected_markup",
+                "native-http-reflected-markup",
+                "Bounded row",
+                "evidence body",
+            ));
+        }
+        db.workspace.tasks.push(task);
+        let html = render_html(&db, "/api/report.html?template=web").unwrap();
+        assert!(html.contains(&format!(
+            "limited to the first {WEB_FINDING_LIMIT} of {} findings",
+            WEB_FINDING_LIMIT + 1
+        )));
+        assert_eq!(html.matches("Bounded row").count(), WEB_FINDING_LIMIT);
+        drop(db);
+        std::fs::remove_dir_all(directory).unwrap();
     }
 
     fn empty_task() -> Task {

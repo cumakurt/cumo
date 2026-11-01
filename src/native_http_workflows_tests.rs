@@ -96,6 +96,7 @@ impl Drop for Server {
 }
 fn response(status: u16, body: &[u8]) -> Response {
     Response {
+        collected_bytes: body.len(),
         status,
         body: body.into(),
         headers: BTreeMap::from([("content-type".into(), "text/html".into())]),
@@ -133,9 +134,10 @@ fn complete_workflows_reach_real_pinned_routes_and_discard_secret_content() {
         }
         (status, mime, body, headers)
     });
-    let rows = complete(
+    let rows = complete_with_vhosts(
         server.endpoint(),
         &["/".into(), "/~reader/".into()],
+        &[],
         Duration::from_secs(1),
         &mut || true,
     );
@@ -388,16 +390,21 @@ fn redirected_titles_never_connect_outside_the_selected_peer_or_follow_cycles() 
 fn cancellation_invalid_scope_and_request_budget_prevent_unbounded_or_external_probing() {
     let server = Server::new(|_, _| (404, "text/plain", b"missing".to_vec(), vec![]));
     assert_eq!(
-        complete(server.endpoint(), &[], Duration::from_secs(1), &mut || {
-            false
-        })[0]
-            .status,
+        complete_with_vhosts(
+            server.endpoint(),
+            &[],
+            &[],
+            Duration::from_secs(1),
+            &mut || { false }
+        )[0]
+        .status,
         "not_assessed"
     );
     assert_eq!(
-        complete(
+        complete_with_vhosts(
             server.endpoint(),
             &["//unselected.invalid/".into()],
+            &[],
             Duration::from_secs(1),
             &mut || true
         )[0]
@@ -523,7 +530,13 @@ fn redirected_document_does_not_replace_the_selected_path_get_method_baseline() 
             (404, "text/plain", b"missing".to_vec(), vec![])
         }
     });
-    let rows = complete(server.endpoint(), &[], Duration::from_secs(1), &mut || true);
+    let rows = complete_with_vhosts(
+        server.endpoint(),
+        &[],
+        &[],
+        Duration::from_secs(1),
+        &mut || true,
+    );
     let method = rows
         .iter()
         .find(|r| r.id == "native-http-method-validation")
@@ -535,4 +548,262 @@ fn redirected_document_does_not_replace_the_selected_path_get_method_baseline() 
         .unwrap();
     assert_eq!(title.details["Document title"], ["Public landing page"]);
     assert!(server.requests.lock().unwrap().len() <= 48);
+}
+fn header_response(headers: &[(&str, &str)]) -> Response {
+    let mut input = response(200, b"<html>public fixture body</html>");
+    for (name, value) in headers {
+        input.headers.insert((*name).into(), (*value).into());
+    }
+    input
+}
+fn cache_rows(
+    server: &Server,
+    primary: Option<&Response>,
+    secondary: Option<&Response>,
+    virtual_hosts: &[String],
+) -> Vec<ResultRow> {
+    let mut active = || true;
+    let mut probes = Probes {
+        endpoint: server.endpoint(),
+        deadline: Instant::now() + Duration::from_secs(1),
+        requests: 0,
+        bytes: 0,
+        active: &mut active,
+    };
+    cache_diagnostics(&mut probes, "/", primary, secondary, virtual_hosts)
+}
+#[test]
+fn cache_key_shapes_project_vary_and_cache_control_labels() {
+    let server = Server::new(|_, _| (404, "text/plain", b"missing".to_vec(), vec![]));
+    let primary = header_response(&[
+        (
+            "vary",
+            "Authorization, Cookie, Accept-Language, Origin, X-Cumo-Metadata",
+        ),
+        ("cache-control", "public, max-age=60"),
+        ("etag", "\"fixture-etag\""),
+        ("age", "12"),
+    ]);
+    let secondary = header_response(&[("vary", "Authorization"), ("etag", "\"fixture-etag\"")]);
+    let rows = cache_rows(&server, Some(&primary), Some(&secondary), &[]);
+    assert_eq!(rows.len(), 4);
+    let key = rows
+        .iter()
+        .find(|r| r.id == "native-http-cache-key-shape")
+        .unwrap();
+    assert_eq!(key.status, "observed");
+    let shape = &key.details["Cache key shape"][0];
+    assert!(shape.contains("request-target"), "{shape}");
+    assert!(shape.contains("authorization"), "{shape}");
+    assert!(shape.contains("cookie"), "{shape}");
+    assert!(shape.contains("accept*"), "{shape}");
+    assert!(shape.contains("origin"), "{shape}");
+    assert!(shape.contains("x-declared:x-cumo-metadata"), "{shape}");
+    assert!(shape.contains("shared-store-admissible"), "{shape}");
+    assert!(shape.contains("validator:etag"), "{shape}");
+    assert!(shape.contains("intermediary-age"), "{shape}");
+    assert!(shape.contains("etag-stable-across-gets"), "{shape}");
+    let star = header_response(&[("vary", "*"), ("cache-control", "no-store")]);
+    let rows = cache_rows(&server, Some(&star), None, &[]);
+    let key = rows
+        .iter()
+        .find(|r| r.id == "native-http-cache-key-shape")
+        .unwrap();
+    assert!(key.details["Cache key shape"][0].contains("vary:*"));
+    assert!(key.details["Cache key shape"][0].contains("no-store"));
+}
+#[test]
+fn vary_star_and_missing_vary_with_shared_cache_are_authorization_boundary_indicators() {
+    let server = Server::new(|_, _| (404, "text/plain", b"missing".to_vec(), vec![]));
+    for (headers, expected) in [
+        (
+            vec![("vary", "*"), ("cache-control", "public")],
+            "risk_indicator",
+        ),
+        (
+            vec![("cache-control", "public, max-age=30")],
+            "risk_indicator",
+        ),
+        (vec![("age", "5")], "risk_indicator"),
+        (
+            vec![
+                ("vary", "Authorization, Cookie"),
+                ("cache-control", "public"),
+            ],
+            "observed",
+        ),
+        (
+            vec![("vary", "Accept"), ("cache-control", "private")],
+            "observed",
+        ),
+    ] {
+        let mut primary = header_response(&headers);
+        if expected == "risk_indicator" && headers.iter().any(|(k, _)| *k == "cache-control") {
+            primary
+                .cookies
+                .push("session=PRIVATE_TOKEN; HttpOnly".into());
+        }
+        let rows = cache_rows(&server, Some(&primary), None, &[]);
+        let boundary = rows
+            .iter()
+            .find(|r| r.id == "native-http-authorization-boundary")
+            .unwrap();
+        assert_eq!(boundary.status, expected, "{headers:?}");
+        assert!(
+            boundary.details["Authorization boundary"][0].contains("not exploitation proof"),
+            "{boundary:?}"
+        );
+        assert!(!serde_json::to_string(&rows).unwrap().contains("PRIVATE"));
+    }
+}
+#[test]
+fn duplicate_security_headers_surface_as_inconclusive_ambiguous_outcomes() {
+    let server = Server::new(|_, _| (404, "text/plain", b"missing".to_vec(), vec![]));
+    let mut primary = header_response(&[]);
+    primary.ambiguous.insert("content-security-policy".into());
+    primary.ambiguous.insert("location".into());
+    primary
+        .cookies
+        .push("session=PRIVATE_TOKEN; HttpOnly".into());
+    let rows = cache_rows(&server, Some(&primary), None, &[]);
+    let ambiguous = rows
+        .iter()
+        .find(|r| r.id == "native-http-ambiguous-headers")
+        .unwrap();
+    assert_eq!(ambiguous.status, "risk_indicator");
+    let value = &ambiguous.details["ambiguous_headers"][0];
+    assert!(value.contains("inconclusive"), "{value}");
+    assert!(value.contains("content-security-policy"), "{value}");
+    assert!(value.contains("location"), "{value}");
+    assert!(value.contains("values not selected"), "{value}");
+    assert!(!serde_json::to_string(&rows).unwrap().contains("PRIVATE"));
+    let clean = header_response(&[("content-type", "text/html")]);
+    let rows = cache_rows(&server, Some(&clean), None, &[]);
+    let ambiguous = rows
+        .iter()
+        .find(|r| r.id == "native-http-ambiguous-headers")
+        .unwrap();
+    assert_eq!(ambiguous.status, "observed");
+    assert!(
+        ambiguous.details["ambiguous_headers"][0].contains("no security-relevant duplicate"),
+        "{ambiguous:?}"
+    );
+}
+#[test]
+fn host_header_reflection_requires_virtual_host_and_differs_only_on_distinct_bodies() {
+    for identical in [false, true] {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            for _ in 0..2 {
+                let (mut socket, _) = listener.accept().unwrap();
+                let mut bytes = Vec::new();
+                loop {
+                    let mut b = [0];
+                    if socket.read_exact(&mut b).is_err() {
+                        break;
+                    }
+                    bytes.push(b[0]);
+                    if bytes.ends_with(b"\r\n\r\n") {
+                        break;
+                    }
+                }
+                let text = String::from_utf8(bytes).unwrap();
+                let host_default = text.contains("Host: unresolvable.invalid:");
+                let body: Vec<u8> = if identical {
+                    b"same fixture body".to_vec()
+                } else if host_default {
+                    b"default host body".to_vec()
+                } else {
+                    b"vhost app.example.test body".to_vec()
+                };
+                write!(
+                    socket,
+                    "HTTP/1.1 200 Fixture\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    body.len()
+                )
+                .unwrap();
+                let _ = socket.write_all(&body);
+            }
+        });
+        let mut active = || true;
+        let mut probes = Probes {
+            endpoint: Endpoint {
+                address,
+                host: "unresolvable.invalid",
+                interface: "",
+                tls: false,
+            },
+            deadline: Instant::now() + Duration::from_secs(1),
+            requests: 0,
+            bytes: 0,
+            active: &mut active,
+        };
+        let without = host_header_handling(&mut probes, "/", None, &[]);
+        assert_eq!(without.status, "not_assessed");
+        assert!(
+            without.details["Host header assessment"][0].contains("unassessed"),
+            "{without:?}"
+        );
+        let with = host_header_handling(&mut probes, "/", None, &["app.example.test".into()]);
+        server.join().unwrap();
+        if identical {
+            assert_eq!(with.status, "observed", "{with:?}");
+            assert!(
+                with.details["vhost_escape"][0].contains("body-hash equal true"),
+                "{with:?}"
+            );
+            assert!(
+                !with.details["host_header_reflection"][0]
+                    .contains("hostname bytes in alternate body true"),
+                "{with:?}"
+            );
+        } else {
+            assert_eq!(with.status, "risk_indicator", "{with:?}");
+            assert!(
+                with.details["host_header_reflection"][0]
+                    .contains("hostname bytes in alternate body true"),
+                "{with:?}"
+            );
+            assert!(
+                with.details["vhost_escape"][0].contains("body-hash equal false"),
+                "{with:?}"
+            );
+        }
+        assert!(!serde_json::to_string(&with).unwrap().contains("PRIVATE"));
+    }
+}
+#[test]
+fn no_cache_findings_without_headers_and_row_counts_stay_bounded() {
+    let server = Server::new(|_, _| (404, "text/plain", b"missing".to_vec(), vec![]));
+    let bare = response(200, b"<html>plain</html>");
+    let rows = cache_rows(&server, Some(&bare), None, &[]);
+    assert!(rows.len() <= 4, "{rows:?}");
+    for row in &rows {
+        assert_ne!(row.status, "risk_indicator", "{row:?}");
+        assert!(
+            row.recommendation.contains("not exploitation proof")
+                || row.recommendation.contains("no credential"),
+            "{row:?}"
+        );
+    }
+    let key = rows
+        .iter()
+        .find(|r| r.id == "native-http-cache-key-shape")
+        .unwrap();
+    assert!(key.details["Cache key shape"][0].contains("vary-absent"));
+    assert!(key.details["Cache key shape"][0].contains("disposition-unknown"));
+    let mut with_secrets = header_response(&[
+        ("vary", "Authorization"),
+        ("cache-control", "public"),
+        ("etag", "\"PRIVATE_ETAG\""),
+    ]);
+    with_secrets
+        .cookies
+        .push("session=PRIVATE_TOKEN; Secure".into());
+    let rows = cache_rows(&server, Some(&with_secrets), None, &[]);
+    assert!(rows.len() <= 4, "{rows:?}");
+    let json = serde_json::to_string(&rows).unwrap();
+    assert!(!json.contains("PRIVATE"), "{json}");
+    assert!(crate::protocol_checks::validate(&rows), "{rows:?}");
 }

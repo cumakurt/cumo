@@ -1,3 +1,1022 @@
+## Web scan v2 · limitsiz, profilli, çoklu hedef · 2026-11-01
+
+Scope: the v2 Web scan launcher, UI, profiles and crawl-phase directory discovery. No live
+scan was run in tests; no external host was contacted.
+
+- `POST /api/web-scan/prepare` v2 accepts `name`, `targets` (1..1000 unique, typed or
+  client-parsed from a local `.txt`/`.csv` file), scheme, optional port and 16 profiles;
+  the old `limits` field is rejected. The builder always sets internal ceilings (10,000
+  pages / 200,000 requests / depth 32 / 1 GiB / 86,400 s); engine and report validation
+  ceilings were raised without changing defaults or normal-scan behavior.
+- Profiles map to explicit family sets (`full`, `discovery`, `headers`, `xss`, `sqli`,
+  `sql_diff`, `sql_timing`, `traversal`, `template`, `nosql`, `ssrf`, `xss_execution`,
+  `command`, `ldap`, `xpath`, `crlf`) and raise each selected family's insertion cap to the
+  engine maximum. `full` excludes the deliberately opt-in timing and fixture-only families.
+- The crawl phase now includes bounded directory/path discovery from a plain-ASCII corpus
+  (150+ candidates, no traversal/encoding tricks), seeded into the same scope/robots/path/
+  depth/duplicate/budget-gated frontier. A load-bearing loopback test proves an unlinked
+  `/app/admin` is discovered and that no `cumo-` detection probe starts before the crawl
+  frontier is exhausted.
+- The UI offers name, multi-target import, profile selection, no limit fields, a
+  `Queued → Crawling → Detection → Completed` timeline, progress, Cumo/Nuclei counters,
+  a bounded live findings feed, the existing explorer/analysis and HTML/PDF export via
+  `template=web`.
+- Full ordinary Rust suite: **2,629 passed, zero failed, 138 ignored** (112.59 seconds).
+  Real `web_scanner` suite with framework/Chromium fixtures: **526 passed, zero failed**.
+  Session selection with real fixtures: **55 passed**. Clippy with warnings denied passed;
+  UI contracts **124 views**; compare-scanners, corpus-manifest and validation-runner
+  contracts passed; `tools/validate.sh` → `VALIDATE_OK`.
+- Playwright browser suites remain unexecuted (no Playwright module installed).
+
+## Dedicated web scan launcher, live explorer and web report template · 2026-11-01
+
+Scope: a dedicated Web scan page and a `web` report template. No live scan was run in the
+tests; no external host was contacted.
+
+- `POST /api/web-scan/prepare` is a pure payload builder handled before the workspace lock:
+  it normalises an IPv4/IPv6/domain/URL target, applies scheme/port precedence (an explicit
+  port 443 with `auto` on a bare host selects HTTPS), validates limits against the native
+  web scanner bounds and returns the exact `POST /api/tasks` body with only the web engine
+  enabled and Nuclei optional. It performs no DNS, socket, task creation or workspace
+  mutation; the derived body passes the same endpoint validation as a normal task.
+- The Web scan page offers the launcher (target, scheme, optional port, optional Nuclei,
+  limits), a bounded 2-second live poll while the task runs (status/phase/probes/pages,
+  Cumo and Nuclei finding counters, pause/resume/stop), a findings explorer with search,
+  source/severity/status/rule filters, sorting, pagination, existing inspection/triage and
+  an analysis summary, and HTML/PDF export via `template=web`.
+- Cumo and Nuclei findings are tagged separately in the UI and in the report (`Source`
+  column), derived from the recorded finding type (`nuclei_template_match` vs first-party
+  `web_*`), never from ports or titles. A web-scan task survives reload detection through
+  its `Web scan · <host>` name even when it produced no findings.
+- `template=web` renders target/scope, effective engine configuration, discovery coverage
+  and limitations, discovered HTTP pages/surfaces and a bounded findings table with source,
+  severity, endpoint, verification, evidence hash and remediation. Bodies, cookies, tokens
+  and passwords are never included; existing templates are byte-identical.
+- Full ordinary Rust suite: **2,620 passed, zero failed, 138 ignored** (120.70 seconds).
+  Real `web_scanner` suite with framework/Chromium fixtures: **522 passed, zero failed**.
+  Session selection with real fixtures: **55 passed**. Clippy with warnings denied passed;
+  UI contracts **79 views** (launcher, live flow, explorer, source tags, filters and
+  exports asserted); compare-scanners, corpus-manifest and validation-runner contracts
+  passed; `tools/validate.sh` → `VALIDATE_OK`.
+- Playwright browser suites remain unexecuted (no Playwright module installed).
+
+## web2plan rounds 2–3 · differential SQL, remaining families, BFLA · 2026-11-01
+
+Scope: `web2plan.md` W2 (differential SQL), W3.1/W3.4 (BFLA over GET) and W4
+(stored XSS, command, LDAP, XPath, XXE, CRLF). No external host, credential, PoC or
+competitor was contacted.
+
+- **W2:** interleaved T/F/B/C/T'/F' rounds; boolean and opt-in timing families confirm only
+  on two reproduced rounds under a strict threshold/jitter rule; strict `Report.sql_diff`
+  recomputation and forged-row rejection; medium CWE-89 finding with "data extraction not
+  attempted"; UI ledger and EN/TR strings.
+- **W4:** six independent default-off families. Stored XSS requires an operator write/read
+  fixture, one-use permits, two markers executed in the isolated browser and a successful
+  restoration or disposable declaration; command/LDAP/XPath/XXE/CRLF require one stable
+  declared signature in both independent tests with controls clean. XXE sends one local
+  entity document as a single multipart `text/xml` part (the native transport does not
+  accept a raw XML body); no external entity or network request is sent.
+- **W3.1/W3.4:** BFLA expectations are wired end-to-end over the existing scoped GET
+  transport: config/report/validation, engine `apply_bfla`, medium CWE-285/639
+  `web_bfla_expectation` finding, UI ledger. Mass assignment and workflow ordering are
+  implemented and unit-tested in `authorization_depth` but cannot execute because the
+  scanner's authenticated transport is GET-only; they are marked `[!]` in the plan rather
+  than claimed complete.
+- Full ordinary Rust suite: **2,611 passed, one failed, 138 ignored** (115.01 seconds).
+  The single failure is environmental and unrelated: `native_udp::tests::selected_dns_records_work_when_the_initial_chaos_identity_probe_is_silent`
+  cannot bind `127.0.0.3:53` because a system DNS listener already holds UDP port 53
+  (`EADDRINUSE`); the test was not modified. The session selection with real fixtures
+  passed **55/55**.
+- Real `web_scanner` suite with framework/Chromium fixtures, serial: **522 passed, zero
+  failed, zero ignored** (227.30 seconds).
+- `tools/validate.sh` (fmt, clippy `-D warnings`, PoC rules; cargo test skipped because of
+  the environment-bound UDP fixture above) → **VALIDATE_OK**. Clippy with warnings denied
+  and changed-file rustfmt are clean. UI 77-view, compare-scanners, corpus-manifest and
+  validation-runner contracts passed.
+- Playwright browser suites remain unexecuted in this environment.
+
+## web2plan round 1 · execution-backed XSS and report packs · 2026-10-31
+
+Scope: `web2plan.md` workstreams W1 (execution-backed XSS confirmation) and W5 (report
+packs). No external host, credential, PoC or competitor was contacted.
+
+- **W1 execution-backed XSS:** inert `cumoXss` runtime binding in the isolated browser;
+  two independent context-targeted payloads with unique hex markers; confirmation only
+  when both markers execute and the response body contains the payload in an executable
+  context per the markup state machine. CSP-blocked execution is `blocked_csp`, never
+  confirmed. DOM-XSS requires two unique markers reached without server reflection.
+  Strict `Report.xss` recompute rejects forged confirmed rows; one medium CWE-79 finding
+  per confirmed candidate; payloads and bodies are never serialized.
+- **W5 report packs:** `executive`/`developer`/`compliance` scopes with pure renderers;
+  `/api/report/{scope}[/task]` read-only routes; compliance pack carries the "mapping aid,
+  not a certification" banner and leaves PCI/ISO unmapped; SARIF gain CWE result
+  properties and rule tags derived from existing CWE references; three UI download cards
+  with EN/TR strings.
+- Full ordinary Rust suite: **2,425 passed, zero failed, 132 ignored** (102.85 seconds).
+- Real `web_scanner` suite including ignored framework/Chromium fixtures, serial:
+  **329 passed, zero failed, zero ignored** (207.82 seconds).
+- `tools/validate.sh` → **VALIDATE_OK**. Clippy with warnings denied and changed-file
+  rustfmt are clean. JS contracts: UI 77 views, compare-scanners, 24-case corpus
+  manifest → all passed.
+- Playwright browser suites remain unexecuted in this environment.
+
+## Final integrated validation · 2026-10-31
+
+Scope: the M7 traversal/template/NoSQL-XML/SSRF families, M8 BOLA/IDOR object fixtures,
+M11 HTTP/2 ALPN capability, and the previously integrated M5–M13 increments re-verified
+together. No external host, credential, PoC or competitor was contacted.
+
+- Full ordinary Rust suite: **2,405 passed, zero failed, 124 ignored** (102.65 seconds).
+- Session selection including all ignored real fixtures: **55 passed, zero failed, zero
+  ignored** (46.80 seconds).
+- Real `web_scanner` suite including ignored framework/Chromium fixtures, serial:
+  **305 passed, zero failed, zero ignored** (178.99 seconds).
+- `tools/validate.sh` (fmt, clippy `-D warnings`, ordinary suite, PoC rules) →
+  **VALIDATE_OK**. Clippy passes with warnings denied and changed-file rustfmt is clean.
+- JavaScript contracts: UI **77 views**, 24-case web corpus manifest, compare-scanners
+  contract, validation-runner contract → all passed.
+- M7 family confirmation rules are enforced by deterministic loopback fixtures: traversal
+  requires one stable sensitive-file signature in both tests; template requires the
+  evaluated `49` token with no raw echo; NoSQL/XML requires one stable bounded error-class
+  signature absent from controls; SSRF requires one stable metadata fingerprint and never
+  sends an external request. Echo, a single matching test, unstable controls, login/error
+  pages and incomplete/encoded bodies never confirm.
+- M8 BOLA requires the owner to prove the object first and the violating role to return
+  that object's own marker; a missing owner proof is `unassessed`, never a violation. No
+  POST, object creation or mass-assignment probe is sent.
+- M11 HTTP/2 offers ALPN `h2`/`http/1.1` in one bounded probe when extended checks are
+  enabled and sends no application bytes. An `h2` selection is `http2_capable_unassessed`;
+  HTTP/1.1 framing is never permitted on that socket. HTTP/2 framing, HPACK and HTTP/3
+  remain unimplemented and are documented as such.
+- Playwright browser suites remain unexecuted in this environment (no Playwright module);
+  their mocked contracts were reviewed. Official competitor comparison was not performed:
+  no licensed Acunetix (or other) installation and no authorized target exist here, and the
+  offline comparison harness refuses to fabricate results without both.
+
+## M13 offline comparison harness · 2026-10-30
+
+- `tools/compare-scanners.cjs` computes per-family agreement and, only when every finding
+  declares `expected=positive|negative`, recall and precision. It refuses missing or
+  malformed input rather than fabricating an empty result, is deterministic, and never
+  contacts a network or invokes a scanner binary. `tests/compare_scanners.cjs` passed all
+  contract checks including the no-network/no-scanner assertion.
+- No competitor run was performed and none is claimed: a licensed Acunetix installation
+  and an authorized target are required and neither exists in this environment.
+  `docs/COMPETITIVE.md` states this explicitly.
+
+## Integration verification and privacy fix · 2026-10-30
+
+Two regressions found by the real browser gates and fixed before sign-off:
+
+1. **Storage key-name leakage.** The M9 storage observation retained raw key names, which
+   leaked a synthetic private marker (`previous_role`) into saved reports and broke the
+   existing "no private marker in saved evidence" acceptance gate. Storage key names are
+   now policy-masked exactly like path identifiers: credential-style names become
+   `[credential]`, every other name becomes a stable `key-<12 hex>` identity hash so
+   distinct keys stay distinct without retaining the raw identifier. Values are still
+   never read.
+2. **Restarted-renderer state numbering.** After a refresh, client-observation rows kept
+   the per-renderer state index while retained states continue a shared sequence, so
+   validation rejected the evidence (`Invalid browser storage evidence`). Rows are now
+   renumbered onto the retained sequence with their evidence hash recomputed.
+
+- Full ordinary Rust suite: **2,285 passed, zero failed, 121 ignored** (108.40 seconds).
+- Real `web_scanner` suite including ignored framework/Chromium fixtures, serial:
+  **192 passed, zero failed, zero ignored** (185.13 seconds). The authenticated browser
+  gates (21 tests) pass, including role separation, refresh replay, expiry and the
+  no-private-marker export checks.
+- `tools/validate.sh` reports `VALIDATE_OK` (fmt, clippy `-D warnings`, cargo-test,
+  PoC rules). The 77-view UI contract, the 24-case web corpus manifest and the CI runner
+  contract pass. Playwright browser suites remain unexecuted in this environment.
+
+## M8 authorization expectations and M9 client-side observations · 2026-10-30
+
+**M8:** operator-declared role/object expectations over GET, evaluated with the existing
+authenticated transport. A denied role meeting a login form/401/403 is `denied_observed`;
+only a complete 200 that differs from the anonymous baseline AND matches the declared
+success marker is `unexpectedly_allowed`. Response similarity alone is never evidence.
+Violations become `web_authorization_expectation` findings (CWE-285/CWE-862) that state
+they are expectation violations, not data-access or privilege-escalation proof. BOLA/IDOR,
+mass assignment and workflow ordering remain planned.
+
+**M9:** inert isolated-browser instrumentation records `message` event origin shapes as
+runtime origin-check evidence and a structural `event.data` shape (no values), plus
+`localStorage`/`sessionStorage` key names only (bounded, credential-style names masked).
+`browser::Report` gained additive `postmessage`/`storage` sections with hash-recomputed
+validation and no confirmed vulnerability state. The Bridge now retains those rows.
+
+- Full ordinary Rust suite: **2,285 passed, zero failed, 121 ignored** (112.60 seconds).
+- Focused: authorization 14 unit + 8 loopback integration tests; chromium 16 passed;
+  browser 7 passed; web_scanner 150 passed. Clippy with warnings denied, changed-file
+  rustfmt, JavaScript syntax, the 77-view UI contract, the 24-case web corpus manifest
+  contract and the CI runner contract all passed. Playwright browser suites remain
+  unexecuted in this environment. No external host was contacted.
+
+## M13 pinned fixture corpus · 2026-10-30
+
+- `tests/fixtures/web-corpus/` publishes 24 synthetic local-only cases (12 topics ×
+  positive/negative) across six WSTG families with a hashed `manifest.json`.
+  `tools/build-web-corpus-fixtures.cjs` derives a hashed `corpus.json` offline and refuses
+  to write outside its output directory. `tests/web_corpus_manifest.cjs` validates schema,
+  file existence, SHA-256 integrity, per-family positive/negative coverage, the absence of
+  credential-like markers and the builder's offline self-containment.
+- `node tests/web_corpus_manifest.cjs` passed: 24 cases across reflected-markup,
+  sql-error-signature, cookie-policy, security-headers, cors-config, csp-presence,
+  client-storage, postmessage-origin, source-map, service-worker, robots-sitemap and
+  soft-404 topics. `node --check` passed for both new scripts. No external host was
+  contacted and no public application was scanned. `docs/COMPETITIVE.md` records the honest
+  scope: no competitor run, no measured recall/precision and no parity claim.
+
+## M12 CI quality gate runner · 2026-10-30
+
+- `tools/validate.sh` gates changed-file rustfmt, clippy `-D warnings`, the ordinary Rust
+  suite, JavaScript syntax, the 77-view UI contract, the fixture-gated real web scanner
+  suite and the PoC rule catalogue check, offline and fail-fast with a final
+  `VALIDATE_OK`/`VALIDATE_FAILED`. `tests/validation_runner.cjs` verified the summary/exit
+  contract, skip flags, force-fail injection and offline self-containment. `docs/CI.md`
+  documents the steps and a vendor-agnostic CI snippet.
+- `bash -n`, `shellcheck` and the runner contract test passed. A full cargo-enabled run
+  was executed once and correctly failed on pre-existing working-tree rustfmt diffs and
+  one in-progress authorization module lint; those belong to the active M8 increment and
+  are tracked there. No external host was contacted.
+
+## M10 product evidence deduplication and M11 cache diagnostics · 2026-10-30
+
+**M10:** `dedup_product_evidence` merges same (vendor, product, version, source-family)
+claims with a bounded source list; conflicting versions stay inconclusive with no resolved
+version; catch-all claims never open a product record alone; header-only product claims
+stay low-confidence `observed_negotiation`; credential-key/identifier paths are redacted;
+advertised external hosts are never contacted or recorded as targets. `Fingerprint.product_inventory`
+is additive and serde-default so old workspaces load unchanged.
+
+**M11:** four bounded read-only analyzers in `native_http_workflows` (cache-key shape,
+authorization boundary, ambiguous security-relevant headers, host-header handling with
+operator-declared virtual hosts). Rows carry labels/counters/12-hex body-hash prefixes only
+and are conservative indicators. Production now passes `advanced.http_virtual_hosts` to
+the extended workflows. HTTP/2-3 and isolated advanced profiles remain planned.
+
+- Full ordinary Rust suite: **2,252 passed, zero failed, 120 ignored** (106.45 seconds).
+- Focused selections: identification 22 passed, fingerprint 12 passed, check_catalog 1
+  passed, workflows 15 passed. Clippy with warnings denied passed after removing the
+  now-unused `complete` wrapper that the virtual-host wiring replaced. No external host was
+  contacted.
+
+## M12 finding recheck and remediation comparison · 2026-10-30 (M12 in progress)
+
+- `POST /api/finding/recheck` appends one bounded history event per attempt (hashes and
+  counters only), keeps triage monotonic and never rewrites the original evidence; a second
+  identical request appends rather than duplicates. `GET /api/tasks/remediation` and the
+  pure `classify_remediation`/`classify_finding_history` helpers label findings
+  `new`/`persistent`/`changed`/`remediated` without a clock, and a different scope never
+  claims a removal. The remediation CSV/report chapter adds an escaped `Recheck` column.
+- Full ordinary Rust suite: **2,239 passed, zero failed, 120 ignored** (109.19 seconds).
+  Focused selections: comparison 20 passed, recheck 7 passed, remediation 6 passed, api
+  47 passed. Clippy with warnings denied passed after removing one
+  `manual_ignore_case_cmp` lint in `src/web_scanner/sql.rs`. No external host was contacted
+  and no live transport probe was executed (the live path reuses existing verification
+  functions and is covered by construction).
+- Real `web_scanner` suite with rebuilt framework fixtures: **163 passed, zero failed**.
+  Session selection with real fixtures: **51 passed, zero failed**. The 77-view UI contract
+  and JavaScript syntax checks passed. Playwright suites remain unexecuted in this
+  environment.
+
+## Interim verification · 2026-10-30
+
+- Full ordinary Rust suite: **2,201 passed, zero failed, 120 ignored**.
+- Session selection including all ignored real fixtures: **51 passed, zero failed**.
+- Real `web_scanner` suite with rebuilt framework fixtures
+  (`CUMO_WEB_FRAMEWORK_FIXTURES=/tmp/cumo-web-framework-fixtures`, serial): **163 passed,
+  zero failed, zero ignored** (178.39 seconds). The SQL differential family's Rust
+  implementation is included and passing; its UI/doc integration is tracked separately.
+- SARIF unit tests 9 passed; API export tests 28 passed, 3 ignored (pre-existing
+  Chromium/loopback tests). Clippy with warnings denied, changed-file rustfmt, JavaScript
+  syntax and the 77-view UI contract passed.
+
+## M7 reflected HTML markup family, M5 replay gating and M12 SARIF export · 2026-10-30
+
+Three parallel increments were integrated and re-verified together.
+
+**M7 reflected HTML markup (GET query):** independent default-off `markup_checks` and
+`max_markup_checks` (1..4). Confirmation requires stable matched baseline/control without
+the probe, two independent balanced-element probes reflected verbatim in the same status
+as the baseline, and a conservative HTML state machine classifying every occurrence as
+element markup. Attribute/quoted, raw-text, comment, CDATA, escaped, single-marker,
+unstable and incomplete cases never confirm. A confirmed row becomes a low-severity
+`web_reflected_markup` finding with a stable origin+path+input identity, CWE-79 reference
+and an explicit "script execution was not verified" statement; payloads and response
+bodies are never serialized. Report validation recomputes outcome/confidence from stored
+observations and rejects forged confirmed rows.
+
+**M5 mutation-aware replay gating:** every mutating browser-login step (Submit, or Click
+carrying a permit) must declare `replay:"idempotent"` before an explicit replay is allowed.
+The gate is checked before the runtime lock and before any request. Creation-time
+execution and recording behavior are unchanged; programs without the declaration remain
+create-only and public metadata is unaffected.
+
+**M12 SARIF export:** deterministic SARIF 2.1.0 over task findings (`GET /api/export/sarif`
+and `/api/export/sarif/{task_id}`), conservative severity mapping, rule deduplication,
+bounded/redacted text fields and a read-only workspace access path.
+
+- Full ordinary Rust suite: **2,201 passed, zero failed, 120 ignored** (98.14 seconds).
+- Session selection including all ignored real fixtures: **51 passed, zero failed, zero
+  ignored** (34.62 seconds), including the declared-idempotent real Chromium replay gate.
+- SARIF unit tests: **9 passed**. API export tests: **28 passed, 3 ignored** (the ignored
+  tests require Chromium/loopback peers and are unrelated to the new route).
+- Clippy with warnings denied, changed-file rustfmt, JavaScript syntax and the 77-view UI
+  contract passed. `tests/native_web_scanner_browser.cjs` and `tests/web_findings_*.cjs`
+  remain unexecuted because Playwright is not installed; they were syntax-checked only.
+- No external host, credential or PoC was contacted; no vulnerability was claimed.
+
+## Native web engine M6 query verification ledger · 2026-10-30 (M6 in progress)
+
+Scope: the second M6 increment. Reflection comparisons use benign markers over GET only and
+never produce a confirmed vulnerability state.
+
+- `Config.reflection_checks` (default off) and `max_reflection_checks` (default 2, 1..8)
+  require enabled, anonymous, fresh native discovery with enough request/byte budget. Both
+  serialize only when non-default, so disabled runs keep their previous wire form.
+- The engine sends matched baseline/control/test GETs for eligible query insertion points on
+  the pinned endpoint through the existing scope, robots, path-policy, deadline,
+  cancellation and request/byte gates. No form, POST, body, header, redirect, new origin or
+  DNS resolution is used; probe requests/bytes are counted as maintenance and skipped
+  candidates are reported as omitted.
+- `web_scanner::verification` holds the bounded ledger, narrow query encoder, distinct
+  markers, conservative evaluation and a pure `reassess` rerun API. Only `unconfirmed`,
+  `inconclusive` and `unassessed` are produced; report validation rejects `confirmed` and
+  any confidence/outcome mismatch. Evidence stores hashes and counters, never the marker
+  values or response bodies.
+- The Checks UI adds the default-off control and 1..8 limit, locks it for sessions and
+  continuations, and renders escaped EN/TR outcome/confidence rows in the asset report.
+- Full ordinary Rust suite: **2,168 passed, zero failed, 119 ignored** (95.83 seconds).
+- Real `web_scanner` suite with ignored framework fixtures
+  (`CUMO_WEB_FRAMEWORK_FIXTURES=/tmp/cumo-web-framework-fixtures`, serial): **117 passed,
+  zero failed, zero ignored** (405.09 seconds), including the new loopback verification
+  fixtures (reflection unconfirmed, stable identical responses, unstable controls, encoded
+  bodies, request-budget/cancellation omissions and disabled-run wire parity).
+- Clippy with warnings denied, changed-file rustfmt, JavaScript syntax and the 77-view UI
+  contract passed. `tests/native_web_scanner_browser.cjs` was syntax-checked only because
+  Playwright is not installed. No external host was contacted and no vulnerability was
+  claimed.
+
+## Native web engine M6 typed insertion inventory · 2026-10-30 (M6 in progress)
+
+Scope: the first M6 increment. This is a passive inventory; no probe request, baseline/
+control comparison or vulnerability finding is produced.
+
+- Added `web_scanner::checks` with `Placement`/`Insertion` and one bounded `inventory`
+  helper used at every surface-creation site (page queries, page-job queries, HTML forms and
+  their action query names, and isolated-browser forms).
+- `Surface.insertions` is additive and optional; report validation rejects oversized,
+  unsorted, duplicate, invalid or non-retained rows. Older reports remain readable and no
+  report version or counter changed.
+- Full ordinary Rust suite: **2,150 passed, zero failed, 119 ignored** (95.61 seconds);
+  Clippy with warnings denied, changed-file rustfmt, JavaScript syntax and the 77-view UI
+  contract passed.
+- The real `web_scanner` suite including ignored framework fixtures
+  (`CUMO_WEB_FRAMEWORK_FIXTURES=/tmp/cumo-web-framework-fixtures`, serial): **99 passed, zero
+  failed, zero ignored** (411.56 seconds). This includes the real React/Vue/Angular browser
+  gates and the repeated-refresh fixture, which passed in this serial run; its previously
+  observed intermittent failure under overlapping browser processes remains unproven and is
+  still tracked in webplan.md. No external host was contacted.
+
+## Native web engine M5 browser token extraction and multipart permits · 2026-10-30 (M5 in progress)
+
+Scope: [browser token extraction and multipart permits](../webplan.md#m5-in-progress--browser-token-extraction-and-multipart-permits--2026-10-30).
+No public target, credential or file upload was sent.
+
+- Browser-login `submit` steps accept explicit `extract` declarations (header, JSON pointer,
+  hidden input) using the existing native-login extraction helper and bounds. Values remain
+  runtime-only, feed later fills and `authorization_variable`, and a missing/ambiguous/
+  oversized extraction stops later steps. GET responses and browser-added headers are never
+  read.
+- POST permits accept `multipart/form-data` with the existing flat `fields` declaration.
+  Exactly one bounded boundary is accepted; files, extra part headers, duplicate/missing/
+  extra fields and truncated bodies are rejected, and the canonical body keeps that boundary.
+  The native transport and session browser path accept only the canonical content type.
+- Full ordinary Rust suite: **2,147 passed, zero failed, 119 ignored** (95.30 seconds).
+- Session selection including all ignored real fixtures: **46 passed, zero failed, zero
+  ignored** (90.81 seconds), including new real isolated-Chromium gates for declared bearer
+  extraction and multipart field login end-to-end.
+- Permit tests: **11 passed**. Clippy with warnings denied, changed-file rustfmt, JavaScript
+  syntax and the 77-view UI contract passed.
+- Playwright browser suites were not executed (no Playwright module installed). No external
+  host was contacted.
+
+## Native web engine M5 live recorder and session interoperability · 2026-10-30 (M5 in progress)
+
+Scope: [live browser login recorder](../webplan.md#m5-in-progress--live-browser-login-recorder--2026-10-30)
+and [declared authentication headers plus typed JSON bodies](../webplan.md#m5-in-progress--declared-authentication-headers-and-typed-json-bodies--2026-10-30).
+Two parallel implementation agents covered the two session-interoperability increments; the
+workspace-owned recorder queue and its API integration were implemented and reviewed in the
+main session. No public target was scanned and no credential or PoC payload was sent.
+
+- The live recorder now has a workspace-owned bounded command queue, sequence-checked
+  commands, an eight-step bound, explicit finish/replay and non-blocking cancellation tied to
+  revoke, task deletion and expiry. Preview pixels and control locators stay in the runtime
+  handle; public state is limited to counters and recording state. A verified program is
+  replayed only on an explicit request and a failed replay never falls back to anonymous.
+- Native login/refresh steps may declare bounded custom authentication headers. Transport,
+  framing, cookie, origin, user-agent and content-encoding names are reserved; declared
+  headers reach only their own step at the exact observed origin. Values keep the existing
+  literal/variable and size rules.
+- Browser login POST permits accept the existing flat `fields` map or a nested typed `body`
+  for `json` encoding. Shape matching is exact with no string coercion; duplicate keys and
+  undeclared-key substitution are rejected in both declaration and submitted JSON.
+- Full ordinary Rust suite: **2,142 passed, zero failed, 117 ignored** (100.55 seconds).
+- Session selection including all ignored real fixtures: **40 passed, zero failed, zero
+  ignored** (80.57 seconds). This includes the three real isolated-Chromium recording gates
+  (fresh-renderer replay with rotated CSRF and native identity, undeclared/mismatched POST
+  rejection, preview/pending-request cancellation), real loopback HTTP/TLS login, refresh,
+  expiry, revocation, import/export and API lifecycle fixtures.
+- Dedicated permit tests: **10 passed**; new declared-header tests cover allowed custom names,
+  reserved names, malformed tokens, oversized values and per-step isolation.
+- `cargo clippy --offline --all-targets -- -D warnings` passed; changed-file `rustfmt
+  --check`, `node --check` for the recorder/detection/app scripts and the 77-view UI contract
+  passed.
+- Not executed here: the Playwright recorder browser suite (`tests/native_web_recorder_browser.cjs`),
+  because no Playwright module is installed in this environment. Its mocked request/response
+  contract was reviewed against the implemented endpoints and is unchanged. No competitor,
+  public application or external host was contacted.
+
+## Native web engine M5 explicit browser login · 2026-10-29 (M5 in progress)
+
+Scope: [private isolated browser login](DETECTION.md#explicit-isolated-browser-login-m5-foundation)
+and the [M5 ledger](../webplan.md#m5-in-progress--explicit-isolated-browser-login-dependency).
+Three parallel implementation/review tasks covered POST permissions, login runtime and
+Chromium primitives; aggregate Chromium validation ran serially. No public target was scanned.
+
+- Full ordinary Rust suite: **2,132 passed, zero failures, 112 ignored** (6.79 seconds).
+  Controlled session suite with ignored fixtures explicitly included: **28 passed**
+  (51.49 seconds); Chromium/pipe/isolation/watchdog/typed-DOM suite: **15 passed**
+  (15.51 seconds). These are separate, overlapping test selections, not additive totals.
+- Full web scanner suite, including ignored fixtures and real React/Vue/Angular bundles:
+  **96 passed, zero failures** (418.16 seconds). Existing read-only discovery, private
+  journeys, refresh, generation, cache, role quota, API/parser and persistence gates pass.
+  The earlier repeated-refresh fixture also passed serially; its original intermittent
+  failure remains unproven and its investigation item is retained.
+- New controlled Chromium login gates cover current hidden CSRF fields, native cookie
+  rotation, form redirects and flat-string JSON SPA login with charset parameters.
+  Unknown/duplicate/missing fields, mismatched content types, oversized/invalid encodings,
+  undeclared POSTs, second POSTs and origin throttling cannot silently authorize/retry
+  a mutation. Wrong protected markers/password forms fail identity after one POST.
+  Concurrent revoke and source invalidation stop preparing sessions before later POSTs.
+  Metadata omits instructions, selectors, input values, response bodies and cookies.
+- Regression review exposed default-port origin serialization differences: Chromium omits
+  HTTP 80/HTTPS 443. Canonical session/native-POST origins and shared typed DOM comparisons
+  now agree; an actual isolated Chromium fixture verifies explicit-default-port check,
+  same-origin frame traversal, fill and submit. Durable target/checkpoint URL formatting
+  and hashes remain unchanged. Paused-request tests reject truncated/oversized uploads,
+  ambiguous headers, worker provenance and colliding frame/request correlations. Ordinary
+  read-only handlers still reject POSTs even when upload metadata is available.
+- Clippy with tests and `-D warnings` passed (55.55 seconds), after simplifying a flagged
+  boolean without suppression. Session/Chromium/target/native transport Rust formatting,
+  JS/Python syntax and diff checks pass. Cargo manifest and lockfile remain unchanged.
+- UI contracts (**77 views**), web-finding and adjacent analysis/saved-analysis/surface/
+  discovery contracts pass. Session Playwright gates pass EN/TR at 1440px/390px, including
+  browser-login JSON admission, scalar step metadata, cleared secret inputs, escaped
+  metadata, preserved role selections and workspace/late-response isolation. UI requests
+  are mocked; actual login transport is exercised by the controlled Rust fixtures.
+
+
+- Optimized/LTO release build passed (**5m 27s**) at
+  `target/auxiliary-discovery-build/release/cumo`. All five compiled native session/web/
+  web-finding/scan-selection/discovery CLI suites passed. The expanded session stdio gate
+  executes actual Chromium form login with current hidden CSRF, pinned native cookies
+  and derived Origin, then verifies the protected identity with exactly three requests.
+  Invalid start/permit paths, empty fields and unsupported encodings cause no target I/O.
+  Runtime values/selectors/login paths stay absent from sessions/export/state/disk, and
+  revoke/restart clear availability. Stdio starts no scan workers.
+
+Finite browser login is a recording prerequisite, not the live recorder. Custom CSRF
+headers/Referer, browser-response bearer extraction, nested/typed JSON, multipart and
+general mutation-aware replay remain explicit M5 work. No competitor-parity or production
+throughput claim follows from these fixtures. Earlier validation sections are historical.
+
+## Native web engine M5 Workflow profile and multi-role allowance · 2026-10-29 (M5 in progress)
+
+Scope: [Workflow profile and shared allowance](DETECTION.md#workflow-execution-profile-and-shared-allowance)
+and [M5 ledger](../webplan.md#m5--authentication-and-state-machines).
+Bounded retains its default 8-state/16-interaction/64-attempt limits and profile-less
+serialization. Explicit Workflow permits 32/32/256 while preserving entered values and
+the existing page/body/time/CPU/backoff boundaries. Only Workflow uses declared per-role
+state/interaction/native-request reservations and finite declared-step depth semantics;
+generic discovery still obeys crawl depth and all origin/path/robots rules.
+
+- Full ordinary Rust suite: **2,117 passed, zero failures, 105 ignored** (99.48 seconds).
+  New ordinary gates cover profile opt-in/caps, legacy serialization, unknown profiles,
+  unequal known minima, bounded partial shares and reclaimed unused allowance.
+- Full web suite including controlled ignored fixtures and real framework bundles:
+  **96 passed, zero failures** (411.69 seconds). Unequal 6/1/5-step roles complete at exact
+  shared totals of **16 states, 12 interactions and 91 requests**, including native identity
+  assertions. At ten states, the short middle role completes while longer roles remain
+  explicitly unassessed. Input configuration stays byte-for-byte unchanged. A six-step
+  refresh fixture retains **14 states**, exceeds 64 requests within the configured allowance,
+  restarts from checkpoint zero and rejects removal of the Workflow tag from oversized
+  evidence. Existing generation/expiry/revoke/parser/framework/isolation gates remain included.
+  The earlier intermittent repeated-refresh fixture also passed; its original cause remains
+  unproven and the investigation item is retained.
+- Session fixtures: **15 passed** (2.09 seconds); Chromium/pipe/isolation/watchdog fixtures:
+  **7 passed** (5.93 seconds). Clippy with tests and `-D warnings` passed (14.28 seconds).
+  Formatting of **64 changed Rust files**, JS/Python syntax, unchanged Cargo manifest/lockfile
+  and diff checks passed. No new runtime dependency.
+- UI contracts (**77 views**) and web-finding/analysis/saved-analysis/surface/discovery
+  contracts passed. Native web/session, web-finding and scan-selection Playwright suites
+  passed EN/TR at 1440px/390px; web-finding light/dark coverage also passed. New checks
+  verify unchanged entered budgets, Workflow caps, preserved locked prerequisites in
+  FormData, disabled Bounded options plus real keyboard selection, and declared minima/
+  shortages with metadata/controls included. No scan is prepared by changing a profile.
+- A web-menu fixture inconsistency was reproduced deterministically with explicit API
+  refresh: the browser expected TR while its mock backend still returned EN. The fixture
+  now updates authoritative backend settings/tasks, loads changes through the real refresh
+  path, and verifies language/filter/CSV/triage behavior across forced refreshes. Periodic
+  polling remains enabled; product refresh/language code and assertions were not relaxed.
+  This also keeps bulk/XSS/CSV fixtures stable when background state reads occur.
+- Optimized/LTO runtime build passed (**3m 01s**). All five compiled native web/session/
+  web-finding/selection/discovery CLI suites passed. The web CLI now verifies Workflow
+  preview/enqueue/restart persistence and rejects oversized, disabled-browser and Bounded/
+  Workflow limit conflicts; legacy defaults remain intact. Stdio starts no scan workers.
+  Controlled browser fixtures execute actual programs; no public application or competitor
+  was scanned.
+
+This completes the explicit profile/allocation increment, not M5 or the scanner roadmap.
+Recorded browser login and declared mutation-aware replay remain required. Scalar minima
+cannot predict script/body/refresh costs or prove server-side business-state transitions.
+
+## Native web engine M5 explicit private browser journeys · 2026-10-29 (M5 in progress)
+
+Historical private-journey snapshot; Workflow profiles/allocation above supersede its
+eight-state/64-attempt ceiling and pending long multi-role allocation limitation.
+
+Scope: [private journey behavior and input format](DETECTION.md#explicit-private-browser-journeys)
+and [M5 ledger/remaining work](../webplan.md#m5--authentication-and-state-machines).
+The existing runtime session model now owns typed navigation/click/fill instructions and
+initial/per-step URL/DOM conditions. Native identity checks guard dispatch and acceptance;
+scope/robots/failed/ambiguous/hidden/unsupported conditions stop later steps. Fresh contexts
+replay from checkpoint zero with current variables. Version-4 public browser evidence
+contains only linked state/context/generation outcomes; private instructions are not persisted.
+
+- Full ordinary Rust suite: **2,115 passed, zero failures, 103 ignored** (101.57 seconds).
+  Two new ordinary tests cover unknown grammars/fields, invalid scope, selector/frame/shadow/
+  step bounds, undeclared variables, missing runtime variables and aggregate resolved limits.
+- Six focused journey tests passed after the final reason/state-link validation changes
+  (**96.92 seconds**). Controlled Chromium fixtures cover multiline/quote/script-delimiter
+  fill values in a same-origin frame/open shadow root, native input events, explicit clicks/
+  navigation, original-record export/import/reload/technical HTML without instructions or
+  private values, malformed generations/missing or reused states/inconsistent reasons,
+  budget and policy failure, ambiguous/hidden targets, rejected submit buttons, fresh replay
+  with rotated Authorization/storage values, and real React/Vue/Angular client routes.
+  Cross-origin canaries remain untouched and ordinary browser POSTs remain blocked.
+- The first full web run overlapped independent browser fixture processes: **91 passed,
+  one failure** (359.94 seconds). The repeated-refresh gate observed two contexts instead
+  of three; an isolated unchanged-fixture rerun passed (14.48 seconds). The initial cause
+  was not established. Exact assertions remain intact and failure diagnostics now include
+  the public report; a final full run uses one browser-test process.
+- Final single-browser-process full web suite: **92 passed, zero failures** (365.88
+  seconds), including the unchanged repeated-refresh assertions and all six new journey
+  tests with final reason/state-link validation. The initial intermittent failure is
+  retained as an investigation item; a passing serial run does not establish its cause.
+- Session fixtures: **15 passed** (2.08 seconds); Chromium/pipe/isolation/watchdog tests:
+  **7 passed** (5.97 seconds). Latest Clippy with tests and `-D warnings` passed (13.78
+  seconds). Formatting of **62 changed Rust files**, JS/Python syntax, unchanged Cargo
+  manifest/lockfile and diff checks passed. No runtime dependency was added.
+- UI contracts (**77 views**), web-finding, analysis/saved-analysis, surface and discovery
+  contracts passed. Native session/web, consolidated web-finding and scan-selection
+  Playwright suites passed EN/TR at 1440px/390px; the web-finding suite also covers light/dark.
+  New assertions cover private journey submission and clearing, public step counts and
+  per-generation checkpoint/budget displays. Existing filters, original-record triage,
+  mandatory detection, dependency locks and no-write preparation remain covered.
+- The final optimized/LTO runtime artifact built successfully (**3m 06s**); all five compiled
+  session/web/web-finding/selection/discovery CLI suites passed. The session CLI verifies
+  private journey admission/public count without exporting its values, and that runtime
+  programs disappear on restart. Stdio starts no scan workers; actual workflow execution
+  is covered by controlled Chromium fixtures. No public application or competitor was scanned.
+
+M5 remains incomplete: browser-recorded login, declared mutation-aware replay and long
+multi-role allocation/profile gates are still required. URL/DOM conditions do not prove
+server-side transitions, correct authorization, vulnerability or commercial parity.
+
+## Native web engine M5 verified refresh context restart · 2026-10-29 (typed journeys pending)
+
+Historical seed-restart snapshot; the explicit private journey increment above adds typed
+checkpoint replay without completing browser-recorded login or mutation-aware workflows.
+
+Scope: [M5 implementation ledger](../webplan.md#m5--authentication-and-state-machines).
+Verified refresh now destroys the old renderer and starts a fresh isolated process/profile
+at the scoped seed, using current native token/cookie/storage state. Allowances, frontier
+variant limits and the original session expiry remain cumulative. Old DOM/cache/catch-all
+signatures cannot become new-generation evidence. Version-3 browser context summaries retain
+generation/state ranges and resource counters; previous anonymous/scoped formats remain readable.
+This completes the bounded seed-restart increment, not M5's explicit multi-step journeys.
+
+- `cargo test --offline --bin cumo -- --test-threads=1` — **2,113 passed, zero failures,
+  99 ignored** (94.90 seconds). The new ordinary frontier regression verifies cumulative
+  path/query/template limits, readmission of the seed and preserved pending admissions.
+- Focused web suite with controlled ignored fixtures and
+  `CUMO_WEB_FRAMEWORK_FIXTURES=/tmp/cumo-web-framework-fixtures` — **86 passed**, zero
+  failures (259.10 seconds). Added gates cover cached and uncached expiry with/without
+  remaining state budget, repeated refresh bounded by shared states, new-generation
+  catch-all controls, refresh during snapshot acceptance without old-DOM actions, real
+  React/Vue/Angular hydration/routing after refresh, and pause/TTL through a fresh renderer.
+  Earlier role isolation, parser, scope, resource, teardown and no-secret persistence gates
+  remain included. Malformed context generations, offsets and CPU totals are rejected.
+- The real-framework fixture was then strengthened and rerun successfully (**41.74 seconds**
+  for React, Vue and Angular together): extracted tokens must rotate both browser storage
+  and the native Authorization header; every refreshed private request must carry the new
+  cookie. Client storage from the old context is absent, cross-origin canaries stay untouched,
+  and the explicit native refresh is the only POST received. Public reports omit all tokens,
+  cookie values and private body markers. No framework runtime dependency was added.
+- Session fixtures: **15 passed** (2.11 seconds); Chromium/pipe/isolation/watchdog regressions:
+  **7 passed** (6.80 seconds). Latest Clippy with tests and `-D warnings` passed (13.74 seconds).
+  Formatting of **58 changed Rust files**, JS/Python syntax, manifest/lockfile and diff checks
+  passed. No runtime Cargo dependency or lockfile change.
+- UI contracts (**77 views**), web-finding, analysis/saved-analysis, surface and discovery
+  contracts passed. Native web/session/web-finding Playwright suites passed EN/TR and
+  1440px/390px layouts; web-finding light/dark coverage also passed. Browser coverage now
+  renders both context generations, state offsets, refresh outcome and counters. Existing
+  secret-input clearing, isolated reference selection, escaped evidence, menu filters/CSV
+  and original-record triage remain covered. UI origins are mocked.
+- The latest successful optimized/LTO implementation artifact (**2m 59s**, recorded below)
+  already contains this coordinator and context UI. This validation increment adds only
+  test modules/documentation relative to that artifact. Its native session/web/selection/
+  discovery CLI suites passed again; the web-finding CLI had also passed on that artifact.
+  Stdio fixtures start no target scan workers. Real browser peers are controlled loopback
+  applications; no public application or competitor was scanned.
+
+Explicit typed browser journeys/checkpoints remain M5 work. Seed restart does not restore
+an arbitrary workflow or persist a live process/session across application restart. M6–M13,
+compressed response decoding, broader federation and commercial parity remain unproven.
+
+## Web security workspace · 2026-10-29
+
+A dedicated **Web security** navigation/register combines existing first-party and Nuclei
+web findings without a second finding store. Derived state contexts classify explicit web
+checks and web-endpoint TLS/advisory records, preserving original confidence, evidence,
+review status, task identity and history. Ports/titles alone do not classify network issues.
+
+- `cargo test --offline --bin cumo -- --test-threads=1` — **2,112 passed, zero failures,
+  94 ignored** (96.86 seconds). The five new web finding tests cover both engines, native
+  HTTP/TLS catalog IDs, unrelated protocol exclusion, task-scoped observed HTTP context,
+  custom matcher snapshots, unchanged evidence/confidence and original-ID review. Derived
+  contexts never enter workspace/export files and state reads do not mutate records.
+- Focused web engine including ignored controlled fixtures: **80 passed** (140.77 seconds).
+  Session fixtures: **15 passed** (2.14 seconds); Chromium/pipe/isolation/watchdog regressions:
+  **7 passed** (5.98 seconds). Clippy with tests and `-D warnings` passed (24.84 seconds).
+- UI contracts (**77 views**), the new web finding contract, analysis/saved-analysis,
+  surface and auxiliary contracts passed. The new Playwright suite passed EN/TR,
+  light/dark and 1440px/390px layouts. It verifies dedicated navigation, source/category/
+  task/severity/status/search filters, confidence labels, escaped rows, source scan context,
+  original-record triage and no writes during read-only operations. A 64-record fixture
+  verifies 50/14-row pages, reset after filters, keyboard focus/viewport at the next page's
+  beginning, and export of all 64 matching rows. Filtered CSV excludes unrelated findings
+  and escapes spreadsheet formulas. New scan preparation sends no task/target request and
+  respects the saved Nuclei default. Native web/session/selection/auxiliary browser suites
+  also passed. Screenshots were inspected for desktop EN and mobile TR layouts.
+- Changed-file Rust formatting passed (**55 files**, edition 2024, `skip_children=true`),
+  JavaScript/Python syntax and `git diff --check` passed. No Cargo dependency/lockfile change.
+- The optimized/LTO implementation build passed (**3m 17s**) and all five compiled
+  web-finding/session/web/selection/auxiliary CLI suites passed. After the final UI-only
+  pagination focus/scroll adjustment, the optimized artifact was rebuilt successfully
+  (**3m 05s**) and its web-finding and session CLI suites passed again. The new stdio fixture
+  covers context projection, review without confidence promotion, derived-only metadata,
+  export and restart; no scan workers start.
+
+Menu revalidation against the current workspace passed: **2,113 ordinary Rust tests,
+zero failures, 97 ignored** (96.40 seconds), the five web-finding tests, 77-view UI contracts,
+web-finding/analysis/surface/discovery contracts, and the web-finding and scan-selection
+Playwright suites. Clippy with tests and `-D warnings`, formatting of 56 changed Rust files,
+syntax and diff checks passed. The optimized/LTO artifact built in **2m 59s** and its
+web-finding CLI import/review/export/restart fixture passed. No Cargo dependency changed.
+
+The menu is a view of existing findings, not a scan or confirmation engine. Explicit M5
+multi-step journey replay and M6–M13 remain incomplete, as recorded in `webplan.md`.
+
+## Native web engine M5 authenticated browser discovery · 2026-10-29 (journey replay pending)
+
+Historical browser integration snapshot; the refresh restart increment above supersedes
+its generation-change stopping behavior.
+
+Scope: [M5 implementation ledger and remaining replay gates](../webplan.md#m5--authentication-and-state-machines).
+The browser integration now accepts explicitly selected live session references. M5 remains
+in progress: generation changes currently stop the renderer; automatic fresh-context restart
+and typed multi-step browser journeys still require implementation and their own gates.
+
+The new controlled Chromium fixtures cover public storage input validation, real multi-role
+incognito/storage/cookie/cache isolation, assertion-time cookie rotation and HttpOnly
+visibility, 100-KiB assets, shared browser budgets, expiry before cached reuse, refresh before
+new-generation collection, busy-renderer revoke/source changes, denied storage initialization,
+and no-secret workspace export/import/reload/technical HTML. They exposed reentrant CDP
+reply loss during cookie synchronization; the final implementation preserves completed outer
+replies by command ID with bounded storage. Passive policy output now describes the actual
+authenticated response context. No Cargo runtime dependency or lockfile change.
+
+- Full Rust suite: **2,107 passed, zero failures, 94 ignored** (98.29 seconds).
+- Focused native web suite including ignored fixtures: **80 passed** (136.40 seconds),
+  including the seven new authenticated browser tests and earlier real framework gates.
+- Session fixtures: **15 passed** (2.23 seconds); Chromium/pipe/isolation/watchdog regressions:
+  **7 passed** (6.83 seconds). Clippy with tests and `-D warnings` passed (13.59 seconds).
+- Changed-file Rust formatting passed (**53 files**); JavaScript/Python syntax and
+  `git diff --check` passed. UI contracts (75 views), analysis/saved-analysis, surface and
+  auxiliary contracts and all four native-web/session/selection/auxiliary browser suites
+  passed with EN/TR and 1440px/390px layouts. New UI assertions cover live browser/session
+  selection, preserved budgets, generation/reason displays and private storage submission.
+- Optimized/LTO release build passed (**3m 02s**) with this implementation. All four compiled
+  native session/web/selection/auxiliary CLI suites passed, including browser+reference
+  preview/enqueue/restart, strict shared minima, runtime-only private storage and preserved
+  legacy profiles. Stdio starts no scan workers.
+
+Real browser peers are controlled loopback fixtures; UI origins are mocked. No public
+application or competitor is scanned, and no commercial parity claim follows.
+
+## Native web engine M5 authenticated static discovery · 2026-10-29 (browser integration pending)
+
+Historical static snapshot; the browser integration above supersedes its configuration restrictions.
+
+Scope: [M5 plan and remaining browser gates](../webplan.md#m5--authentication-and-state-machines).
+This increment extends the verified session foundation to bounded static discovery. It
+retains M1–M4 behavior and does not complete authenticated browser journeys or M5.
+
+- `cargo test --offline --bin cumo -- --test-threads=1` — **2,106 passed,
+  zero failures, 88 ignored** (103.32 seconds) against the final implementation.
+- `CUMO_WEB_FRAMEWORK_FIXTURES=/tmp/cumo-web-framework-fixtures cargo test --offline
+  --bin cumo web_scanner -- --include-ignored --test-threads=1` — **73 passed**
+  (77.87 seconds), including M1–M4 and real React/Vue/Angular regressions.
+- `cargo test --offline --bin cumo web_sessions -- --include-ignored --test-threads=1`
+  — **15 passed** (2.43 seconds), including real verified TLS and large scoped asset tests.
+- `cargo clippy --offline --bin cumo --tests -- -D warnings` passed (23.13 seconds).
+- The new authenticated discovery fixture set passed **14 tests**, including the ordinary
+  configuration test and controlled loopback tests. It covers isolated roles and response/
+  API/finding identities; shared request/page/body/deadline bounds; refresh generation
+  changes; anonymous metadata and robots restrictions; protected API GETs; legitimate
+  denials/password forms vs expired login; observation/origin/subtree and private
+  maintenance path admission; pause deadlines; missing references; fresh task ownership;
+  export/import without runtime values; UTF-8-bounded historical evidence retention; shared
+  origin backoff across baseline, assertion and collection; and charged encoded
+  anonymous bytes plus unreadable authenticated-response reserves.
+- Native-web and session Playwright suites passed EN/TR at 1440px and 390px with all
+  origins mocked. New assertions cover static scan preparation without task/target I/O,
+  public reference loading/scope, role preservation, minimum budgets without coercion,
+  UDP/browser/native dependency locks, review metadata, generation/maintenance counters,
+  explicitly historical coverage and escaped role/reason content. The checkbox event-order
+  regression is covered. Workspace draft/late-reply isolation remains covered.
+- UI contracts (**75 views**), analysis/saved-analysis, surface and auxiliary contracts
+  passed; scan-selection and auxiliary browser suites passed. JavaScript/Python syntax,
+  changed-file Rust formatting (**52 files**, edition 2024 with `skip_children=true`) and
+  `git diff --check` passed. No runtime Cargo dependency or lockfile change.
+- `cargo build --release --locked --offline --target-dir target/auxiliary-discovery-build`
+  passed with the final implementation and embedded UI (**4m 13s**, optimized/LTO).
+- Against that final binary, `native_web_sessions_cli_smoke.py`,
+  `native_web_scanner_cli_smoke.py`, `scan_selection_cli_smoke.py` and
+  `auxiliary_discovery_cli_smoke.py` passed. Session references survive scoped task preview,
+  enqueue and restart; UDP/multi-port/browser conflicts are rejected without DNS resolution.
+  Runtime sessions disappear on restart and missing references remain unassessed. Export,
+  state and workspace files contain no fixture credentials. Existing Default TCP/UDP and
+  auxiliary profiles retain their behavior. Stdio starts no scan workers.
+
+Authenticated browser storage, per-role renderers/cache identity and browser state/
+interaction budget sharing remain unimplemented and explicitly rejected as a session/
+configuration combination. Static role response bodies stay at 32 KiB; an isolated
+up-to-2-MiB HTTP allowance is exercised separately for future assets. No public application/
+competitor was scanned and no competitive-parity claim follows.
+
+## Native web engine M5 foundation · 2026-10-29 (integration in progress)
+
+Historical foundation snapshot; the static integration above supersedes its discovery limitations.
+
+Scope and remaining work: [webplan.md](../webplan.md#m5-in-progress--2026-10-29--session-foundation).
+This increment implements ephemeral sessions and the existing role tool's native transport;
+it does not yet add authenticated static/browser crawling or complete M5.
+
+- `cargo test --offline --bin cumo -- --test-threads=1` — **2,105 passed,
+  zero failures, 75 ignored** (103.80 seconds).
+- `cargo test --offline --bin cumo web_sessions -- --include-ignored --test-threads=1`
+  — **15 passed** (2.95 seconds) against the final source. Controlled fixtures cover form/JSON login, hidden/JSON token and CSRF
+  extraction, cookie rotation/expiry/path/domain constraints, explicit refresh, positive
+  identity vs HTTP-200 login pages, case-insensitive HTML and mislabeled markup, budgets,
+  throttling, bounded registry capacity, no automatic redirects, ambiguous JSON, cancellation,
+  in-flight revoke, source-task deletion, Store teardown, no-secret export/state/disk and
+  restart without an authenticated fallback. Invalid private request types never echo values.
+  A real Python TLS peer verifies successful trusted collection and rejects untrusted chains,
+  wrong DNS identity and wrong IP identity before any session header is received. Complete
+  HTTP framing works independently of TLS connection-close behavior.
+- `CUMO_WEB_FRAMEWORK_FIXTURES=/tmp/cumo-web-framework-fixtures cargo test --offline
+  --bin cumo web_scanner -- --include-ignored --test-threads=1` — **59 passed** (68.60 seconds),
+  including M1–M4 native/TLS and real React/Vue/Angular isolated discovery regressions.
+- Clippy with `--bin cumo --tests -- -D warnings` passed; all **48** changed/new Rust files
+  passed changed-file edition-2024 formatting with `skip_children=true`. JavaScript/Python
+  syntax and `git diff --check` passed. No runtime dependency or Cargo lockfile change.
+- UI contracts (75 views), analysis/saved-analysis, surface and auxiliary contracts passed.
+  The new session Playwright suite passed EN/TR and 1440px/390px with all origins mocked:
+  create/assertion/program parameters, cleared secret inputs, preserved other roles,
+  unavailable actions, reference scope, refresh, concurrent revoke and metadata escaping.
+  It also verifies focused drafts cannot cross workspace switches, old forms cannot submit
+  in another workspace, and late creation replies cannot replace the new workspace's data.
+  Native-web, scan-selection and auxiliary browser regression suites passed.
+- `cargo build --release --locked --offline --target-dir target/auxiliary-discovery-build`
+  passed (optimized/LTO, **4m 47s**), with the final implementation and embedded UI.
+- Against that optimized binary, `native_web_sessions_cli_smoke.py`,
+  `native_web_scanner_cli_smoke.py`, `scan_selection_cli_smoke.py` and
+  `auxiliary_discovery_cli_smoke.py` passed. The new stdio/loopback suite imports an
+  observation without scanning, creates/asserts a temporary session, performs role GETs,
+  verifies no secret in export/state/disk and restarts with a missing reference marked
+  unassessed. Explicit refresh/revoke and unobserved-scheme rejection are checked.
+  Existing browser/API configuration, Default TCP/UDP and auxiliary profiles retain
+  their enqueue/restart behavior. Stdio starts no scan workers.
+
+Only public metadata and session references are serializable. Ordinary role responses now
+use the native 32 KiB ceiling rather than curl's former 1 MiB per response; larger/encoded/
+ambiguous responses remain unassessed. Exact-origin cookies/programs are a bounded subset,
+not a complete browser partition/storage implementation. TTL bounds use, without claiming
+memory zeroization or crash recovery. Generic browser/static discovery remains anonymous;
+whole-crawl role-aware evidence/cache identity and renderer integration remain M5 work.
+No public application or competitor was scanned and no Acunetix-equivalent claim follows.
+
+## Native web engine M4 · 2026-10-29
+
+Implementation, limits and deferred work: [webplan.md](../webplan.md#m4-implemented--2026-10-29).
+Optional isolated browser discovery now feeds native scope/transport/parsers and durable
+state/event evidence. Runtime Cargo dependencies and `Cargo.lock` are unchanged; pinned
+Node packages are test-only real framework fixtures, not application runtime dependencies.
+
+- `cargo test --offline --bin cumo -- --test-threads=1` — **2,102 passed,
+  zero failures, 63 ignored** (103.68 seconds).
+- `CUMO_WEB_FRAMEWORK_FIXTURES=/tmp/cumo-web-framework-fixtures cargo test --offline
+  --bin cumo web_scanner -- --include-ignored --test-threads=1` — **59 passed**.
+  This includes real pinned HTTPS, all earlier M1–M3 fixtures and 13 M4 tests covering
+  real React/Vue/Angular, actual worker fetch, history/hash/shadow/frame states, field/query
+  privacy, native transport and evidence linkage, robots/path/redirect enforcement,
+  CSP/encoded/ambiguous responses, resource/event/CPU/RSS/cancellation limits, transient
+  retry exhaustion, API parser limits and workspace export/import/restart/technical HTML.
+- `cargo test --offline --bin cumo chromium:: -- --include-ignored --test-threads=1`
+  — **7 passed** on the final fixed-stack filter implementation. Tests verify actual
+  child/exec socket denial with AF_UNIX IPC preserved, unavailable filter rejection without
+  fallback, real CDP/JavaScript, independent deadline while the owner waits, sparse-file
+  profile bounds and unchanged existing screenshot/PDF behavior.
+- `cargo clippy --offline --bin cumo --tests -- -D warnings` passed. All **40** changed/new
+  Rust files passed changed-file rustfmt checks (edition 2024, `skip_children=true`).
+  JavaScript/Python syntax and `git diff --check` passed. The unrelated legacy generated-file
+  repository-wide formatting issue remains outside this work.
+- UI (75 views), analysis/saved-analysis, surface and auxiliary Node contracts passed.
+  Native-web, scan-selection and auxiliary Playwright suites passed EN/TR and 1440px/390px.
+  New checks cover browser opt-in/limits, preserved dependency/conflict choices, review,
+  state/network evidence and XSS escaping, alongside earlier API import/continuation checks.
+  Browser UI network is mocked; engine runtime tests use only controlled loopback peers.
+- `cargo build --release --locked --offline --target-dir target/auxiliary-discovery-build`
+  passed (optimized/LTO, **5m 12s**). Existing `target/release` ownership was not altered.
+- Against that final compiled binary, `native_web_scanner_cli_smoke.py`,
+  `scan_selection_cli_smoke.py` and `auxiliary_discovery_cli_smoke.py` passed. Browser mode,
+  4 MiB total / 1 MiB resource budgets and typed API settings survive enqueue/restart;
+  invalid limits, parent/conflict settings and unsupported flags are rejected. Stdio starts
+  no scan workers or browsers.
+
+Real framework preparation is reproducible from the fixture manifest/lock:
+
+```sh
+npm ci --prefix tests/fixtures/web-browser --ignore-scripts
+node tools/build-web-browser-fixtures.cjs /tmp/cumo-web-framework-fixtures
+```
+
+Versions: React/React DOM 19.3.1, Vue 3.5.44, Angular 22.2.3, esbuild 0.28.2.
+Bundles were 223,874 / 64,877 / 973,347 bytes; these are real libraries, not simulated
+framework labels. Test packages and generated bundles are excluded from runtime inputs.
+
+Validation here is Linux x86_64 with Chromium and Node 24.21.0 for fixture preparation;
+aarch64 filter constants are implemented but not hardware-certified. Aggregate RSS and
+profile thresholds are observed guards, not hard cgroup ceilings. Normal return/error/
+cancellation/resource stops remove the throwaway profile; abrupt crash recovery remains M12.
+Browser headers/session values are not forwarded, WebSocket message semantics and service-
+worker offline-cache coverage are unassessed, and no authenticated journey/injection or
+commercial parity claim follows. No public application or competitor was scanned.
+
+## Native web engine M3 · 2026-10-29
+
+Implementation and limits: [webplan.md](../webplan.md#m3-implemented--2026-10-29).
+M3 adds shared declarative API inventories, explicit scoped GET discovery and per-binding
+coverage; it does not establish authenticated access or verify injection vulnerabilities.
+
+- `cargo test --offline --bin cumo -- --test-threads=1` — **2,097 passed,
+  zero failures, 50 ignored** (109.92 seconds).
+- `cargo test --offline --bin cumo web_scanner -- --include-ignored --test-threads=2`
+  — **46 passed**, including real pinned loopback HTTPS and 18 new M3 tests. Coverage
+  includes OpenAPI 2/3/3.2 methods/base paths/servers/security/constraints, local/cyclic/
+  remote refs, GraphQL introspection/Unicode SDL, WSDL interfaces/imports, OpenRPC,
+  duplicate JSON keys and parser budgets, no example-value retention, opt-in GETs,
+  template bindings, scope/action/robots exclusion, conflicting declarations, partial
+  binding coverage, matching HTTP evidence, task export/import/restart and technical HTML.
+  Offline preview is tested while holding the workspace lock: no lock, queue or mutation.
+- `cargo clippy --offline --bin cumo --tests -- -D warnings` passed.
+- All **30** changed/new Rust files passed changed-file rustfmt checks with edition 2024
+  and `skip_children=true`; JavaScript/Python syntax and `git diff --check` passed.
+- UI (75 views), analysis, saved-analysis, surface and auxiliary Node contracts passed.
+- `native_web_scanner_browser.cjs` passed EN/TR and 1440px/390px with all network mocked:
+  offline preview/explicit apply without task creation, sanitized typed config, separate
+  GET opt-in, path/budget review, declaration/observation escaping, role HTTP observations,
+  Nuclei-off operation and existing safe continuation preparation. Existing scan-selection
+  and auxiliary-discovery browser suites passed.
+- `cargo build --release --locked --offline --target-dir target/auxiliary-discovery-build`
+  passed against the final implementation/UI (optimized/LTO, 5m 13s). Existing unwritable
+  `target/release` ownership was not changed.
+- Against that compiled binary, `native_web_scanner_cli_smoke.py`,
+  `scan_selection_cli_smoke.py` and `auxiliary_discovery_cli_smoke.py` passed. Offline
+  API parsing creates no task; sanitized catalogs/GET paths/budgets survive enqueue/restart;
+  invalid operation limits, unsupported settings and scope/config conflicts are rejected.
+  Stdio starts no scan workers.
+
+The existing native protocol JSON parser retains its 32 KiB / 128-entry limits. API
+contracts use bounded wider collections (512 entries) with their own operation limits;
+local preview remains 32 KiB, while existing role preview retains its 8 MiB envelope.
+API-only pending paths cannot be resumed without their original contract/eligibility
+context and are counted as omitted. M4–M13 (browser/stateful/injection/advanced transport/
+competitive benchmarking) remain planned. No public target or commercial scanner was
+used; Acunetix parity is not claimed. No dependency or lockfile change was needed.
+
+## Native web engine M2 · 2026-10-29
+
+M2 implementation and limits are recorded in [webplan.md](../webplan.md#m2-implemented--2026-10-29).
+The native engine now has bounded robots/sitemap discovery, allow/deny path policy,
+identifier masking, query/template/pagination limits, matched missing-path controls,
+HTTP status retry/backoff and explicit safe continuation checkpoints.
+
+- `cargo test --offline --bin cumo -- --test-threads=1` — **2,079 passed,
+  zero failures, 50 ignored**.
+- `cargo test --offline --bin cumo web_scanner -- --include-ignored --test-threads=2`
+  — **28 passed**, including the real pinned loopback HTTPS fixture. The 16 new M2
+  tests cover robots precedence/wildcards, hostile/ambiguous sitemap XML, cyclic and
+  capped indexes, exact candidate/query/pagination counters, template limits, privacy,
+  matched/mismatched controls, Retry-After, scoped/private resume, inherited gaps,
+  API pre-enqueue validation/restart, legacy reports and malicious integer bounds.
+- `cargo clippy --offline --bin cumo --tests -- -D warnings` passed.
+- All 19 changed/new Rust files passed changed-file rustfmt checks; JavaScript and
+  Python syntax plus `git diff --check` passed. The earlier unrelated generated-file
+  repository-wide formatting issue remains outside this work.
+- UI, analysis, surface and auxiliary-discovery Node contracts passed.
+- `native_web_scanner_browser.cjs` passed EN/TR and 1440px/390px, including expanded
+  policy/report layouts, metadata/query/retry/privacy serialization, review, coverage,
+  report escaping and **Prepare continuation**. Preparation makes no API request;
+  preview retains exactly one origin/port and disables Nuclei/UDP for that prepared task.
+- Existing `scan_selection_browser.cjs` and `auxiliary_discovery_browser.cjs` passed.
+  Browser target/API traffic is mocked throughout.
+- `cargo build --release --locked --offline --target-dir target/auxiliary-discovery-build`
+  passed. Ownership/permissions of the pre-existing unwritable release directory were
+  not modified.
+- Against that compiled binary, `native_web_scanner_cli_smoke.py`,
+  `scan_selection_cli_smoke.py` and `auxiliary_discovery_cli_smoke.py` passed. M2 options
+  survive enqueue/restart; contradictory robots/path settings, invalid limits and
+  unsupported capability flags are rejected. Stdio starts no scan workers.
+
+Counters describe each run's candidate admission/filtering rather than all DOM nodes;
+continuation templates retain cumulative admission counts. Query values and masked
+pending paths are not persisted/replayed, and omitted work remains visible. Catch-all
+matches do not establish route absence or exploitation. Resume verifies exact scope
+and unchanged policy before target resolution/TCP discovery. The test corpus uses only
+isolated loopback peers; no public application or competitor benchmark was scanned.
+
+Continuations currently use finalized bounded-run checkpoints. Atomic live frontier
+streaming on stop/crash remains M12 work. Robots parsing is conservative ASCII; unsupported
+policy/redirects fail closed. Integer Retry-After up to two seconds is honored; unknown
+transport errors and longer/date-valued retry instructions are not blindly retried.
+SPA/authenticated/API-operation/injection testing remains M3–M13, without a parity claim.
+
+## Native web engine M1 · 2026-10-29
+
+The requested deep implementation program is saved in [webplan.md](../webplan.md).
+M1 adds the first-party bounded static crawler, typed application-surface inventory
+and reused per-page passive assessments. M2–M13 remain explicitly planned; modern
+browser/authenticated/injection coverage and Acunetix parity are not claimed.
+
+- Full Rust suite: `cargo test --offline --bin cumo -- --test-threads=1` —
+  **2,063 passed, zero failures, 50 ignored**. The 11 new ordinary tests cover
+  scoped navigation, value omission, supported/unsupported parsing, budgets,
+  no-I/O cancellation/disable/proxy states, finding identity, historical evidence,
+  API configuration, export/import validation, HTML reporting and store reload.
+- `cargo test --offline --bin cumo web_scanner -- --include-ignored --test-threads=2`
+  — **12 passed**, including a real pinned loopback HTTPS crawler fixture. Temporary
+  certificates/keys are removed; no public target is contacted.
+- Scanner regression filter: **31 passed, one ignored**. Existing append and endpoint
+  retirement tests now also preserve open native-web findings when equivalent web
+  coverage is missing, rather than infer remediation from absence.
+- `cargo clippy --offline --bin cumo --tests -- -D warnings` passed. Changed Rust
+  files passed rustfmt checks; JavaScript/Python syntax and `git diff --check` passed.
+  The previously documented unrelated generated-file formatting issue remains outside scope.
+- UI, analysis, surface and auxiliary-discovery Node contracts passed.
+- `native_web_scanner_browser.cjs` passed with Nuclei disabled, explicit engine opt-in,
+  dependency preservation, preview/enqueue consistency, safe re-analysis options,
+  hostile report escaping and expanded evidence/settings layouts at 1440px/390px,
+  in English and Turkish. Browser target/API traffic is mocked.
+- Existing `scan_selection_browser.cjs` and `auxiliary_discovery_browser.cjs` passed.
+- Offline locked release build passed in `target/auxiliary-discovery-build`, avoiding
+  the existing ownership issue of `target/release` without changing permissions.
+- Against the compiled binary, `native_web_scanner_cli_smoke.py`,
+  `scan_selection_cli_smoke.py` and `auxiliary_discovery_cli_smoke.py` passed:
+  Nuclei-off engine configuration, strict limits/dependencies, unsupported JavaScript
+  flag rejection, enqueue/restart and existing profile behavior. Stdio starts no workers.
+
+Limitations are recorded in the plan ledger and shown in engine reports. In particular,
+M1 inventories forms without submission, omits query values without following query
+links, rejects conservative unsupported URL/HTML cases, and reports compressed bodies
+as unassessed. Path segments remain observed identifiers. Proxy mode cannot silently
+fall back to direct crawler traffic. Coverage-aware negative retests, streaming partial
+persistence, SPA execution, API operations and competitor benchmarking remain later stages.
+
 ## Default port profile and mandatory service identification · 2026-10-28
 
 Implementation, selection rules, provenance and scope limits are documented in

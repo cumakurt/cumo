@@ -151,6 +151,285 @@ fn triage_finding(db: &mut Store, task_id: &str, id: &str, status: &str) -> Resu
     Ok(())
 }
 
+/// Bounded recheck outcome. Evidence bodies and secrets are never retained here.
+enum RecheckOutcome {
+    Confirmed,
+    NotReproduced,
+    Inconclusive { error_class: &'static str },
+}
+
+impl RecheckOutcome {
+    fn label(&self) -> &'static str {
+        match self {
+            Self::Confirmed => "confirmed",
+            Self::NotReproduced => "not_reproduced",
+            Self::Inconclusive { .. } => "inconclusive",
+        }
+    }
+
+    /// Hashes and counters only; safe for history, reports and exports.
+    fn summary(&self, evidence_sha256: &str) -> String {
+        match self {
+            Self::Confirmed => format!(
+                "recheck=confirmed rule_matches=1 evidence_sha256={evidence_sha256} requests=1"
+            ),
+            Self::NotReproduced => format!(
+                "recheck=not_reproduced rule_matches=0 evidence_sha256={evidence_sha256} requests=1"
+            ),
+            Self::Inconclusive { error_class } => format!(
+                "recheck=inconclusive error_class={error_class} evidence_sha256={evidence_sha256} requests=1"
+            ),
+        }
+    }
+}
+
+fn recheck_error_class(error: &str) -> &'static str {
+    let lowered = error.to_ascii_lowercase();
+    if lowered.contains("no independently executable") || lowered.contains("no supported") {
+        "unsupported"
+    } else if lowered.contains("connection")
+        || lowered.contains("unavailable")
+        || lowered.contains("refused")
+        || lowered.contains("resolve")
+    {
+        "unreachable"
+    } else if lowered.contains("inconclusive") {
+        "inconclusive"
+    } else if lowered.contains("scope") || lowered.contains("policy") {
+        "policy"
+    } else {
+        "error"
+    }
+}
+
+/// Append one recheck outcome and mirror it onto the operations case.
+/// Triage status and original evidence stay untouched (monotonic history).
+fn record_finding_recheck(
+    db: &mut Store,
+    task_id: &str,
+    finding_id: &str,
+    outcome: &RecheckOutcome,
+    evidence_sha256: &str,
+) -> Result<Value, String> {
+    let summary = outcome.summary(evidence_sha256);
+    let finding = task_mut(db, task_id)?
+        .findings
+        .iter_mut()
+        .find(|finding| finding.id == finding_id)
+        .ok_or("Finding not found")?;
+    finding.record_recheck(now(), summary.clone());
+    let recorded = finding.clone();
+    if let Some(case) = db
+        .workspace
+        .operations
+        .cases
+        .get_mut(&crate::operations::finding_key(&recorded))
+    {
+        case.history.push(crate::operations::CaseEvent {
+            timestamp: now(),
+            action: "recheck".into(),
+            note: format!(
+                "Finding recheck {}; review state was not automatically changed",
+                outcome.label()
+            ),
+        });
+        if case.history.len() > 128 {
+            case.history.remove(0);
+        }
+    }
+    Ok(json!({
+        "ok": true,
+        "outcome": outcome.label(),
+        "status": recorded.status,
+        "summary": summary,
+    }))
+}
+
+/// One bounded recheck of a recorded finding against its recorded location.
+///
+/// Validation uses the workspace binding and the existing assurance policy.
+/// At most one verification transport runs per attempt: no scan start, no new
+/// target, no credential and no inventory mutation. A completed attempt always
+/// appends a history event; transport failures become `inconclusive`.
+fn finding_recheck(store: &SharedStore, task_id: &str, finding_id: &str) -> Result<Value, String> {
+    let (host, port, finding_type, rule, prior_evidence) = {
+        let db = store.lock().map_err(|_| "Workspace lock failed")?;
+        let task = db
+            .workspace
+            .tasks
+            .iter()
+            .find(|task| task.id == task_id)
+            .ok_or("Task not found")?;
+        let finding = task
+            .findings
+            .iter()
+            .find(|finding| finding.id == finding_id)
+            .ok_or("Finding not found")?;
+        if db.workspace.operations.verifications.iter().any(|v| {
+            v.finding_id == finding_id && matches!(v.status.as_str(), "queued" | "running")
+        }) {
+            return Err("Wait for the current verification".into());
+        }
+        let bound = task
+            .assets
+            .iter()
+            .find(|asset| asset.host == finding.host)
+            .and_then(|asset| {
+                asset
+                    .services
+                    .iter()
+                    .find(|service| service.port == finding.port)
+            });
+        if bound.is_none() {
+            return Err("Finding location has no observed service binding in this task".into());
+        }
+        crate::scan_policy::check(
+            &db.workspace.assurance.policy,
+            std::slice::from_ref(&finding.host),
+            &[finding.port],
+            &Default::default(),
+            false,
+            finding.finding_type == "nuclei_template_match",
+            Some(now()),
+        )?;
+        let rule = if finding.finding_type == "nuclei_template_match"
+            || finding.finding_type == "version_match_candidate"
+        {
+            None
+        } else {
+            Some(
+                crate::vulnerability::catalog()
+                    .iter()
+                    .chain(task.custom_rule_snapshot.iter())
+                    .find(|rule| rule.id == finding.rule_id)
+                    .cloned()
+                    .ok_or(
+                        "This evidence class has no independently executable single-rule check; inspect the recorded evidence or run an authorized assessment",
+                    )?,
+            )
+        };
+        (
+            finding.host.clone(),
+            finding.port,
+            finding.finding_type.clone(),
+            rule,
+            finding.evidence.clone(),
+        )
+    };
+    // At most one bounded verification transport; errors are outcomes, not losses.
+    let attempt: Result<(bool, String), String> = if finding_type == "nuclei_template_match" {
+        let task = {
+            let db = store.lock().map_err(|_| "Workspace lock failed")?;
+            db.workspace
+                .tasks
+                .iter()
+                .find(|task| task.id == task_id)
+                .cloned()
+                .ok_or("Task not found")?
+        };
+        let finding = task
+            .findings
+            .iter()
+            .find(|finding| finding.id == finding_id)
+            .cloned()
+            .ok_or("Finding not found")?;
+        crate::nuclei::verify_finding(&task, &finding)
+    } else if finding_type == "version_match_candidate" {
+        let finding = {
+            let db = store.lock().map_err(|_| "Workspace lock failed")?;
+            db.workspace
+                .tasks
+                .iter()
+                .find(|task| task.id == task_id)
+                .and_then(|task| {
+                    task.findings
+                        .iter()
+                        .find(|finding| finding.id == finding_id)
+                })
+                .cloned()
+                .ok_or("Finding not found")?
+        };
+        crate::scanner::verify_version_candidate(store, &finding)
+    } else {
+        let rule = rule.expect("rule resolved above for exposure observations");
+        crate::scanner::verify_endpoint(&host, port, &rule)
+    };
+    let (outcome, digest_source) = match attempt {
+        Ok((true, evidence)) => (RecheckOutcome::Confirmed, evidence),
+        Ok((false, evidence)) => (RecheckOutcome::NotReproduced, evidence),
+        Err(error) => (
+            RecheckOutcome::Inconclusive {
+                error_class: recheck_error_class(&error),
+            },
+            error,
+        ),
+    };
+    // Hash both the fresh evidence and the prior body so a comparison stays
+    // possible without retaining either body in history.
+    let evidence_sha256 =
+        crate::operations::hash(format!("{digest_source}\0{prior_evidence}").as_bytes());
+    let mut db = store.lock().map_err(|_| "Workspace lock failed")?;
+    db.change(|db| record_finding_recheck(db, task_id, finding_id, &outcome, &evidence_sha256))
+}
+
+/// Parse `baseline`/`current` task identifiers from a two-task comparison query.
+fn two_task_query(query: &str) -> Result<(&str, &str), String> {
+    let mut baseline_id = None;
+    let mut current_id = None;
+    for pair in query.split('&') {
+        let Some((key, value)) = pair.split_once('=') else {
+            return Err("Invalid comparison query".into());
+        };
+        if value.is_empty()
+            || value.len() > 80
+            || !value.chars().all(|character| {
+                character.is_ascii_alphanumeric() || character == '-' || character == '_'
+            })
+        {
+            return Err("Invalid scan task identifier".into());
+        }
+        match key {
+            "baseline" if baseline_id.is_none() => baseline_id = Some(value),
+            "current" if current_id.is_none() => current_id = Some(value),
+            _ => return Err("Unknown or duplicate comparison parameter".into()),
+        }
+    }
+    Ok((
+        baseline_id.ok_or("Missing baseline task")?,
+        current_id.ok_or("Missing current task")?,
+    ))
+}
+
+fn valid_report_task_id(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= 80
+        && value.chars().all(|character| {
+            character.is_ascii_alphanumeric() || character == '-' || character == '_'
+        })
+}
+
+/// Parse the optional `baseline` parameter of a report pack route.
+fn report_baseline(query: &str) -> Result<Option<&str>, String> {
+    if query.is_empty() {
+        return Ok(None);
+    }
+    let mut baseline = None;
+    for pair in query.split('&') {
+        let (key, value) = pair.split_once('=').ok_or("Invalid report query")?;
+        if key != "baseline" {
+            return Err("Unknown report parameter".into());
+        }
+        if baseline.is_some() {
+            return Err("Duplicate baseline parameter".into());
+        }
+        if !valid_report_task_id(value) {
+            return Err("Invalid baseline task identifier".into());
+        }
+        baseline = Some(value);
+    }
+    Ok(baseline)
+}
+
 fn merge_vulnerability_intel(
     db: &mut Store,
     incoming: Vec<crate::vuln_intel::VulnerabilityRecord>,
@@ -294,12 +573,649 @@ fn percent_decode(value: &str) -> String {
     }
     String::from_utf8_lossy(&out).into_owned()
 }
+/// Payload builder for the dedicated web scan launcher.
+///
+/// This module only normalises and validates a request. It performs no DNS
+/// resolution, socket I/O, task creation or workspace mutation, so the UI can
+/// preview the exact task body that `POST /api/tasks` will later accept.
+pub(crate) mod web_scan {
+    use serde::Deserialize;
+    use serde_json::{Value, json};
+    use std::collections::BTreeSet;
+
+    use crate::web_scanner::{
+        Config, MAX_BYTES_CEILING, MAX_DEPTH_CEILING, MAX_PAGES_CEILING, MAX_REQUESTS_CEILING,
+        MAX_SECONDS_CEILING,
+    };
+
+    const MAX_TARGET_BYTES: usize = 2048;
+    const MAX_PATH_BYTES: usize = 1024;
+    const MAX_NAME_CHARS: usize = 120;
+    const MAX_TARGETS: usize = 1000;
+    /// Sized for 1,000 targets of 2,048 bytes each plus the JSON envelope.
+    const MAX_REQUEST_BYTES: usize = 3 * 1024 * 1024;
+
+    /// Unknown fields are rejected so an old client that still sends `limits`
+    /// gets a clear error instead of a silently ignored operator limit.
+    #[derive(Debug, Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Request {
+        #[serde(default)]
+        target: Option<String>,
+        #[serde(default)]
+        targets: Option<Vec<String>>,
+        #[serde(default)]
+        name: Option<String>,
+        #[serde(default)]
+        scheme: Option<String>,
+        #[serde(default)]
+        port: Option<u64>,
+        #[serde(default)]
+        nuclei: Option<bool>,
+        #[serde(default)]
+        profile: Option<String>,
+    }
+
+    /// A profile selects web-scanner family flags and raises each selected
+    /// family's insertion-point cap to the engine maximum (eight for
+    /// reflection, four for every other family) so a preset does not silently
+    /// stop at the conservative default of two.
+    struct Profile {
+        name: &'static str,
+        families: &'static [&'static str],
+    }
+
+    const PROFILES: &[Profile] = &[
+        Profile {
+            name: "full",
+            families: &[
+                "reflection",
+                "markup",
+                "sql",
+                "sql_diff",
+                "traversal",
+                "template",
+                "nosql",
+                "ssrf",
+                "xss_execution",
+                "command",
+                "ldap",
+                "xpath",
+                "crlf",
+            ],
+        },
+        Profile {
+            name: "discovery",
+            families: &[],
+        },
+        Profile {
+            name: "headers",
+            families: &["passive_policy"],
+        },
+        // Reflected XSS uses both the reflection and reflected-markup families.
+        Profile {
+            name: "xss",
+            families: &["reflection", "markup"],
+        },
+        Profile {
+            name: "sqli",
+            families: &["sql", "sql_diff"],
+        },
+        Profile {
+            name: "sql_diff",
+            families: &["sql_diff"],
+        },
+        Profile {
+            name: "sql_timing",
+            families: &["sql_timing"],
+        },
+        Profile {
+            name: "traversal",
+            families: &["traversal"],
+        },
+        Profile {
+            name: "template",
+            families: &["template"],
+        },
+        Profile {
+            name: "nosql",
+            families: &["nosql"],
+        },
+        Profile {
+            name: "ssrf",
+            families: &["ssrf"],
+        },
+        Profile {
+            name: "xss_execution",
+            families: &["xss_execution"],
+        },
+        Profile {
+            name: "command",
+            families: &["command"],
+        },
+        Profile {
+            name: "ldap",
+            families: &["ldap"],
+        },
+        Profile {
+            name: "xpath",
+            families: &["xpath"],
+        },
+        Profile {
+            name: "crlf",
+            families: &["crlf"],
+        },
+    ];
+
+    struct ParsedTarget {
+        host: String,
+        scheme: Option<&'static str>,
+        port: Option<u16>,
+        path: String,
+        explicit_url: bool,
+    }
+
+    struct ResolvedTarget {
+        text: String,
+        host: String,
+        path: String,
+        scheme: &'static str,
+        port: u16,
+    }
+
+    pub(crate) fn prepare(body: &[u8]) -> Result<Value, String> {
+        if body.len() > MAX_REQUEST_BYTES {
+            return Err(format!(
+                "Web scan preparation request exceeds {} KiB",
+                MAX_REQUEST_BYTES / 1024
+            ));
+        }
+        let request: Request = serde_json::from_slice(body)
+            .map_err(|error| format!("Invalid web scan request: {error}"))?;
+        let raw_targets: Vec<&str> = match (request.target.as_deref(), request.targets.as_deref()) {
+            (Some(_), Some(_)) => {
+                return Err("Specify either target or targets, not both".into());
+            }
+            (None, None) => return Err("At least one target is required".into()),
+            (Some(target), None) => vec![target],
+            (None, Some(targets)) => {
+                if targets.is_empty() {
+                    return Err("At least one target is required".into());
+                }
+                if targets.len() > MAX_TARGETS {
+                    return Err(format!("A web scan accepts at most {MAX_TARGETS} targets"));
+                }
+                targets.iter().map(String::as_str).collect()
+            }
+        };
+        let requested_port = resolve_requested_port(request.port)?;
+        let requested_scheme = request.scheme.as_deref().unwrap_or("auto");
+        let mut resolved = Vec::with_capacity(raw_targets.len());
+        let mut normalised = BTreeSet::new();
+        for raw in raw_targets {
+            let target = parse_target(raw)?;
+            let scheme = resolve_scheme(requested_scheme, target.scheme, requested_port)
+                .map_err(|error| format!("{error} for target {raw}"))?;
+            let port = resolve_port(scheme, requested_port, target.port)
+                .map_err(|error| format!("{error} for target {raw}"))?;
+            let text = if target.explicit_url || target.path != "/" {
+                format!(
+                    "{scheme}://{}:{port}{path}",
+                    crate::targets::authority(&target.host),
+                    path = target.path
+                )
+            } else {
+                target.host.clone()
+            };
+            // Re-parse the canonical target so this module and the scan pipeline
+            // cannot disagree about what the task will actually scan.
+            crate::targets::Target::parse(&text)?;
+            if !normalised.insert(text.clone()) {
+                return Err(format!("Duplicate target after normalisation: {text}"));
+            }
+            resolved.push(ResolvedTarget {
+                text,
+                host: target.host,
+                path: target.path,
+                scheme,
+                port,
+            });
+        }
+        let name = resolve_name(request.name.as_deref(), &resolved[0].host)?;
+        let profile = resolve_profile(request.profile.as_deref().unwrap_or("full"))?;
+        let nuclei = request.nuclei.unwrap_or(false);
+
+        // No operator limits: the launcher always sets the internal ceilings.
+        let mut config = Config {
+            enabled: true,
+            max_pages: MAX_PAGES_CEILING,
+            max_requests: MAX_REQUESTS_CEILING,
+            max_depth: MAX_DEPTH_CEILING,
+            max_bytes: MAX_BYTES_CEILING,
+            max_seconds: MAX_SECONDS_CEILING,
+            ..Default::default()
+        };
+        for family in profile.families {
+            apply_family(&mut config, family)?;
+        }
+        // Crawling always runs with bounded directory/path discovery in the launcher.
+        config.discover_paths = true;
+        config.max_path_probes = crate::web_scanner::MAX_DISCOVERY_PATHS;
+        config.sessions.clear();
+        config.validate()?;
+        let advanced = crate::advanced::Options {
+            web_scanner: config,
+            ..Default::default()
+        };
+        crate::advanced::validate(&advanced)?;
+
+        let ports: Vec<u16> = resolved
+            .iter()
+            .map(|target| target.port)
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect();
+        let ports_text = ports
+            .iter()
+            .map(u16::to_string)
+            .collect::<Vec<_>>()
+            .join(",");
+        let targets: Vec<String> = resolved.iter().map(|target| target.text.clone()).collect();
+        let targets_text = targets.join("\n");
+        let schemes: BTreeSet<&str> = resolved.iter().map(|target| target.scheme).collect();
+        let scheme = if schemes.len() == 1 {
+            schemes.first().copied().unwrap_or("http")
+        } else {
+            "mixed"
+        };
+
+        let new_task = crate::model::NewTask {
+            safe_discovery: None,
+            ad_discovery: false,
+            nuclei: Some(nuclei),
+            name: name.clone(),
+            targets: targets_text.clone(),
+            ports: ports_text.clone(),
+            exclusions: String::new(),
+            scheduled_at: 0,
+            assessments: true,
+            advanced: advanced.clone(),
+            rule_ids: None,
+            audit: Default::default(),
+        };
+        // Same scope/limit validation the enqueue path applies, without enqueueing.
+        crate::model::task_endpoints(&new_task)?;
+
+        let mut warnings = vec![
+            "Only the native Cumo web engine is enabled; every other advanced option keeps its default value.".to_string(),
+            format!(
+                "Port discovery covers the union of the per-target HTTP(S) ports ({ports_text}); a bare host is probed on every listed port."
+            ),
+            format!("Profile {} enables {}.", profile.name, describe_profile(profile)),
+            "Crawling and bounded path discovery always run first; detection families start only after the crawl frontier is exhausted and consume the crawl inventory.".to_string(),
+        ];
+        if scheme == "mixed" {
+            warnings.push(
+                "Targets resolve to different schemes; each target keeps its own scheme and the task port list is their union.".into(),
+            );
+        }
+        let rooted = resolved.iter().filter(|target| target.path != "/").count();
+        warnings.push(match rooted {
+            0 => "No URL path was supplied; web discovery starts at each host root.".to_string(),
+            count if count == resolved.len() => {
+                "The URL paths restrict web discovery to those subtrees.".to_string()
+            }
+            _ => "URL paths restrict web discovery to those subtrees; targets without a path start at the host root.".to_string(),
+        });
+        if nuclei {
+            warnings.push(
+                "Nuclei findings are template observations from the installed templates, not confirmed exploitability.".into(),
+            );
+        } else {
+            warnings.push("Nuclei is disabled; only first-party Cumo web checks run.".into());
+        }
+
+        let mut advanced_value = serde_json::to_value(&advanced)
+            .map_err(|_| "Web scan request encoding failed".to_string())?;
+        // `Config` skips empty session lists when serialising; the launcher
+        // contract states the list explicitly so the UI can rely on it.
+        advanced_value["web_scanner"]["sessions"] = json!([]);
+        let request_body = json!({
+            "name": name,
+            "targets": targets_text,
+            "ports": ports_text,
+            "exclusions": "",
+            "assessments": true,
+            "nuclei": nuclei,
+            "advanced": advanced_value,
+        });
+        Ok(json!({
+            "request": request_body,
+            "effective": {
+                "targets": targets,
+                "ports": ports_text,
+                "scheme": scheme,
+                "profile": profile.name,
+                "families": profile.families,
+                "crawl": {"paths": true},
+                "nuclei": nuclei,
+            },
+            "warnings": warnings,
+        }))
+    }
+
+    fn describe_profile(profile: &Profile) -> String {
+        match profile.families {
+            [] => "no detection families (crawl and bounded path discovery only)".into(),
+            ["passive_policy"] => {
+                "passive cookie/header policy checks that run during discovery".into()
+            }
+            families => families.join(", "),
+        }
+    }
+
+    fn resolve_name(raw: Option<&str>, first_host: &str) -> Result<String, String> {
+        let Some(raw) = raw else {
+            // Keep both the character and byte bound so `POST /api/tasks`
+            // accepts the derived name for a maximum-length host too.
+            let mut name = format!("Web scan · {first_host}");
+            while name.chars().count() > MAX_NAME_CHARS || name.len() > MAX_NAME_CHARS {
+                name.pop();
+            }
+            return Ok(name);
+        };
+        let name = raw.trim();
+        if name.is_empty() || name.chars().count() > MAX_NAME_CHARS {
+            return Err(format!(
+                "Web scan name must contain 1 to {MAX_NAME_CHARS} characters"
+            ));
+        }
+        if name.chars().any(char::is_control) {
+            return Err("Web scan name must not contain control characters".into());
+        }
+        // The enqueue path bounds names by bytes; reject here instead of
+        // returning a request `POST /api/tasks` would refuse.
+        if name.len() > MAX_NAME_CHARS {
+            return Err(format!(
+                "Web scan name must be at most {MAX_NAME_CHARS} bytes for task creation"
+            ));
+        }
+        Ok(name.to_string())
+    }
+
+    fn resolve_profile(name: &str) -> Result<&'static Profile, String> {
+        PROFILES
+            .iter()
+            .find(|profile| profile.name == name)
+            .ok_or_else(|| {
+                format!(
+                    "Unknown web scan profile {name}; valid profiles: {}",
+                    PROFILES
+                        .iter()
+                        .map(|profile| profile.name)
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                )
+            })
+    }
+
+    /// Enables exactly one detection family and raises its insertion-point cap
+    /// to the engine maximum. Unselected families stay at their defaults.
+    fn apply_family(config: &mut Config, family: &str) -> Result<(), String> {
+        match family {
+            "reflection" => {
+                config.reflection_checks = true;
+                config.max_reflection_checks = 8;
+            }
+            "markup" => {
+                config.markup_checks = true;
+                config.max_markup_checks = 4;
+            }
+            "sql" => {
+                config.sql_checks = true;
+                config.max_sql_checks = 4;
+            }
+            "sql_diff" => {
+                config.sql_diff_checks = true;
+                config.max_sql_diff_checks = 4;
+            }
+            "sql_timing" => {
+                config.sql_timing_checks = true;
+                config.max_sql_timing_checks = 4;
+            }
+            "traversal" => {
+                config.traversal_checks = true;
+                config.max_traversal_checks = 4;
+            }
+            "template" => {
+                config.template_checks = true;
+                config.max_template_checks = 4;
+            }
+            "nosql" => {
+                config.nosql_checks = true;
+                config.max_nosql_checks = 4;
+            }
+            "ssrf" => {
+                config.ssrf_checks = true;
+                config.max_ssrf_checks = 4;
+            }
+            "xss_execution" => {
+                config.xss_execution_checks = true;
+                config.max_xss_execution_checks = 4;
+            }
+            "command" => {
+                config.command_checks = true;
+                config.max_command_checks = 4;
+            }
+            "ldap" => {
+                config.ldap_checks = true;
+                config.max_ldap_checks = 4;
+            }
+            "xpath" => {
+                config.xpath_checks = true;
+                config.max_xpath_checks = 4;
+            }
+            "crlf" => {
+                config.crlf_checks = true;
+                config.max_crlf_checks = 4;
+            }
+            // Marker only: passive cookie/header policy runs during discovery.
+            "passive_policy" => {}
+            other => return Err(format!("Unknown web scan family {other}")),
+        }
+        Ok(())
+    }
+
+    fn resolve_requested_port(port: Option<u64>) -> Result<Option<u16>, String> {
+        match port {
+            Some(port) if (1..=65535).contains(&port) => Ok(Some(port as u16)),
+            Some(_) => Err("Port must be between 1 and 65535".into()),
+            None => Ok(None),
+        }
+    }
+
+    fn resolve_scheme(
+        requested: &str,
+        url_scheme: Option<&'static str>,
+        requested_port: Option<u16>,
+    ) -> Result<&'static str, String> {
+        match requested {
+            // `auto` follows an explicit URL scheme; for a bare host an explicit port 443
+            // selects HTTPS, everything else stays HTTP.
+            "auto" => Ok(url_scheme.unwrap_or(if requested_port == Some(443) {
+                "https"
+            } else {
+                "http"
+            })),
+            "http" | "https" => {
+                let requested: &'static str = if requested == "https" {
+                    "https"
+                } else {
+                    "http"
+                };
+                if let Some(url) = url_scheme
+                    && url != requested
+                {
+                    return Err(format!(
+                        "Scheme {requested} conflicts with the target URL scheme {url}"
+                    ));
+                }
+                Ok(requested)
+            }
+            _ => Err("Scheme must be auto, http or https".into()),
+        }
+    }
+
+    fn resolve_port(
+        scheme: &str,
+        requested: Option<u16>,
+        url_port: Option<u16>,
+    ) -> Result<u16, String> {
+        match (requested, url_port) {
+            (Some(requested), Some(url)) if requested != url => Err(format!(
+                "Port {requested} conflicts with the target URL port {url}"
+            )),
+            (_, Some(url)) => Ok(url),
+            (Some(port), None) => Ok(port),
+            (None, None) => Ok(if scheme == "https" { 443 } else { 80 }),
+        }
+    }
+
+    fn parse_target(raw: &str) -> Result<ParsedTarget, String> {
+        if raw.is_empty() {
+            return Err("Target is required".into());
+        }
+        if raw.len() > MAX_TARGET_BYTES {
+            return Err("Target exceeds 2048 bytes".into());
+        }
+        if raw.chars().any(char::is_control) {
+            return Err("Target must not contain control characters".into());
+        }
+        if raw.chars().any(char::is_whitespace) {
+            return Err("Target must not contain whitespace".into());
+        }
+        if raw.contains('*') {
+            return Err("Wildcard hosts are not supported; enter one explicit host".into());
+        }
+        if raw.contains('@') {
+            return Err("Credentials in target URLs are not allowed".into());
+        }
+        if raw.contains('#') {
+            return Err("Fragments are not allowed in the target".into());
+        }
+        if raw.contains('\\') {
+            return Err("Target must not contain backslashes".into());
+        }
+
+        if let Some((scheme, rest)) = raw.split_once("://") {
+            let scheme = scheme.to_ascii_lowercase();
+            if !matches!(scheme.as_str(), "http" | "https") {
+                return Err("Only http and https URLs are supported".into());
+            }
+            let parsed = crate::targets::Target::parse(raw)?;
+            let split = rest.find(['/', '?']).unwrap_or(rest.len());
+            let origin = &rest[..split];
+            let url_port = explicit_url_port(origin)?;
+            let path = normalise_path(&parsed.path)?;
+            return Ok(ParsedTarget {
+                host: parsed.host,
+                scheme: Some(if scheme == "https" { "https" } else { "http" }),
+                port: url_port,
+                path,
+                explicit_url: true,
+            });
+        }
+
+        if raw.contains('?') {
+            return Err("Enter an http(s) URL to include a query string".into());
+        }
+        let (host_part, path) = match raw.split_once('/') {
+            Some((host, rest)) => (host, format!("/{rest}")),
+            None => (raw, "/".to_string()),
+        };
+        let host = crate::targets::valid_host(host_part)?;
+        let path = normalise_path(&path)?;
+        if host.parse::<std::net::IpAddr>().is_ok() && path != "/" {
+            return Err("Enter an http(s) URL to combine an IP address with a path".into());
+        }
+        Ok(ParsedTarget {
+            host,
+            scheme: None,
+            port: None,
+            path,
+            explicit_url: false,
+        })
+    }
+
+    /// Returns the port only when the URL authority states one explicitly, so
+    /// the launcher's `port` field can override the scheme default.
+    fn explicit_url_port(origin: &str) -> Result<Option<u16>, String> {
+        let tail = if let Some(rest) = origin.strip_prefix('[') {
+            let end = rest.find(']').ok_or("Unclosed IPv6 URL authority")?;
+            &rest[end + 1..]
+        } else if origin.matches(':').count() > 1 {
+            return Err("IPv6 URL authorities must be bracketed".into());
+        } else {
+            return match origin.rsplit_once(':') {
+                Some((_, port)) => port
+                    .parse::<u16>()
+                    .map(Some)
+                    .map_err(|_| "Invalid URL port".to_string()),
+                None => Ok(None),
+            };
+        };
+        if tail.is_empty() {
+            return Ok(None);
+        }
+        let port = tail
+            .strip_prefix(':')
+            .ok_or("Invalid URL authority")?
+            .parse::<u16>()
+            .map_err(|_| "Invalid URL port".to_string())?;
+        if port == 0 {
+            return Err("URL port must be between 1 and 65535".into());
+        }
+        Ok(Some(port))
+    }
+
+    fn normalise_path(path: &str) -> Result<String, String> {
+        if path.len() > MAX_PATH_BYTES {
+            return Err("Target path exceeds 1024 bytes".into());
+        }
+        let path = if path.starts_with('/') {
+            path.to_string()
+        } else {
+            format!("/{path}")
+        };
+        let bytes = path.as_bytes();
+        for (index, byte) in bytes.iter().enumerate() {
+            if *byte == b'%'
+                && (index + 2 >= bytes.len()
+                    || !bytes[index + 1..index + 3]
+                        .iter()
+                        .all(u8::is_ascii_hexdigit))
+            {
+                return Err("Invalid URL percent encoding".into());
+            }
+        }
+        for segment in path.split('/') {
+            if segment == ".." || segment.eq_ignore_ascii_case("%2e%2e") {
+                return Err("Target path must not contain '..' segments".into());
+            }
+        }
+        Ok(path)
+    }
+}
+
 pub fn dispatch(
     store: &SharedStore,
     method: &str,
     path: &str,
     body: &[u8],
 ) -> Result<Value, String> {
+    if path == "/api/native/web-sessions" || path.starts_with("/api/native/web-sessions/") {
+        return crate::web_sessions::dispatch(store, method, path, body);
+    }
     if path.starts_with("/api/surface/") {
         return crate::surface_api::dispatch(store, method, path, body);
     }
@@ -308,6 +1224,12 @@ pub fn dispatch(
     }
     if path == "/api/detection" || path.starts_with("/api/detection/") {
         return crate::detection_api::dispatch(store, method, path, body);
+    }
+    if method == "POST" && path == "/api/finding/recheck" {
+        let value: Value = decode(body)?;
+        let task_id = value["task_id"].as_str().ok_or("Missing task_id")?;
+        let id = value["id"].as_str().ok_or("Missing finding id")?;
+        return finding_recheck(store, task_id, id);
     }
     if method == "POST" && path == "/api/native/geolocation-kml" {
         if body.len() > 262144 {
@@ -342,6 +1264,20 @@ pub fn dispatch(
             .map_err(|_| "Invalid target preparation request")?;
         return serde_json::to_value(crate::native_target_planner::prepare(request)?)
             .map_err(|_| "Target preparation encoding failed".into());
+    }
+    // Pure payload builder: handled before the workspace lock so a preview can
+    // never create a task or modify the workspace.
+    if method == "POST" && path == "/api/web-scan/prepare" {
+        return web_scan::prepare(body);
+    }
+    if method == "POST" && path == "/api/native/web-api/preview" {
+        if body.len() > 262144 {
+            return Err("API contract preview request exceeds 256 KiB".into());
+        }
+        let request = serde_json::from_slice::<crate::web_scanner::contracts::Preview>(body)
+            .map_err(|_| "Invalid API contract preview request")?;
+        let catalog = crate::web_scanner::contracts::preview(request)?;
+        return Ok(json!({"catalog":catalog,"network_requests":0,"task_created":false}));
     }
     let mut db = store.lock().map_err(|_| "Workspace lock failed")?;
     if method == "POST" && path == "/api/native/saved-analysis" {
@@ -408,6 +1344,40 @@ pub fn dispatch(
     if method == "GET" && path == "/api/network-interfaces" {
         return Ok(json!({"interfaces": crate::net_policy::list_interfaces()}));
     }
+    if method == "GET" && (path == "/api/export/sarif" || path.starts_with("/api/export/sarif/")) {
+        let task_id = path
+            .strip_prefix("/api/export/sarif/")
+            .filter(|value| !value.is_empty() && !value.contains('/'));
+        if path != "/api/export/sarif" && task_id.is_none() {
+            return Err("Task not found".into());
+        }
+        return crate::sarif::export(&db.workspace, task_id);
+    }
+    if method == "GET"
+        && let Some(rest) = path.strip_prefix("/api/report/")
+    {
+        let (route, query) = rest.split_once('?').unwrap_or((rest, ""));
+        let mut segments = route.split('/');
+        let scope_text = segments.next().unwrap_or("");
+        let task_id = segments.next();
+        if segments.next().is_some() {
+            return Err("Route not found".into());
+        }
+        let scope = crate::report::ReportScope::parse(scope_text).ok_or("Unknown report scope")?;
+        let task_id = match task_id {
+            Some(id) if valid_report_task_id(id) => Some(id),
+            Some(_) => return Err("Task selection is invalid".into()),
+            None => None,
+        };
+        let baseline = report_baseline(query)?;
+        let document = crate::report::render_scope(&db, scope, task_id, baseline)?;
+        return Ok(json!({
+            "scope": scope.as_str(),
+            "content_type": "text/html; charset=utf-8",
+            "document": document,
+            "read_only": true,
+        }));
+    }
     if method == "GET" {
         if let Some(tail) = path.strip_prefix("/api/tasks/") {
             let (route, query) = tail.split_once('?').unwrap_or((tail, ""));
@@ -453,28 +1423,7 @@ pub fn dispatch(
             return crate::auth::dictionary_document(profile, &db.workspace.dictionary_overrides);
         }
         if let Some(query) = path.strip_prefix("/api/tasks/compare?") {
-            let mut baseline_id = None;
-            let mut current_id = None;
-            for pair in query.split('&') {
-                let Some((key, value)) = pair.split_once('=') else {
-                    return Err("Invalid scan comparison query".into());
-                };
-                if value.is_empty()
-                    || value.len() > 80
-                    || !value.chars().all(|character| {
-                        character.is_ascii_alphanumeric() || character == '-' || character == '_'
-                    })
-                {
-                    return Err("Invalid scan task identifier".into());
-                }
-                match key {
-                    "baseline" if baseline_id.is_none() => baseline_id = Some(value),
-                    "current" if current_id.is_none() => current_id = Some(value),
-                    _ => return Err("Unknown or duplicate scan comparison parameter".into()),
-                }
-            }
-            let baseline_id = baseline_id.ok_or("Missing baseline task")?;
-            let current_id = current_id.ok_or("Missing current task")?;
+            let (baseline_id, current_id) = two_task_query(query)?;
             let baseline = db
                 .workspace
                 .tasks
@@ -489,6 +1438,30 @@ pub fn dispatch(
                 .ok_or("Current task not found")?;
             return serde_json::to_value(crate::comparison::compare(baseline, current)?)
                 .map_err(|error| error.to_string());
+        }
+        if let Some(query) = path.strip_prefix("/api/tasks/remediation?") {
+            let (baseline_id, current_id) = two_task_query(query)?;
+            let baseline = db
+                .workspace
+                .tasks
+                .iter()
+                .find(|task| task.id == baseline_id)
+                .ok_or("Baseline task not found")?;
+            let current = db
+                .workspace
+                .tasks
+                .iter()
+                .find(|task| task.id == current_id)
+                .ok_or("Current task not found")?;
+            let changes = crate::comparison::remediation_changes(baseline, current)?;
+            // Per-finding trajectory from recorded history complements the
+            // two-task classification without reading a clock.
+            let histories = current
+                .findings
+                .iter()
+                .map(crate::comparison::classify_finding_history)
+                .collect::<Vec<_>>();
+            return Ok(json!({"changes": changes, "histories": histories}));
         }
         return match path {
             "/api/nuclei/status" => {
@@ -531,6 +1504,7 @@ pub fn dispatch(
                     .iter()
                     .map(|task| {
                         let mut value = serde_json::to_value(task).map_err(|e| e.to_string())?;
+                        value["web_finding_contexts"] = json!(crate::web_findings::contexts(task));
                         if let Some(proxy) = value.get("http_proxy").and_then(|v| v.as_str()) {
                             value["http_proxy"] =
                                 json!(crate::net_policy::redact_http_proxy(proxy));
@@ -1027,7 +2001,7 @@ pub fn dispatch(
                     } else { parse_targets(&asset.host)?.len() == 1 };
                     if !valid_host || asset.services.len()>65535 || asset.notes.len()>8000 || asset.tags.len()>300 || asset.services.iter().any(|s|s.port==0 || s.evidence.len()>8192 || s.name.len()>120) {return Err("Invalid imported asset".into());}
                 }
-                if task.findings.iter().any(|f|! ["critical","high","medium","low","info"].contains(&f.severity.as_str()) || !["open","reviewed","accepted","resolved","not_applicable"].contains(&f.status.as_str()) || f.evidence.len()>16000 || f.title.len()>300 || f.references.len()>8 || f.references.iter().any(|url|url.len()>2048 || !(url.starts_with("https://")||url.starts_with("http://"))) || f.cvss_score.is_some_and(|score|!score.is_finite()||!(0.0..=10.0).contains(&score)) || f.history.len()>64 || f.history.iter().any(|event| !["observed","status_changed","intelligence_reassessment"].contains(&event.action.as_str()) || !["open","reviewed","accepted","resolved","not_applicable"].contains(&event.status.as_str()) || event.evidence.len()>16000)) {return Err("Invalid imported finding".into());}
+                if task.findings.iter().any(|f|! ["critical","high","medium","low","info"].contains(&f.severity.as_str()) || !["open","reviewed","accepted","resolved","not_applicable"].contains(&f.status.as_str()) || f.evidence.len()>16000 || f.title.len()>300 || f.references.len()>8 || f.references.iter().any(|url|url.len()>2048 || !(url.starts_with("https://")||url.starts_with("http://"))) || f.cvss_score.is_some_and(|score|!score.is_finite()||!(0.0..=10.0).contains(&score)) || f.history.len()>64 || f.history.iter().any(|event| !["observed","status_changed","intelligence_reassessment",crate::model::FINDING_RECHECK_ACTION].contains(&event.action.as_str()) || !["open","reviewed","accepted","resolved","not_applicable"].contains(&event.status.as_str()) || event.evidence.len()>16000)) {return Err("Invalid imported finding".into());}
                 crate::nuclei::validate_report(&task.nuclei_report)?;
                 task.nuclei=None;task.id=identifier();task.status="imported".into();task.error=None;task.audit.passwords.clear();
             }
@@ -1082,6 +2056,7 @@ pub fn dispatch(
                 }
             }
             if action=="delete" {db.workspace.task_logs.remove(id);}
+            if ["delete","rerun","stop"].contains(&action) {db.web_sessions.revoke_task(id);}
             db.event(format!("Task {action}: {id}"));Ok(json!({"ok":true}))
         }
         }
@@ -1138,6 +2113,115 @@ mod tests {
         let directory = std::env::temp_dir().join(format!("cumo-rule-api-{}", identifier()));
         let store = Arc::new(Mutex::new(Store::open(&directory).unwrap()));
         (directory, store)
+    }
+
+    #[test]
+    fn report_scope_routes_are_read_only_and_validate_requests() {
+        let (directory, store) = rule_test_store();
+        let mut ids = Vec::new();
+        for name in ["Baseline pack", "Current pack"] {
+            let response = dispatch(
+                &store,
+                "POST",
+                "/api/tasks",
+                &serde_json::to_vec(&json!({
+                    "name": name,
+                    "targets": "192.0.2.1",
+                    "ports": "80"
+                }))
+                .unwrap(),
+            )
+            .unwrap();
+            ids.push(response["id"].as_str().unwrap().to_owned());
+        }
+        {
+            let mut db = store.lock().unwrap();
+            for task in &mut db.workspace.tasks {
+                task.status = "completed".into();
+                task.nuclei_report.status = "no_web_targets".into();
+                task.checked = task.total;
+            }
+            let finding = Finding {
+                id: "f-report-pack".into(),
+                host: "192.0.2.1".into(),
+                port: 443,
+                title: "Report <pack> finding".into(),
+                severity: "high".into(),
+                evidence: "body secret-report-token".into(),
+                recommendation: "Review <now>.".into(),
+                rule_id: "web-reflected-markup-fixture".into(),
+                status: "open".into(),
+                history: vec![],
+                finding_type: "web_reflected_markup".into(),
+                confidence: "verified_markup_reflection".into(),
+                vulnerability_id: None,
+                cvss_score: None,
+                known_exploited: false,
+                epss_score: None,
+                epss_percentile: None,
+                references: vec!["https://cwe.mitre.org/data/definitions/79.html".into()],
+            };
+            db.workspace
+                .tasks
+                .iter_mut()
+                .find(|task| task.id == ids[1])
+                .unwrap()
+                .findings
+                .push(finding);
+        }
+        let before = dispatch(&store, "GET", "/api/state", b"").unwrap();
+        for scope in ["executive", "developer", "compliance"] {
+            let value = dispatch(&store, "GET", &format!("/api/report/{scope}"), b"").unwrap();
+            assert_eq!(value["scope"], scope);
+            assert_eq!(value["content_type"], "text/html; charset=utf-8");
+            assert_eq!(value["read_only"], true);
+            let document = value["document"].as_str().unwrap();
+            assert!(document.starts_with("<!doctype html>"));
+            assert!(!document.contains("secret-report-token"));
+            assert_eq!(
+                document,
+                dispatch(&store, "GET", &format!("/api/report/{scope}"), b"").unwrap()["document"]
+                    .as_str()
+                    .unwrap()
+            );
+        }
+        assert_eq!(dispatch(&store, "GET", "/api/state", b"").unwrap(), before);
+        let scoped = dispatch(
+            &store,
+            "GET",
+            &format!("/api/report/developer/{}", ids[1]),
+            b"",
+        )
+        .unwrap();
+        let scoped_document = scoped["document"].as_str().unwrap();
+        assert!(scoped_document.contains("Evidence SHA-256"));
+        assert!(scoped_document.contains("Report &lt;pack&gt; finding"));
+        assert!(!scoped_document.contains("Report <pack> finding"));
+        assert!(dispatch(&store, "GET", "/api/report/unknown", b"").is_err());
+        assert!(dispatch(&store, "GET", "/api/report/executive/missing-task", b"").is_err());
+        assert!(dispatch(&store, "GET", "/api/report/developer/index.html", b"").is_err());
+        assert!(dispatch(&store, "GET", "/api/report/executive?baseline=missing", b"").is_err());
+        let trend = dispatch(
+            &store,
+            "GET",
+            &format!("/api/report/executive/{}?baseline={}", ids[1], ids[0]),
+            b"",
+        )
+        .unwrap();
+        let trend_document = trend["document"].as_str().unwrap();
+        assert!(trend_document.contains("Trend against baseline"));
+        assert!(!trend_document.contains("Trend unavailable"));
+        assert!(
+            dispatch(
+                &store,
+                "GET",
+                &format!("/api/report/executive?baseline={}", ids[0]),
+                b""
+            )
+            .is_err()
+        );
+        drop(store);
+        fs::remove_dir_all(directory).unwrap();
     }
 
     #[test]
@@ -1359,6 +2443,298 @@ mod tests {
                 .all(|finding| finding.status == "reviewed")
         );
         drop(db);
+        drop(store);
+        fs::remove_dir_all(directory).unwrap();
+    }
+
+    fn fixture_finding(id: &str, status: &str) -> Finding {
+        Finding {
+            id: id.into(),
+            host: "192.0.2.1".into(),
+            port: 80,
+            title: "Fixture".into(),
+            severity: "low".into(),
+            evidence: "original evidence body".into(),
+            recommendation: "Review".into(),
+            rule_id: id.into(),
+            status: status.into(),
+            history: vec![],
+            finding_type: "exposure_observation".into(),
+            confidence: "observed".into(),
+            vulnerability_id: None,
+            cvss_score: None,
+            known_exploited: false,
+            epss_score: None,
+            epss_percentile: None,
+            references: Vec::new(),
+        }
+    }
+
+    fn fixture_service(port: u16) -> crate::model::Service {
+        serde_json::from_value(json!({
+            "port": port, "protocol": "TCP", "name": "HTTP",
+            "evidence": "observed", "basis": "fixture"
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn finding_recheck_rejects_unknown_finding_and_missing_observation() {
+        let (directory, store) = rule_test_store();
+        let response = dispatch(
+            &store,
+            "POST",
+            "/api/tasks",
+            br#"{"name":"Recheck fixture","targets":"192.0.2.1","ports":"80"}"#,
+        )
+        .unwrap();
+        let task_id = response["id"].as_str().unwrap().to_owned();
+        {
+            let mut db = store.lock().unwrap();
+            db.workspace.tasks[0].status = "completed".into();
+            db.workspace.tasks[0]
+                .findings
+                .push(fixture_finding("f-missing-bind", "open"));
+        }
+        let body = json!({"task_id":task_id,"id":"no-such-finding"});
+        let missing_finding = dispatch(
+            &store,
+            "POST",
+            "/api/finding/recheck",
+            &serde_json::to_vec(&body).unwrap(),
+        );
+        assert_eq!(missing_finding.unwrap_err(), "Finding not found");
+        let body = json!({"task_id":task_id,"id":"f-missing-bind"});
+        let missing_observation = dispatch(
+            &store,
+            "POST",
+            "/api/finding/recheck",
+            &serde_json::to_vec(&body).unwrap(),
+        );
+        assert_eq!(
+            missing_observation.unwrap_err(),
+            "Finding location has no observed service binding in this task"
+        );
+        let body = json!({"task_id":"no-such-task","id":"f-missing-bind"});
+        assert_eq!(
+            dispatch(
+                &store,
+                "POST",
+                "/api/finding/recheck",
+                &serde_json::to_vec(&body).unwrap()
+            )
+            .unwrap_err(),
+            "Task not found"
+        );
+        {
+            let mut db = store.lock().unwrap();
+            db.workspace.tasks[0].assets.push(crate::model::Asset {
+                host: "192.0.2.1".into(),
+                services: vec![fixture_service(80)],
+                notes: String::new(),
+                tags: String::new(),
+                discovery: Default::default(),
+            });
+            db.workspace.tasks[0]
+                .findings
+                .push(fixture_finding("f-unsupported", "open"));
+        }
+        let body = json!({"task_id":task_id,"id":"f-unsupported"});
+        assert_eq!(
+            dispatch(
+                &store,
+                "POST",
+                "/api/finding/recheck",
+                &serde_json::to_vec(&body).unwrap()
+            )
+            .unwrap_err(),
+            "This evidence class has no independently executable single-rule check; inspect the recorded evidence or run an authorized assessment"
+        );
+        drop(store);
+        fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn finding_recheck_appends_history_and_keeps_triage_monotonic() {
+        let (directory, store) = rule_test_store();
+        let response = dispatch(
+            &store,
+            "POST",
+            "/api/tasks",
+            br#"{"name":"Recheck history","targets":"192.0.2.1","ports":"80"}"#,
+        )
+        .unwrap();
+        let task_id = response["id"].as_str().unwrap().to_owned();
+        {
+            let mut db = store.lock().unwrap();
+            db.workspace.tasks[0].status = "completed".into();
+            db.workspace.tasks[0]
+                .findings
+                .push(fixture_finding("f-recheck", "reviewed"));
+        }
+        for status in ["open", "reviewed", "accepted", "resolved", "not_applicable"] {
+            let mut db = store.lock().unwrap();
+            db.workspace.tasks[0].findings[0].status = status.into();
+            record_finding_recheck(
+                &mut db,
+                &task_id,
+                "f-recheck",
+                &RecheckOutcome::Confirmed,
+                "aa",
+            )
+            .unwrap();
+            record_finding_recheck(
+                &mut db,
+                &task_id,
+                "f-recheck",
+                &RecheckOutcome::NotReproduced,
+                "bb",
+            )
+            .unwrap();
+            let finding = &db.workspace.tasks[0].findings[0];
+            assert_eq!(finding.status, status);
+            assert_eq!(finding.evidence, "original evidence body");
+            assert!(finding.history.len() >= 2);
+            let last = finding.history.last().unwrap();
+            assert_eq!(last.action, FINDING_RECHECK_ACTION);
+            assert_eq!(last.status, status);
+            assert!(last.evidence.starts_with("recheck=not_reproduced"));
+            assert!(
+                finding
+                    .latest_recheck_summary()
+                    .unwrap()
+                    .starts_with("recheck=not_reproduced")
+            );
+            // Idempotent-safe: a repeated attempt appends rather than replaces.
+            let before = finding.history.len();
+            record_finding_recheck(
+                &mut db,
+                &task_id,
+                "f-recheck",
+                &RecheckOutcome::Confirmed,
+                "aa",
+            )
+            .unwrap();
+            assert_eq!(db.workspace.tasks[0].findings[0].history.len(), before + 1);
+            db.workspace.tasks[0].findings[0].history.clear();
+            drop(db);
+        }
+        drop(store);
+        fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn finding_recheck_summary_is_hashes_and_counters_only() {
+        let confirmed = RecheckOutcome::Confirmed.summary("deadbeef");
+        assert_eq!(
+            confirmed,
+            "recheck=confirmed rule_matches=1 evidence_sha256=deadbeef requests=1"
+        );
+        let not_reproduced = RecheckOutcome::NotReproduced.summary("cafe");
+        assert_eq!(
+            not_reproduced,
+            "recheck=not_reproduced rule_matches=0 evidence_sha256=cafe requests=1"
+        );
+        let inconclusive = RecheckOutcome::Inconclusive {
+            error_class: "unreachable",
+        }
+        .summary("feed");
+        assert_eq!(
+            inconclusive,
+            "recheck=inconclusive error_class=unreachable evidence_sha256=feed requests=1"
+        );
+        for summary in [confirmed, not_reproduced, inconclusive] {
+            assert!(!summary.contains("password"));
+            assert!(!summary.contains('\n'));
+            assert!(summary.len() < 200);
+        }
+        assert_eq!(
+            recheck_error_class("Service did not accept a connection"),
+            "unreachable"
+        );
+        assert_eq!(
+            recheck_error_class(
+                "This evidence class has no independently executable single-rule check"
+            ),
+            "unsupported"
+        );
+        assert_eq!(
+            recheck_error_class(
+                "Some endpoint evidence could not be collected; verification is inconclusive"
+            ),
+            "inconclusive"
+        );
+    }
+
+    #[test]
+    fn remediation_comparison_api_is_read_only_and_classifies_histories() {
+        let (directory, store) = rule_test_store();
+        let mut ids = Vec::new();
+        for name in ["Baseline", "Current"] {
+            let response = dispatch(
+                &store,
+                "POST",
+                "/api/tasks",
+                &serde_json::to_vec(&json!({
+                    "name": name, "targets": "192.0.2.1", "ports": "80"
+                }))
+                .unwrap(),
+            )
+            .unwrap();
+            ids.push(response["id"].as_str().unwrap().to_owned());
+        }
+        {
+            let mut db = store.lock().unwrap();
+            for task in &mut db.workspace.tasks {
+                task.status = "completed".into();
+                task.nuclei_report.status = "no_web_targets".into();
+                task.checked = task.total;
+            }
+            let baseline = db
+                .workspace
+                .tasks
+                .iter_mut()
+                .find(|t| t.id == ids[0])
+                .unwrap();
+            baseline.findings = vec![
+                fixture_finding("f-keep", "open"),
+                fixture_finding("f-fix", "open"),
+                fixture_finding("f-gone", "open"),
+            ];
+            let current = db
+                .workspace
+                .tasks
+                .iter_mut()
+                .find(|t| t.id == ids[1])
+                .unwrap();
+            current.findings = vec![
+                fixture_finding("f-keep", "open"),
+                fixture_finding("f-fix", "resolved"),
+                fixture_finding("f-fresh", "open"),
+            ];
+        }
+        let path = format!(
+            "/api/tasks/remediation?baseline={}&current={}",
+            ids[0], ids[1]
+        );
+        let before = dispatch(&store, "GET", "/api/state", b"").unwrap();
+        let result = dispatch(&store, "GET", &path, b"").unwrap();
+        assert_eq!(dispatch(&store, "GET", "/api/state", b"").unwrap(), before);
+        let changes = result["changes"].as_array().unwrap();
+        assert_eq!(changes.len(), 4);
+        let by_rule = |id: &str| {
+            changes.iter().find(|row| row["rule_id"] == id).unwrap()["change"]
+                .as_str()
+                .unwrap()
+                .to_owned()
+        };
+        assert_eq!(by_rule("f-keep"), "persistent");
+        assert_eq!(by_rule("f-fix"), "remediated");
+        assert_eq!(by_rule("f-gone"), "remediated");
+        assert_eq!(by_rule("f-fresh"), "new");
+        let histories = result["histories"].as_array().unwrap();
+        assert_eq!(histories.len(), 3);
+        assert!(histories.iter().any(|row| row["change"] == "new"));
         drop(store);
         fs::remove_dir_all(directory).unwrap();
     }
@@ -2751,6 +4127,645 @@ mod tests {
             )
             .is_err()
         );
+        drop(store);
+        fs::remove_dir_all(directory).unwrap();
+    }
+
+    fn sarif_finding(id: &str, rule_id: &str) -> Finding {
+        Finding {
+            id: id.into(),
+            host: "192.0.2.1".into(),
+            port: 443,
+            title: format!("SARIF {id}"),
+            severity: "high".into(),
+            evidence: format!("evidence {id}"),
+            recommendation: "Apply the vendor update".into(),
+            rule_id: rule_id.into(),
+            status: "open".into(),
+            history: vec![],
+            finding_type: "exposure_observation".into(),
+            confidence: "observed".into(),
+            vulnerability_id: Some("CVE-2024-0001".into()),
+            cvss_score: None,
+            known_exploited: false,
+            epss_score: None,
+            epss_percentile: None,
+            references: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn sarif_export_routes_are_read_only_and_task_scoped() {
+        let (directory, store) = rule_test_store();
+        let first = dispatch(
+            &store,
+            "POST",
+            "/api/tasks",
+            br#"{"name":"SARIF first","targets":"192.0.2.1","ports":"443"}"#,
+        )
+        .unwrap()["id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let second = dispatch(
+            &store,
+            "POST",
+            "/api/tasks",
+            br#"{"name":"SARIF second","targets":"192.0.2.2","ports":"443"}"#,
+        )
+        .unwrap()["id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        assert_ne!(first, second);
+        {
+            let mut db = store.lock().unwrap();
+            for task in &mut db.workspace.tasks {
+                let id = if task.id == first { "f1" } else { "f2" };
+                task.findings.push(sarif_finding(id, "cumo-sarif-rule"));
+            }
+        }
+        let before = serde_json::to_value(&store.lock().unwrap().workspace.tasks).unwrap();
+        let all = dispatch(&store, "GET", "/api/export/sarif", b"").unwrap();
+        assert_eq!(all["version"], "2.1.0");
+        assert_eq!(all["runs"].as_array().unwrap().len(), 1);
+        assert_eq!(all["runs"][0]["results"].as_array().unwrap().len(), 2);
+        assert_eq!(
+            all["runs"][0]["tool"]["driver"]["rules"]
+                .as_array()
+                .unwrap()
+                .len(),
+            1
+        );
+        let scoped = dispatch(&store, "GET", &format!("/api/export/sarif/{first}"), b"").unwrap();
+        assert_eq!(scoped["runs"][0]["results"].as_array().unwrap().len(), 1);
+        assert_eq!(
+            scoped["runs"][0]["results"][0]["properties"]["host"],
+            "192.0.2.1"
+        );
+        assert_eq!(
+            dispatch(&store, "GET", "/api/export/sarif/missing", b"").unwrap_err(),
+            "Task not found"
+        );
+        assert!(dispatch(&store, "GET", "/api/export/sarif/", b"").is_err());
+        assert!(dispatch(&store, "GET", "/api/export/sarif/a/b", b"").is_err());
+        let after = serde_json::to_value(&store.lock().unwrap().workspace.tasks).unwrap();
+        assert_eq!(before, after);
+        let statuses = after
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|task| task["status"].as_str().unwrap().to_owned())
+            .collect::<Vec<_>>();
+        assert_eq!(statuses, vec!["queued", "queued"]);
+        drop(store);
+        fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn sarif_export_omits_synthetic_secret_markers() {
+        let (directory, store) = rule_test_store();
+        let task_id = dispatch(
+            &store,
+            "POST",
+            "/api/tasks",
+            br#"{"name":"SARIF secrets","targets":"192.0.2.1","ports":"443"}"#,
+        )
+        .unwrap()["id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        {
+            let mut db = store.lock().unwrap();
+            let mut finding = sarif_finding("f1", "cumo-sarif-rule");
+            finding.evidence = "password=synthetic-password-marker token=synthetic-token-marker http://user:synthetic-proxy-marker@192.0.2.1/login".into();
+            db.workspace.tasks[0].findings.push(finding);
+        }
+        let export = dispatch(&store, "GET", &format!("/api/export/sarif/{task_id}"), b"").unwrap();
+        let serialized = export.to_string();
+        for marker in [
+            "synthetic-password-marker",
+            "synthetic-token-marker",
+            "synthetic-proxy-marker",
+        ] {
+            assert!(!serialized.contains(marker), "{marker} leaked");
+        }
+        assert!(serialized.contains("[redacted]"));
+        drop(store);
+        fs::remove_dir_all(directory).unwrap();
+    }
+
+    fn web_prepare(value: Value) -> Result<Value, String> {
+        web_scan::prepare(&serde_json::to_vec(&value).unwrap())
+    }
+
+    const WEB_FAMILY_FLAGS: &[(&str, &str)] = &[
+        ("reflection", "reflection_checks"),
+        ("markup", "markup_checks"),
+        ("sql", "sql_checks"),
+        ("sql_diff", "sql_diff_checks"),
+        ("sql_timing", "sql_timing_checks"),
+        ("traversal", "traversal_checks"),
+        ("template", "template_checks"),
+        ("nosql", "nosql_checks"),
+        ("ssrf", "ssrf_checks"),
+        ("xss_execution", "xss_execution_checks"),
+        ("command", "command_checks"),
+        ("ldap", "ldap_checks"),
+        ("xpath", "xpath_checks"),
+        ("crlf", "crlf_checks"),
+    ];
+
+    fn configured_family(value: &Value, flag: &str) -> bool {
+        value["request"]["advanced"]["web_scanner"][flag]
+            .as_bool()
+            .unwrap_or(false)
+    }
+
+    fn assert_launcher_ceilings(scanner: &Value) {
+        assert_eq!(scanner["enabled"], true);
+        assert_eq!(scanner["max_pages"], crate::web_scanner::MAX_PAGES_CEILING);
+        assert_eq!(
+            scanner["max_requests"],
+            crate::web_scanner::MAX_REQUESTS_CEILING
+        );
+        assert_eq!(scanner["max_depth"], crate::web_scanner::MAX_DEPTH_CEILING);
+        assert_eq!(scanner["max_bytes"], crate::web_scanner::MAX_BYTES_CEILING);
+        assert_eq!(
+            scanner["max_seconds"],
+            crate::web_scanner::MAX_SECONDS_CEILING
+        );
+    }
+
+    #[test]
+    fn web_scan_normalises_ip_domain_url_and_path_targets() {
+        let ip = web_prepare(json!({"target": "192.0.2.10"})).unwrap();
+        assert_eq!(ip["effective"]["scheme"], "http");
+        assert_eq!(ip["effective"]["targets"], json!(["192.0.2.10"]));
+        assert_eq!(ip["effective"]["ports"], "80");
+        assert_eq!(ip["effective"]["profile"], "full");
+        assert_eq!(ip["request"]["targets"], "192.0.2.10");
+        assert_eq!(ip["request"]["ports"], "80");
+        assert_eq!(ip["request"]["name"], "Web scan · 192.0.2.10");
+        assert_eq!(ip["request"]["assessments"], true);
+        assert_eq!(ip["request"]["nuclei"], false);
+        assert_launcher_ceilings(&ip["request"]["advanced"]["web_scanner"]);
+        assert_eq!(
+            ip["request"]["advanced"]["web_scanner"]["sessions"],
+            json!([])
+        );
+        assert!(
+            ip["effective"]["families"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|family| family == "reflection")
+        );
+        assert_eq!(ip["effective"]["crawl"]["paths"], true);
+
+        let domain = web_prepare(json!({"target": "EXAMPLE.COM"})).unwrap();
+        assert_eq!(domain["effective"]["targets"], json!(["example.com"]));
+        assert_eq!(domain["request"]["targets"], "example.com");
+
+        let url = web_prepare(json!({"target": "https://example.com/app"})).unwrap();
+        assert_eq!(url["effective"]["scheme"], "https");
+        assert_eq!(
+            url["effective"]["targets"],
+            json!(["https://example.com:443/app"])
+        );
+        assert_eq!(url["request"]["targets"], "https://example.com:443/app");
+        assert_eq!(url["request"]["ports"], "443");
+
+        let relative_path = web_prepare(json!({"target": "example.com/app"})).unwrap();
+        assert_eq!(relative_path["effective"]["scheme"], "http");
+        assert_eq!(
+            relative_path["request"]["targets"],
+            "http://example.com:80/app"
+        );
+
+        let ipv6 = web_prepare(json!({"target": "2001:db8::1"})).unwrap();
+        assert_eq!(ipv6["effective"]["targets"], json!(["2001:db8::1"]));
+        assert_eq!(ipv6["request"]["targets"], "2001:db8::1");
+
+        let ipv6_url = web_prepare(json!({"target": "http://[2001:db8::1]/x"})).unwrap();
+        assert_eq!(ipv6_url["request"]["targets"], "http://[2001:db8::1]:80/x");
+    }
+
+    #[test]
+    fn web_scan_accepts_target_lists_and_unions_their_ports() {
+        let mixed = web_prepare(json!({
+            "targets": ["example.com", "https://app.test/x", "192.0.2.1"]
+        }))
+        .unwrap();
+        assert_eq!(
+            mixed["effective"]["targets"],
+            json!(["example.com", "https://app.test:443/x", "192.0.2.1"])
+        );
+        assert_eq!(mixed["effective"]["ports"], "80,443");
+        assert_eq!(mixed["effective"]["scheme"], "mixed");
+        assert_eq!(
+            mixed["request"]["targets"],
+            "example.com\nhttps://app.test:443/x\n192.0.2.1"
+        );
+        assert_eq!(mixed["request"]["ports"], "80,443");
+
+        let explicit_ports = web_prepare(json!({
+            "targets": ["http://a.test:8080/", "https://b.test:8443/"]
+        }))
+        .unwrap();
+        assert_eq!(explicit_ports["effective"]["ports"], "8080,8443");
+        assert_eq!(explicit_ports["effective"]["scheme"], "mixed");
+
+        let uniform =
+            web_prepare(json!({"targets": ["https://a.test", "https://b.test"]})).unwrap();
+        assert_eq!(uniform["effective"]["ports"], "443");
+        assert_eq!(uniform["effective"]["scheme"], "https");
+
+        // `target` and `targets` are alternatives, never combined.
+        let both =
+            web_prepare(json!({"target": "example.com", "targets": ["a.test"]})).unwrap_err();
+        assert!(both.contains("either target or targets"));
+
+        // Duplicates are rejected after normalisation (case folding included).
+        let duplicate =
+            web_prepare(json!({"targets": ["example.com", "EXAMPLE.COM"]})).unwrap_err();
+        assert!(duplicate.contains("Duplicate target"));
+    }
+
+    #[test]
+    fn web_scan_applies_scheme_and_port_precedence_per_target() {
+        let https = web_prepare(json!({"target": "example.com", "scheme": "https"})).unwrap();
+        assert_eq!(https["effective"]["scheme"], "https");
+        assert_eq!(https["effective"]["ports"], "443");
+
+        let explicit_port_wins =
+            web_prepare(json!({"target": "https://example.com/app", "port": 8443})).unwrap();
+        assert_eq!(explicit_port_wins["effective"]["ports"], "8443");
+        assert_eq!(
+            explicit_port_wins["request"]["targets"],
+            "https://example.com:8443/app"
+        );
+
+        let matching_url_port =
+            web_prepare(json!({"target": "https://example.com:8443/app", "port": 8443})).unwrap();
+        assert_eq!(matching_url_port["effective"]["ports"], "8443");
+
+        let url_port_only = web_prepare(json!({"target": "http://example.com:8080/"})).unwrap();
+        assert_eq!(url_port_only["effective"]["scheme"], "http");
+        assert_eq!(url_port_only["effective"]["ports"], "8080");
+
+        let conflict = web_prepare(
+            json!({"target": "https://example.com:8443/app", "scheme": "auto", "port": 9443}),
+        )
+        .unwrap_err();
+        assert!(conflict.contains("conflicts with the target URL port"));
+        assert!(conflict.contains("https://example.com:8443/app"));
+
+        let multi_conflict = web_prepare(json!({
+            "targets": ["example.com", "https://app.test:8443/x"],
+            "port": 9443
+        }))
+        .unwrap_err();
+        assert!(multi_conflict.contains("conflicts with the target URL port"));
+        assert!(multi_conflict.contains("https://app.test:8443/x"));
+
+        let scheme_conflict =
+            web_prepare(json!({"target": "https://example.com", "scheme": "http"})).unwrap_err();
+        assert!(scheme_conflict.contains("conflicts with the target URL scheme"));
+
+        assert!(web_prepare(json!({"target": "example.com", "port": 0})).is_err());
+        assert!(web_prepare(json!({"target": "example.com", "port": 65536})).is_err());
+        assert!(web_prepare(json!({"target": "example.com", "scheme": "ftp"})).is_err());
+    }
+
+    #[test]
+    fn web_scan_rejects_ambiguous_or_hostile_targets() {
+        let cases = [
+            json!({}),
+            json!({"targets": []}),
+            json!({"target": ""}),
+            json!({"targets": [""]}),
+            json!({"target": "https://user:pass@example.com/"}),
+            json!({"target": "https://example.com/#fragment"}),
+            json!({"target": "ftp://example.com/"}),
+            json!({"target": "*.example.com"}),
+            json!({"target": "example.com\n"}),
+            json!({"target": "example.com:8080"}),
+            json!({"target": "example.com?x=1"}),
+            json!({"target": "example.com/../etc"}),
+            json!({"target": "192.0.2.10/app"}),
+            json!({"target": "a".repeat(2049)}),
+            json!({"targets": ["a".repeat(2049)]}),
+        ];
+        for case in cases {
+            let error = web_prepare(case.clone()).unwrap_err();
+            assert!(!error.is_empty(), "{case}");
+        }
+        let oversized = format!(
+            "{{\"target\":\"example.com\",\"pad\":\"{}\"}}",
+            "a".repeat(9000)
+        );
+        assert!(
+            dispatch(
+                &std::sync::Arc::new(std::sync::Mutex::new(
+                    Store::open(
+                        &std::env::temp_dir().join(format!("cumo-web-scan-body-{}", identifier()))
+                    )
+                    .unwrap(),
+                )),
+                "POST",
+                "/api/web-scan/prepare",
+                oversized.as_bytes(),
+            )
+            .is_err()
+        );
+        const MAX_REQUEST_BYTES: usize = 3 * 1024 * 1024;
+        assert!(
+            web_scan::prepare(&vec![b' '; MAX_REQUEST_BYTES + 1])
+                .unwrap_err()
+                .contains("exceeds")
+        );
+    }
+
+    #[test]
+    fn web_scan_names_are_bounded_and_trimmed() {
+        let default =
+            web_prepare(json!({"targets": ["https://app.test/x", "example.com"]})).unwrap();
+        assert_eq!(default["request"]["name"], "Web scan · app.test");
+
+        let custom =
+            web_prepare(json!({"target": "example.com", "name": "  Quarter close  "})).unwrap();
+        assert_eq!(custom["request"]["name"], "Quarter close");
+        assert_eq!(custom["effective"]["profile"], "full");
+
+        let empty = web_prepare(json!({"target": "example.com", "name": "   "})).unwrap_err();
+        assert!(empty.contains("1 to 120 characters"));
+        let oversized =
+            web_prepare(json!({"target": "example.com", "name": "a".repeat(121)})).unwrap_err();
+        assert!(oversized.contains("1 to 120 characters"));
+        let control =
+            web_prepare(json!({"target": "example.com", "name": "a\u{0007}b"})).unwrap_err();
+        assert!(control.contains("control characters"));
+    }
+
+    #[test]
+    fn web_scan_profiles_map_to_exactly_their_families() {
+        let profiles: &[(&str, &[&str])] = &[
+            (
+                "full",
+                &[
+                    "reflection",
+                    "markup",
+                    "sql",
+                    "sql_diff",
+                    "traversal",
+                    "template",
+                    "nosql",
+                    "ssrf",
+                    "xss_execution",
+                    "command",
+                    "ldap",
+                    "xpath",
+                    "crlf",
+                ],
+            ),
+            ("discovery", &[]),
+            ("headers", &[]),
+            ("xss", &["reflection", "markup"]),
+            ("sqli", &["sql", "sql_diff"]),
+            ("sql_diff", &["sql_diff"]),
+            ("sql_timing", &["sql_timing"]),
+            ("traversal", &["traversal"]),
+            ("template", &["template"]),
+            ("nosql", &["nosql"]),
+            ("ssrf", &["ssrf"]),
+            ("xss_execution", &["xss_execution"]),
+            ("command", &["command"]),
+            ("ldap", &["ldap"]),
+            ("xpath", &["xpath"]),
+            ("crlf", &["crlf"]),
+        ];
+        for (profile, families) in profiles {
+            let value = web_prepare(json!({"target": "example.com", "profile": profile}))
+                .unwrap_or_else(|error| panic!("{profile}: {error}"));
+            let scanner = &value["request"]["advanced"]["web_scanner"];
+            assert_launcher_ceilings(scanner);
+            for (family, flag) in WEB_FAMILY_FLAGS {
+                assert_eq!(
+                    configured_family(&value, flag),
+                    families.contains(family),
+                    "{profile} must set {flag}={}",
+                    families.contains(family)
+                );
+                let cap = if *family == "reflection" { 8 } else { 4 };
+                let max_key = format!("max_{flag}");
+                if families.contains(family) {
+                    assert_eq!(
+                        scanner[&max_key], cap,
+                        "{profile} must raise {max_key} to the engine maximum"
+                    );
+                }
+            }
+            // Fixture-only and slow families stay opt-in.
+            assert!(!configured_family(&value, "stored_xss_checks"));
+            assert!(!configured_family(&value, "xxe_checks"));
+            let effective_families: Vec<&str> = value["effective"]["families"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|family| family.as_str().unwrap())
+                .collect();
+            if *profile == "headers" {
+                assert_eq!(effective_families, ["passive_policy"]);
+            } else {
+                assert_eq!(effective_families, *families);
+            }
+        }
+        // `full` never turns on the slow time-based family.
+        let full = web_prepare(json!({"target": "example.com", "profile": "full"})).unwrap();
+        assert!(!configured_family(&full, "sql_timing_checks"));
+    }
+
+    #[test]
+    fn web_scan_unknown_profile_lists_the_valid_profiles() {
+        let error =
+            web_prepare(json!({"target": "example.com", "profile": "everything"})).unwrap_err();
+        assert!(error.contains("Unknown web scan profile"));
+        for profile in ["full", "discovery", "headers", "sqli", "crlf"] {
+            assert!(error.contains(profile), "{profile} missing from {error}");
+        }
+    }
+
+    #[test]
+    fn web_scan_rejects_operator_limits_and_uses_internal_ceilings() {
+        for limits in [
+            json!({"pages": 8}),
+            json!({"requests": 12, "depth": 2}),
+            json!({"kib": 256, "seconds": 10}),
+        ] {
+            let error = web_prepare(json!({"target": "example.com", "limits": limits.clone()}))
+                .unwrap_err();
+            assert!(error.contains("limits"), "{limits}: {error}");
+        }
+
+        let prepared = web_prepare(json!({"target": "example.com"})).unwrap();
+        let scanner = &prepared["request"]["advanced"]["web_scanner"];
+        assert_launcher_ceilings(scanner);
+        // A launcher request carrying the ceilings validates against the real
+        // scanner configuration, and one larger than a ceiling is rejected.
+        let accepted = crate::web_scanner::Config {
+            enabled: true,
+            max_pages: crate::web_scanner::MAX_PAGES_CEILING,
+            max_requests: crate::web_scanner::MAX_REQUESTS_CEILING,
+            max_depth: crate::web_scanner::MAX_DEPTH_CEILING,
+            max_bytes: crate::web_scanner::MAX_BYTES_CEILING,
+            max_seconds: crate::web_scanner::MAX_SECONDS_CEILING,
+            ..Default::default()
+        };
+        accepted.validate().unwrap();
+        for oversized in [
+            crate::web_scanner::Config {
+                max_pages: crate::web_scanner::MAX_PAGES_CEILING + 1,
+                ..accepted.clone()
+            },
+            crate::web_scanner::Config {
+                max_requests: crate::web_scanner::MAX_REQUESTS_CEILING + 1,
+                ..accepted.clone()
+            },
+            crate::web_scanner::Config {
+                max_depth: crate::web_scanner::MAX_DEPTH_CEILING + 1,
+                ..accepted.clone()
+            },
+            crate::web_scanner::Config {
+                max_bytes: crate::web_scanner::MAX_BYTES_CEILING + 1,
+                ..accepted.clone()
+            },
+            crate::web_scanner::Config {
+                max_seconds: crate::web_scanner::MAX_SECONDS_CEILING + 1,
+                ..accepted
+            },
+        ] {
+            assert!(oversized.validate().is_err());
+        }
+    }
+
+    #[test]
+    fn web_scan_target_lists_are_bounded() {
+        let targets: Vec<String> = (0..1000)
+            .map(|index| format!("host{index}.example"))
+            .collect();
+        let prepared = web_prepare(json!({ "targets": targets })).unwrap();
+        assert_eq!(
+            prepared["effective"]["targets"].as_array().unwrap().len(),
+            1000
+        );
+        assert_eq!(
+            prepared["request"]["targets"]
+                .as_str()
+                .unwrap()
+                .lines()
+                .count(),
+            1000
+        );
+        assert_eq!(prepared["request"]["ports"], "80");
+
+        let too_many: Vec<String> = (0..=1000)
+            .map(|index| format!("host{index}.example"))
+            .collect();
+        let error = web_prepare(json!({ "targets": too_many })).unwrap_err();
+        assert!(error.contains("at most 1000 targets"));
+    }
+
+    #[test]
+    fn web_scan_prepare_is_read_only_and_starts_no_scan() {
+        let (directory, store) = rule_test_store();
+        {
+            let mut db = store.lock().unwrap();
+            db.workspace.tasks.clear();
+            db.workspace.events.clear();
+        }
+        let before = serde_json::to_value(&store.lock().unwrap().workspace).unwrap();
+        let response = dispatch(
+            &store,
+            "POST",
+            "/api/web-scan/prepare",
+            br#"{"targets":["example.com"],"scheme":"auto","port":443,"nuclei":true,"profile":"full"}"#,
+        )
+        .unwrap();
+        assert_eq!(response["effective"]["scheme"], "https");
+        assert_eq!(response["effective"]["ports"], "443");
+        assert!(response["request"].is_object());
+        assert!(response["warnings"].as_array().unwrap().len() >= 5);
+        let after = serde_json::to_value(&store.lock().unwrap().workspace).unwrap();
+        assert_eq!(before, after);
+        let db = store.lock().unwrap();
+        assert!(db.workspace.tasks.is_empty());
+        assert!(db.workspace.events.is_empty());
+        drop(db);
+        drop(store);
+        fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn web_scan_derived_request_is_accepted_by_task_creation() {
+        let (directory, store) = rule_test_store();
+        let prepared = dispatch(
+            &store,
+            "POST",
+            "/api/web-scan/prepare",
+            br#"{"targets":["https://192.0.2.1/app","example.com"],"name":"Quarter close","nuclei":true,"profile":"xss"}"#,
+        )
+        .unwrap();
+        let created = dispatch(
+            &store,
+            "POST",
+            "/api/tasks",
+            &serde_json::to_vec(&prepared["request"]).unwrap(),
+        )
+        .unwrap();
+        let id = created["id"].as_str().unwrap();
+        let db = store.lock().unwrap();
+        let task = db
+            .workspace
+            .tasks
+            .iter()
+            .find(|task| task.id == id)
+            .unwrap();
+        assert_eq!(task.name, "Quarter close");
+        assert_eq!(task.targets, "https://192.0.2.1:443/app\nexample.com");
+        assert_eq!(task.ports, "80,443");
+        assert!(task.assessments);
+        assert!(task.nuclei.is_some());
+        assert!(task.advanced.web_scanner.enabled);
+        assert_eq!(
+            task.advanced.web_scanner.max_pages,
+            crate::web_scanner::MAX_PAGES_CEILING
+        );
+        assert_eq!(
+            task.advanced.web_scanner.max_requests,
+            crate::web_scanner::MAX_REQUESTS_CEILING
+        );
+        assert_eq!(
+            task.advanced.web_scanner.max_depth,
+            crate::web_scanner::MAX_DEPTH_CEILING
+        );
+        assert_eq!(
+            task.advanced.web_scanner.max_bytes,
+            crate::web_scanner::MAX_BYTES_CEILING
+        );
+        assert_eq!(
+            task.advanced.web_scanner.max_seconds,
+            crate::web_scanner::MAX_SECONDS_CEILING
+        );
+        assert_eq!(task.advanced.web_scanner.max_reflection_checks, 8);
+        assert_eq!(task.advanced.web_scanner.max_markup_checks, 4);
+        assert!(task.advanced.web_scanner.reflection_checks);
+        assert!(task.advanced.web_scanner.markup_checks);
+        assert!(!task.advanced.web_scanner.sql_checks);
+        assert!(task.advanced.web_scanner.sessions.is_empty());
+        assert!(task.advanced.tcp);
+        assert_eq!(task.status, "queued");
+        drop(db);
         drop(store);
         fs::remove_dir_all(directory).unwrap();
     }

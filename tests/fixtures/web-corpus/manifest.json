@@ -1,0 +1,273 @@
+{
+  "schema": "cumo.web_corpus/1",
+  "corpus_version": 1,
+  "title": "Cumo pinned modern-web fixture corpus",
+  "description": "Synthetic, local-only positive and negative modern-web cases for reproducible M13 measurement. No live target and no third-party application content.",
+  "cases": [
+    {
+      "id": "reflected-markup-positive",
+      "family": "WSTG-INPV",
+      "topic": "reflected-markup",
+      "polarity": "positive",
+      "expected": "typed query input observed; reflected markup confirmed",
+      "files": [
+        "page.html",
+        "reflect.js"
+      ]
+    },
+    {
+      "id": "reflected-markup-negative",
+      "family": "WSTG-INPV",
+      "topic": "reflected-markup",
+      "polarity": "negative",
+      "expected": "reflected markup correctly absent",
+      "files": [
+        "page.html",
+        "reflect.js"
+      ]
+    },
+    {
+      "id": "sql-error-positive",
+      "family": "WSTG-ERRH",
+      "topic": "sql-error-signature",
+      "polarity": "positive",
+      "expected": "SQL error signature confirmed",
+      "files": [
+        "body.html",
+        "response.json"
+      ]
+    },
+    {
+      "id": "sql-error-negative",
+      "family": "WSTG-ERRH",
+      "topic": "sql-error-signature",
+      "polarity": "negative",
+      "expected": "SQL error signature correctly absent",
+      "files": [
+        "body.html",
+        "response.json"
+      ]
+    },
+    {
+      "id": "cookie-policy-positive",
+      "family": "WSTG-SESS",
+      "topic": "cookie-policy",
+      "polarity": "positive",
+      "expected": "cookie without HttpOnly",
+      "files": [
+        "body.html",
+        "response.json"
+      ]
+    },
+    {
+      "id": "cookie-policy-negative",
+      "family": "WSTG-SESS",
+      "topic": "cookie-policy",
+      "polarity": "negative",
+      "expected": "cookie policy attributes present",
+      "files": [
+        "body.html",
+        "response.json"
+      ]
+    },
+    {
+      "id": "security-headers-positive",
+      "family": "WSTG-CONF-02",
+      "topic": "security-headers",
+      "polarity": "positive",
+      "expected": "security header policy absent",
+      "files": [
+        "body.html",
+        "response.json"
+      ]
+    },
+    {
+      "id": "security-headers-negative",
+      "family": "WSTG-CONF-02",
+      "topic": "security-headers",
+      "polarity": "negative",
+      "expected": "security header policy present",
+      "files": [
+        "body.html",
+        "response.json"
+      ]
+    },
+    {
+      "id": "cors-positive",
+      "family": "WSTG-CONF-02",
+      "topic": "cors-config",
+      "polarity": "positive",
+      "expected": "permissive CORS configuration observed",
+      "files": [
+        "body.json",
+        "response.json"
+      ]
+    },
+    {
+      "id": "cors-negative",
+      "family": "WSTG-CONF-02",
+      "topic": "cors-config",
+      "polarity": "negative",
+      "expected": "CORS policy correctly restricted",
+      "files": [
+        "body.json",
+        "response.json"
+      ]
+    },
+    {
+      "id": "csp-positive",
+      "family": "WSTG-CLNT",
+      "topic": "csp-presence",
+      "polarity": "positive",
+      "expected": "CSP absent",
+      "files": [
+        "body.html",
+        "response.json"
+      ]
+    },
+    {
+      "id": "csp-negative",
+      "family": "WSTG-CLNT",
+      "topic": "csp-presence",
+      "polarity": "negative",
+      "expected": "CSP policy present",
+      "files": [
+        "body.html",
+        "response.json"
+      ]
+    },
+    {
+      "id": "client-storage-positive",
+      "family": "WSTG-CLNT",
+      "topic": "client-storage",
+      "polarity": "positive",
+      "expected": "localStorage key present",
+      "files": [
+        "page.html",
+        "storage.js"
+      ]
+    },
+    {
+      "id": "client-storage-negative",
+      "family": "WSTG-CLNT",
+      "topic": "client-storage",
+      "polarity": "negative",
+      "expected": "client storage exposure correctly absent",
+      "files": [
+        "page.html",
+        "storage.js"
+      ]
+    },
+    {
+      "id": "postmessage-positive",
+      "family": "WSTG-CLNT",
+      "topic": "postmessage-origin",
+      "polarity": "positive",
+      "expected": "postMessage without origin check",
+      "files": [
+        "messenger.js",
+        "page.html"
+      ]
+    },
+    {
+      "id": "postmessage-negative",
+      "family": "WSTG-CLNT",
+      "topic": "postmessage-origin",
+      "polarity": "negative",
+      "expected": "postMessage origin check present",
+      "files": [
+        "messenger.js",
+        "page.html"
+      ]
+    },
+    {
+      "id": "source-map-positive",
+      "family": "WSTG-INFO",
+      "topic": "source-map",
+      "polarity": "positive",
+      "expected": "source map advertised",
+      "files": [
+        "app.js",
+        "app.js.map",
+        "response.json"
+      ]
+    },
+    {
+      "id": "source-map-negative",
+      "family": "WSTG-INFO",
+      "topic": "source-map",
+      "polarity": "negative",
+      "expected": "source map correctly absent",
+      "files": [
+        "app.js",
+        "response.json"
+      ]
+    },
+    {
+      "id": "service-worker-positive",
+      "family": "WSTG-CLNT",
+      "topic": "service-worker",
+      "polarity": "positive",
+      "expected": "service worker advertised",
+      "files": [
+        "boot.js",
+        "page.html",
+        "sw.js"
+      ]
+    },
+    {
+      "id": "service-worker-negative",
+      "family": "WSTG-CLNT",
+      "topic": "service-worker",
+      "polarity": "negative",
+      "expected": "service worker correctly absent",
+      "files": [
+        "boot.js",
+        "page.html"
+      ]
+    },
+    {
+      "id": "robots-sitemap-positive",
+      "family": "WSTG-INFO",
+      "topic": "robots-sitemap",
+      "polarity": "positive",
+      "expected": "robots/sitemap advertisement observed",
+      "files": [
+        "robots.txt",
+        "sitemap.xml"
+      ]
+    },
+    {
+      "id": "robots-sitemap-negative",
+      "family": "WSTG-INFO",
+      "topic": "robots-sitemap",
+      "polarity": "negative",
+      "expected": "robots/sitemap advertisement correctly absent",
+      "files": [
+        "robots.txt"
+      ]
+    },
+    {
+      "id": "soft-404-positive",
+      "family": "WSTG-INFO",
+      "topic": "soft-404",
+      "polarity": "positive",
+      "expected": "soft-404 catch-all observed",
+      "files": [
+        "body.html",
+        "response.json"
+      ]
+    },
+    {
+      "id": "soft-404-negative",
+      "family": "WSTG-INFO",
+      "topic": "soft-404",
+      "polarity": "negative",
+      "expected": "hard 404 correctly returned",
+      "files": [
+        "body.html",
+        "response.json"
+      ]
+    }
+  ]
+}

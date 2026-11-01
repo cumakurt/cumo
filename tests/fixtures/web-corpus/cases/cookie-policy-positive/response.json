@@ -1,0 +1,15 @@
+{
+  "status": 200,
+  "headers": {
+    "Content-Type": "text/html; charset=utf-8"
+  },
+  "cookies": [
+    {
+      "name": "fixture_session",
+      "value": "SYNTHETIC_SAMPLE",
+      "attributes": []
+    }
+  ],
+  "body": "body.html",
+  "notes": "Session cookie is set without HttpOnly, Secure or SameSite."
+}

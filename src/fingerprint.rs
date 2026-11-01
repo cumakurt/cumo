@@ -35,6 +35,8 @@ pub struct Fingerprint {
     pub inventory_cpes: Vec<String>,
     pub inventory_checks: Vec<crate::remote_inventory::Check>,
     pub protocol_checks: Vec<crate::protocol_checks::ResultRow>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub web_scans: Vec<crate::web_scanner::Report>,
     pub detection_checks: Vec<crate::detection::ProbeOutcome>,
     pub certificate: Option<crate::tls::CertificateInfo>,
     pub mac_address: Option<String>,
@@ -62,6 +64,10 @@ pub struct Fingerprint {
     /// Package observations with ecosystem+name+version (OSV candidates).
     #[serde(default)]
     pub packages: Vec<PackageEvidence>,
+    /// Deduplicated product/version inventory candidates derived from evidence.
+    /// Version candidates stay distinct from exposure observations and verified issues.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub product_inventory: Vec<crate::identification::ProductRecord>,
     pub evidence: Vec<String>,
     pub errors: Vec<String>,
 }

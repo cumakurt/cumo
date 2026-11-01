@@ -453,6 +453,156 @@ fn non_tls_portion(summary: &str) -> String {
         .join(" · ")
 }
 
+/// Remediation classification for one finding across two observations.
+///
+/// `FindingChange::change` uses the remediation vocabulary:
+/// `new`, `persistent`, `changed`, `remediated`. Pure and deterministic;
+/// no clock is read. Returns `None` when a baseline absence cannot be claimed
+/// (different scan scope).
+pub fn classify_remediation(
+    baseline: Option<&Finding>,
+    current: Option<&Finding>,
+    same_scope: bool,
+) -> Option<FindingChange> {
+    match (baseline, current) {
+        (None, Some(after)) => Some(FindingChange {
+            change: "new".into(),
+            host: after.host.clone(),
+            port: after.port,
+            rule_id: after.rule_id.clone(),
+            title: after.title.clone(),
+            before_status: None,
+            after_status: Some(after.status.clone()),
+            evidence_changed: false,
+        }),
+        (Some(before), None) if same_scope => Some(FindingChange {
+            change: "remediated".into(),
+            host: before.host.clone(),
+            port: before.port,
+            rule_id: before.rule_id.clone(),
+            title: before.title.clone(),
+            before_status: Some(before.status.clone()),
+            after_status: None,
+            evidence_changed: false,
+        }),
+        (Some(before), Some(after)) => {
+            let evidence_changed = before.evidence != after.evidence;
+            let was_active = matches!(before.status.as_str(), "open" | "reviewed");
+            let closed = matches!(after.status.as_str(), "resolved" | "not_applicable");
+            let change = if was_active && closed {
+                "remediated"
+            } else if evidence_changed || before.status != after.status {
+                "changed"
+            } else {
+                "persistent"
+            };
+            Some(FindingChange {
+                change: change.into(),
+                host: after.host.clone(),
+                port: after.port,
+                rule_id: after.rule_id.clone(),
+                title: after.title.clone(),
+                before_status: Some(before.status.clone()),
+                after_status: Some(after.status.clone()),
+                evidence_changed,
+            })
+        }
+        _ => None,
+    }
+}
+
+/// Classify a finding's trajectory from its recorded history alone.
+///
+/// The earliest event is the baseline and the finding's current fields are the
+/// present state. Pure and deterministic; no clock is read.
+pub fn classify_finding_history(finding: &Finding) -> FindingChange {
+    let Some(first) = finding.history.first() else {
+        return FindingChange {
+            change: "new".into(),
+            host: finding.host.clone(),
+            port: finding.port,
+            rule_id: finding.rule_id.clone(),
+            title: finding.title.clone(),
+            before_status: None,
+            after_status: Some(finding.status.clone()),
+            evidence_changed: false,
+        };
+    };
+    let evidence_changed = first.evidence != finding.evidence;
+    let was_active = matches!(first.status.as_str(), "open" | "reviewed");
+    let closed = matches!(finding.status.as_str(), "resolved" | "not_applicable");
+    let only_initial = finding.history.len() == 1
+        && matches!(
+            first.action.as_str(),
+            "observed" | "intelligence_reassessment"
+        )
+        && !closed;
+    let change = if only_initial {
+        "new"
+    } else if was_active && closed {
+        "remediated"
+    } else if evidence_changed || first.status != finding.status {
+        "changed"
+    } else {
+        "persistent"
+    };
+    FindingChange {
+        change: change.into(),
+        host: finding.host.clone(),
+        port: finding.port,
+        rule_id: finding.rule_id.clone(),
+        title: finding.title.clone(),
+        before_status: Some(first.status.clone()),
+        after_status: Some(finding.status.clone()),
+        evidence_changed,
+    }
+}
+
+/// Remediation-oriented classification of every finding in two scan tasks.
+///
+/// Requires two distinct completed or imported tasks, matching `compare`.
+/// Absences are only claimed under matching scope.
+pub fn remediation_changes(baseline: &Task, current: &Task) -> Result<Vec<FindingChange>, String> {
+    if baseline.id == current.id {
+        return Err("Choose two different scan tasks".into());
+    }
+    if !["completed", "imported"].contains(&baseline.status.as_str())
+        || !["completed", "imported"].contains(&current.status.as_str())
+    {
+        return Err("Remediation comparison requires two completed or imported tasks".into());
+    }
+    let same_scope = same_scope(baseline, current);
+    let before_findings: BTreeMap<_, _> = baseline
+        .findings
+        .iter()
+        .map(|finding| (finding_key(finding), finding))
+        .collect();
+    let after_findings: BTreeMap<_, _> = current
+        .findings
+        .iter()
+        .map(|finding| (finding_key(finding), finding))
+        .collect();
+    let mut keys: BTreeSet<(String, u16, String)> = before_findings.keys().cloned().collect();
+    keys.extend(after_findings.keys().cloned());
+    let mut changes = Vec::new();
+    for key in keys {
+        if let Some(change) = classify_remediation(
+            before_findings.get(&key).copied(),
+            after_findings.get(&key).copied(),
+            same_scope,
+        ) {
+            changes.push(change);
+        }
+    }
+    changes.sort_by(|a, b| {
+        a.host
+            .cmp(&b.host)
+            .then(a.port.cmp(&b.port))
+            .then(a.rule_id.cmp(&b.rule_id))
+    });
+    Ok(changes)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -809,5 +959,134 @@ mod tests {
                 .iter()
                 .any(|row| row.kind == "tls_changed")
         );
+    }
+
+    fn history_finding(status: &str, history: Vec<crate::model::FindingEvent>) -> Finding {
+        let mut fixture = finding("rule", status, "current evidence");
+        fixture.history = history;
+        fixture
+    }
+
+    fn event(action: &str, status: &str, evidence: &str) -> crate::model::FindingEvent {
+        crate::model::FindingEvent {
+            timestamp: 1,
+            action: action.into(),
+            status: status.into(),
+            evidence: evidence.into(),
+        }
+    }
+
+    #[test]
+    fn remediation_classifies_persistent_new_remediated_and_changed() {
+        let persistent = finding("rule-keep", "open", "same");
+        let mut closed = finding("rule-fix", "open", "old");
+        closed.status = "resolved".into();
+        let changed = finding("rule-drift", "open", "drifted");
+        let baseline = finding("rule-keep", "open", "same");
+        let baseline_fix = finding("rule-fix", "open", "old");
+        let baseline_drift = finding("rule-drift", "open", "original");
+
+        assert_eq!(
+            classify_remediation(Some(&baseline), Some(&persistent), true)
+                .unwrap()
+                .change,
+            "persistent"
+        );
+        assert_eq!(
+            classify_remediation(None, Some(&finding("rule-n", "open", "n")), true)
+                .unwrap()
+                .change,
+            "new"
+        );
+        let remediated = classify_remediation(Some(&baseline_fix), Some(&closed), true).unwrap();
+        assert_eq!(remediated.change, "remediated");
+        assert_eq!(remediated.before_status.as_deref(), Some("open"));
+        assert_eq!(remediated.after_status.as_deref(), Some("resolved"));
+        let drifted = classify_remediation(Some(&baseline_drift), Some(&changed), true).unwrap();
+        assert_eq!(drifted.change, "changed");
+        assert!(drifted.evidence_changed);
+        // Baseline-only absences are claims, so they require matching scope.
+        assert!(classify_remediation(Some(&baseline), None, false).is_none());
+        let removed = classify_remediation(Some(&baseline), None, true).unwrap();
+        assert_eq!(removed.change, "remediated");
+    }
+
+    #[test]
+    fn remediation_classifies_synthetic_histories() {
+        let new = history_finding("open", vec![]);
+        assert_eq!(classify_finding_history(&new).change, "new");
+        let observed = history_finding("open", vec![event("observed", "open", "current evidence")]);
+        assert_eq!(classify_finding_history(&observed).change, "new");
+        let persistent = history_finding(
+            "open",
+            vec![
+                event("observed", "open", "current evidence"),
+                event("recheck", "open", "recheck=confirmed"),
+            ],
+        );
+        assert_eq!(classify_finding_history(&persistent).change, "persistent");
+        let mut remediated = history_finding(
+            "resolved",
+            vec![
+                event("observed", "open", "current evidence"),
+                event("status_changed", "resolved", "current evidence"),
+            ],
+        );
+        remediated.evidence = "current evidence".into();
+        assert_eq!(classify_finding_history(&remediated).change, "remediated");
+        let changed = history_finding(
+            "open",
+            vec![
+                event("observed", "open", "earlier evidence"),
+                event("recheck", "open", "recheck=not_reproduced"),
+            ],
+        );
+        let classified = classify_finding_history(&changed);
+        assert_eq!(classified.change, "changed");
+        assert!(classified.evidence_changed);
+    }
+
+    #[test]
+    fn remediation_changes_walk_two_tasks_deterministically() {
+        let mut baseline = task("old");
+        baseline.findings = vec![
+            finding("rule-keep", "open", "same"),
+            finding("rule-fix", "open", "old"),
+            finding("rule-gone", "open", "gone"),
+        ];
+        let mut current = task("new");
+        current.findings = vec![
+            finding("rule-keep", "open", "same"),
+            finding("rule-fix", "resolved", "old"),
+            finding("rule-fresh", "open", "fresh"),
+        ];
+        let changes = remediation_changes(&baseline, &current).unwrap();
+        let by_rule = |id: &str| {
+            changes
+                .iter()
+                .find(|change| change.rule_id == id)
+                .unwrap()
+                .change
+                .clone()
+        };
+        assert_eq!(by_rule("rule-keep"), "persistent");
+        assert_eq!(by_rule("rule-fix"), "remediated");
+        assert_eq!(by_rule("rule-gone"), "remediated");
+        assert_eq!(by_rule("rule-fresh"), "new");
+        assert_eq!(changes.len(), 4);
+        assert!(remediation_changes(&baseline, &baseline).is_err());
+        let mut running = task("running");
+        running.status = "running".into();
+        assert!(remediation_changes(&baseline, &running).is_err());
+    }
+
+    #[test]
+    fn remediation_never_claims_absence_under_different_scope() {
+        let mut baseline = task("old");
+        baseline.findings = vec![finding("rule", "open", "observed")];
+        let mut current = task("new");
+        current.ports = "443".into();
+        let changes = remediation_changes(&baseline, &current).unwrap();
+        assert!(changes.is_empty());
     }
 }

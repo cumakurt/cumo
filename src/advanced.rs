@@ -13,6 +13,7 @@ use std::{
 #[serde(default, deny_unknown_fields)]
 pub struct Options {
     pub tcp: bool,
+    pub web_scanner: crate::web_scanner::Config,
     pub udp: bool,
     pub udp_ports: String,
     pub icmp_ping: bool,
@@ -197,6 +198,7 @@ impl Default for Options {
     fn default() -> Self {
         Self {
             tcp: true,
+            web_scanner: Default::default(),
             udp: false,
             udp_ports: "53,123,161".into(),
             icmp_ping: false,
@@ -328,6 +330,13 @@ fn validate_identity_candidates(candidates: &[String]) -> Result<(), String> {
 }
 
 pub fn validate(options: &Options) -> Result<(), String> {
+    options.web_scanner.validate()?;
+    if !options.web_scanner.sessions.is_empty() && options.udp {
+        return Err("Scoped session discovery requires TCP only; disable UDP explicitly".into());
+    }
+    if options.web_scanner.enabled && !options.tcp {
+        return Err("Native web scanning requires TCP discovery".into());
+    }
     if ![
         "",
         "etcd",

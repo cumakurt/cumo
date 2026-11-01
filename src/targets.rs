@@ -19,6 +19,17 @@ pub fn authority(host: &str) -> String {
 pub fn http_url(scheme: &str, host: &str, port: u16, path: &str) -> String {
     format!("{scheme}://{}:{port}{path}", authority(host))
 }
+/// Browser origin serialization for validated HTTP(S) identities. Durable target keys
+/// continue to use `http_url`, including their explicitly recorded default port.
+pub fn http_origin(scheme: &str, host: &str, port: u16) -> String {
+    let scheme = scheme.to_ascii_lowercase();
+    let host = authority(&host.to_ascii_lowercase());
+    if (scheme == "http" && port == 80) || (scheme == "https" && port == 443) {
+        format!("{scheme}://{host}")
+    } else {
+        format!("{scheme}://{host}:{port}")
+    }
+}
 pub fn valid_host(value: &str) -> Result<String, String> {
     let value = value
         .strip_prefix('[')
@@ -427,6 +438,30 @@ pub fn port_count(target: &str, default: &[u16]) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn browser_origins_canonicalize_defaults_without_changing_target_keys() {
+        for (scheme, host, port, expected) in [
+            ("http", "Example.COM", 80, "http://example.com"),
+            ("HTTPS", "Example.COM", 443, "https://example.com"),
+            ("http", "Example.COM", 443, "http://example.com:443"),
+            ("https", "Example.COM", 80, "https://example.com:80"),
+            ("https", "Example.COM", 8443, "https://example.com:8443"),
+            ("http", "127.0.0.1", 80, "http://127.0.0.1"),
+            ("https", "2001:DB8::1", 443, "https://[2001:db8::1]"),
+            ("http", "::1", 80, "http://[::1]"),
+            ("https", "::1", 8443, "https://[::1]:8443"),
+        ] {
+            assert_eq!(http_origin(scheme, host, port), expected);
+        }
+        assert_eq!(
+            http_url("https", "example.com", 443, "/app"),
+            "https://example.com:443/app"
+        );
+        assert_eq!(
+            Target::parse("https://example.com/app").unwrap().key(),
+            "https://example.com:443/app"
+        );
+    }
     #[test]
     fn urls_and_ipv6_preserve_explicit_scope() {
         let url = Target::parse("HTTPS://[::1]:8443/app?q=a,b").unwrap();

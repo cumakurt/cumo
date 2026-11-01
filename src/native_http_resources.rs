@@ -547,4 +547,5 @@ mod tests;
 
 #[path = "native_http_workflows.rs"]
 mod workflows;
-pub use workflows::complete;
+pub use workflows::complete_with_vhosts;
+pub(crate) use workflows::passive_checks;

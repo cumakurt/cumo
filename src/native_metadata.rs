@@ -122,63 +122,76 @@ pub fn version(value: &str) -> Result<String, Error> {
 }
 
 /// JSON object keys are unambiguous; serde_json::Value alone accepts duplicates.
-struct Strict(Value);
-impl<'de> Deserialize<'de> for Strict {
+struct Strict<const ENTRIES: usize>(Value);
+impl<'de, const ENTRIES: usize> Deserialize<'de> for Strict<ENTRIES> {
     fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
-        struct Visitor;
-        impl<'de> serde::de::Visitor<'de> for Visitor {
-            type Value = Strict;
+        struct Visitor<const ENTRIES: usize>;
+        impl<'de, const ENTRIES: usize> serde::de::Visitor<'de> for Visitor<ENTRIES> {
+            type Value = Strict<ENTRIES>;
             fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
                 f.write_str("bounded JSON without duplicate keys")
             }
-            fn visit_map<M: serde::de::MapAccess<'de>>(self, mut m: M) -> Result<Strict, M::Error> {
+            fn visit_map<M: serde::de::MapAccess<'de>>(
+                self,
+                mut m: M,
+            ) -> Result<Strict<ENTRIES>, M::Error> {
                 let mut object = serde_json::Map::new();
-                while let Some((key, Strict(value))) = m.next_entry::<String, Strict>()? {
-                    if object.len() >= 128 || object.insert(key, value).is_some() {
+                while let Some((key, Strict(value))) = m.next_entry::<String, Strict<ENTRIES>>()? {
+                    if object.len() >= ENTRIES || object.insert(key, value).is_some() {
                         return Err(serde::de::Error::custom("duplicate key or object limit"));
                     }
                 }
                 Ok(Strict(Value::Object(object)))
             }
-            fn visit_seq<S: serde::de::SeqAccess<'de>>(self, mut s: S) -> Result<Strict, S::Error> {
+            fn visit_seq<S: serde::de::SeqAccess<'de>>(
+                self,
+                mut s: S,
+            ) -> Result<Strict<ENTRIES>, S::Error> {
                 let mut values = Vec::new();
-                while let Some(Strict(v)) = s.next_element()? {
-                    if values.len() >= 128 {
+                while let Some(Strict(v)) = s.next_element::<Strict<ENTRIES>>()? {
+                    if values.len() >= ENTRIES {
                         return Err(serde::de::Error::custom("array limit"));
                     }
                     values.push(v);
                 }
                 Ok(Strict(Value::Array(values)))
             }
-            fn visit_str<E: serde::de::Error>(self, v: &str) -> Result<Strict, E> {
+            fn visit_str<E: serde::de::Error>(self, v: &str) -> Result<Strict<ENTRIES>, E> {
                 Ok(Strict(Value::String(v.into())))
             }
-            fn visit_bool<E: serde::de::Error>(self, v: bool) -> Result<Strict, E> {
+            fn visit_bool<E: serde::de::Error>(self, v: bool) -> Result<Strict<ENTRIES>, E> {
                 Ok(Strict(Value::Bool(v)))
             }
-            fn visit_i64<E: serde::de::Error>(self, v: i64) -> Result<Strict, E> {
+            fn visit_i64<E: serde::de::Error>(self, v: i64) -> Result<Strict<ENTRIES>, E> {
                 Ok(Strict(v.into()))
             }
-            fn visit_u64<E: serde::de::Error>(self, v: u64) -> Result<Strict, E> {
+            fn visit_u64<E: serde::de::Error>(self, v: u64) -> Result<Strict<ENTRIES>, E> {
                 Ok(Strict(v.into()))
             }
-            fn visit_f64<E: serde::de::Error>(self, v: f64) -> Result<Strict, E> {
+            fn visit_f64<E: serde::de::Error>(self, v: f64) -> Result<Strict<ENTRIES>, E> {
                 serde_json::Number::from_f64(v)
                     .map(|n| Strict(Value::Number(n)))
                     .ok_or_else(|| serde::de::Error::custom("nonfinite number"))
             }
-            fn visit_unit<E: serde::de::Error>(self) -> Result<Strict, E> {
+            fn visit_unit<E: serde::de::Error>(self) -> Result<Strict<ENTRIES>, E> {
                 Ok(Strict(Value::Null))
             }
         }
-        d.deserialize_any(Visitor)
+        d.deserialize_any(Visitor::<ENTRIES>)
     }
 }
 pub fn json(body: &[u8]) -> Result<Value, Error> {
-    if body.len() > 32768 {
+    json_with_limit::<128>(body, 32768)
+}
+/// API contracts use wider collections with their own explicit byte/operation budgets.
+pub fn json_with_limit<const ENTRIES: usize>(
+    body: &[u8],
+    max_bytes: usize,
+) -> Result<Value, Error> {
+    if body.len() > max_bytes {
         return Err(Error::ByteLimit);
     }
-    serde_json::from_slice::<Strict>(body)
+    serde_json::from_slice::<Strict<ENTRIES>>(body)
         .map(|v| v.0)
         .map_err(|_| Error::InvalidResponse)
 }

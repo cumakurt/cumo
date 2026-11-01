@@ -332,8 +332,8 @@ Object.assign(trText,{
  'Server family attributions use recorded product and technology evidence; they are not a guaranteed inventory of installed software.':'Sunucu ailesi atıfları kayıtlı ürün ve teknoloji kanıtına dayanır; kurulu yazılımın kesin envanteri değildir.',
  'Interface captures belong on Screenshots. This view ranks how discovered web applications present themselves.':'Arayüz görüntüleri Ekran Görüntüleri’ndedir. Bu görünüm keşfedilen web uygulamalarının nasıl göründüğünü sıralar.'
 });
-const pageNames={assurance:'Control and assurance',operations:'Operations center',analysis:'Analysis',icons:'Technology icon catalog',about:'About Cumo',overview:'Overview',assets:'Assets',findings:'Findings & exposure',nvd:'NVD catalog',accounts:'Accounts',tasks:'Scan tasks',network:'Network map',screenshots:'Screenshots',web:'Web landscape',rules:'Exposure rules',reports:'Reports',activity:'Activity log',capabilities:'Capabilities',services:'Connected services',settings:'Settings'};
-const navigation=[['overview','overview','Overview'],['analysis','analysis','Analysis'],['operations','tasks','Operations center'],['assurance','shield','Control and assurance'],['tasks','tasks','Scan tasks'],['network','network','Network map'],['assets','assets','Assets'],['web','globe','Web landscape'],['screenshots','screenshots','Screenshots'],null,['findings','shield','Findings & exposure'],['accounts','shield','Accounts'],['reports','reports','Reports'],['activity','activity','Activity log'],null,['rules','rules','Exposure rules'],['nvd','download','NVD catalog'],['icons','layers','Technology icon catalog'],['capabilities','layers','Capabilities'],['services','globe','Connected services']];
+const pageNames={assurance:'Control and assurance',operations:'Operations center',analysis:'Analysis',icons:'Technology icon catalog',about:'About Cumo',overview:'Overview',assets:'Assets',findings:'Findings & exposure','web-security':'Web security','web-scan':'Web scan',nvd:'NVD catalog',accounts:'Accounts',tasks:'Scan tasks',network:'Network map',screenshots:'Screenshots',web:'Web landscape',rules:'Exposure rules',reports:'Reports',activity:'Activity log',capabilities:'Capabilities',services:'Connected services',settings:'Settings'};
+const navigation=[['overview','overview','Overview'],['analysis','analysis','Analysis'],['operations','tasks','Operations center'],['assurance','shield','Control and assurance'],['tasks','tasks','Scan tasks'],['network','network','Network map'],['assets','assets','Assets'],['web','globe','Web landscape'],['screenshots','screenshots','Screenshots'],null,['findings','shield','Findings & exposure'],['web-security','globe','Web security'],['web-scan','globe','Web scan'],['accounts','shield','Accounts'],['reports','reports','Reports'],['activity','activity','Activity log'],null,['rules','rules','Exposure rules'],['nvd','download','NVD catalog'],['icons','layers','Technology icon catalog'],['capabilities','layers','Capabilities'],['services','globe','Connected services']];
 // Frequency-ranked port numbers are a frozen snapshot, not a runtime Nmap dependency.
 // See docs/SCAN-PROFILES.md for provenance and bounded UDP additions.
 const DEFAULT_UDP_PORTS='7,53,67-69,80,88,111,123,135-139,161-162,389,443,445,500,514,518,520,593,623,626,631,996-999,1025-1027,1194,1433-1434,1645-1646,1701,1812-1813,1900,2048-2049,2222,3283,3456,3478,3702,4500,4789,5004,5060,5353,5355,5683,11211,20031,32768,49152-49154,51820';
@@ -450,14 +450,16 @@ let refreshGeneration=0,refreshSequence=0,refreshInFlight=0;
 function invalidateWorkspaceCaches(){
   if(typeof taskStatusScope!=='undefined'){taskStatusScope='all';taskPage=0;}
   if(typeof adData!=='undefined'){adRequestGeneration++;adData=null;adWorkspace='';adLoading=false;adLastRefresh=0;adMessage='';adAnalysisFilters=adAnalysisDefaults();adAnalysisPage=0;adCoveragePage=0;}
-  if(typeof detectionData!=='undefined'){detectionRequestGeneration++;detectionData=null;detectionWorkspace='';detectionLoading=false;detectionMessage='';detectionSpec=null;detectionNextOffset=0;detectionPackageEndpoint='';}
+  if(typeof detectionData!=='undefined'){detectionRequestGeneration++;detectionData=null;detectionWorkspace='';detectionLoading=false;detectionMessage='';detectionCatalog=null;detectionNextOffset=0;detectionPackageEndpoint='';}
   if(typeof surfacePreview!=='undefined'){surfacePreview=null;surfacePreviewInput='';surfaceError='';surfaceSelected='';surfacePage=0;surfaceDomain='all';}
+  if(typeof resetWebScanView==='function')resetWebScanView();
 
   if(typeof opsData!=='undefined'){opsData=null;opsLastLoad=0;opsError='';if(typeof opsLoading!=='undefined')opsLoading=false;if(typeof opsPendingForce!=='undefined')opsPendingForce=false;}
   if(typeof assuranceData!=='undefined'){assuranceData=null;assuranceLast=0;assuranceError='';if(typeof assuranceLoading!=='undefined')assuranceLoading=false;if(typeof assurancePendingForce!=='undefined')assurancePendingForce=false;}
 }
 function adoptWorkspace(id){
   if(!id)return;
+  if(typeof webRecorderReset==='function')webRecorderReset();
   try{localStorage.setItem('cumo.workspaceId',id);}catch{}
   state.workspace=Object.assign({},state.workspace||{},{id});
   invalidateWorkspaceCaches();
@@ -513,8 +515,8 @@ function applyDensity(){
   control.innerHTML=icon('layers')+`<span>${tr(visualDensity==='compact'?'Compact':'Comfortable')}</span>`;
 }
 function renderNavigation(){
-  const groups=[['daily','Daily workspace',['overview','tasks','network','assets','screenshots','findings']],['analysis','Analysis',['analysis']],['operations','Operations management',['operations','assurance','web','accounts','reports','activity']],['tools','Reference and tools',['rules','nvd','icons','capabilities','services']]];
-  const link=id=>{const item=navigation.find(n=>n?.[0]===id);return `<a class="nav-item ${page===id?'active':''}" href="#${id}" ${page===id?'aria-current="page"':''} title="${attr(tr(item[2]))}" aria-label="${attr(tr(item[2]))}">${icon(item[1])}<span class="nav-label">${tr(item[2])}</span>${id==='tasks'?runningTaskBadge():id==='assets'?`<span class="nav-count">${new Set(state.tasks.flatMap(t=>t.assets.map(a=>a.host))).size}</span>`:id==='findings'?`<span class="nav-count">${state.tasks.reduce((n,t)=>n+t.findings.filter(f=>f.status==='open').length,0)}</span>`:''}</a>`;};
+  const groups=[['daily','Daily workspace',['overview','tasks','network','assets','screenshots','findings','web-security','web-scan']],['analysis','Analysis',['analysis']],['operations','Operations management',['operations','assurance','web','accounts','reports','activity']],['tools','Reference and tools',['rules','nvd','icons','capabilities','services']]];
+  const link=id=>{const item=navigation.find(n=>n?.[0]===id);return `<a class="nav-item ${page===id?'active':''}" href="#${id}" ${page===id?'aria-current="page"':''} title="${attr(tr(item[2]))}" aria-label="${attr(tr(item[2]))}">${icon(item[1])}<span class="nav-label">${tr(item[2])}</span>${id==='tasks'?runningTaskBadge():id==='assets'?`<span class="nav-count">${new Set(state.tasks.flatMap(t=>t.assets.map(a=>a.host))).size}</span>`:id==='findings'?`<span class="nav-count">${state.tasks.reduce((n,t)=>n+t.findings.filter(f=>f.status==='open').length,0)}</span>`:id==='web-security'?`<span class="nav-count">${webSecurityEntries(state.tasks).filter(finding=>finding.status==='open').length}</span>`:''}</a>`;};
   return groups.map(([id,label,pages],index)=>index===0?`<div class="nav-daily">${pages.map(link).join('')}</div>`:`<details class="nav-group" data-group="${id}" ${(sidebarCollapsed&&matchMedia('(min-width: 761px)').matches)||pages.includes(page)||navGroupOpen[id]?'open':''}><summary>${tr(label)}${icon('arrow')}</summary><div class="nav-group-links">${pages.map(link).join('')}</div></details>`).join('');
 }
 function attentionPanel(){
@@ -835,7 +837,7 @@ function restoreWorkspaceView(snapshot){
 function render(){
   if(page==='tasks'&&document.activeElement?.closest('#surface-scan-form'))return;
   if(page==='tasks'&&adWorkspace===detectionContext()&&(adBusy||document.activeElement?.closest('#ad-form,#ad-subnet-form')))return;
-  if(page==='nvd'&&document.activeElement?.closest('#detection-panel')&&document.activeElement?.matches?.('input,select,textarea'))return;
+  if(page==='nvd'&&document.activeElement?.closest('#detection-panel')?.dataset?.detectionWorkspace===currentWorkspaceId()&&document.activeElement?.matches?.('input,select,textarea'))return;
   const viewSnapshot=captureWorkspaceView();
   const detectionDraft=typeof captureDetectionDraft==='function'?captureDetectionDraft():null;
   const focused=content.contains?.(document.activeElement)?document.activeElement:null;
@@ -844,13 +846,15 @@ function render(){
   document.getElementById('breadcrumb').textContent=tr(pageNames[page]);document.title=`${tr(pageNames[page])} · Cumo · ${tr("Attack Surface Mapping")}`;
   document.getElementById('navigation').innerHTML=renderNavigation();
   document.querySelectorAll('.sidebar-bottom [data-page]').forEach(link=>{const active=link.dataset.page===page;link.classList.toggle('active',active);if(active)link.setAttribute('aria-current','page');else link.removeAttribute('aria-current');});
-  const views={assurance:assuranceView,operations:operationsView,analysis:analysisView,icons:iconCatalogView,about:aboutView,overview:overviewView,assets:assetsView,findings:findingsView,nvd:nvdView,accounts:accountsView,tasks:tasksView,network:networkView,web:webView,screenshots:screenshotsView,rules:rulesView,reports:reportsView,activity:activityView,settings:settingsView,capabilities:capabilitiesView,services:connectedServicesView};
+  const views={assurance:assuranceView,operations:operationsView,analysis:analysisView,icons:iconCatalogView,about:aboutView,overview:overviewView,assets:assetsView,findings:findingsView,'web-security':webSecurityView,'web-scan':webScanView,nvd:nvdView,accounts:accountsView,tasks:tasksView,network:networkView,web:webView,screenshots:screenshotsView,rules:rulesView,reports:reportsView,activity:activityView,settings:settingsView,capabilities:capabilitiesView,services:connectedServicesView};
   // Keep the settings form intact while the user edits it.
   if(page==='settings' && renderedLanguage===state.settings.language && content.querySelector('#settings-form') && document.activeElement?.closest('#settings-form, #nuclei-settings-form'))return;
   content.innerHTML=(disconnected?`<div class="error-box connection-error">The engine is disconnected. Displayed data may be out of date. ${button('refresh','Reconnect','refresh')}</div>`:'')+views[page]();
   restoreWorkspaceView(viewSnapshot);
   renderedViewScope=JSON.stringify([currentWorkspaceId(),page]);
   if(typeof restoreDetectionDraft==='function')restoreDetectionDraft(detectionDraft);
+  if(typeof webRecorderLifecycle==='function')webRecorderLifecycle();
+  if(typeof webScanLifecycle==='function')webScanLifecycle();
   document.documentElement.lang=state.settings.language==='tr'?'tr':'en';updateNavigationControl();enhanceWorkspace(content);markInspectedAsset();localizeDom(document.body);
   renderedLanguage=state.settings.language;
   const replacement=focusId?document.getElementById(focusId):focusData&&(focusData.action||focusData.adAnalysisFilter||focusData.sectionSelect)?Array.from(content.querySelectorAll('[data-action],[data-ad-analysis-filter],[data-section-select]')).find(el=>Object.entries(focusData).every(([key,value])=>el.dataset[key]===value)):null;
@@ -949,6 +953,682 @@ function stateWithoutMirror(value){return {...value,nuclei_status:null,vulnerabi
 function nvdView(){return heading('NVD catalog','Download the vulnerability catalog, check freshness and follow updates live.')+vulnerabilityIntelligencePanel()+(typeof detectionPanel==='function'?detectionPanel():'');}
 function vulnerabilityIntelligencePanel(){const s=state.vulnerability_intel_status||{};return `<section class="panel space-top"><div class="panel-header"><div><h2>Version-based CVE intelligence</h2><p>The full NVD catalog updates automatically. Supported product/version records run with vulnerability scanning; import CISA KEV and FIRST EPSS for triage priority. Observed package versions can also query OSV during scans.</p></div><span class="badge outline">NVD CVE 2.0</span></div><div class="panel-body">${nvdMirrorView()}<h3 class="space-top">Additional manual intelligence</h3><p>${Number(s.records||0).toLocaleString()} product/version ranges · ${Number(s.kev_ids||0).toLocaleString()} KEV identifiers · ${Number(s.kev_matches||0).toLocaleString()} matched KEV CVEs · ${Number(s.epss_scores||0).toLocaleString()} EPSS scores</p><p>Last NVD import: ${s.nvd_imported_at?date(s.nvd_imported_at):'Never'} · Last CISA KEV import: ${s.kev_imported_at?date(s.kev_imported_at):'Never'} · Last EPSS import: ${s.epss_imported_at?date(s.epss_imported_at):'Never'}</p><div class="actions"><input id="vulnerability-nvd-file" type="file" accept=".json,application/json" hidden><button class="button" data-action="vulnerability-import-nvd">Import NVD CVE 2.0 JSON</button><input id="vulnerability-kev-file" type="file" accept=".json,application/json" hidden><button class="button" data-action="vulnerability-import-kev">Import CISA KEV JSON</button><button class="button" data-action="vulnerability-update-kev">Fetch current CISA KEV</button><input id="vulnerability-epss-file" type="file" accept=".csv,text/csv" hidden><button class="button" data-action="vulnerability-import-epss">Import EPSS CSV</button><button class="button" data-action="vulnerability-update-epss">Fetch current FIRST EPSS</button></div><div class="field-row space-top"><div class="field"><label for="vulnerability-search">NVD vendor/product search</label><input id="vulnerability-search" maxlength="160" placeholder="Apache HTTP Server, nginx, OpenSSH"></div><button class="button" type="button" data-action="vulnerability-search-nvd">Search NVD (up to 2,000 results)</button></div><p><a href="https://nvd.nist.gov/developers/vulnerabilities" target="_blank" rel="noopener noreferrer">NVD API documentation</a> · <a href="https://www.cisa.gov/known-exploited-vulnerabilities-catalog" target="_blank" rel="noopener noreferrer">CISA KEV catalog</a> · <a href="https://www.first.org/epss/" target="_blank" rel="noopener noreferrer">FIRST EPSS</a> · <a href="https://osv.dev/" target="_blank" rel="noopener noreferrer">OSV</a></p><small>All CVEs are retained in the full source mirror. Automatic detectors use supported application CPE conditions; compound or unsupported platform conditions are skipped. Product/version matches remain candidates. EPSS and KEV are triage signals, not exploit proof. OSV runs only when a package ecosystem, name and version are observed. Manual imports have a 16 MiB file limit and 20,000 range limit; these do not limit the full mirror. EPSS CSV imports allow up to 48 MiB.</small><p class="error-inline" id="vulnerability-intel-error" role="status" aria-live="polite"></p></div></section>`;}
 function findingsView(){const filtered=findings().filter(f=>matches(f.title,f.host,f.taskName,f.rule_id)&&(severityFilter==='all'||f.severity===severityFilter)&&(statusFilter==='all'||f.status===statusFilter)&&(confidenceFilter==='all'||findingConfidenceBucket(f)===confidenceFilter));return heading('Findings & exposure','Review observations, inspect evidence, and track your decisions.',button('go-nvd','NVD catalog & updates','download',true)+button('go-rules','View detection rules','rules'))+`<div class="notice">${icon('info')}<span>Built-in rules flag exposed services. An open port does not establish exploitability, missing authentication, or a confirmed CVE. ${tr('Demoted confidence keeps the candidate but lowers trust when the platform conflicts, the version looks distro-specific, or the vendor was not observed.')}</span></div>${priorityDistribution()}<section class="panel">${toolbar(`<select id="severity-filter" aria-label="Filter by severity"><option value="all">All severities</option>${['critical','high','medium','low','info'].map(s=>`<option value="${s}" ${s===severityFilter?'selected':''}>${tr(s)}</option>`).join('')}</select><select id="status-filter" aria-label="Filter by finding status"><option value="all">All statuses</option>${['open','reviewed','accepted','resolved','not_applicable'].map(s=>`<option value="${s}" ${s===statusFilter?'selected':''}>${tr(s)}</option>`).join('')}</select><select id="confidence-filter" aria-label="Filter by confidence"><option value="all" ${confidenceFilter==='all'?'selected':''}>All confidence</option><option value="high" ${confidenceFilter==='high'?'selected':''}>High confidence</option><option value="demoted" ${confidenceFilter==='demoted'?'selected':''}>Demoted candidates</option></select>`,`<span class="muted">${filtered.length} findings</span>`)}${filtered.length?table(['Finding','Severity','Affected endpoint','Triage','Owner','Effective SLA deadline','Source observation',''],filtered.map(f=>`<tr><td><button class="text-link" data-action="finding-detail" data-task="${attr(f.taskId)}" data-id="${attr(f.id)}"><strong>${esc(f.title)}</strong></button><small>${esc(f.rule_id)}</small>${f.vulnerability_id?`<small>${esc(f.finding_type)} · CVSS ${esc(f.cvss_score??'n/a')}${f.known_exploited?' · CISA KEV':''}${f.epss_score!=null?` · EPSS ${Number(f.epss_score).toFixed(3)}`:''}</small><span class="badge ${findingConfidenceBucket(f)==='demoted'?'outline muted-badge':'outline'}">${esc(tr('Confidence'))}: ${esc(f.confidence)}</span>`:''}</td><td>${badge(f.severity)}</td><td class="mono">${esc(f.host)}:${f.port}</td><td>${badge(f.status)}</td><td>${esc(currentOwner(f.host))}</td><td class="mono">${date((opsData?.cases||[]).find(c=>c.task_id===f.taskId&&c.finding_id===f.id)?.sla?.deadline||(opsData?.cases||[]).find(c=>c.task_id===f.taskId&&c.finding_id===f.id)?.due_at)}</td><td class="mono">${date(state.tasks.find(t=>t.id===f.taskId)?.finished_at||state.tasks.find(t=>t.id===f.taskId)?.created_at)}</td><td><button class="icon-button" data-action="finding-detail" data-task="${attr(f.taskId)}" data-id="${attr(f.id)}" aria-label="Inspect ${attr(f.title)}">${icon('arrow')}</button></td></tr>`),'finding-register'):empty('shield','No findings in this view','All supported exposure checks run automatically. Adjust your filters or inspect a completed task.')}</section>`;}
+
+// Dedicated web scan page. It reads existing task/finding records and the prepare
+// contract; it never constructs a task payload beyond the documented prepare body.
+const WEB_SCAN_MARKERS=new Set(['web','web_scan','web-scan','web scan','webscan']);
+const WEB_SCAN_PAGE_SIZE=25;
+const WEB_SCAN_MAX_TARGETS=1000;
+const WEB_SCAN_MAX_NAME_LENGTH=120;
+const WEB_SCAN_MAX_TARGET_LENGTH=2048;
+const WEB_SCAN_MAX_FILE_BYTES=1024*1024;
+const WEB_SCAN_MAX_FILE_LINES=1000;
+const WEB_SCAN_TASK_MEMORY_LIMIT=50;
+const WEB_SCAN_FEED_LIMIT=10;
+// Profile policy mirrors the prepare contract. `full` enables every detection family
+// that needs no operator fixture; stored-XSS and XXE fixtures stay opt-in elsewhere.
+const WEB_SCAN_PROFILES=[
+  ['full','Full automated scan'],
+  ['discovery','Crawl and path discovery only'],
+  ['headers','Headers/cookie policy only'],
+  ['xss','XSS only'],
+  ['sqli','SQL injection only'],
+  ['sql_diff','SQL error-based differential only'],
+  ['sql_timing','SQL timing only'],
+  ['traversal','Path traversal only'],
+  ['template','Template checks only'],
+  ['nosql','NoSQL injection only'],
+  ['ssrf','SSRF only'],
+  ['xss_execution','XSS execution only'],
+  ['command','Command injection only'],
+  ['ldap','LDAP injection only'],
+  ['xpath','XPath injection only'],
+  ['crlf','CRLF injection only']
+];
+const WEB_SCAN_FAMILIES=['headers','xss','sqli','sql_diff','sql_timing','traversal','template','nosql','ssrf','xss_execution','command','ldap','xpath','crlf'];
+const WEB_SCAN_FAMILY_LABELS={headers:'Headers/cookie policy',xss:'XSS',sqli:'SQL injection',sql_diff:'SQL error-based differential',sql_timing:'SQL timing',traversal:'Path traversal',template:'Template checks',nosql:'NoSQL injection',ssrf:'SSRF',xss_execution:'XSS execution',command:'Command injection',ldap:'LDAP injection',xpath:'XPath injection',crlf:'CRLF injection'};
+const WEB_SCAN_PROFILE_FAMILIES={full:WEB_SCAN_FAMILIES,discovery:[]};
+for(const [profile] of WEB_SCAN_PROFILES)if(!Object.prototype.hasOwnProperty.call(WEB_SCAN_PROFILE_FAMILIES,profile))WEB_SCAN_PROFILE_FAMILIES[profile]=[profile];
+let webScanWorkspace='';
+let webScanTaskId='';
+let webScanKnownTaskIds=[];
+let webScanPreview=null;
+let webScanError='';
+let webScanBusy=false;
+let webScanReportBusy=false;
+let webScanPollTimer=null;
+let webScanRequestGeneration=0;
+function webScanDraftDefaults(){return {name:'',targets:'',scheme:'auto',port:'',nuclei:false,profile:'full'};}
+function webScanFilterDefaults(taskId=''){return {task:taskId,search:'',source:'all',severity:'all',status:'all',family:'all',sort:'severity',dir:'asc',page:0};}
+let webScanDraft=webScanDraftDefaults();
+let webScanFilters=webScanFilterDefaults();
+function webScanProfileKeys(){return WEB_SCAN_PROFILES.map(([value])=>value);}
+function webScanProfileLabel(value){const match=WEB_SCAN_PROFILES.find(([key])=>key===value);return match?match[1]:String(value||'full');}
+function webScanFamilyLabel(value){return WEB_SCAN_FAMILY_LABELS[value]||String(value);}
+function webScanProfileFamilies(profile){
+  const key=Object.prototype.hasOwnProperty.call(WEB_SCAN_PROFILE_FAMILIES,profile)?profile:'full';
+  return WEB_SCAN_PROFILE_FAMILIES[key].slice();
+}
+function webScanUtf8Length(text){
+  let bytes=0;
+  for(const character of String(text??'')){const code=character.codePointAt(0);bytes+=code<0x80?1:code<0x800?2:code<0x10000?3:4;}
+  return bytes;
+}
+// Targets are entered one per line, or separated with commas/semicolons. Parsing is
+// local only and never sends the raw text anywhere.
+function parseWebScanTargetText(text){
+  const targets=[],seen=new Set();
+  for(const token of String(text??'').split(/[\n\r,;]+/)){
+    const value=token.trim();
+    if(!value)continue;
+    if(value.length>WEB_SCAN_MAX_TARGET_LENGTH)throw new Error(tr('A target is longer than 2048 characters.'));
+    if(seen.has(value))continue;
+    seen.add(value);targets.push(value);
+  }
+  return targets;
+}
+function parseWebScanTargetFile(text){
+  const value=String(text??'');
+  if(value.includes('\u0000'))throw new Error(tr('The selected file contains binary or NUL content.'));
+  if(webScanUtf8Length(value)>WEB_SCAN_MAX_FILE_BYTES)throw new Error(tr('The selected file is larger than 1 MiB.'));
+  let suspicious=0;
+  for(const character of value){const code=character.codePointAt(0);if((code<32&&code!==9&&code!==10&&code!==13)||code===127||code===0xfffd)suspicious+=1;}
+  if(value.length&&suspicious/value.length>0.05)throw new Error(tr('The selected file contains binary or NUL content.'));
+  const declaredLines=value.split(/\r?\n/).filter(line=>line.trim()).length;
+  if(declaredLines>WEB_SCAN_MAX_FILE_LINES)throw new Error(tr('The selected file has more than 1000 target lines.'));
+  const targets=parseWebScanTargetText(value);
+  if(!targets.length)throw new Error(tr('The selected file did not contain any targets.'));
+  if(targets.length>WEB_SCAN_MAX_TARGETS)throw new Error(tr('A web scan supports at most 1000 targets.'));
+  return targets;
+}
+function webScanTargetCount(text=webScanDraft.targets){
+  try{return parseWebScanTargetText(text).length;}catch{return 0;}
+}
+function updateWebScanTargetCount(){
+  const element=document.getElementById('web-scan-target-count');
+  if(element&&'textContent' in element)element.textContent=String(webScanTargetCount());
+}
+async function readWebScanTargetFile(file){
+  if(file.size>WEB_SCAN_MAX_FILE_BYTES)throw new Error(tr('The selected file is larger than 1 MiB.'));
+  if(typeof file.text==='function')return file.text();
+  if(typeof FileReader==='undefined')throw new Error(tr('This browser cannot read local files.'));
+  return new Promise((resolve,reject)=>{
+    const reader=new FileReader();
+    reader.onerror=()=>reject(new Error(tr('The selected file could not be read.')));
+    reader.onload=()=>resolve(String(reader.result??''));
+    reader.readAsText(file);
+  });
+}
+function appendWebScanTargets(targets){
+  const merged=parseWebScanTargetText(webScanDraft.targets);
+  for(const target of targets)if(!merged.includes(target))merged.push(target);
+  if(merged.length>WEB_SCAN_MAX_TARGETS)throw new Error(tr('A web scan supports at most 1000 targets.'));
+  webScanDraft.targets=merged.join('\n');
+  const area=document.getElementById('web-scan-targets');
+  if(area&&typeof area.value==='string')area.value=webScanDraft.targets;
+  updateWebScanTargetCount();
+  return merged.length;
+}
+// Created web-scan ids are remembered per workspace so reloads still recognise tasks
+// whose custom name no longer carries the default prefix. Each workspace owns its key.
+function webScanTaskMemoryKey(workspaceId=currentWorkspaceId()){return `cumo.webScanTaskIds.${workspaceId||'default'}`;}
+function webScanRememberedTaskIds(workspaceId=currentWorkspaceId()){
+  try{
+    const parsed=JSON.parse(localStorage.getItem(webScanTaskMemoryKey(workspaceId))||'[]');
+    if(!Array.isArray(parsed))return [];
+    return parsed.filter(value=>typeof value==='string'&&value).slice(0,WEB_SCAN_TASK_MEMORY_LIMIT);
+  }catch{return [];}
+}
+function rememberWebScanTaskId(id,workspaceId=currentWorkspaceId()){
+  if(!id)return;
+  const list=webScanRememberedTaskIds(workspaceId).filter(value=>value!==id);
+  list.unshift(String(id));
+  const bounded=list.slice(0,WEB_SCAN_TASK_MEMORY_LIMIT);
+  try{localStorage.setItem(webScanTaskMemoryKey(workspaceId),JSON.stringify(bounded));}catch{}
+  webScanKnownTaskIds=bounded;
+}
+function webScanStopPolling(){
+  if(webScanPollTimer==null)return;
+  if(typeof clearInterval==='function')clearInterval(webScanPollTimer);
+  webScanPollTimer=null;
+}
+function resetWebScanView(){
+  webScanWorkspace=currentWorkspaceId();webScanRequestGeneration+=1;
+  webScanTaskId='';webScanKnownTaskIds=webScanRememberedTaskIds(webScanWorkspace);webScanPreview=null;webScanError='';webScanBusy=false;webScanReportBusy=false;
+  webScanDraft=webScanDraftDefaults();webScanFilters=webScanFilterDefaults();
+  webScanStopPolling();
+}
+function syncWebScanScope(){
+  const workspace=currentWorkspaceId();
+  if(webScanWorkspace!==workspace)resetWebScanView();
+  if(webScanTaskId&&!state.tasks.some(task=>task.id===webScanTaskId))webScanTaskId='';
+}
+function isWebScanTask(task){
+  if(!task)return false;
+  if(task.web_scan||task.webScan||task.web_only===true||task.engine_only===true)return true;
+  // The launcher names tasks "Web scan · <host>"; this survives reloads even when a run
+  // produced no findings and no explicit marker field is present.
+  if(String(task.name||'').trim().toLowerCase().startsWith('web scan ·'))return true;
+  const marker=String(task.kind||task.task_kind||task.scan_kind||task.scan_type||task.mode||task.profile||'').toLowerCase();
+  return WEB_SCAN_MARKERS.has(marker);
+}
+// Source tags are derived from the recorded finding type, never from a port or title.
+function webScanFindingSource(finding){
+  const type=String(finding?.finding_type||'');
+  if(type==='nuclei_template_match')return 'nuclei';
+  if(type.startsWith('web_'))return 'cumo';
+  if(String(finding?.id||'').startsWith('nuclei-'))return 'nuclei';
+  return '';
+}
+function webScanFindingFamily(finding){
+  return String(finding?.rule_id||finding?.template_id||finding?.finding_type||'unknown');
+}
+function webScanFindingsFor(task){
+  return (task?.findings||[]).map(finding=>({...finding,webScanSource:webScanFindingSource(finding),webScanFamily:webScanFindingFamily(finding)})).filter(finding=>finding.webScanSource);
+}
+function taskHasWebFindings(task){
+  return (task?.findings||[]).some(finding=>webScanFindingSource(finding));
+}
+function webScanCandidateTasks(){
+  const known=new Set(webScanKnownTaskIds);
+  const active=task=>['running','paused','queued'].includes(task.status)?0:1;
+  return state.tasks.filter(task=>known.has(task.id)||isWebScanTask(task)||taskHasWebFindings(task)).slice().sort((left,right)=>active(left)-active(right)||Number(right.created_at||0)-Number(left.created_at||0));
+}
+function currentWebScanTask(){
+  let task=state.tasks.find(candidate=>candidate.id===webScanTaskId);
+  if(!task){task=webScanCandidateTasks()[0]||null;webScanTaskId=task?.id||'';}
+  return task;
+}
+function webScanTaskLabel(task){
+  return `${String(task?.name||task?.id||'')} · ${String(task?.status||'')}`;
+}
+function webScanInputValue(id,fallback){
+  const element=document.getElementById(id);
+  return element&&typeof element.value==='string'?element.value:fallback;
+}
+function readWebScanForm(){
+  const nucleiElement=document.getElementById('web-scan-nuclei');
+  webScanDraft={
+    name:webScanInputValue('web-scan-name',webScanDraft.name),
+    targets:webScanInputValue('web-scan-targets',webScanDraft.targets),
+    scheme:webScanInputValue('web-scan-scheme',webScanDraft.scheme),
+    port:webScanInputValue('web-scan-port',webScanDraft.port),
+    nuclei:nucleiElement&&typeof nucleiElement.checked==='boolean'?nucleiElement.checked:webScanDraft.nuclei,
+    profile:webScanInputValue('web-scan-profile',webScanDraft.profile)
+  };
+  // Editing the form invalidates a previously prepared request; a stale preview must not
+  // be presented as the request that would be sent.
+  webScanPreview=null;
+  return webScanDraft;
+}
+function webScanRequestFromForm(){
+  const draft=readWebScanForm();
+  const targets=parseWebScanTargetText(draft.targets);
+  if(!targets.length)throw new Error(tr('Enter at least one target. Use one target per line, or separate targets with commas or semicolons.'));
+  if(targets.length>WEB_SCAN_MAX_TARGETS)throw new Error(tr('A web scan supports at most 1000 targets.'));
+  const name=String(draft.name||'').trim();
+  if(name.length>WEB_SCAN_MAX_NAME_LENGTH)throw new Error(tr('The scan name must be 120 characters or fewer.'));
+  const scheme=['auto','http','https'].includes(draft.scheme)?draft.scheme:'auto';
+  const rawPort=String(draft.port||'').trim();
+  let port=null;
+  if(rawPort){
+    port=Number(rawPort);
+    if(!Number.isInteger(port)||port<1||port>65535)throw new Error(tr('Port must be a whole number between 1 and 65535.'));
+  }
+  const profile=webScanProfileKeys().includes(draft.profile)?draft.profile:'full';
+  return {name:name||undefined,targets,scheme,port,nuclei:Boolean(draft.nuclei),profile};
+}
+async function prepareWebScanRequest(){
+  const body=webScanRequestFromForm();
+  const result=await api('/api/web-scan/prepare',body,30000);
+  if(!result||typeof result!=='object'||!result.request||typeof result.request!=='object')throw new Error(tr('The prepare response did not include a task request.'));
+  return result;
+}
+function webScanRequestIsCurrent(generation,workspace){
+  return generation===webScanRequestGeneration&&workspace===currentWorkspaceId();
+}
+async function previewWebScan(){
+  if(webScanBusy)return;
+  const generation=webScanRequestGeneration,workspace=currentWorkspaceId();
+  webScanBusy=true;webScanError='';render();
+  try{
+    const result=await prepareWebScanRequest();
+    if(!webScanRequestIsCurrent(generation,workspace))return;
+    webScanPreview=result;
+    toast(tr('Web scan request prepared'));
+  }catch(error){if(!webScanRequestIsCurrent(generation,workspace))return;webScanError=error.message;webScanPreview=null;}
+  finally{if(generation===webScanRequestGeneration){webScanBusy=false;if(page==='web-scan')render();}}
+}
+async function startWebScan(){
+  if(webScanBusy)return;
+  const generation=webScanRequestGeneration,workspace=currentWorkspaceId();
+  webScanBusy=true;webScanError='';webScanPreview=null;render();
+  try{
+    // The prepare response owns the task payload; it is posted unchanged.
+    const prepared=await prepareWebScanRequest();
+    if(!webScanRequestIsCurrent(generation,workspace))return;
+    const created=await api('/api/tasks',prepared.request,30000);
+    if(!webScanRequestIsCurrent(generation,workspace))return;
+    const id=created?.id||created?.task?.id||prepared.request?.id||'';
+    if(!id)throw new Error(tr('The task response did not include a task id.'));
+    webScanPreview=prepared;
+    webScanTaskId=id;
+    rememberWebScanTaskId(id);
+    if(!webScanKnownTaskIds.includes(id))webScanKnownTaskIds.unshift(id);
+    webScanFilters=webScanFilterDefaults(id);
+    await refresh();
+    if(!webScanRequestIsCurrent(generation,workspace))return;
+    toast(tr('Web scan queued'));
+  }catch(error){if(!webScanRequestIsCurrent(generation,workspace))return;webScanError=error.message;}
+  finally{if(generation===webScanRequestGeneration){webScanBusy=false;if(page==='web-scan')render();}}
+}
+function webScanTaskServices(task){
+  return (task?.assets||[]).flatMap(asset=>(asset.services||[]).map(service=>({...service,host:asset.host})));
+}
+function webScanPageCount(task){
+  if(!task||!Array.isArray(task.assets))return null;
+  const urls=new Set();
+  for(const service of webScanTaskServices(task)){
+    for(const page of service.web_pages||[])if(page?.url)urls.add(page.url);
+    for(const report of service.fingerprint?.web_scans||[])for(const page of report?.pages||[])if(page?.url)urls.add(page.url);
+  }
+  return urls.size;
+}
+function webScanRequestCounts(task){
+  if(!task)return null;
+  let cumo=0,nuclei=0,reported=false;
+  for(const service of webScanTaskServices(task))for(const report of service.fingerprint?.web_scans||[]){reported=true;cumo+=Number(report?.requests||0);}
+  if(task.nuclei_report&&task.nuclei_report.requests!=null){reported=true;nuclei=Number(task.nuclei_report.requests||0);}
+  return reported?{cumo,nuclei,total:cumo+nuclei}:null;
+}
+function webScanFindingCounts(task){
+  if(!task||!Array.isArray(task.findings))return null;
+  const findings=webScanFindingsFor(task);
+  return {cumo:findings.filter(finding=>finding.webScanSource==='cumo').length,nuclei:findings.filter(finding=>finding.webScanSource==='nuclei').length,total:findings.length};
+}
+function webScanRecentFindings(task){
+  const timestamp=finding=>Number(finding?.created_at??finding?.observed_at??finding?.detected_at??0)||0;
+  return webScanFindingsFor(task).map((finding,index)=>({finding,index}))
+    .sort((left,right)=>timestamp(right.finding)-timestamp(left.finding)||right.index-left.index)
+    .slice(0,WEB_SCAN_FEED_LIMIT).map(entry=>entry.finding);
+}
+function webScanElapsed(task){
+  const start=Number(task?.created_at||0),finished=Number(task?.finished_at||0);
+  const end=finished||(['running','paused'].includes(task?.status)?Math.floor(Date.now()/1000):0);
+  if(!start||!end||end<start)return '';
+  const seconds=end-start,hours=Math.floor(seconds/3600),minutes=Math.floor((seconds%3600)/60),rest=seconds%60;
+  return hours?`${hours}h ${minutes}m`:`${minutes}m ${rest}s`;
+}
+function webScanNotReported(){return `<span class="muted">${esc(tr('Not reported yet'))}</span>`;}
+function webScanReported(value,render){
+  if(value===undefined||value===null||value===''||(Array.isArray(value)&&!value.length))return webScanNotReported();
+  return render?render(value):esc(String(value));
+}
+const WEB_SCAN_PHASES=[['queued','Queued'],['crawling','Crawling'],['detection','Detection'],['completed','Completed']];
+const WEB_SCAN_TERMINAL_STATUSES=['completed','failed','stopped','cancelled','canceled','interrupted','limited','partial'];
+// The crawl stage always finishes before detection starts, so a running task with an
+// unrecognised phase is shown as crawling rather than claiming detection coverage.
+function webScanPhaseIndex(task){
+  const status=String(task?.status||'').toLowerCase();
+  if(WEB_SCAN_TERMINAL_STATUSES.includes(status))return 3;
+  if(status==='queued')return 0;
+  const phase=String(task?.phase||'').toLowerCase();
+  if(/detect|nuclei|assess|injection|crawl_done|scan/.test(phase))return 2;
+  if(/crawl|discover|resolve|service|fingerprint|capture|target/.test(phase))return 1;
+  return ['running','paused'].includes(status)?1:0;
+}
+function webScanTerminalTone(status){
+  if(status==='completed')return 'success';
+  if(status==='failed')return 'error';
+  return 'warning';
+}
+function webScanTimeline(task){
+  const status=String(task?.status||'').toLowerCase();
+  const index=webScanPhaseIndex(task);
+  const terminal=WEB_SCAN_TERMINAL_STATUSES.includes(status);
+  const steps=WEB_SCAN_PHASES.map(([key,label],position)=>{
+    let stateName='pending';
+    if(position<index)stateName='done';
+    else if(position===index)stateName=terminal?`terminal ${webScanTerminalTone(status)}`:'active';
+    const current=position===index?' aria-current="step"':'';
+    return `<li class="web-scan-phase ${stateName}" data-phase="${attr(key)}"${current}><span class="web-scan-phase-dot" aria-hidden="true"></span><span>${esc(tr(label))}</span></li>`;
+  }).join('');
+  return `<ol class="web-scan-timeline" aria-label="${attr(tr('Scan phases'))}">${steps}</ol>`;
+}
+function webScanProbeRatio(task){
+  if(!task||task.total===undefined||task.total===null)return null;
+  const total=Math.max(0,Number(task.total)||0),checked=Math.max(0,Number(task.checked)||0);
+  return {checked,total,percent:total?Math.min(100,checked/total*100):0};
+}
+function webScanProbesPanel(task){
+  const ratio=webScanProbeRatio(task);
+  if(!ratio)return `<div class="web-scan-probes"><div class="web-scan-probes-head"><span>${tr('Probes')}</span>${webScanNotReported()}</div></div>`;
+  return `<div class="web-scan-probes"><div class="web-scan-probes-head"><span>${tr('Probes')}</span><span class="mono">${ratio.checked} / ${ratio.total}</span></div>
+    <div class="progress" role="progressbar" aria-label="${attr(tr('Probes'))}" aria-valuemin="0" aria-valuemax="${ratio.total||1}" aria-valuenow="${Math.min(ratio.checked,ratio.total||ratio.checked)}"><i style="width:${ratio.percent}%"></i></div></div>`;
+}
+function webScanStateNotice(task){
+  const messages={
+    queued:['Scan queued','Scan is queued. No probes have run yet.',''],
+    running:['Scan in progress','Scan is running. Counts are partial and coverage is not established until it finishes.',''],
+    paused:['Scan paused','Scan is paused. Counts are partial and coverage is not established until it finishes.','warning'],
+    completed:['Scan completed','The scan finished. Counts reflect recorded evidence; completion does not prove every route was reachable.',''],
+    failed:['Scan failed','The scan failed. Only recorded evidence is shown; coverage is incomplete.','error'],
+    stopped:['Scan stopped','The scan stopped before completion. Only recorded evidence is shown; coverage is incomplete.','warning'],
+    cancelled:['Scan cancelled','The scan was cancelled before completion. Only recorded evidence is shown; coverage is incomplete.','warning'],
+    canceled:['Scan cancelled','The scan was cancelled before completion. Only recorded evidence is shown; coverage is incomplete.','warning'],
+    interrupted:['Scan interrupted','The scan was interrupted before completion. Only recorded evidence is shown; coverage is incomplete.','warning'],
+    limited:['Scan limited','The scan stopped at a configured limit. Omitted work is unassessed, not clean.','warning'],
+    partial:['Scan partial','The scan ended with partial coverage. Omitted work is unassessed, not clean.','warning']
+  };
+  const [title,text,tone]=messages[String(task?.status||'')]||['Scan state not recorded','No completion record is available; counts may be partial.','warning'];
+  return `<div class="notice web-scan-state ${tone}">${icon('info')}<div><strong>${esc(tr(title))}</strong><span>${esc(tr(text))}</span></div></div>`;
+}
+function webScanWarnings(result){
+  const candidates=[result?.warnings,result?.summary?.warnings,result?.request?.warnings];
+  const warnings=candidates.find(value=>Array.isArray(value))||[];
+  return warnings.map(warning=>typeof warning==='string'?warning:String(warning?.message||warning?.detail||JSON.stringify(warning))).filter(Boolean);
+}
+function webScanEffectiveState(result=webScanPreview){
+  const request=result?.request&&typeof result.request==='object'?result.request:{};
+  const effective=result?.effective&&typeof result.effective==='object'?result.effective:{};
+  const requestTargets=Array.isArray(request.targets)?request.targets:(request.target?[request.target]:[]);
+  const targets=Array.isArray(effective.targets)&&effective.targets.length?effective.targets:requestTargets;
+  const ports=Object.prototype.hasOwnProperty.call(effective,'ports')?effective.ports:(Object.prototype.hasOwnProperty.call(request,'ports')?request.ports:request.port);
+  const scheme=effective.scheme??request.scheme??null;
+  const profile=effective.profile??request.profile??webScanDraft.profile;
+  const families=Array.isArray(effective.families)?effective.families:null;
+  const crawl=typeof effective.crawl==='boolean'?effective.crawl:null;
+  const nuclei=typeof effective.nuclei==='boolean'?effective.nuclei:(typeof request.nuclei==='boolean'?request.nuclei:null);
+  return {request,name:request.name??result?.name??webScanDraft.name??'',targets,ports,scheme,profile,families,crawl,nuclei};
+}
+function webScanPolicyState(){
+  const effective=webScanEffectiveState();
+  const profile=webScanProfileKeys().includes(effective.profile)?effective.profile:(webScanProfileKeys().includes(webScanDraft.profile)?webScanDraft.profile:'full');
+  return {profile,families:Array.isArray(effective.families)?effective.families:webScanProfileFamilies(profile),crawl:typeof effective.crawl==='boolean'?effective.crawl:true};
+}
+function webScanFamilyChips(families,emptyLabel='Crawl and path discovery only'){
+  if(!families.length)return `<span class="web-scan-chip muted-chip" data-family="none">${esc(tr(emptyLabel))}</span>`;
+  return families.map(family=>`<span class="web-scan-chip" data-family="${attr(family)}">${esc(tr(webScanFamilyLabel(family)))}</span>`).join('');
+}
+function webScanPolicyCard(){
+  const policy=webScanPolicyState();
+  return `<aside class="web-scan-policy" aria-label="${attr(tr('Profile policy'))}">
+    <div class="web-scan-policy-head"><strong>${tr('Profile policy')}</strong><span class="badge outline">${esc(tr(webScanProfileLabel(policy.profile)))}</span></div>
+    <p class="muted">${esc(tr(policy.crawl?'Crawl and path discovery run first; detection families run only after the crawl completes.':'Crawl and path discovery are disabled for this profile.'))}</p>
+    <div class="web-scan-chips">${webScanFamilyChips(policy.families)}</div></aside>`;
+}
+function webScanUpdatePreviewDom(){
+  const policy=document.getElementById('web-scan-policy');
+  if(policy)policy.innerHTML=webScanPolicyCard();
+  const preview=document.getElementById('web-scan-preview');
+  if(preview)preview.innerHTML=webScanPreviewPanel();
+}
+function webScanPreviewPanel(){
+  if(!webScanPreview)return `<p class="muted web-scan-preview-empty">${esc(tr('Preview the prepared request before starting. Preview never contacts the target.'))}</p>`;
+  const effective=webScanEffectiveState();
+  const warnings=webScanWarnings(webScanPreview);
+  const families=Array.isArray(effective.families)?effective.families:webScanProfileFamilies(effective.profile);
+  const portsLabel=effective.ports==null||(Array.isArray(effective.ports)&&!effective.ports.length)?tr('Auto'):webScanReported(effective.ports,value=>esc(Array.isArray(value)?value.join(', '):String(value)));
+  const flagLabel=value=>value===true?tr('On'):value===false?tr('Off'):esc(tr('Not reported yet'));
+  return `<section class="web-scan-summary" aria-label="${attr(tr('Prepared request'))}"><div class="web-scan-summary-grid">
+    <div><span>${tr('Name')}</span><strong>${webScanReported(effective.name,value=>esc(String(value)))}</strong></div>
+    <div><span>${tr('Target count')}</span><strong class="mono">${effective.targets.length}</strong></div>
+    <div><span>${tr('Effective targets')}</span><strong class="mono">${webScanReported(effective.targets,value=>esc(value.join(', ')))}</strong></div>
+    <div><span>${tr('Effective ports')}</span><strong class="mono">${portsLabel}</strong></div>
+    <div><span>${tr('Scheme')}</span><strong>${webScanReported(effective.scheme,value=>esc(String(value)))}</strong></div>
+    <div><span>${tr('Profile')}</span><strong>${esc(tr(webScanProfileLabel(effective.profile)))}</strong></div>
+    <div><span>${tr('Crawl and path discovery')}</span><strong>${flagLabel(effective.crawl)}</strong></div>
+    <div><span>${tr('Nuclei')}</span><strong>${flagLabel(effective.nuclei)}</strong></div>
+  </div>
+  <div class="web-scan-summary-families"><span>${tr('Enabled families')}</span><div class="web-scan-chips">${webScanFamilyChips(families,'No detection families')}</div></div>
+  <div class="notice web-scan-source-note">${icon('info')}<span>${esc(tr(effective.nuclei===false?'Nuclei is off: every finding from this scan is tagged Cumo; no Nuclei source is recorded.':effective.nuclei===true?'Nuclei is enabled: Cumo engine findings are tagged Cumo; Nuclei template matches are tagged Nuclei.':'Nuclei state was not declared in the prepared request; source tags follow the recorded request.'))}</span></div>
+  ${warnings.length?`<div class="web-scan-warnings"><h3>${tr('Warnings')}</h3><ul>${warnings.map(warning=>`<li>${esc(warning)}</li>`).join('')}</ul></div>`:''}
+  <details class="web-scan-request"><summary>${tr('Prepared task request')}</summary><pre>${esc(JSON.stringify(webScanPreview.request,null,2)||'{}')}</pre></details>
+  <p class="muted">${esc(tr('The prepared request is sent unchanged when the scan starts.'))}</p></section>`;
+}
+function webScanLauncherPanel(){
+  const draft=webScanDraft,disabled=webScanBusy?'disabled':'';
+  const schemeOptions=[['auto','Auto'],['http','HTTP'],['https','HTTPS']].map(([value,label])=>`<option value="${value}" ${draft.scheme===value?'selected':''}>${tr(label)}</option>`).join('');
+  const profileOptions=WEB_SCAN_PROFILES.map(([value,label])=>`<option value="${value}" ${draft.profile===value?'selected':''}>${esc(tr(label))}</option>`).join('');
+  return `<section class="panel web-scan-launcher" aria-label="${attr(tr('Web scan launcher'))}"><div class="panel-header"><div><h2>${tr('Web scan launcher')}</h2><p>${tr('Scan one or more targets with a profile. There are no operator limits, but Cumo keeps internal safety ceilings and the scan can be stopped at any time.')}</p></div><span class="badge outline">${tr('Engine-only')}</span></div>
+    <div id="web-scan-form" class="web-scan-form">
+      <div class="field-row web-scan-primary-fields">
+        <div class="field"><label for="web-scan-name">${tr('Scan name (optional)')}</label><input id="web-scan-name" name="name" type="text" maxlength="${WEB_SCAN_MAX_NAME_LENGTH}" value="${attr(draft.name)}" placeholder="${attr(tr('Web scan · example.test'))}" autocomplete="off" spellcheck="false"></div>
+        <div class="field"><label for="web-scan-scheme">${tr('Scheme')}</label><select id="web-scan-scheme" name="scheme">${schemeOptions}</select></div>
+        <div class="field"><label for="web-scan-port">${tr('Port (optional)')}</label><input id="web-scan-port" name="port" type="number" inputmode="numeric" min="1" max="65535" value="${attr(draft.port)}"></div>
+      </div>
+      <div class="field web-scan-target-field"><label for="web-scan-targets">${tr('Targets (one per line or comma/semicolon separated)')}</label><textarea id="web-scan-targets" name="targets" rows="5" placeholder="example.com, https://app.test/x" spellcheck="false" autocomplete="off">${esc(draft.targets)}</textarea>
+        <div class="web-scan-target-meta"><span><strong id="web-scan-target-count">${webScanTargetCount(draft.targets)}</strong> ${tr('targets')}</span><button type="button" class="button small" data-action="web-scan-load-file">${tr('Load target file')}</button><input id="web-scan-target-file" type="file" accept=".txt,.csv,text/plain,text/csv" hidden></div>
+        <small class="muted">${esc(tr('The file is read in this browser only. It is never uploaded or sent anywhere.'))}</small>
+      </div>
+      <div class="field-row web-scan-profile-row">
+        <div class="field"><label for="web-scan-profile">${tr('Scan profile')}</label><select id="web-scan-profile" name="profile">${profileOptions}</select></div>
+        <label class="checkbox-label web-scan-nuclei"><input id="web-scan-nuclei" name="nuclei" type="checkbox" ${draft.nuclei?'checked':''}><span><strong>${tr('Nuclei (optional)')}</strong><small>${tr('Adds Nuclei template matching to this scan. Nuclei findings are tagged separately from the Cumo engine.')}</small></span></label>
+      </div>
+      <div id="web-scan-policy">${webScanPolicyCard()}</div>
+      <p class="web-scan-limit-note">${icon('info')}<span>${esc(tr('Scans have no operator limits. Internal safety ceilings still bound every run, and crawling always completes before detection begins.'))}</span></p>      <p class="error-inline" id="web-scan-error" role="alert">${esc(webScanError)}</p>
+      <div class="actions">${button('web-scan-preview',tr('Preview'),'search',false,disabled)}${button('web-scan-start',tr('Start web scan'),'play',true,disabled)}</div>
+    </div>
+    <div id="web-scan-preview" aria-live="polite">${webScanPreviewPanel()}</div></section>`;
+}
+function webScanLiveFeed(task){
+  const findings=webScanRecentFindings(task);
+  return `<section class="web-scan-feed" aria-label="${attr(tr('Latest findings'))}"><div class="web-scan-feed-head"><h3>${tr('Latest findings')}</h3><span class="muted">${tr('Latest 10 findings, newest first')}</span></div>
+    ${findings.length?`<ul>${findings.map(finding=>`<li><button type="button" class="web-scan-feed-item" data-action="finding-detail" data-task="${attr(task.id)}" data-id="${attr(finding.id)}">${badge(finding.severity||'info')}<span class="badge outline web-scan-source-badge ${attr(finding.webScanSource)}" data-source="${attr(finding.webScanSource)}">${esc(tr(finding.webScanSource==='nuclei'?'Nuclei':'Cumo engine'))}</span><strong>${esc(finding.title||finding.rule_id||tr('Untitled finding'))}</strong><span class="mono">${esc(finding.host??'')}${finding.port!=null?':'+esc(finding.port):''}</span></button></li>`).join('')}</ul>`:`<p class="muted">${tr('No findings recorded yet.')}</p>`}</section>`;
+}
+function webScanLivePanel(task){
+  if(!task)return `<section class="panel web-scan-live" aria-label="${attr(tr('Live scan flow'))}"><div class="panel-header"><div><h2>${tr('Live scan flow')}</h2></div></div>${empty('globe',tr('No web-scan tasks yet'),tr('Start a web scan above. The live flow and explorer activate when a web-scan task exists.'),button('web-scan-start','Start web scan','play',true))}</section>`;
+  const candidates=webScanCandidateTasks();
+  if(!candidates.some(candidate=>candidate.id===task.id))candidates.unshift(task);
+  const options=candidates.map(candidate=>`<option value="${attr(candidate.id)}" ${candidate.id===task.id?'selected':''}>${esc(webScanTaskLabel(candidate))}</option>`).join('');
+  const counts=webScanFindingCounts(task);
+  const requests=webScanRequestCounts(task);
+  const pages=webScanPageCount(task);
+  const elapsed=webScanElapsed(task);
+  const controls=[];
+  if(task.status==='running')controls.push(button('task-pause','Pause scan','pause',false,`data-id="${attr(task.id)}"`));
+  if(task.status==='paused')controls.push(button('task-resume','Resume scan','play',false,`data-id="${attr(task.id)}"`));
+  if(['running','paused','queued'].includes(task.status))controls.push(button('task-stop','Stop scan','stop',false,`data-id="${attr(task.id)}"`));
+  controls.push(button('web-scan-refresh','Refresh status','refresh'));
+  const metrics=[
+    ['Phase',task.phase?esc(tr(task.phase)):webScanNotReported()],
+    ['HTTP pages',pages===null?webScanNotReported():`<span class="mono">${pages}</span>`],
+    ['Requests',requests===null?webScanNotReported():`<span class="mono">${requests.total}</span><small>${tr('Cumo engine')}: ${requests.cumo} · ${tr('Nuclei')}: ${requests.nuclei}</small>`],
+    ['Elapsed',elapsed?`<span class="mono">${esc(elapsed)}</span><small>${tr('Since queued')}</small>`:webScanNotReported()],
+    ['Cumo findings',counts===null?webScanNotReported():`<span class="mono">${counts.cumo}</span>`],
+    ['Nuclei findings',counts===null?webScanNotReported():`<span class="mono">${counts.nuclei}</span>`]
+  ];
+  return `<section class="panel web-scan-live" data-task="${attr(task.id)}" aria-label="${attr(tr('Live scan flow'))}"><div class="panel-header"><div><h2>${tr('Live scan flow')}</h2><p><strong>${esc(task.name||task.id)}</strong> · <span class="mono">${esc(task.targets)}</span></p></div><div class="actions web-scan-live-actions"><label class="web-scan-task-picker"><span>${tr('Web scan task')}</span><select id="web-scan-task-select" aria-label="${attr(tr('Select web scan task'))}">${options}</select></label>${badge(task.status)}</div></div>
+    <div class="panel-body">${webScanStateNotice(task)}${webScanTimeline(task)}${webScanProbesPanel(task)}<div class="web-scan-metrics">${metrics.map(([label,value])=>`<div><span>${tr(label)}</span><strong>${value}</strong></div>`).join('')}</div><div class="actions web-scan-controls">${controls.join('')}</div>${webScanLiveFeed(task)}<p class="muted">${esc(tr('Task selection never starts a scan. Actions use the existing task endpoints.'))}</p></div></section>`;
+}
+function webScanSortHeader(key,label){
+  const active=webScanFilters.sort===key,direction=active?(webScanFilters.dir==='asc'?'ascending':'descending'):'none';
+  return `<th scope="col" aria-sort="${direction}"><button type="button" class="web-scan-sort" data-action="web-scan-sort" data-sort="${attr(key)}">${esc(tr(label))}<span aria-hidden="true">${active?(webScanFilters.dir==='asc'?'▲':'▼'):'↕'}</span></button></th>`;
+}
+function webScanFilterSelect(id,label,options,value){
+  return `<label class="web-scan-filter"><span>${tr(label)}</span><select id="${id}" aria-label="${attr(tr(label))}">${options.map(([key,text])=>`<option value="${attr(key)}" ${key===value?'selected':''}>${esc(tr(text))}</option>`).join('')}</select></label>`;
+}
+function webScanScopeRows(task){
+  if(!task)return [];
+  const query=webScanFilters.search.trim().toLowerCase();
+  return webScanFindingsFor(task).filter(finding=>{
+    if(webScanFilters.source!=='all'&&finding.webScanSource!==webScanFilters.source)return false;
+    if(webScanFilters.severity!=='all'&&finding.severity!==webScanFilters.severity)return false;
+    if(webScanFilters.status!=='all'&&finding.status!==webScanFilters.status)return false;
+    if(webScanFilters.family!=='all'&&finding.webScanFamily!==webScanFilters.family)return false;
+    if(!query)return true;
+    return [finding.title,finding.host,finding.port,finding.webScanFamily,finding.finding_type,finding.evidence,finding.rule_id].join(' ').toLowerCase().includes(query);
+  });
+}
+function webScanSortRows(rows){
+  const ranks={critical:0,high:1,medium:2,low:3,info:4};
+  const sorters={
+    severity:(left,right)=>(ranks[left.severity]??5)-(ranks[right.severity]??5)||String(left.title||'').localeCompare(String(right.title||'')),
+    source:(left,right)=>left.webScanSource.localeCompare(right.webScanSource)||String(left.title||'').localeCompare(String(right.title||'')),
+    endpoint:(left,right)=>`${left.host}:${left.port}`.localeCompare(`${right.host}:${right.port}`),
+    family:(left,right)=>left.webScanFamily.localeCompare(right.webScanFamily)||String(left.title||'').localeCompare(String(right.title||'')),
+    status:(left,right)=>String(left.status||'').localeCompare(String(right.status||''))||String(left.title||'').localeCompare(String(right.title||'')),
+    title:(left,right)=>String(left.title||'').localeCompare(String(right.title||''))
+  };
+  const sorter=sorters[webScanFilters.sort]||sorters.severity;
+  return rows.slice().sort((left,right)=>webScanFilters.dir==='desc'?sorter(right,left):sorter(left,right));
+}
+function webScanFindingsPanel(task){
+  if(!task)return '';
+  const all=webScanFindingsFor(task);
+  const families=Array.from(new Set(all.map(finding=>finding.webScanFamily))).sort();
+  const rows=webScanSortRows(webScanScopeRows(task));
+  const pages=Math.max(1,Math.ceil(rows.length/WEB_SCAN_PAGE_SIZE));
+  const page=Math.min(webScanFilters.page,pages-1);
+  webScanFilters.page=page;
+  const visible=rows.slice(page*WEB_SCAN_PAGE_SIZE,page*WEB_SCAN_PAGE_SIZE+WEB_SCAN_PAGE_SIZE);
+  const sourceFilters=[['all','All sources'],['cumo','Cumo engine'],['nuclei','Nuclei']];
+  const severityOptions=[['all','All severities'],...['critical','high','medium','low','info'].map(value=>[value,value])];
+  const statusOptions=[['all','All statuses'],...['open','reviewed','accepted','resolved','not_applicable'].map(value=>[value,value])];
+  const familyOptions=[['all','All rules / families'],...families.map(value=>[value,value])];
+  const body=visible.map(finding=>`<tr class="web-scan-row" data-action="finding-detail" data-task="${attr(task.id)}" data-id="${attr(finding.id)}" tabindex="0"><td data-label="${attr(tr('Finding'))}"><button type="button" class="text-link" data-action="finding-detail" data-task="${attr(task.id)}" data-id="${attr(finding.id)}"><strong>${esc(finding.title)}</strong></button><small class="mono">${esc(finding.rule_id||finding.finding_type||'—')}</small></td><td data-label="${attr(tr('Severity'))}">${badge(finding.severity)}</td><td data-label="${attr(tr('Source'))}"><span class="badge outline web-scan-source-badge ${attr(finding.webScanSource)}" data-source="${attr(finding.webScanSource)}">${esc(tr(finding.webScanSource==='nuclei'?'Nuclei':'Cumo engine'))}</span></td><td data-label="${attr(tr('Endpoint'))}" class="mono">${esc(finding.host)}:${esc(finding.port??'—')}</td><td data-label="${attr(tr('Family / rule'))}"><span>${esc(finding.webScanFamily)}</span><small>${esc(tr(finding.finding_type||'—'))}</small></td><td data-label="${attr(tr('Status'))}">${badge(finding.status)}</td></tr>`).join('');
+  return `<section class="panel web-scan-explorer" aria-label="${attr(tr('Findings explorer'))}"><div class="panel-header"><div><h2>${tr('Findings explorer')}</h2><p>${tr('Recorded Cumo engine and Nuclei findings for the selected web-scan task.')}</p></div><span class="badge outline">${rows.length} ${tr('Findings in view')}</span></div>
+    <div class="toolbar web-scan-toolbar"><div class="toolbar-left web-scan-filters">
+      <label class="web-scan-filter web-scan-search"><span>${tr('Search')}</span><input id="web-scan-search" type="search" value="${attr(webScanFilters.search)}" placeholder="${attr(tr('Search findings, rules, hosts or evidence'))}" aria-label="${attr(tr('Search findings, rules, hosts or evidence'))}"></label>
+      ${webScanFilterSelect('web-scan-source-filter','Source',sourceFilters,webScanFilters.source)}
+      ${webScanFilterSelect('web-scan-severity-filter','Severity',severityOptions,webScanFilters.severity)}
+      ${webScanFilterSelect('web-scan-status-filter','Review status',statusOptions,webScanFilters.status)}
+      ${webScanFilterSelect('web-scan-family-filter','Rule / family',familyOptions,webScanFilters.family)}
+    </div><div class="actions">${button('web-scan-filter-reset','Clear filters','refresh')}</div></div>
+    ${rows.length?`<div class="table-wrap"><table class="record-table web-scan-register"><thead><tr>${webScanSortHeader('title','Finding')}${webScanSortHeader('severity','Severity')}${webScanSortHeader('source','Source')}${webScanSortHeader('endpoint','Endpoint')}${webScanSortHeader('family','Family / rule')}${webScanSortHeader('status','Status')}</tr></thead><tbody>${body}</tbody></table></div><div class="panel-footer web-scan-footer"><span>${tr('Findings in view')}: ${rows.length} · ${page+1} / ${pages}</span><div class="actions"><button type="button" class="button small" data-action="web-scan-page" data-page="${page-1}" ${page===0?'disabled':''}>${tr('Previous')}</button><button type="button" class="button small" data-action="web-scan-page" data-page="${page+1}" ${page===pages-1?'disabled':''}>${tr('Next')}</button></div></div>`:empty('shield',tr('No web findings for this task'),tr(all.length?'Change the filters or search text.':'Run a web scan or choose another task to inspect recorded web findings.'))}</section>`;
+}
+function webScanAnalysisPanel(task){
+  if(!task)return '';
+  const rows=webScanFindingsFor(task);
+  const group=selector=>{
+    const counts=new Map();
+    for(const finding of rows){const key=String(selector(finding)||'');if(!key)continue;counts.set(key,(counts.get(key)||0)+1);}
+    return Array.from(counts).sort((left,right)=>right[1]-left[1]||left[0].localeCompare(right[0]));
+  };
+  const sourceCounts=group(finding=>finding.webScanSource);
+  const severityCounts=group(finding=>finding.severity);
+  const familyCounts=group(finding=>finding.webScanFamily).slice(0,10);
+  const rank={critical:0,high:1,medium:2,low:3,info:4};
+  const focus=rows.filter(finding=>finding.status==='open').sort((left,right)=>(rank[left.severity]??5)-(rank[right.severity]??5)||String(left.title||'').localeCompare(String(right.title||''))).slice(0,5);
+  const list=(entries,renderKey)=>`<ul class="web-scan-counts">${entries.length?entries.map(([key,count])=>`<li>${renderKey(key)}<strong class="mono">${count}</strong></li>`).join(''):`<li class="muted">${tr('None recorded')}</li>`}</ul>`;
+  return `<section class="panel web-scan-analysis" aria-label="${attr(tr('Web scan analysis'))}"><div class="panel-header"><div><h2>${tr('Web scan analysis')}</h2><p>${tr('Grouped counts for the selected task, plus the highest-severity open items.')}</p></div><span class="badge outline">${rows.length}</span></div><div class="web-scan-analysis-grid">
+    <section><h3>${tr('Findings by source')}</h3>${list(sourceCounts,key=>`<span class="badge outline web-scan-source-badge ${attr(key)}">${esc(tr(key==='nuclei'?'Nuclei':'Cumo engine'))}</span>`)}</section>
+    <section><h3>${tr('Findings by severity')}</h3>${list(severityCounts,key=>badge(key))}</section>
+    <section class="web-scan-family-counts"><h3>${tr('Findings by rule / family')}</h3>${list(familyCounts,key=>`<span class="mono">${esc(key)}</span>`)}</section>
+    <section class="web-scan-focus"><h3>${tr('Current focus')}</h3><p class="muted">${tr('Highest-severity open items in this task.')}</p>${focus.length?focus.map(finding=>`<button type="button" class="web-scan-focus-item" data-action="finding-detail" data-task="${attr(task.id)}" data-id="${attr(finding.id)}">${badge(finding.severity)}<span class="badge outline web-scan-source-badge ${attr(finding.webScanSource)}" data-source="${attr(finding.webScanSource)}">${esc(tr(finding.webScanSource==='nuclei'?'Nuclei':'Cumo engine'))}</span><strong>${esc(finding.title)}</strong><span class="mono">${esc(finding.host)}:${esc(finding.port??'—')}</span></button>`).join(''):`<p class="muted">${tr('No open items.')}</p>`}</section>
+  </div></section>`;
+}
+function webScanExportPanel(task){
+  const disabled=task?'':'disabled';
+  return `<section class="panel web-scan-exports" aria-label="${attr(tr('Web-scan report'))}"><div class="panel-header"><div><h2>${tr('Web-scan report')}</h2><p>${tr('Exports use the selected task and the web report template.')}</p></div><span class="badge outline">${tr('Web-scan report')}</span></div><div class="panel-body web-scan-export-body"><p class="muted">${esc(tr('HTML and PDF reports render the selected web-scan task with template=web.'))}</p><div class="actions">${button('web-scan-report-html','HTML report','download',false,disabled)}${button('web-scan-report-pdf','PDF report','download',false,disabled)}</div></div></section>`;
+}
+function webScanView(){
+  syncWebScanScope();
+  const task=currentWebScanTask();
+  if(webScanFilters.task!==(task?.id||''))webScanFilters=webScanFilterDefaults(task?.id||'');
+  return heading(tr('Web scan'),tr('Scan one or more targets with a profile, follow the phases live, and review Cumo and optional Nuclei findings.'),button('web-scan-refresh','Refresh status','refresh'))+
+    webScanLauncherPanel()+webScanLivePanel(task)+webScanFindingsPanel(task)+webScanAnalysisPanel(task)+webScanExportPanel(task);
+}
+function selectWebScanTask(id){
+  webScanTaskId=state.tasks.some(task=>task.id===id)?id:'';
+  webScanFilters=webScanFilterDefaults(webScanTaskId);
+  if(page==='web-scan')render();
+}
+function webScanLifecycle(){
+  if(page!=='web-scan'){webScanStopPolling();return;}
+  const task=currentWebScanTask();
+  const active=!document.hidden&&task&&['queued','running','paused'].includes(task.status)&&!webScanBusy;
+  if(!active){webScanStopPolling();return;}
+  if(webScanPollTimer!=null)return;
+  if(typeof setInterval!=='function')return;
+  webScanPollTimer=setInterval(()=>{
+    if(page!=='web-scan'||document.hidden||webScanBusy){webScanStopPolling();return;}
+    const selected=currentWebScanTask();
+    if(!selected||!['queued','running','paused'].includes(selected.status)){webScanStopPolling();return;}
+    if(!busy&&!refreshInFlight)refresh(true);
+  },2000);
+}
+async function downloadWebScanReport(kind){
+  const task=currentWebScanTask();
+  if(!task){toast(tr('Select a web-scan task before generating a report.'));return;}
+  const workspaceId=currentWorkspaceId(),headers={};
+  if(workspaceId)headers['X-Cumo-Workspace']=workspaceId;
+  const response=await fetch(`/api/report.${kind}?tasks=${encodeURIComponent(task.id)}&template=web`,{headers,signal:AbortSignal.timeout(180000)});
+  if(!response.ok){const message=await response.text();throw new Error(message.slice(0,300)||tr('Web-scan report could not be created'));}
+  const blob=await response.blob();
+  const url=URL.createObjectURL(blob);
+  const link=document.createElement('a');
+  link.href=url;link.download=kind==='pdf'?'cumo-web-scan-report.pdf':'cumo-web-scan-report.html';
+  document.body.append(link);link.click();link.remove();
+  setTimeout(()=>URL.revokeObjectURL(url),1000);
+  toast(tr(kind==='pdf'?'Web-scan PDF report downloaded':'Web-scan HTML report downloaded'));
+}
+document.addEventListener('click',async event=>{
+  const element=event.target.closest('[data-action]');if(!element)return;
+  const action=element.dataset.action;if(!action?.startsWith('web-scan-'))return;
+  event.preventDefault?.();
+  try{
+    if(action==='web-scan-preview'){await previewWebScan();return;}
+    if(action==='web-scan-start'){await startWebScan();return;}
+    if(action==='web-scan-load-file'){document.getElementById('web-scan-target-file')?.click();return;}
+    if(action==='web-scan-refresh'){if(!refreshInFlight)await refresh();return;}
+    if(action==='web-scan-sort'){
+      const key=String(element.dataset.sort||'');
+      if(webScanFilters.sort===key)webScanFilters.dir=webScanFilters.dir==='asc'?'desc':'asc';
+      else{webScanFilters.sort=['title','source','endpoint','family','status','severity'].includes(key)?key:'severity';webScanFilters.dir='asc';}
+      webScanFilters.page=0;render();return;
+    }
+    if(action==='web-scan-page'){
+      const pageNumber=Number(element.dataset.page);
+      if(Number.isInteger(pageNumber)&&pageNumber>=0){webScanFilters.page=pageNumber;render();}
+      return;
+    }
+    if(action==='web-scan-filter-reset'){webScanFilters=webScanFilterDefaults(webScanTaskId);render();return;}
+    if(action==='web-scan-report-html'||action==='web-scan-report-pdf'){
+      if(webScanReportBusy)return;
+      webScanReportBusy=true;element.disabled=true;
+      try{await downloadWebScanReport(action==='web-scan-report-pdf'?'pdf':'html');}
+      catch(error){toast(error.message);}
+      finally{webScanReportBusy=false;if(element.isConnected)element.disabled=false;}
+    }
+  }catch(error){toast(error.message);}
+});
+document.addEventListener('input',event=>{
+  const element=event.target;
+  if(element.id==='web-scan-search'){webScanFilters.search=element.value;webScanFilters.page=0;render();return;}
+  if(['web-scan-name','web-scan-targets','web-scan-port'].includes(element.id)){
+    readWebScanForm();webScanUpdatePreviewDom();
+    if(element.id==='web-scan-targets')updateWebScanTargetCount();
+  }
+});
+document.addEventListener('change',async event=>{
+  const element=event.target;
+  if(element.id==='web-scan-task-select'){selectWebScanTask(element.value);return;}
+  if(element.id==='web-scan-scheme'||element.id==='web-scan-nuclei'||element.id==='web-scan-profile'){readWebScanForm();webScanUpdatePreviewDom();return;}
+  if(element.id==='web-scan-target-file'){
+    const file=element.files&&element.files[0];
+    element.value='';
+    if(!file)return;
+    try{
+      readWebScanForm();
+      appendWebScanTargets(parseWebScanTargetFile(await readWebScanTargetFile(file)));
+      webScanError='';
+      toast(tr('Targets loaded from file.'));
+      if(page==='web-scan')render();
+    }catch(error){webScanError=error.message;if(page==='web-scan')render();}
+    return;
+  }
+  if(['web-scan-source-filter','web-scan-severity-filter','web-scan-status-filter','web-scan-family-filter'].includes(element.id)){
+    const key={source:'source',severity:'severity',status:'status',family:'family'}[element.id.split('-')[2]];
+    if(key){webScanFilters[key]=element.value;webScanFilters.page=0;render();}
+  }
+});
+document.addEventListener('keydown',event=>{
+  const row=event.target.closest?.('.web-scan-row[data-action]');
+  if(!row||event.target!==row||!['Enter',' '].includes(event.key))return;
+  event.preventDefault?.();row.click();
+});
+document.addEventListener('visibilitychange',()=>webScanLifecycle());
 
 function factoryProfile(matched){return (state.factory_credentials?.profiles||[]).find(p=>p.id===matched.factory_profile);}
 function credentialOrigin(matched){return matched.factory_profile?'Factory default':matched.dictionary_profile?'Bundled dictionary':'Custom credentials';}
@@ -1277,7 +1957,10 @@ function reportsView(){return heading('Reports & exports','Keep a portable recor
   ['findings','Remediation plan','A spreadsheet-friendly list of findings, evidence, recommended actions, review states and asset context. Passwords are never included.','remediation-export','Download remediation CSV'],
   ['network','Location map','Create a portable KML map from explicitly supplied IP coordinates. No geolocation lookup, network query or scan.','geolocation-kml','Prepare KML'],
   ['tasks','Task backup','A versioned JSON export of the selected tasks. Import it into another Cumo workspace to revisit the same inventory and findings.','json-export','Download JSON'],
-].map(([ico,title,description,action,label])=>`<section class="panel report-card"><div class="report-illustration">${icon(ico)}</div><h2>${title}</h2><p>${description}</p>${button(action,label,'download')}</section>`).join('')}</div><div class="notice space-top">${icon('info')}<span>Exports contain assessment data and omit passwords. JSON imports accept Cumo format version 1 (including bare task arrays). Proprietary third-party binaries and DOCX Word templates are not compatible; HTML/PDF covers can be branded in Settings.</span></div>`;}
+  ['reports','Executive report pack','Risk summary by severity and task with verified versus unconfirmed counts, coverage limitations and an optional baseline trend. No per-finding payloads.','report-pack','Download executive pack','data-scope="executive"'],
+  ['reports','Developer report pack','Per-finding technical detail: location, evidence hashes, verification state, remediation, CWE references and recheck history. Bodies and secrets are omitted.','report-pack','Download developer pack','data-scope="developer"'],
+  ['reports','Compliance mapping pack','OWASP Top 10 and WSTG family mapping derived from existing CWE references. Mapping aid only — not a certification or audit result. PCI/ISO controls are listed as unmapped.','report-pack','Download compliance pack','data-scope="compliance"'],
+].map(([ico,title,description,action,label,extra])=>`<section class="panel report-card"><div class="report-illustration">${icon(ico)}</div><h2>${title}</h2><p>${description}</p>${button(action,label,'download',false,extra||'')}</section>`).join('')}</div><div class="notice space-top">${icon('info')}<span>Exports contain assessment data and omit passwords. JSON imports accept Cumo format version 1 (including bare task arrays). Proprietary third-party binaries and DOCX Word templates are not compatible; HTML/PDF covers can be branded in Settings.</span></div>`;}
 
 function connectedServicesView(){return heading('Connected services','Optional enrichment with credentials supplied for this request only.')+`<div class="notice warning">${icon('info')}<span>FOFA results are third-party observations, not proof of authorization. Results are only staged as target text; a scan starts only after you review and create it. Credentials are sent to fofa.info over HTTPS and are not saved.</span></div><section class="panel"><div class="panel-header"><div><h2>FOFA search and subdomains</h2><p>Search hosts or collect domain-associated hostnames using your FOFA account.</p></div></div><form id="fofa-search-form"><div class="panel-body"><div class="field-row"><div class="field"><label for="fofa-email">FOFA account email</label><input id="fofa-email" name="email" type="email" autocomplete="username" required maxlength="256"></div><div class="field"><label for="fofa-key">FOFA API key</label><input id="fofa-key" name="key" type="password" autocomplete="off" required maxlength="512"></div></div><div class="field"><label for="fofa-query">FOFA query</label><input id="fofa-query" name="query" value="${attr(fofaQuery)}" required maxlength="2048" placeholder="domain=example.com"></div><div class="field-row"><div class="field"><label for="fofa-domain">Domain for subdomain lookup</label><input id="fofa-domain" maxlength="253" placeholder="example.com"></div><button class="button" type="button" data-action="fofa-subdomains">Build domain query</button></div><p class="error-inline" id="fofa-error" role="alert"></p><button class="button primary" type="submit">Search FOFA</button></div></form></section>${fofaResults.length?`<section class="panel space-top"><div class="panel-header"><div><h2>Search results</h2><p>${fofaResults.length} results shown · ${esc(fofaTotal)} total reported</p></div><button class="button primary" data-action="fofa-import">Stage selected targets</button></div>${table(['Use','Host','IP','Port','Title'],fofaResults.map(row=>`<tr><td><input type="checkbox" name="fofa-target" value="${attr(row.host||row.ip)}" checked aria-label="Select ${attr(row.host||row.ip)}"></td><td class="mono">${esc(row.host||'—')}</td><td class="mono">${esc(row.ip||'—')}</td><td>${esc(row.port||'—')}</td><td>${esc(row.title||'—')}</td></tr>`))}</section>`:''}<section class="panel space-top"><div class="panel-header"><h2>Other connected services</h2></div><div class="panel-body"><p>Remote Cumo server management, license/account actions, marketplace extensions and AI providers/task center are not connected. Their service endpoints and authentication contracts were not included with this project, so Cumo does not send credentials or display simulated connection state.</p></div></section>`;}
 
@@ -1347,7 +2030,7 @@ function capabilitiesView(){const features=[
  ['Original visual customization','partial','Responsive light/dark/system themes remain available, and the interface now offers selectable English and Turkish. Other interface languages and original theme packages are not included.'],
 ];return heading('Feature coverage','A transparent view of what this independent edition can do.')+`<div class="notice warning">${icon('info')}<span>This is a working independent replacement for core discovery and review flows. It does not provide complete feature parity with Cumo 2.9.32.</span></div><div class="feature-grid">${features.filter(f=>matches(...f)).map(([title,status,description])=>`<section class="panel feature-card"><span class="badge ${status==='available'?'completed':status==='partial'?'paused':'outline'}">${status==='available'?'Available':status==='partial'?'Partial':'Not implemented'}</span><h3>${title}</h3><p>${description}</p>${title==='Advanced PoC & exploit ecosystem'?button('go-rules','Open Rust PoC workbench','rules'):''}</section>`).join('')}</div>`;}
 
-Object.assign(trText,{'Network & reports':'Ağ ve raporlar','Network interface':'Ağ arayüzü','Default route':'Varsayılan rota','Linux only. Binds outbound socket discovery and service probes with SO_BINDTODEVICE when permitted. Pcap SYN may still use the default route. Leave empty for normal routing.':'Yalnızca Linux. İzin varsa socket keşif ve servis sondalarını SO_BINDTODEVICE ile bağlar. Pcap SYN varsayılan rotayı kullanabilir. Boş bırakın.','HTTP(S) proxy':'HTTP(S) vekil sunucu','Applies to curl web probes and Nuclei. Screenshots and credential form posts stay direct. SOCKS is not supported. Credentials in the URL are never logged.':'curl web sondaları ve Nuclei için geçerlidir. Ekran görüntüleri ve kimlik formları doğrudan kalır. SOCKS desteklenmez. URL içindeki kimlik bilgileri günlüğe yazılmaz.','Exclude printers by default':'Yazıcıları varsayılan olarak hariç tut','Exclude common printer ports and printer-class deep assessment':'Yaygın yazıcı portlarını ve yazıcı sınıfı derin değerlendirmeyi hariç tut','Report organization':'Rapor organizasyonu','Report cover title':'Rapor kapak başlığı','Report cover blurb':'Rapor kapak metni','Report logo (PNG)':'Rapor logosu (PNG)','Optional PNG up to ~90 KiB. Cleared when you save with no new file and an empty hidden value remains only if previously set — use Clear logo to remove.':'İsteğe bağlı PNG, en fazla ~90 KiB. Logoyu kaldırmak için Logoyu temizle kullanın.','Clear logo':'Logoyu temizle','Report logo cleared':'Rapor logosu temizlendi','Report logo ready to save':'Rapor logosu kayda hazır','Report logo exceeds 90 KiB':'Rapor logosu 90 KiB sınırını aşıyor','Network assessment report':'Ağ değerlendirme raporu'});
+Object.assign(trText,{'Network & reports':'Ağ ve raporlar','Network interface':'Ağ arayüzü','Default route':'Varsayılan rota','Linux only. Binds outbound socket discovery and service probes with SO_BINDTODEVICE when permitted. Pcap SYN may still use the default route. Leave empty for normal routing.':'Yalnızca Linux. İzin varsa socket keşif ve servis sondalarını SO_BINDTODEVICE ile bağlar. Pcap SYN varsayılan rotayı kullanabilir. Boş bırakın.','HTTP(S) proxy':'HTTP(S) vekil sunucu','Applies to curl web probes and Nuclei. Screenshots and credential form posts stay direct. SOCKS is not supported. Credentials in the URL are never logged.':'curl web sondaları ve Nuclei için geçerlidir. Ekran görüntüleri ve kimlik formları doğrudan kalır. SOCKS desteklenmez. URL içindeki kimlik bilgileri günlüğe yazılmaz.','Exclude printers by default':'Yazıcıları varsayılan olarak hariç tut','Exclude common printer ports and printer-class deep assessment':'Yaygın yazıcı portlarını ve yazıcı sınıfı derin değerlendirmeyi hariç tut','Report organization':'Rapor organizasyonu','Report cover title':'Rapor kapak başlığı','Report cover blurb':'Rapor kapak metni','Report logo (PNG)':'Rapor logosu (PNG)','Optional PNG up to ~90 KiB. Cleared when you save with no new file and an empty hidden value remains only if previously set — use Clear logo to remove.':'İsteğe bağlı PNG, en fazla ~90 KiB. Logoyu kaldırmak için Logoyu temizle kullanın.','Clear logo':'Logoyu temizle','Report logo cleared':'Rapor logosu temizlendi','Report logo ready to save':'Rapor logosu kayda hazır','Report logo exceeds 90 KiB':'Rapor logosu 90 KiB sınırını aşıyor','Network assessment report':'Ağ değerlendirme raporu','Executive report pack':'Yönetici rapor paketi','Developer report pack':'Geliştirici rapor paketi','Compliance mapping pack':'Uyumluluk eşleme paketi','Risk summary by severity and task with verified versus unconfirmed counts, coverage limitations and an optional baseline trend. No per-finding payloads.':'Şiddet ve göreve göre risk özeti; doğrulanmış ve doğrulanmamış sayıları, kapsam sınırlamaları ve isteğe bağlı temel eğilim. Bulgu başına yük yok.','Per-finding technical detail: location, evidence hashes, verification state, remediation, CWE references and recheck history. Bodies and secrets are omitted.':'Bulgu başına teknik ayrıntı: konum, kanıt özetleri, doğrulama durumu, düzeltme, CWE referansları ve yeniden denetim geçmişi. Gövdeler ve sırlar çıkarılır.','OWASP Top 10 and WSTG family mapping derived from existing CWE references. Mapping aid only — not a certification or audit result. PCI/ISO controls are listed as unmapped.':'Mevcut CWE referanslarından türetilen OWASP Top 10 ve WSTG aile eşlemesi. Yalnızca eşleme yardımıdır; sertifikasyon veya denetim sonucu değildir. PCI/ISO kontrolleri eşlenmemiş olarak listelenir.','Download executive pack':'Yönetici paketini indir','Download developer pack':'Geliştirici paketini indir','Download compliance pack':'Uyumluluk paketini indir','Report pack downloaded':'Rapor paketi indirildi','Maximum SQL differential insertion points':'Azami SQL diferansiyel giriş noktası','Maximum SQL timing insertion points':'Azami SQL zamanlama giriş noktası','Verify repeatable boolean SQL differentials (never data extraction)':'Tekrarlanabilir boolean SQL diferansiyellerini doğrula (asla veri çıkarma)','Verify repeatable SQL timing differentials (opt-in, never proof alone)':'Tekrarlanabilir SQL zamanlama diferansiyellerini doğrula (opt-in, tek başına kanıt değil)','Verify repeatable boolean SQL differentials (data extraction not attempted)':'Tekrarlanabilir boolean SQL diferansiyellerini doğrula (veri çıkarma denenmedi)','Verify repeatable SQL timing differentials (opt-in)':'Tekrarlanabilir SQL zamanlama diferansiyellerini doğrula (opt-in)','SQL differential verification requires a fresh scan.':'SQL diferansiyel doğrulaması yeni bir tarama gerektirir.','SQL differential verification requires anonymous native discovery. Clear the sessions first.':'SQL diferansiyel doğrulaması anonim yerel keşif gerektirir. Önce oturumları temizleyin.','SQL timing verification requires a fresh scan.':'SQL zamanlama doğrulaması yeni bir tarama gerektirir.','SQL timing verification requires anonymous native discovery. Clear the sessions first.':'SQL zamanlama doğrulaması anonim yerel keşif gerektirir. Önce oturumları temizleyin.','SQL differential insertion points':'SQL diferansiyel giriş noktaları','SQL timing insertion points':'SQL zamanlama giriş noktaları','SQL differential ledger':'SQL diferansiyel defteri','confirmed SQL differentials':'doğrulanmış SQL diferansiyeli','Boolean differential':'Boolean diferansiyel','Timing differential':'Zamanlama diferansiyeli','Partial differential':'Kısmi diferansiyel','Echo without separation':'Ayrışmasız yankı','Round':'Tur','True A':'Doğru A','False A':'Yanlış A','True B':'Doğru B','False B':'Yanlış B','Maximum BFLA endpoint expectations':'Azami BFLA uç nokta beklentisi','Verify declared BFLA endpoint/method expectations over GET (never access proof)':'Bildirilen BFLA uç nokta/yöntem beklentilerini GET üzerinden doğrula (asla erişim kanıtı değil)','BFLA verification requires a fresh scan.':'BFLA doğrulaması yeni bir tarama gerektirir.','BFLA verification requires at least two session references.':'BFLA doğrulaması en az iki oturum referansı gerektirir.','BFLA endpoint expectations':'BFLA uç nokta beklentileri','BFLA endpoint expectations (JSON array)':'BFLA uç nokta beklentileri (JSON dizisi)','BFLA expectation ledger':'BFLA beklenti defteri','Allowed-role proof':'İzinli rol kanıtı','A confirmed row means the same true/false class separation (or delay/no-delay separation) reproduced on two independent rounds while controls did not. It is an injection-behavior indicator; data extraction was not attempted and no payload or response body is retained.':'Doğrulanmış satır, aynı doğru/yanlış sınıf ayrışmasının (veya gecikme/gecikmesiz ayrışmasının) iki bağımsız turda tekrarlandığını, kontrollerde ise oluşmadığını gösterir. Bu bir enjeksiyon davranışı göstergesidir; veri çıkarma denenmedi ve yük veya yanıt gövdesi saklanmaz.'});
 function dialogHeader(title,description){return `<div class="dialog-header"><div><h2 id="dialog-title">${title}</h2><p>${description}</p></div><button class="icon-button" data-action="close" aria-label="Close dialog">${icon('close')}</button></div>`;}
 function showDialog(html,variant=''){if(!openingInspection){inspectionContext=null;inspectionHistory=[];inspectionDrafts.clear();}dialog.classList.remove('asset-dialog','inspection-dialog','comparison-dialog','capture-dialog','task-dialog','scan-dialog');if(variant)dialog.classList.add(variant);document.getElementById('dialog-content').innerHTML=html;localizeDom(document.getElementById('dialog-content'));enhanceWorkspace(document.getElementById('dialog-content'));if(!dialog.open)dialog.showModal();}
 let auditPasswords=[];
@@ -1397,13 +2080,48 @@ function scanSelectionRules(form){
   add('advanced_coap_resource',['advanced_extended_checks']);
   add('advanced_trace_port',['advanced_trace_route']);add('advanced_trace_hops',['advanced_trace_route']);
   add('advanced_udp_ports',['advanced_udp']);
+  add('native_web_enabled',['advanced_tcp','assessments']);
+  add('native_web_browser_enabled',['native_web_enabled']);
+  add('native_web_sessions',['native_web_enabled']);
+  add('native_web_reflection_checks',['native_web_enabled']);
+  add('native_web_reflection_limit',['native_web_reflection_checks']);
+  add('native_web_markup_checks',['native_web_enabled']);
+  add('native_web_markup_limit',['native_web_markup_checks']);
+  add('native_web_sql_checks',['native_web_enabled']);
+  add('native_web_sql_limit',['native_web_sql_checks']);
+  add('native_web_sql_diff_checks',['native_web_enabled']);
+  add('native_web_sql_diff_limit',['native_web_sql_diff_checks']);
+  add('native_web_sql_timing_checks',['native_web_enabled']);
+  add('native_web_sql_timing_limit',['native_web_sql_timing_checks']);
+  add('native_web_traversal_checks',['native_web_enabled']);
+  add('native_web_traversal_limit',['native_web_traversal_checks']);
+  add('native_web_template_checks',['native_web_enabled']);
+  add('native_web_template_limit',['native_web_template_checks']);
+  add('native_web_nosql_checks',['native_web_enabled']);
+  add('native_web_nosql_limit',['native_web_nosql_checks']);
+  add('native_web_ssrf_checks',['native_web_enabled']);
+  add('native_web_ssrf_limit',['native_web_ssrf_checks']);
+  add('native_web_xss_execution_checks',['native_web_enabled']);
+  add('native_web_xss_execution_limit',['native_web_xss_execution_checks']);
+  add('native_web_authorization_checks',['native_web_enabled']);
+  add('native_web_authorization_limit',['native_web_authorization_checks']);
+  add('native_web_authorization_expectations',['native_web_authorization_checks']);
+  add('native_web_bfla_checks',['native_web_enabled']);
+  add('native_web_bfla_limit',['native_web_bfla_checks']);
+  add('native_web_bfla_expectations',['native_web_bfla_checks']);
+  for(const family of ['stored_xss','command','ldap','xpath','xxe','crlf']){
+    add('native_web_'+family+'_checks',['native_web_enabled']);
+    add('native_web_'+family+'_limit',['native_web_'+family+'_checks']);
+  }
+  for(const name of ['profile','states','interactions','events','settle','resource_kib','memory_mib','cpu_seconds'])add('native_web_browser_'+name,['native_web_browser_enabled']);
+  for(const name of ['pages','requests','depth','kib','seconds','queries','templates','retries','robots','sitemap','soft404','redact_identifiers','allow_paths','deny_paths','redact_path_keys','api_get_discovery','api_get_paths','api_operations'])add('native_web_'+name,['native_web_enabled']);
   add('ad_discovery',['advanced_tcp']);
   if(form.elements.advanced_discovery_profile?.value==='sapcontrol')add('advanced_discovery_profile',['advanced_tcp','advanced_extended_checks','advanced_sap_control']);
   return rules;
 }
 function scanSelectionStatus(form){
   const field=name=>form.elements.namedItem(name);
-  const selected=name=>{const input=field(name);return !!input&&(input.type==='checkbox'?input.checked:!!input.value.trim());};
+  const selected=name=>{const input=field(name);if(name==='native_web_sessions'){try{return !!nativeSessionReferences(input?.value).length;}catch{return true;}}return !!input&&(input.type==='checkbox'?input.checked:!!input.value.trim());};
   const rules=scanSelectionRules(form),status=new Map();
   const disable=(name,reason)=>{if(!status.has(name))status.set(name,reason);};
   for(const [name,needs] of rules){
@@ -1413,12 +2131,44 @@ function scanSelectionStatus(form){
       if(missing.length)disable(name,tr('Enable the required parent options first.'));
     }else{
       // Default-valued input fields do not opt in to their parent feature.
-      const configured=input.type==='checkbox'||input.tagName==='SELECT'||!['advanced_udp_ports','advanced_coap_resource','advanced_trace_port','advanced_trace_hops'].includes(name);
+      const configured=!['advanced_udp_ports','advanced_coap_resource','advanced_trace_port','advanced_trace_hops','native_web_pages','native_web_requests','native_web_depth','native_web_kib','native_web_seconds','native_web_queries','native_web_templates','native_web_retries','native_web_redact_identifiers','native_web_api_operations','native_web_reflection_limit','native_web_xss_execution_limit','native_web_stored_xss_limit','native_web_command_limit','native_web_ldap_limit','native_web_xpath_limit','native_web_xxe_limit','native_web_crlf_limit',...['profile','states','interactions','events','settle','resource_kib','memory_mib','cpu_seconds'].map(key=>'native_web_browser_'+key)].includes(name);
       if(configured)for(const needed of needs)if(selected(needed))disable(needed,tr('Required by a selected option. Clear that option first.'));
       const missing=needs.filter(needed=>!selected(needed));
       if(missing.length)disable(name,tr('Enable the required parent options first.'));
     }
   }
+  if(selected('native_web_sessions'))disable('advanced_udp',tr('Selected sessions require TCP discovery. Clear the sessions first.'));
+  if(field('native_web_resume')?.value)disable('native_web_browser_enabled',tr('Browser discovery requires a fresh scan.'));
+  if(field('native_web_resume')?.value)disable('native_web_reflection_checks',tr('Query verification requires a fresh scan.'));
+  if(selected('native_web_sessions'))disable('native_web_reflection_checks',tr('Query verification requires anonymous native discovery. Clear the sessions first.'));
+  if(field('native_web_resume')?.value)disable('native_web_markup_checks',tr('Reflected-markup verification requires a fresh scan.'));
+  if(selected('native_web_sessions'))disable('native_web_markup_checks',tr('Reflected-markup verification requires anonymous native discovery. Clear the sessions first.'));
+  if(field('native_web_resume')?.value)disable('native_web_sql_checks',tr('SQL error-signature verification requires a fresh scan.'));
+  if(selected('native_web_sessions'))disable('native_web_sql_checks',tr('SQL error-signature verification requires anonymous native discovery. Clear the sessions first.'));
+  if(field('native_web_resume')?.value)disable('native_web_sql_diff_checks',tr('SQL differential verification requires a fresh scan.'));
+  if(selected('native_web_sessions'))disable('native_web_sql_diff_checks',tr('SQL differential verification requires anonymous native discovery. Clear the sessions first.'));
+  if(field('native_web_resume')?.value)disable('native_web_sql_timing_checks',tr('SQL timing verification requires a fresh scan.'));
+  if(selected('native_web_sessions'))disable('native_web_sql_timing_checks',tr('SQL timing verification requires anonymous native discovery. Clear the sessions first.'));
+  if(field('native_web_resume')?.value)disable('native_web_traversal_checks',tr('Traversal verification requires a fresh scan.'));
+  if(selected('native_web_sessions'))disable('native_web_traversal_checks',tr('Traversal verification requires anonymous native discovery. Clear the sessions first.'));
+  if(field('native_web_resume')?.value)disable('native_web_template_checks',tr('Template verification requires a fresh scan.'));
+  if(selected('native_web_sessions'))disable('native_web_template_checks',tr('Template verification requires anonymous native discovery. Clear the sessions first.'));
+  if(field('native_web_resume')?.value)disable('native_web_nosql_checks',tr('NoSQL/XML verification requires a fresh scan.'));
+  if(selected('native_web_sessions'))disable('native_web_nosql_checks',tr('NoSQL/XML verification requires anonymous native discovery. Clear the sessions first.'));
+  if(field('native_web_resume')?.value)disable('native_web_ssrf_checks',tr('SSRF verification requires a fresh scan.'));
+  if(selected('native_web_sessions'))disable('native_web_ssrf_checks',tr('SSRF verification requires anonymous native discovery. Clear the sessions first.'));
+  if(field('native_web_resume')?.value)disable('native_web_xss_execution_checks',tr('XSS execution requires a fresh scan.'));
+  if(selected('native_web_sessions'))disable('native_web_xss_execution_checks',tr('XSS execution requires anonymous native discovery. Clear the sessions first.'));
+  for(const [family,label] of [['stored_xss','Stored-XSS verification'],['command','Command-signature verification'],['ldap','LDAP verification'],['xpath','XPath verification'],['xxe','XML entity verification'],['crlf','CRLF verification']]){
+    if(field('native_web_resume')?.value)disable('native_web_'+family+'_checks',tr(label+' requires a fresh scan.'));
+    if(selected('native_web_sessions'))disable('native_web_'+family+'_checks',tr(label+' requires anonymous native discovery. Clear the sessions first.'));
+  }
+  if(field('native_web_resume')?.value)disable('native_web_authorization_checks',tr('Authorization-expectation verification requires a fresh scan.'));
+  if(!selected('native_web_sessions'))disable('native_web_authorization_checks',tr('Authorization-expectation verification requires at least two session references.'));
+  if(field('native_web_resume')?.value)disable('native_web_bfla_checks',tr('BFLA verification requires a fresh scan.'));
+  if(!selected('native_web_sessions'))disable('native_web_bfla_checks',tr('BFLA verification requires at least two session references.'));
+  if(selected('native_web_browser_enabled')&&field('native_web_browser_profile')?.value==='workflow')disable('native_web_browser_enabled',tr('Select Bounded before disabling browser discovery.'));
+  if(selected('native_web_browser_enabled')&&Number(field('native_web_kib')?.value)>1024)disable('native_web_browser_enabled',tr('Reduce the body budget to 1024 KiB before disabling browser discovery.'));
   const customPair=['advanced_smb_service_inventory','advanced_smb_registry_inventory','advanced_omp_target_inventory','advanced_metasploit_info_inventory'];
   if(selected('audit_factory_defaults'))for(const name of customPair)disable(name,tr('Turn off factory-default credentials before selecting supplied-account inventory.'));
   if(customPair.some(selected))disable('audit_factory_defaults',tr('Selected inventory requires supplied credentials.'));
@@ -1436,8 +2186,10 @@ function scanSelectionStatus(form){
   return status;
 }
 function updateScanSelection(form){
+  updateNativeBrowserProfile(form);
+  if(form.elements.native_web_kib)form.elements.native_web_kib.max=form.elements.native_web_browser_enabled?.checked?'8192':'1024';
   const status=scanSelectionStatus(form);
-  for(const input of form.querySelectorAll('[name^="advanced_"],[name="ad_discovery"],[name="audit_enabled"],[name="audit_factory_defaults"]')){
+  for(const input of form.querySelectorAll('[name^="advanced_"],[name="ad_discovery"],[name="audit_enabled"],[name="audit_factory_defaults"],[name^="native_web_"],[name="assessments"]')){
     const reason=status.get(input.name)||'';
     input.disabled=!!reason;input.dataset.scanLock=reason?'true':'';
     input.title=reason;input.setAttribute('aria-disabled',String(!!reason));
@@ -1454,6 +2206,7 @@ function updateScanSelection(form){
   if(defaultButton){defaultButton.disabled=defaultScanUdpPorts(form)===null;defaultButton.title=defaultButton.disabled?tr('Default would exceed the 128 UDP port limit. Reduce the custom UDP list first.'):'';}
   const notice=form.querySelector('.scan-selection-status');
   if(notice)notice.textContent=status.size?tr('Unavailable options show their requirements in the label or tooltip. Selected dependencies remain active.'):'';
+  updateNativeSessionControls(form);
 }
 function scanFormData(form){
   const fields=new FormData(form);
@@ -1483,7 +2236,482 @@ function initializeScanSelection(form){
   const active=form.querySelector('.preset.active')?.dataset.preset;
   if(active)applyScanPortProfile(active);else updateScanSelection(form);
 }
-function nativeScanOptions(fields){return {discovery_profile:fields.has('advanced_extended_checks')?String(fields.get('advanced_discovery_profile')||''):'',sap_control:fields.has('advanced_extended_checks')&&fields.has('advanced_sap_control'),arp_discovery:fields.has('advanced_arp_discovery'),dns_record_types:fields.has('advanced_extended_checks')?String(fields.get('advanced_dns_record_types')||'').split(/[,\s]+/).filter(Boolean).map(s=>s.toUpperCase()):[],...Object.fromEntries(['tcp','host_liveness','udp','icmp_ping','mdns','upnp','netbios','llmnr','os_fingerprinting','fid','cdn_waf','exclude_printers','local_neighbor','trace_route','extended_checks','afp_guest_inventory','mms_identify','cics_inventory','netbus_inventory','netbus_anonymous_check','teamspeak2_guest_inventory','irc_guest_inventory','smb_inventory','smb_server_inventory','smb_account_inventory','smb_service_inventory','smb_registry_inventory','profinet_cm_lookup','ntp_monitor_inventory','http_readonly_vulnerability_checks','http_put_probe','http_mutation_checks','secret_extraction','execution_checks','disruption_checks','intrusive_mutation','fuzz_checks','exploit_checks','brute_force','omp_target_inventory','metasploit_info_inventory','local_broadcast_discovery','external_service_queries'].map(key=>[key,fields.has('advanced_'+key)])),udp_ports:fields.get('advanced_udp_ports')||'53,123,161',trace_port:Number(fields.get('advanced_trace_port')||33434),trace_hops:Number(fields.get('advanced_trace_hops')||16),sip_user_candidates:fields.has('advanced_extended_checks')?String(fields.get('advanced_sip_user_candidates')||'').split(/[,\s]+/).filter(Boolean):[],kerberos_realm:fields.has('advanced_extended_checks')?String(fields.get('advanced_kerberos_realm')||'').trim():'',kerberos_user_candidates:fields.has('advanced_extended_checks')?String(fields.get('advanced_kerberos_user_candidates')||'').split(/[,\s]+/).filter(Boolean):[],oracle_sid:fields.has('advanced_extended_checks')?String(fields.get('advanced_oracle_sid')||'').trim():'',oracle_user_candidates:fields.has('advanced_extended_checks')?String(fields.get('advanced_oracle_user_candidates')||'').split(/[,\s]+/).filter(Boolean):[],domino_user_candidates:fields.has('advanced_extended_checks')?String(fields.get('advanced_domino_user_candidates')||'').split(/[,\n]+/).map(s=>s.trim()).filter(Boolean):[],dns_zone:fields.has('advanced_extended_checks')?String(fields.get('advanced_dns_zone')||'').trim():'',ldap_search_base:fields.has('advanced_extended_checks')?String(fields.get('advanced_ldap_search_base')||'').trim():'',http_put_path:fields.has('advanced_http_put_probe')?String(fields.get('advanced_http_put_path')||'').trim():'',http_metadata_paths:fields.has('advanced_extended_checks')?String(fields.get('advanced_http_metadata_paths')||'').split(/\r?\n/).map(s=>s.trim()).filter(Boolean):[],http_virtual_hosts:fields.has('advanced_extended_checks')?String(fields.get('advanced_http_virtual_hosts')||'').split(/\r?\n/).map(s=>s.trim()).filter(Boolean):[],socks_echo_target:fields.has('advanced_extended_checks')?String(fields.get('advanced_socks_echo_target')||'').trim():'',pjl_ready_message:fields.has('advanced_extended_checks')?String(fields.get('advanced_pjl_ready_message')||'').trim():'',execution_command:fields.has('advanced_execution_checks')?String(fields.get('advanced_execution_command')||'').trim():'',ssh_userauth_username:fields.has('advanced_extended_checks')?String(fields.get('advanced_ssh_userauth_username')||'').trim():'',ssh_userauth_public_key:fields.has('advanced_extended_checks')?String(fields.get('advanced_ssh_userauth_public_key')||'').trim():'',ssh_userauth_hostkey:fields.has('advanced_extended_checks')?String(fields.get('advanced_ssh_userauth_hostkey')||'').trim():'',nrpe_checks:fields.has('advanced_extended_checks')?String(fields.get('advanced_nrpe_checks')||'').split(/[,\s]+/).filter(Boolean):[],ftp_data_ports:fields.has('advanced_extended_checks')?String(fields.get('advanced_ftp_data_ports')||'').split(/[,\s]+/).filter(Boolean).map(Number):[],known_tls_fingerprints:String(fields.get('advanced_known_tls_fingerprints')||'').split(/\r?\n/).map(s=>s.trim()).filter(Boolean),dns_candidates:fields.has('advanced_extended_checks')?String(fields.get('advanced_dns_candidates')||'').split(/[,\s]+/).filter(Boolean):[],dns_ipv6_scope:fields.has('advanced_extended_checks')?String(fields.get('advanced_dns_ipv6_scope')||'').trim():'',irc_channels:fields.has('advanced_extended_checks')?String(fields.get('advanced_irc_channels')||'').split(/[,\s]+/).filter(Boolean):[],tftp_filenames:fields.has('advanced_extended_checks')?String(fields.get('advanced_tftp_filenames')||'').split(/\r?\n/).map(s=>s.trim()).filter(Boolean):[],tftp_transfer_ports:fields.has('advanced_extended_checks')?String(fields.get('advanced_tftp_transfer_ports')||'').split(/[,\s]+/).filter(Boolean).map(Number):[],smb_share:fields.has('advanced_extended_checks')?String(fields.get('advanced_smb_share')||'').trim():'',smb_directory:fields.has('advanced_extended_checks')?String(fields.get('advanced_smb_directory')||'').trim():'',informix_instance:fields.has('advanced_extended_checks')?String(fields.get('advanced_informix_instance')||'').trim():'',informix_database:fields.has('advanced_extended_checks')?String(fields.get('advanced_informix_database')||'').trim():'',informix_query:fields.has('advanced_extended_checks')?String(fields.get('advanced_informix_query')||'').trim():'',coap_resource:fields.has('advanced_extended_checks')?(fields.get('advanced_coap_resource')||'/.well-known/core'):'/.well-known/core',external_service_endpoint:fields.has('advanced_external_service_queries')?String(fields.get('advanced_external_service_endpoint')||'').trim():'',external_service_api_key:fields.has('advanced_external_service_queries')?String(fields.get('advanced_external_service_api_key')||'').trim():'',external_service_aux:fields.has('advanced_external_service_queries')?String(fields.get('advanced_external_service_aux')||'').trim():'',wake_on_lan_mac:fields.has('advanced_local_broadcast_discovery')?String(fields.get('advanced_wake_on_lan_mac')||'').trim():'',wake_on_lan_broadcast:fields.has('advanced_local_broadcast_discovery')?String(fields.get('advanced_wake_on_lan_broadcast')||'').trim():''};}
+function nativeWebScanOptions(fields){
+  const enabled=fields.has('native_web_enabled'),lines=name=>String(fields.get('native_web_'+name)||'').split(/\r?\n/).map(value=>value.trim()).filter(Boolean);
+  const sessions=nativeSessionReferences(fields.get('native_web_sessions'));
+  const resume=enabled&&fields.get('native_web_resume')?JSON.parse(fields.get('native_web_resume')):null;
+  const reflection_checks=enabled&&!sessions.length&&!resume&&fields.has('native_web_reflection_checks');
+  const markup_checks=enabled&&!sessions.length&&!resume&&fields.has('native_web_markup_checks');
+  const sql_checks=enabled&&!sessions.length&&!resume&&fields.has('native_web_sql_checks');
+  const sql_diff_checks=enabled&&!sessions.length&&!resume&&fields.has('native_web_sql_diff_checks');
+  const sql_timing_checks=enabled&&!sessions.length&&!resume&&fields.has('native_web_sql_timing_checks');
+  const traversal_checks=enabled&&!sessions.length&&!resume&&fields.has('native_web_traversal_checks');
+  const template_checks=enabled&&!sessions.length&&!resume&&fields.has('native_web_template_checks');
+  const nosql_checks=enabled&&!sessions.length&&!resume&&fields.has('native_web_nosql_checks');
+  const ssrf_checks=enabled&&!sessions.length&&!resume&&fields.has('native_web_ssrf_checks');
+  const xss_execution_checks=enabled&&!sessions.length&&!resume&&fields.has('native_web_xss_execution_checks');
+  const anonymous=enabled&&!sessions.length&&!resume;
+  const stored_xss_checks=anonymous&&fields.has('native_web_stored_xss_checks');
+  const command_checks=anonymous&&fields.has('native_web_command_checks');
+  const ldap_checks=anonymous&&fields.has('native_web_ldap_checks');
+  const xpath_checks=anonymous&&fields.has('native_web_xpath_checks');
+  const xxe_checks=anonymous&&fields.has('native_web_xxe_checks');
+  const crlf_checks=anonymous&&fields.has('native_web_crlf_checks');
+  const jsonList=name=>{try{const value=JSON.parse(fields.get('native_web_'+name)||'[]');return Array.isArray(value)?value:[];}catch{return [];}};
+  const authorization_checks=enabled&&sessions.length>=2&&!resume&&fields.has('native_web_authorization_checks');
+  const bfla_checks=enabled&&sessions.length>=2&&!resume&&fields.has('native_web_bfla_checks');
+  let bfla_expectations=[];try{bfla_expectations=JSON.parse(fields.get('native_web_bfla_expectations')||'[]');}catch{bfla_expectations=[];}
+  let authorization_expectations=[];try{authorization_expectations=JSON.parse(fields.get('native_web_authorization_expectations')||'[]');}catch{authorization_expectations=[];}
+  const result={enabled,max_pages:Number(fields.get('native_web_pages')||8),max_requests:Number(fields.get('native_web_requests')||12),max_depth:Number(fields.get('native_web_depth')||2),max_bytes:Number(fields.get('native_web_kib')||256)*1024,max_seconds:Number(fields.get('native_web_seconds')||10),discover_robots:fields.has('native_web_robots'),discover_sitemap:fields.has('native_web_sitemap'),soft404_checks:fields.has('native_web_soft404'),allow_paths:lines('allow_paths'),deny_paths:lines('deny_paths'),redact_path_keys:lines('redact_path_keys'),redact_identifiers:!enabled||fields.has('native_web_redact_identifiers'),max_query_variants:Number(fields.get('native_web_queries')||0),max_template_variants:Number(fields.get('native_web_templates')||4),max_retries:Number(fields.get('native_web_retries')||0),resume,api_catalogs:JSON.parse(fields.get('native_web_api_catalogs')||'[]'),api_get_discovery:fields.has('native_web_api_get_discovery'),api_get_paths:lines('api_get_paths'),max_api_operations:Number(fields.get('native_web_api_operations')||64),reflection_checks,max_reflection_checks:Number(fields.get('native_web_reflection_limit')||2),markup_checks,max_markup_checks:Number(fields.get('native_web_markup_limit')||2),sql_checks,max_sql_checks:Number(fields.get('native_web_sql_limit')||2),sql_diff_checks,max_sql_diff_checks:Number(fields.get('native_web_sql_diff_limit')||2),sql_timing_checks,max_sql_timing_checks:Number(fields.get('native_web_sql_timing_limit')||2),traversal_checks,max_traversal_checks:Number(fields.get('native_web_traversal_limit')||2),template_checks,max_template_checks:Number(fields.get('native_web_template_limit')||2),nosql_checks,max_nosql_checks:Number(fields.get('native_web_nosql_limit')||2),ssrf_checks,max_ssrf_checks:Number(fields.get('native_web_ssrf_limit')||2),xss_execution_checks,max_xss_execution_checks:Number(fields.get('native_web_xss_execution_limit')||2),authorization_checks,max_authorization_checks:Number(fields.get('native_web_authorization_limit')||2),authorization_expectations,bfla_checks,max_bfla_checks:Number(fields.get('native_web_bfla_limit')||2),bfla_expectations,stored_xss_checks,max_stored_xss_checks:Number(fields.get('native_web_stored_xss_limit')||1),stored_xss_fixtures:jsonList('stored_xss_fixtures'),command_checks,max_command_checks:Number(fields.get('native_web_command_limit')||2),ldap_checks,max_ldap_checks:Number(fields.get('native_web_ldap_limit')||2),xpath_checks,max_xpath_checks:Number(fields.get('native_web_xpath_limit')||2),xxe_checks,max_xxe_checks:Number(fields.get('native_web_xxe_limit')||1),xxe_fixtures:jsonList('xxe_fixtures'),crlf_checks,max_crlf_checks:Number(fields.get('native_web_crlf_limit')||2),browser:nativeBrowserOptions(fields)};
+  if(sessions.length){if(String(fields.get('native_session_workspace')||'')!==currentWorkspaceId())throw new Error(tr('The workspace changed. Reopen this scan form.'));result.sessions=sessions;}
+  return result;
+}
+function initializeNativeWebScanner(form){
+  const assessments=form.querySelector('[name=assessments]');if(!assessments)return;
+  const panel=document.createElement('section');panel.className='native-web-options notice';
+  panel.innerHTML=`<div><label class="checkbox-label"><input type="checkbox" name="native_web_enabled"><span><strong>${tr('Cumo native web scanner')}</strong><small>${tr('Independent of Nuclei. Bounded same-origin discovery and passive checks, with optional isolated browser execution. Explicit live sessions support scoped GET discovery; discovered forms and injection verification are not executed.')}</small></span></label><div class="field-row">${[['pages','Maximum pages',8,1,32],['requests','Maximum requests',12,1,64],['depth','Maximum depth',2,0,4],['kib','Body budget (KiB)',256,32,1024],['seconds','Time budget (seconds)',10,1,30],['queries','Query variants per parameter set',0,0,8],['templates','Paths per endpoint template',4,1,16],['retries','Retries for transient HTTP status',0,0,2],['reflection_limit','Maximum query verification insertion points',2,1,8],['markup_limit','Maximum reflected-markup insertion points',2,1,4],['sql_limit','Maximum SQL error-signature insertion points',2,1,4],['sql_diff_limit','Maximum SQL differential insertion points',2,1,4],['sql_timing_limit','Maximum SQL timing insertion points',2,1,4],['traversal_limit','Maximum traversal insertion points',2,1,4],['template_limit','Maximum template-evaluation insertion points',2,1,4],['nosql_limit','Maximum NoSQL/XML insertion points',2,1,4],['ssrf_limit','Maximum SSRF insertion points',2,1,4],['xss_execution_limit','Maximum XSS execution insertion points',2,1,4],['authorization_limit','Maximum authorization-expectation checks',2,1,8],['bfla_limit','Maximum BFLA endpoint expectations',2,1,8],['stored_xss_limit','Maximum stored-XSS fixtures',1,1,4],['command_limit','Maximum command-signature insertion points',2,1,4],['ldap_limit','Maximum LDAP insertion points',2,1,4],['xpath_limit','Maximum XPath insertion points',2,1,4],['xxe_limit','Maximum XML entity fixtures',1,1,4],['crlf_limit','Maximum CRLF insertion points',2,1,4]].map(([key,label,value,min,max])=>`<div class="field"><label>${tr(label)}<input type="number" name="native_web_${key}" min="${min}" max="${max}" value="${value}"></label></div>`).join('')}</div><details><summary>${tr('Discovery and path policy')}</summary>${[['robots','Read origin-root robots.txt and respect its rules',false],['sitemap','Read origin-root sitemap.xml and same-origin indexes',false],['soft404','Compare two missing-path controls for catch-all responses',false],['redact_identifiers','Mask path identifiers in stored evidence',true],['reflection_checks','Compare benign baseline/control/test query markers (unconfirmed only)',false],['markup_checks','Verify reflected HTML element markup only (never script execution)',false],['sql_checks','Verify stable SQL error-signature reflection (never injection proof)',false],['sql_diff_checks','Verify repeatable boolean SQL differentials (never data extraction)',false],['sql_timing_checks','Verify repeatable SQL timing differentials (opt-in, never proof alone)',false],['traversal_checks','Verify stable sensitive-file signature after traversal-shaped values (never file-access proof)',false],['template_checks','Verify evaluated template expression reflection (never injection proof)',false],['nosql_checks','Verify stable NoSQL/XML error-signature reflection (never injection proof)',false],['ssrf_checks','Verify stable metadata-endpoint fingerprint after host-shaped values (never SSRF proof; no external request)',false],['xss_execution_checks','Verify script execution in an isolated browser with inert markers (never data extraction)',false],['authorization_checks','Verify declared role/object authorization expectations (never data-access proof)',false],['bfla_checks','Verify declared BFLA endpoint/method expectations over GET (never access proof)',false],['stored_xss_checks','Verify stored script execution behind an operator-declared write/read fixture (never data extraction)',false],['command_checks','Verify stable command-engine output signature (never injection proof)',false],['ldap_checks','Verify stable LDAP directory-filter signature (never injection proof)',false],['xpath_checks','Verify stable XPath signature (never injection proof)',false],['xxe_checks','Verify local XML entity expansion behind an explicit fixture (no external entity or network)',false],['crlf_checks','Verify CRLF-injected response headers (never exploitation proof)',false]].map(([key,label,checked])=>`<label class="checkbox-label"><input type="checkbox" name="native_web_${key}" ${checked?'checked':''}><span>${tr(label)}</span></label>`).join('')}<p class="muted">${tr('Metadata options explicitly permit origin-root metadata requests. Application links still obey the selected URL subtree and path rules. Query values are never stored; query discovery is off at zero. Forms and action-like URLs are not submitted.')}</p>${[['allow_paths','Allowed path prefixes (one per line; empty allows all)'],['deny_paths','Excluded path prefixes (one per line; exclusions win)'],['redact_path_keys','Additional sensitive path keys (one per line)']].map(([key,label])=>`<div class="field"><label>${tr(label)}<textarea name="native_web_${key}" rows="2" maxlength="4096" spellcheck="false"></textarea></label></div>`).join('')}<div class="field"><label>${tr('Authorization expectations (JSON array)')}<textarea name="native_web_authorization_expectations" rows="3" maxlength="16384" spellcheck="false" placeholder='[{"path":"/app/object","denied_roles":["user"],"contains":"object-id"},{"path":"/app/invoice/42","denied_roles":["user"],"objects":[{"object_id":"invoice-42","owner_role":"admin","markers":{"admin":"invoice-42-owner","user":"invoice-42-user"}}]}]'></textarea></label></div><p class="muted">${tr('Each expectation names one retained GET path, either allowed_roles or denied_roles (exactly one list), and an optional contains success marker. Optional objects declare a stable operator object_id label, the owner_role and one unique marker per probed role (at most 8). The owner request must prove the object first and a non-owner body must carry its own marker and differ from the anonymous and login/error baselines; response similarity is never evidence. Nothing is inferred and no object id is guessed. No POST or mutation is sent. A confirmed expectation violation does not prove data access, privilege escalation or BOLA/IDOR.')}</p><div class="field"><label>${tr('BFLA endpoint expectations (JSON array)')}<textarea name="native_web_bfla_expectations" rows="3" maxlength="8192" spellcheck="false" placeholder='[{"path":"/app/admin","allowed_roles":["admin"],"denied_role":"user","method":{"method":"get"},"markers":{"admin":"admin-only-marker","user":"user-marker"}}]'></textarea></label></div><p class="muted">${tr('Each BFLA expectation names one retained GET path, one or two allowed roles, one denied role and one unique marker per role. A violation is confirmed only when an allowed role proved the endpoint with its own marker and the denied role received a complete 200 carrying its own marker with a body different from the anonymous and login/error baselines. POST expectations are rejected in this increment because a mutation-capable scanner transport is not wired. Response similarity is never evidence; a confirmed violation does not prove data access or privilege escalation.')}</p><div class="field"><label>${tr('Stored-XSS write/read fixtures (JSON array)')}<textarea name="native_web_stored_xss_fixtures" rows="3" maxlength="16384" spellcheck="false" placeholder='[{"read_path":"/comments","permit":{"path":"/comments","encoding":"form","fields":{"body":null}},"payload_field":"body","disposable":false,"restoration":[{"method":"post","path":"/comments","body":{"encoding":"form","fields":{"body":"restored"}}}]}]'></textarea></label></div><div class="field"><label>${tr('XML endpoint fixtures (JSON array)')}<textarea name="native_web_xxe_fixtures" rows="2" maxlength="8192" spellcheck="false" placeholder='[{"path":"/import","part":"xml","filename":"cumo.xml"}]'></textarea></label></div><p class="muted">${tr('Stored-XSS and XML entity checks are disabled by default and require an operator-declared fixture. Stored checks write one inert marker payload through an approved one-use permit, read it back, execute it only in the isolated browser and require a successful restoration or a disposable declaration. XML checks send one local-entity document as a single multipart text/xml part; no external entity, network request or file path is sent. Neither family proves data access or exploitation.')}</p></details><input type="hidden" name="native_web_resume" value=""><p class="muted native-web-resume-notice"></p></div>`;
+  assessments.closest('.field').after(panel);
+  initializeNativeApiContracts(form,panel);
+  initializeNativeBrowser(form,panel);
+  initializeNativeSessions(form,panel);
+}
+function nativeBrowserOptions(fields){const value=(key,fallback)=>Number(fields.get('native_web_browser_'+key)||fallback);return {...(fields.get('native_web_browser_profile')==='workflow'?{profile:'workflow'}:{}),enabled:fields.has('native_web_browser_enabled'),max_states:value('states',4),max_interactions:value('interactions',4),max_events:value('events',128),settle_ms:value('settle',300),max_resource_bytes:value('resource_kib',256)*1024,max_memory_mib:value('memory_mib',1536),max_cpu_seconds:value('cpu_seconds',10)};}
+function initializeNativeBrowser(form,panel){
+ const options=document.createElement('details');options.className='native-browser-options';
+ options.innerHTML=`<summary>${tr('Isolated browser discovery')}</summary><label class="checkbox-label"><input type="checkbox" name="native_web_browser_enabled"><span>${tr('Execute application JavaScript in an isolated browser')}</span></label><p class="muted">${tr('Explores bounded client states and link/button interactions through scoped GET requests. Select live sessions for authenticated contexts. Browser-added credentials and non-GET requests are blocked. Chromium and supported Linux isolation are required.')}</p><label class="field"><span>${tr('Browser execution profile')}</span><select name="native_web_browser_profile"><option value="bounded">${tr('Bounded')}</option><option value="workflow">${tr('Workflow')}</option></select></label><p class="muted native-browser-profile-note"></p><div class="field-row">${[['states','Maximum browser states',4,1,8],['interactions','Maximum browser interactions',4,0,16],['events','Maximum browser events',128,16,256],['settle','Browser quiet interval (ms)',300,100,1500],['resource_kib','Maximum browser resource (KiB)',256,32,2048],['memory_mib','Browser memory threshold (MiB)',1536,256,2048],['cpu_seconds','Browser CPU budget (seconds)',10,1,20]].map(([key,label,value,min,max])=>`<div class="field"><label>${tr(label)}<input type="number" name="native_web_browser_${key}" value="${value}" min="${min}" max="${max}"></label></div>`).join('')}</div><p class="muted">${tr('Browser responses share the page/request/time limits and total body budget. Browser mode allows up to 8192 KiB total. Increase body and per-resource budgets for large application bundles. DOM, cookie and form values are not retained. Fresh scans are required; browser states cannot use static continuation checkpoints.')}</p>`;
+ panel.append(options);
+}
+function updateNativeBrowserProfile(form){
+ const select=form.elements.native_web_browser_profile;if(!select)return;
+ const workflow=select.value==='workflow';
+ for(const [name,max] of [['native_web_browser_states',workflow?32:8],['native_web_browser_interactions',workflow?32:16],['native_web_requests',workflow&&form.elements.native_web_browser_enabled.checked?256:64]])if(form.elements[name])form.elements[name].max=String(max);
+ const incompatible=Number(form.elements.native_web_browser_states.value)>8||Number(form.elements.native_web_browser_interactions.value)>16||Number(form.elements.native_web_requests.value)>64;
+ const bounded=select.querySelector('[value="bounded"]');bounded.disabled=incompatible;bounded.title=incompatible?tr('Reduce states, interactions and requests to the Bounded limits first.'):'';
+ const note=form.querySelector('.native-browser-profile-note');if(note)note.textContent=tr(workflow?'Workflow permits 32 states, 32 interactions and 256 requests. Enter budgets explicitly; time, CPU, body and page limits remain shared.':'Bounded permits 8 states, 16 interactions and 64 requests. Profile selection preserves entered budgets.');
+}
+function nativeBrowserReview(config){return `<p>${tr('Isolated browser discovery')}: ${tr(config.enabled?'enabled':'disabled')}${config.enabled?' · '+tr(config.profile==='workflow'?'Workflow':'Bounded')+' · '+config.max_states+' '+tr('Maximum browser states')+' · '+config.max_interactions+' '+tr('Maximum browser interactions')+' · '+config.max_resource_bytes/1024+' KiB · '+config.max_memory_mib+' MiB · '+config.max_cpu_seconds+' CPU s':''}</p>`;}
+function nativeBrowserJourney(journey){
+ if(!journey)return '';
+ const outcomes={complete:'Complete',failed:'Failed',unassessed:'Not assessed',refreshed:'Session refreshed',matched:'Checkpoint matched',not_assessed:'Not assessed'};
+ const reasons={condition_matched:'URL and DOM condition matched',condition_mismatch:'Expected URL or DOM condition did not match',action_rejected:'Action target was missing, ambiguous, hidden or unsupported',state_unavailable:'A complete live DOM state was unavailable',policy_excluded:'Excluded by discovery policy',budget:'Shared allowance prevented this step',interrupted:'Execution ended before checkpoint verification',session_changed:'Session refreshed; previous context stopped'};
+ return `<details class="native-browser-journey"><summary>${tr('Explicit browser journey')} · ${Number(journey.steps)} ${tr('Browser journey steps')}</summary><p class="muted">${tr('Checkpoints match URL and visible DOM conditions; they do not confirm a vulnerability or server-side workflow state.')}</p>${(journey.runs||[]).map(run=>`<section class="native-browser-journey-run"><h4>${tr('Session generation')} ${Number(run.generation)} · ${esc(tr(outcomes[run.outcome]||run.outcome))}</h4><ol>${(run.checkpoints||[]).map(point=>`<li>${Number(point.step)===0?tr('Initial checkpoint'):tr('Step')+' '+Number(point.step)} · ${esc(tr(outcomes[point.outcome]||point.outcome))}${point.state?' · '+tr('Browser state')+' '+Number(point.state):''}<p class="muted">${esc(tr(reasons[point.reason]||point.reason))}</p></li>`).join('')}</ol></section>`).join('')}</details>`;
+}
+function nativeBrowserContexts(report){
+ if(!report.contexts?.length)return '';
+ return `<details class="native-browser-contexts"><summary>${tr('Browser session contexts')} · ${report.contexts.length}</summary><p class="muted">${tr('Each refreshed session uses a fresh browser context. Earlier states keep their generation; counters share the same run allowance.')}</p>${report.contexts.map(context=>`<section class="native-browser-context"><h4>${tr('Session generation')} ${Number(context.generation)} · ${esc(tr({observed:'Observed',refreshed:'Session refreshed',limited:'Limited',cancelled:'Cancelled',unassessed:'Not assessed'}[context.outcome]||context.outcome))}</h4><p>${tr('Browser states')}: ${context.state_count?Number(context.first_state)+'–'+(Number(context.first_state)+Number(context.state_count)-1):tr('No state collected')} · ${tr('Browser interactions')}: ${Number(context.interactions)} · CPU ${Number(context.cpu_ms)} ms · ${tr('Peak aggregate browser RSS')}: ${Number(context.peak_memory_mib)} MiB</p></section>`).join('')}</details>`;
+}
+function nativeBrowserPanel(report){
+ if(!report)return '';
+ return `<details class="native-browser-report"><summary>${tr('Browser state and network coverage')} · ${esc(tr(report.status))}</summary><p>${tr(report.profile==='workflow'?'Workflow':'Bounded')} · ${Number(report.requests)} ${tr('requests')} · ${Number(report.bytes)} bytes · ${Number(report.interactions)} ${tr('Browser interactions')} · ${tr('Peak aggregate browser RSS')}: ${Number(report.peak_memory_mib)} MiB · CPU ${Number(report.cpu_ms)} ms · ${tr('Omitted browser events')}: ${Number(report.omitted_events)}</p>${(report.limitations||[]).map(reason=>`<p class="muted">${esc(reason)}</p>`).join('')}<p class="muted">${tr('Browser states and advertisements do not prove vulnerability or complete coverage. GET caches belong to one discovery context and generation. Authenticated reuse requires live identity checks. Raw DOM, session and input values are omitted.')}</p>${nativeBrowserContexts(report)}${nativeBrowserJourney(report.journey)}${(report.states||[]).map(state=>`<details class="native-browser-state"><summary>${Number(state.sequence)} · <span class="mono">${esc(state.path||tr('Not assessed'))}${state.client_route?' #'+esc(state.client_route):''}</span> · ${esc(nativeBrowserSource(state.source))} · ${esc(nativeBrowserOutcome(state.outcome))}</summary>${state.session_generation?`<p>${tr('Session generation')}: ${Number(state.session_generation)}</p>`:''}<p>${tr('URL parameter names')}: ${esc((state.query_names||[]).join(', ')||tr('None'))}</p><p>${tr('Client route parameter names')}: ${esc((state.client_query_names||[]).join(', ')||tr('None'))}</p><p>${tr('DOM state hash')}: <span class="mono">${esc(state.dom_hash||tr('Not assessed'))}</span></p>${(report.events||[]).filter(event=>event.state===state.sequence).map(event=>`<details class="native-browser-event"><summary>${esc(nativeBrowserSource(event.source))} · ${esc(event.method)} <span class="mono">${esc(event.path||tr('Outside or unsupported scope'))}</span>${event.status_code?' · HTTP '+Number(event.status_code):''} · ${esc(nativeBrowserOutcome(event.outcome))}</summary>${event.session_generation?`<p>${tr('Session generation')}: ${Number(event.session_generation)}</p>`:''}<p>${esc(nativeBrowserReason(event.reason))}</p><p>${tr('Browser resource type')}: ${esc(event.resource_type)}</p><p>${tr('URL parameter names')}: ${esc((event.query_names||[]).join(', ')||tr('None'))} · ${tr('Network request sent')}: ${tr(event.requested?'enabled':'disabled')}</p></details>`).join('')}</details>`).join('')}</details>`;
+}
+const NATIVE_BROWSER_SOURCES={navigation:'Navigation',interaction:'Interaction',document:'Document',script:'Script',stylesheet:'Stylesheet',fetch:'Fetch',fetch_xhr:'Fetch / XHR',xhr:'XHR',frame:'Frame',worker:'Worker',history:'History route',websocket:'WebSocket attempt',websocket_advertised:'WebSocket advertisement',service_worker:'Service worker registration',dom_link:'DOM link',shadow_link:'Shadow DOM link',form:'Form',shadow_form:'Shadow DOM form',resource:'Resource'};
+function nativeBrowserSource(source){return tr(NATIVE_BROWSER_SOURCES[source]||source);}
+function nativeBrowserOutcome(outcome){return tr({response_observed:'Response observed',cache_replay:'Cached response',blocked:'Blocked',not_assessed:'Not assessed',advertised:'Advertised',observed:'Observed',partial:'Partial',duplicate:'Duplicate'}[outcome]||outcome);}
+Object.assign(trText,{'Navigation':'Gezinme','Interaction':'Etkileşim','Document':'Belge','Script':'Betik','Stylesheet':'Stil dosyası','Frame':'Çerçeve','Worker':'Worker','History route':'History rotası','WebSocket attempt':'WebSocket girişimi','WebSocket advertisement':'WebSocket bildirimi','Service worker registration':'Service worker kaydı','DOM link':'DOM bağlantısı','Shadow DOM link':'Shadow DOM bağlantısı','Form':'Form','Shadow DOM form':'Shadow DOM formu','Resource':'Kaynak','Cached response':'Önbellekteki yanıt','Blocked':'Engellendi','Advertised':'Bildirildi','Observed':'Gözlemlendi','Partial':'Kısmi','Duplicate':'Yinelenen'});
+const NATIVE_BROWSER_REASONS={response_only:'HTTP response observed; application behavior remains unverified',cache_replay:'Response replayed in its discovery context',session_unavailable:'Live session identity or scope unavailable',session_generation_changed:'Session refreshed; previous context stopped',scope_excluded:'Excluded by origin or path scope',policy_excluded:'Excluded by discovery policy',robots_excluded:'Excluded by robots policy',method_excluded:'Non-GET method blocked',resource_excluded:'Resource type not selected for discovery',request_budget:'Request, response or body budget reached',event_budget:'Browser event budget reached',transport_failed:'HTTP framing, connectivity or resource limit failed',encoded_body:'Encoded body was not decoded or executed',ambiguous_headers:'Ambiguous response headers prevented browser execution',retry_scheduled:'Transient HTTP response retained before a bounded retry',throttled:'Origin throttled; further requests deferred',advertisement_only:'Advertisement only; protocol behavior not assessed',unsupported_url:'Unsupported URL',depth_limit:'Navigation depth limit reached',duplicate:'Duplicate candidate'};
+function nativeBrowserReason(reason){return tr(NATIVE_BROWSER_REASONS[reason]||reason);}
+Object.assign(trText,{
+ 'Independent of Nuclei. Bounded same-origin discovery and passive checks, with optional isolated browser execution. Forms and injection verification are not executed. Explicit live sessions can be used for static GET discovery.':'Nuclei’den bağımsız, aynı kaynakta sınırlı keşif ve pasif denetimler; isteğe bağlı izole tarayıcı desteği. Formlar gönderilmez; enjeksiyon doğrulaması çalıştırılmaz. Statik GET keşfinde açıkça seçilen canlı oturumlar kullanılabilir.',
+ 'Isolated browser discovery':'İzole tarayıcı keşfi','Execute application JavaScript in an isolated browser':'Uygulama JavaScript kodunu izole tarayıcıda çalıştır','Explores limited client states and link/button interactions. Only scoped anonymous GET requests are collected; session headers and non-GET requests are blocked. Chromium and supported Linux isolation are required. Unavailable isolation remains unassessed.':'Sınırlı istemci durumlarını ve bağlantı/düğme etkileşimlerini keşfeder. Yalnızca kapsam içindeki anonim GET istekleri toplanır; oturum başlıkları ve GET dışı istekler engellenir. Chromium ve desteklenen Linux izolasyonu gerekir. İzolasyon yoksa değerlendirme yapılmaz.',
+ 'Maximum browser states':'Azami tarayıcı durumu','Maximum browser interactions':'Azami tarayıcı etkileşimi','Maximum browser events':'Azami tarayıcı olayı','Browser quiet interval (ms)':'Tarayıcı sakinleşme aralığı (ms)','Maximum browser resource (KiB)':'Azami tarayıcı kaynağı (KiB)','Browser memory threshold (MiB)':'Tarayıcı bellek eşiği (MiB)','Browser CPU budget (seconds)':'Tarayıcı CPU bütçesi (saniye)',
+ 'Browser responses share the page/request/time limits and total body budget. Browser mode allows up to 8192 KiB total. Increase body and per-resource budgets for large application bundles. DOM, cookie and form values are not retained. Fresh scans are required; browser states cannot use static continuation checkpoints.':'Tarayıcı yanıtları sayfa/istek/süre sınırlarını ve toplam veri bütçesini paylaşır. Tarayıcı modunda toplam üst sınır 8192 KiB’dir. Büyük uygulama paketleri için toplam ve kaynak bütçelerini artırın. DOM, çerez ve form değerleri saklanmaz. Yeni tarama gerekir; tarayıcı durumları statik devam kayıtlarını kullanamaz.',
+ 'Browser discovery requires a fresh scan.':'Tarayıcı keşfi için yeni tarama gerekir.','Reduce the body budget to 1024 KiB before disabling browser discovery.':'Tarayıcı keşfini kapatmadan önce veri bütçesini 1024 KiB veya altına indirin.',
+ 'Browser state and network coverage':'Tarayıcı durum ve ağ kapsamı','Browser interactions':'Tarayıcı etkileşimi','Peak aggregate browser RSS':'En yüksek toplam tarayıcı RSS','Omitted browser events':'Kaydedilmeyen tarayıcı olayları','Browser states and advertisements do not prove vulnerability or complete application coverage. Replayed GETs use only this run’s anonymous response cache. Raw DOM, session and input values are omitted.':'Tarayıcı durumları ve bildirimler zafiyeti veya tam uygulama kapsamını kanıtlamaz. GET tekrarları yalnızca bu taramanın anonim yanıt önbelleğini kullanır. Ham DOM, oturum ve girdi değerleri saklanmaz.','Browser resource type':'Tarayıcı kaynak türü','URL parameter names':'URL parametre adları','Client route parameter names':'İstemci rotası parametre adları','DOM state hash':'DOM durum özeti','Outside or unsupported scope':'Kapsam dışı veya desteklenmiyor','Network request sent':'Ağ isteği gönderildi',
+ 'HTTP response observed; application behavior remains unverified':'HTTP yanıtı gözlemlendi; uygulama davranışı doğrulanmadı','Anonymous response replayed within this run':'Anonim yanıt bu taramada tekrar kullanıldı','Excluded by origin or path scope':'Kaynak veya yol kapsamı engelledi','Excluded by discovery policy':'Keşif politikası engelledi','Non-GET method blocked':'GET dışındaki yöntem engellendi','Resource type not selected for discovery':'Kaynak türü keşif için seçilmedi','Request, response or body budget reached':'İstek, yanıt veya veri bütçesine ulaşıldı','Browser event budget reached':'Tarayıcı olay bütçesine ulaşıldı','HTTP framing, connectivity or resource limit failed':'HTTP çerçevesi, bağlantı veya kaynak sınırı hatası','Encoded body was not decoded or executed':'Kodlanmış gövde çözülmedi veya çalıştırılmadı','Ambiguous response headers prevented browser execution':'Belirsiz yanıt başlıkları tarayıcıda çalıştırmayı engelledi','Transient HTTP response retained before a bounded retry':'Sınırlı tekrardan önce geçici HTTP yanıtı kaydedildi','Origin throttled; further requests deferred':'Kaynak istekleri sınırladı; sonraki istekler ertelendi','Advertisement only; protocol behavior not assessed':'Yalnızca bildirim; protokol davranışı değerlendirilmedi','Unsupported URL':'Desteklenmeyen URL','Navigation depth limit reached':'Gezinme derinliği sınırına ulaşıldı'
+});
+function nativeApiSettingsReview(config){return `<p>${tr('API operation inventory')}: ${config.api_catalogs.length} ${tr('Applied contracts')} · ${config.max_api_operations} ${tr('Maximum API operations')} · ${tr('Discover eligible OpenAPI GET operations')}: ${tr(config.api_get_discovery?'enabled':'disabled')}</p>${config.api_get_paths.length?`<p>${tr('Concrete GET paths for templates')}</p><pre>${esc(config.api_get_paths.join('\n'))}</pre>`:''}`;}
+function nativeApiCatalogInventory(catalog){return {documents:[{path:catalog.source_path,dialect:catalog.dialect,operations:catalog.operations.length,blocked_refs:catalog.blocked_refs,omitted:catalog.omitted,notes:catalog.notes}],operations:catalog.operations.map(declaration=>({declaration,sources:[catalog.source_path],state:'not_assessed',reason:'inventory_only'})),omitted:0};}
+function nativeApiCatalogPanel(catalog){return nativeApiInventoryPanel(nativeApiCatalogInventory(catalog));}
+function nativeApiRoleInventory(report){
+  if(!report.api_catalog)return '';
+  const inventory=nativeApiCatalogInventory(report.api_catalog);
+  for(const row of inventory.operations){
+    if(row.declaration.method!=='GET'||row.declaration.server_kind!=='relative')continue;
+    const observed=(report.checks||[]).find(check=>check.path===row.declaration.path&&Number.isInteger(check.status_code));
+    if(observed){row.state='response_observed';row.reason='response_only';row.status_code=observed.status_code;}
+  }
+  return nativeApiInventoryPanel(inventory);
+}
+function nativeApiInventoryPanel(inventory){
+  if(!inventory?.documents?.length&&!inventory?.operations?.length)return '';
+  return `<details class="native-api-inventory"><summary>${tr('API operation inventory')} · ${inventory.operations?.length||0}</summary><p class="muted">${tr('Declarations and HTTP responses do not verify authorization or vulnerabilities. Only explicitly enabled, scoped eligible GET discovery can add requests. Other protocol operations are not executed.')}</p>${(inventory.documents||[]).map(document=>`<details><summary>${esc(document.dialect)} · <span class="mono">${esc(document.path)}</span></summary><p>${Number(document.operations)} ${tr('Declared operations')} · ${Number(document.blocked_refs)} ${tr('Unresolved references')} · ${Number(document.omitted)} ${tr('Omitted declarations')}</p>${(document.notes||[]).map(note=>`<p class="muted">${esc(note)}</p>`).join('')}</details>`).join('')}${Number(inventory.omitted||0)?`<p>${tr('Omitted declarations')}: ${Number(inventory.omitted)}</p>`:''}${(inventory.operations||[]).map(row=>{const operation=row.declaration;return `<details class="native-api-operation"><summary><span class="mono">${esc(operation.protocol)} · ${esc(operation.method)} ${esc(operation.path)} ${esc(operation.name)}</span> · ${esc(tr({not_assessed:'Not assessed',response_observed:'Response observed',queued:'Queued'}[row.state]||row.state))}${row.status_code?' · HTTP '+Number(row.status_code):''}</summary><p>${tr('Assessment reason')}: ${esc(nativeApiReason(row.reason))}</p><p>${tr('Declared security')}: ${esc(operation.security)} · ${tr('Complete definition')}: ${tr(operation.complete?'enabled':'disabled')}</p><p>${tr('Contract sources')}: ${esc((row.sources||[]).join(', '))}</p>${(row.bindings||[]).map(binding=>`<p class="mono">GET ${esc(binding.path)} · ${esc(nativeApiReason(binding.reason))}${binding.status_code?' · HTTP '+Number(binding.status_code):''}</p>`).join('')}${(operation.inputs||[]).map(input=>`<p><strong>${esc(input.location)} ${esc(input.name)}</strong> · ${esc(input.schema.kind)} ${esc(input.schema.format)} · ${tr(input.required?'Required input':'Optional input')}<br><span class="mono">${esc(JSON.stringify(input.schema))}</span></p>`).join('')}</details>`;}).join('')}</details>`;
+}
+function initializeNativeApiContracts(form,panel){
+  const widget=document.createElement('details');widget.className='native-api-options';
+  widget.innerHTML=`<summary>${tr('API contracts and discovery')}</summary><p class="muted">${tr('Preview a local contract without network access. Apply its sanitized inventory explicitly. Example values, remote references and server URLs never grant permission to contact new targets.')}</p><div class="field"><label>${tr('Contract format')}<select class="native-api-format"><option value="openapi">OpenAPI / Swagger JSON</option><option value="graphql_introspection">GraphQL introspection JSON</option><option value="graphql_sdl">GraphQL SDL subset</option><option value="wsdl">WSDL XML</option><option value="openrpc">OpenRPC JSON</option></select></label></div><div class="field"><label>${tr('Contract source path')}<input class="native-api-path" value="/openapi.json" maxlength="1024" spellcheck="false"></label></div><div class="field"><label>${tr('Local contract file (32 KiB maximum)')}<input class="native-api-file" type="file" accept=".json,.xml,.wsdl,.graphql,.gql,.txt"></label></div><div class="actions"><button type="button" class="button" data-native-api="preview">${tr('Preview API inventory')}</button><button type="button" class="button" data-native-api="apply" disabled>${tr('Apply contract inventory')}</button><button type="button" class="button" data-native-api="clear">${tr('Clear applied contracts')}</button></div><p class="native-api-message" role="status"></p><div class="native-api-preview"></div><div class="native-api-applied"></div><input type="hidden" name="native_web_api_catalogs" value="[]"><label class="checkbox-label"><input type="checkbox" name="native_web_api_get_discovery"><span>${tr('Discover eligible OpenAPI GET operations')}</span></label><div class="field"><label>${tr('Maximum API operations')}<input name="native_web_api_operations" type="number" value="64" min="1" max="128"></label></div><div class="field"><label>${tr('Concrete GET paths for templates')}<textarea name="native_web_api_get_paths" rows="2" maxlength="16384" spellcheck="false"></textarea></label></div><p class="muted">${tr('Complete GET declarations without required unbound inputs are eligible. Protected GETs require an explicitly selected live session; anonymous discovery uses public declarations only. Template values must be supplied here. Scope, path, robots and shared budgets still apply. POST, GraphQL, SOAP and RPC remain inventory only.')}</p>`;
+  panel.append(widget);let preview=null,busy=false;
+  const message=widget.querySelector('.native-api-message'),apply=widget.querySelector('[data-native-api="apply"]');
+  const invalidate=()=>{preview=null;apply.disabled=true;widget.querySelector('.native-api-preview').innerHTML='';message.textContent='';};
+  for(const control of widget.querySelectorAll('.native-api-file,.native-api-path,.native-api-format')){control.addEventListener('input',invalidate);control.addEventListener('change',invalidate);}
+  widget.addEventListener('click',async event=>{
+    const button=event.target.closest('[data-native-api]');if(!button||button.disabled||busy)return;event.preventDefault();
+    try{
+      const stored=form.elements.native_web_api_catalogs;
+      if(button.dataset.nativeApi==='clear'){stored.value='[]';widget.querySelector('.native-api-applied').innerHTML='';message.textContent=tr('Applied contracts cleared');updateScanSelection(form);return;}
+      if(button.dataset.nativeApi==='apply'){
+        if(!preview)throw new Error(tr('Preview a contract first'));
+        const catalogs=JSON.parse(stored.value||'[]');if(catalogs.length>=4||catalogs.reduce((sum,catalog)=>sum+catalog.operations.length,0)+preview.operations.length>128)throw new Error(tr('API import limit: four contracts and 128 operations'));
+        catalogs.push(preview);stored.value=JSON.stringify(catalogs);widget.querySelector('.native-api-applied').innerHTML=catalogs.map(nativeApiCatalogPanel).join('');invalidate();message.textContent=tr('Contract inventory applied; no task was created');updateScanSelection(form);return;
+      }
+      const file=widget.querySelector('.native-api-file').files?.[0];if(!file||file.size>32768)throw new Error(tr('Select a contract of at most 32 KiB'));
+      busy=true;button.disabled=true;apply.disabled=true;
+      const format=widget.querySelector('.native-api-format').value,path=widget.querySelector('.native-api-path').value.trim();
+      const result=await api('/api/native/web-api/preview',{format,path,document:await file.text()});
+      if(!widget.isConnected)return;
+      // Ignore a late preview if its source controls changed while parsing.
+      if(widget.querySelector('.native-api-file').files?.[0]!==file||widget.querySelector('.native-api-format').value!==format||widget.querySelector('.native-api-path').value.trim()!==path)return;
+      preview=result.catalog;widget.querySelector('.native-api-preview').innerHTML=nativeApiCatalogPanel(preview);apply.disabled=false;message.textContent=tr('Offline preview complete; review before applying');
+    }catch(error){preview=null;apply.disabled=true;message.textContent=error.message;}finally{busy=false;button.disabled=button.dataset.nativeApi==='apply'&&!preview;}
+  });
+}
+Object.assign(trText,{
+ 'API contracts and discovery':'API sözleşmeleri ve keşif','API operation inventory':'API operasyon envanteri','Preview a local contract without network access. Apply its sanitized inventory explicitly. Example values, remote references and server URLs never grant permission to contact new targets.':'Yerel sözleşmeyi ağa erişmeden önizleyin ve ayıklanmış envanteri ayrıca uygulayın. Örnek değerler, uzak referanslar ve sunucu adresleri yeni hedeflere erişim izni vermez.',
+ 'Contract format':'Sözleşme biçimi','Contract source path':'Sözleşme kaynak yolu','Local contract file (32 KiB maximum)':'Yerel sözleşme dosyası (en fazla 32 KiB)','Preview API inventory':'API envanterini önizle','Apply contract inventory':'Sözleşme envanterini uygula','Clear applied contracts':'Uygulanan sözleşmeleri temizle','Discover eligible OpenAPI GET operations':'Uygun OpenAPI GET operasyonlarını keşfet','Maximum API operations':'Azami API operasyonu','Concrete GET paths for templates':'Şablonlar için somut GET yolları',
+ 'Complete GET declarations without required unbound inputs are eligible. Protected GETs require an explicitly selected live session; anonymous discovery uses public declarations only. Template values must be supplied here. Scope, path, robots and shared budgets still apply. POST, GraphQL, SOAP and RPC remain inventory only.':'Zorunlu girdileri karşılanan ve tanımı tam GET bildirimleri uygundur. Korumalı GET istekleri açıkça seçilen canlı bir oturum gerektirir; anonim keşif yalnızca herkese açık bildirimleri kullanır. Şablon değerleri burada sağlanmalıdır. Kapsam, yol, robots ve ortak bütçeler geçerlidir. POST, GraphQL, SOAP ve RPC yalnızca envantere alınır.',
+ 'Declarations and HTTP responses do not verify authorization or vulnerabilities. Only explicitly enabled, scoped eligible GET discovery can add requests. Other protocol operations are not executed.':'Bildirimler ve HTTP yanıtları yetkilendirmeyi veya zafiyeti doğrulamaz. Yalnızca açıkça etkinleştirilen, kapsam içindeki uygun GET keşfi ek istek oluşturabilir. Diğer protokol operasyonları çalıştırılmaz.',
+ 'Declared operations':'Bildirilen operasyonlar','Unresolved references':'Çözümlenmeyen referanslar','Omitted declarations':'Kaydedilmeyen bildirimler','Assessment reason':'Değerlendirme gerekçesi','Declared security':'Bildirilen güvenlik','Complete definition':'Eksiksiz tanım','Contract sources':'Sözleşme kaynakları','Required input':'Zorunlu girdi','Optional input':'İsteğe bağlı girdi','Applied contracts':'Uygulanan sözleşmeler','Applied contracts cleared':'Uygulanan sözleşmeler temizlendi','Preview a contract first':'Önce bir sözleşme önizleyin','API import limit: four contracts and 128 operations':'API içe aktarma sınırı: dört sözleşme ve 128 operasyon','Contract inventory applied; no task was created':'Sözleşme envanteri uygulandı; görev oluşturulmadı','Select a contract of at most 32 KiB':'En fazla 32 KiB büyüklüğünde bir sözleşme seçin','Offline preview complete; review before applying':'Çevrimdışı önizleme tamamlandı; uygulamadan önce inceleyin','not_assessed':'değerlendirilmedi','response_observed':'yanıt gözlemlendi','Deferred API candidates':'Ertelenen API adayları',
+ 'api_reason_inventory_only':'Yalnızca sözleşme envanteri','api_reason_unsupported_execution':'Protokol çalıştırma desteği henüz yok','api_reason_method_not_get':'GET dışındaki yöntemler çalıştırılmaz','api_reason_incomplete_definition':'Eksik veya desteklenmeyen tanım','api_reason_protected_or_unknown_security':'Korumalı veya bilinmeyen güvenlik tanımı','api_reason_server_unresolved':'Sunucu bağlamı çözümlenemedi','api_reason_server_out_of_scope':'Bildirilen sunucu seçilen kaynakla eşleşmiyor','api_reason_concrete_path_required':'Somut şablon yolu gerekli','api_reason_required_input_unbound':'Zorunlu girdi sağlanmadı veya gövde gerekli','api_reason_scope_or_path_policy':'Kapsam veya yol politikası engelledi','api_reason_discovery_disabled':'Ek API GET keşfi kapalı','api_reason_eligible_get':'Uygun GET adayı kuyruğa alındı','api_reason_frontier_or_budget':'Keşif veya istek bütçesi nedeniyle çalıştırılmadı','Response observed':'Yanıt gözlemlendi','api_reason_partial_response':'Bazı somut yolların yanıtları gözlemlendi; diğerleri değerlendirilmedi','api_reason_response_only':'Yalnızca HTTP yanıtı gözlemlendi; erişim veya zafiyet kanıtı değil','api_reason_conflicting_declarations':'Çelişen bildirimler elle incelenmeli','api_reason_robots_excluded':'Robots politikası engelledi','api_reason_transport_failed':'Bağlantı veya yanıt parser hatası'
+});
+const NATIVE_API_REASON_LABELS={inventory_only:'Contract inventory only',unsupported_execution:'Protocol execution is not implemented',method_not_get:'Non-GET methods are not executed',incomplete_definition:'Incomplete or unsupported definition',protected_or_unknown_security:'Protected or unknown security declaration',server_unresolved:'Unresolved server context',server_out_of_scope:'Declared server differs from selected origin',concrete_path_required:'Concrete template path required',required_input_unbound:'Required input unbound or request body needed',scope_or_path_policy:'Excluded by scope or path policy',discovery_disabled:'Additional API GET discovery is disabled',eligible_get:'Eligible GET queued',frontier_or_budget:'Not requested due to frontier or run budgets',response_only:'HTTP response only; no access or vulnerability proof',partial_response:'Some concrete paths returned responses; other paths remain unassessed',conflicting_declarations:'Conflicting declarations require review',robots_excluded:'Excluded by robots policy',transport_failed:'Transport or response parser failed'};
+for(const [key,label] of Object.entries(NATIVE_API_REASON_LABELS))trText[label]=trText['api_reason_'+key];
+function nativeApiReason(reason){return tr(NATIVE_API_REASON_LABELS[reason]||reason);}
+function nativeAuthorizationObjectReview(expectations){
+  const objects=(expectations||[]).flatMap(expectation=>Array.isArray(expectation?.objects)?expectation.objects:[]);
+  if(!objects.length)return '';
+  return `<p>${tr('Object fixtures')}: ${objects.map(object=>`<span class="mono">${esc(object?.object_id||tr('Not assessed'))}</span> (${esc(object?.owner_role||'')})`).join(', ')}</p>`;
+}
+function nativeWebReview(form){
+  const config=nativeWebScanOptions(scanFormData(form));if(!config.enabled)return '';
+  const choices=[['Read origin-root robots.txt and respect its rules',config.discover_robots],['Read origin-root sitemap.xml and same-origin indexes',config.discover_sitemap],['Compare two missing-path controls for catch-all responses',config.soft404_checks],['Mask path identifiers in stored evidence',config.redact_identifiers],['Compare benign query baseline/control/test markers',config.reflection_checks],['Verify reflected HTML element markup (script execution not verified)',config.markup_checks],['Verify stable SQL error-signature reflection (injection unverified)',config.sql_checks],['Verify stable sensitive-file signature (file access unverified)',config.traversal_checks],['Verify evaluated template expression reflection (injection unverified)',config.template_checks],['Verify stable NoSQL/XML error-signature reflection (injection unverified)',config.nosql_checks],['Verify stable metadata-endpoint fingerprint (SSRF unverified; no external request)',config.ssrf_checks],['Verify script execution in an isolated browser with inert markers (no data extraction)',config.xss_execution_checks],['Verify declared role/object authorization expectations (never data-access proof)',config.authorization_checks],['Verify declared BFLA endpoint/method expectations over GET (never access proof)',config.bfla_checks],['Verify stored script execution behind an operator-declared fixture (never data-extraction proof)',config.stored_xss_checks],['Verify stable command-engine output signature (injection unverified)',config.command_checks],['Verify stable LDAP directory-filter signature (injection unverified)',config.ldap_checks],['Verify stable XPath signature (injection unverified)',config.xpath_checks],['Verify local XML entity expansion (no external entity or network)',config.xxe_checks],['Verify CRLF-injected response headers (exploitation unverified)',config.crlf_checks]];
+  return `<details class="native-web-review"><summary>${tr('Discovery and path policy')}</summary><p>${tr('Body budget (KiB)')}: ${config.max_bytes/1024} · ${tr('Time budget (seconds)')}: ${config.max_seconds} · ${tr('Query variants per parameter set')}: ${config.max_query_variants} · ${tr('Paths per endpoint template')}: ${config.max_template_variants} · ${tr('Retries for transient HTTP status')}: ${config.max_retries}${config.reflection_checks?` · ${tr('Query verification insertion points')}: ${config.max_reflection_checks}`:''}${config.markup_checks?` · ${tr('Reflected-markup insertion points')}: ${config.max_markup_checks}`:''}${config.sql_checks?` · ${tr('SQL error-signature insertion points')}: ${config.max_sql_checks||2}`:''}${config.sql_diff_checks?` · ${tr('SQL differential insertion points')}: ${config.max_sql_diff_checks||2}`:''}${config.sql_timing_checks?` · ${tr('SQL timing insertion points')}: ${config.max_sql_timing_checks||2}`:''}${config.traversal_checks?` · ${tr('Traversal insertion points')}: ${config.max_traversal_checks||2}`:''}${config.template_checks?` · ${tr('Template-evaluation insertion points')}: ${config.max_template_checks||2}`:''}${config.nosql_checks?` · ${tr('NoSQL/XML insertion points')}: ${config.max_nosql_checks||2}`:''}${config.ssrf_checks?` · ${tr('SSRF insertion points')}: ${config.max_ssrf_checks||2}`:''}${config.xss_execution_checks?` · ${tr('XSS execution insertion points')}: ${config.max_xss_execution_checks||2}`:''}${config.authorization_checks?` · ${tr('Authorization-expectation checks')}: ${config.max_authorization_checks||2}`:''}${config.bfla_checks?` · ${tr('BFLA endpoint expectations')}: ${config.max_bfla_checks||2}`:''}${config.stored_xss_checks?` · ${tr('Stored-XSS fixtures')}: ${config.max_stored_xss_checks||1}`:''}${config.command_checks?` · ${tr('Command-signature insertion points')}: ${config.max_command_checks||2}`:''}${config.ldap_checks?` · ${tr('LDAP insertion points')}: ${config.max_ldap_checks||2}`:''}${config.xpath_checks?` · ${tr('XPath insertion points')}: ${config.max_xpath_checks||2}`:''}${config.xxe_checks?` · ${tr('XML entity fixtures')}: ${config.max_xxe_checks||1}`:''}${config.crlf_checks?` · ${tr('CRLF insertion points')}: ${config.max_crlf_checks||2}`:''}</p><ul>${choices.map(([label,enabled])=>`<li>${esc(tr(label))}: ${tr(enabled?'enabled':'disabled')}</li>`).join('')}</ul>${config.authorization_expectations?.length?`<p>${tr('Authorization expectations')}</p><pre>${esc(JSON.stringify(config.authorization_expectations,null,2))}</pre>${nativeAuthorizationObjectReview(config.authorization_expectations)}`:''}${[['allow_paths','Allowed path prefixes (one per line; empty allows all)'],['deny_paths','Excluded path prefixes (one per line; exclusions win)'],['redact_path_keys','Additional sensitive path keys (one per line)']].map(([key,label])=>`<p>${esc(tr(label))}</p><pre>${esc(config[key].join('\n')||tr('None'))}</pre>`).join('')}${nativeApiSettingsReview(config)}${nativeBrowserReview(config.browser)}${nativeSessionReview(config)}${config.resume?`<p>${tr('Prepare continuation')}: ${config.resume.pending.length} ${tr('Pending candidates')}</p>`:''}</details>`;
+}
+function nativeWebCoverage(report){
+  const labels={maintenance_requests:'Session maintenance requests',maintenance_bytes:'Session maintenance bytes',candidates:'Candidate evaluations',duplicates:'Duplicates',rejected_scope:'Excluded by scope',rejected_policy:'Excluded by path policy',rejected_robots:'Excluded by robots',query_suppressed:'Queries not followed',query_limited:'Query limit',depth_limited:'Depth limit',frontier_limited:'Frontier limit',template_limited:'Template limit',retries:'Retry requests',failures:'Failed requests',soft404_candidates:'Catch-all candidates',pending:'Pending candidates',checkpoint_omitted:'Not resumable',inherited_omissions:'Earlier coverage gaps',api_deferred:'Deferred API candidates'};
+  return report.version>=2&&report.coverage?`<details class="native-web-coverage"><summary>${tr('Discovery coverage')}</summary><dl class="fingerprint-facts">${Object.entries(labels).map(([key,label])=>`<div><dt>${esc(tr(label))}</dt><dd>${Number(report.coverage[key]||0)}</dd></div>`).join('')}</dl><p class="muted">${tr(report.status==='unassessed'&&report.pages?.length?'Pages and counters are retained from the earlier assessment shown above. This attempt did not establish current coverage.':'Counters describe this run. Template admission counts include earlier continuation runs. Catch-all matches are candidates, not vulnerability or route-existence proof.')}</p></details>`:'';
+}
+const NATIVE_VERIFICATION_OUTCOMES={reflected:'Reflected (unconfirmed)',not_reflected:'Not reflected',inconclusive:'Inconclusive',unstable:'Unstable baseline/control',unassessed:'Unassessed'};
+const NATIVE_VERIFICATION_CONFIDENCE={confirmed:'Confirmed',unconfirmed:'Unconfirmed',inconclusive:'Inconclusive',unassessed:'Unassessed'};
+function nativeVerificationPanel(verification){
+  if(!verification)return '';
+  const observation=value=>value?`HTTP ${Number(value.status)} · ${Number(value.length)} ${tr('bytes')} · <span class="mono">${esc(value.body_hash||tr('Not assessed'))}</span> · ${tr(value.complete?'complete':'incomplete')}`:tr('Not assessed');
+  return `<details class="native-verification"><summary>${tr('Query verification ledger')} · ${Number(verification.candidates)} ${tr('candidate insertion points')} · ${Number(verification.evaluated)} ${tr('evaluated')} · ${Number(verification.omitted)} ${tr('omitted')}</summary>${(verification.rows||[]).map(row=>`<details class="native-verification-row"><summary><span class="mono">${esc(row.path)}</span> · ${esc(row.name)} · ${esc(tr(NATIVE_VERIFICATION_OUTCOMES[row.outcome]||row.outcome))} · ${esc(tr(NATIVE_VERIFICATION_CONFIDENCE[row.confidence]||row.confidence))}</summary><p>${tr('Baseline')}: ${observation(row.baseline)}</p><p>${tr('Control')}: ${observation(row.control)}</p><p>${tr('Test')}: ${observation(row.test)}</p><p>${tr('Evidence hash')}: <span class="mono">${esc(row.evidence_hash)}</span> · ${tr('Typed inputs')}: ${esc(row.placement)}</p></details>`).join('')}<p class="muted">${tr('Reflection and response differences are unconfirmed observations. Confirmed verification is not available in this increment, and these rows never establish XSS, SQL injection or any vulnerability.')}</p></details>`;
+}
+const TRAVERSAL_NOTE="A confirmed row means two independent traversal-shaped probes produced one stable known sensitive-file signature on a query input while controls did not. It is a file-exposure indicator, not proof of file access, traversal exploitation or data disclosure. No payload or response body is retained.";
+const TEMPLATE_NOTE="A confirmed row means two independent expression probes both reflected the evaluated result while controls contained neither the raw probe nor the evaluated token. It is a template-evaluation indicator, not proof of injection, code execution or data access. No payload or response body is retained.";
+const NOSQL_NOTE="A confirmed row means two independent probes produced the same stable NoSQL/XML error-class signature on a query input while controls did not. It is an error-disclosure indicator, not proof of injection or data access. No payload or response body is retained.";
+const SSRF_NOTE="A confirmed row means two independent host-shaped probes produced the same stable metadata-endpoint fingerprint on a query input while controls did not. No external request is ever sent. It is an indicator, not proof of SSRF, metadata access or credential exposure. No payload or response body is retained.";
+const NATIVE_TRAVERSAL_OUTCOMES={sensitive_file_signature:'Sensitive-file signature',file_signature:'File signature (partial)',no_file_signature:'No file signature',inconclusive:'Inconclusive',unstable:'Unstable controls',unassessed:'Unassessed'};
+const NATIVE_TRAVERSAL_CONFIDENCE={confirmed:'Confirmed',unconfirmed:'Unconfirmed',inconclusive:'Inconclusive',unassessed:'Unassessed'};
+const NATIVE_FILE_SIGNATURES={win_ini:'INI file signature',passwd:'Account-file signature'};
+const NATIVE_TEMPLATE_OUTCOMES={evaluated_expression:'Evaluated expression',expression_observed:'Expression observed (partial)',not_evaluated:'Not evaluated',inconclusive:'Inconclusive',unstable:'Unstable controls',unassessed:'Unassessed'};
+const NATIVE_TEMPLATE_CONFIDENCE=NATIVE_TRAVERSAL_CONFIDENCE;
+const NATIVE_NOSQL_OUTCOMES={database_error_signature:'Database error signature',error_signature:'Error signature (partial)',no_error_signature:'No error signature',inconclusive:'Inconclusive',unstable:'Unstable controls',unassessed:'Unassessed'};
+const NATIVE_NOSQL_CONFIDENCE=NATIVE_TRAVERSAL_CONFIDENCE;
+const NATIVE_NOSQL_CLASSES={mongo:'MongoDB error',nosql:'Document-database error',xml:'XML parser error',driver:'Driver exception'};
+const NATIVE_SSRF_OUTCOMES={metadata_fingerprint:'Metadata fingerprint',fingerprint_observed:'Fingerprint observed (partial)',no_fingerprint:'No fingerprint',inconclusive:'Inconclusive',unstable:'Unstable controls',unassessed:'Unassessed'};
+const NATIVE_SSRF_CONFIDENCE=NATIVE_TRAVERSAL_CONFIDENCE;
+const NATIVE_SSRF_FINGERPRINTS={aws_metadata:'AWS metadata document',instance_metadata:'Instance-metadata document',iam_credentials:'IAM credential document'};
+const NATIVE_SQLDIFF_FAMILIES={boolean:'Boolean differential',timing:'Timing differential'};
+const NATIVE_SQLDIFF_OUTCOMES={boolean_differential:'Boolean differential',timing_differential:'Timing differential',partial_differential:'Partial differential',echo_without_separation:'Echo without separation',inconclusive:'Inconclusive',unstable:'Unstable controls',unassessed:'Unassessed'};
+const NATIVE_SQL_OUTCOME_CONFIDENCE={confirmed:'Confirmed',unconfirmed:'Unconfirmed',inconclusive:'Inconclusive',unassessed:'Unassessed'};
+const NATIVE_SQL_ERROR_CLASSES={sql_syntax:'SQL syntax error',unclosed_quotation:'Unclosed quotation',sqlite:'SQLite error',oracle:'Oracle error',postgres:'PostgreSQL error',mysql:'MySQL error',odbc:'ODBC error',sql_client:'SQL client exception'};
+const NATIVE_SQL_OUTCOMES={sql_error_signature:'SQL error signature',error_signature:'Error signature (partial)',no_error_signature:'No error signature',inconclusive:'Inconclusive',unstable:'Unstable controls',unassessed:'Unassessed'};
+const NATIVE_SQL_CONFIDENCE={confirmed:'Confirmed',unconfirmed:'Unconfirmed',inconclusive:'Inconclusive',unassessed:'Unassessed'};
+const NATIVE_MARKUP_OUTCOMES={reflected_markup:'Reflected markup (confirmed)',reflected:'Reflected (unconfirmed)',not_reflected:'Not reflected',inconclusive:'Inconclusive',unstable:'Unstable baseline/control',unassessed:'Unassessed'};
+const NATIVE_MARKUP_CONFIDENCE={confirmed:'Confirmed (markup only)',unconfirmed:'Unconfirmed',inconclusive:'Inconclusive',unassessed:'Unassessed'};
+const NATIVE_MARKUP_CONTEXTS={element_markup:'Element markup',attribute:'Attribute context',raw_text:'Raw-text context',comment:'Comment context',cdata:'CDATA context',other:'Other context'};
+function nativeMarkupPanel(markup){
+  if(!markup)return '';
+  const observation=value=>value?`HTTP ${Number(value.status)} · ${Number(value.length)} ${tr('bytes')} · <span class="mono">${esc(value.body_hash||tr('Not assessed'))}</span> · ${tr(value.complete?'complete':'incomplete')}${value.payload_present?` · ${esc(tr('Payload observed'))}${value.context?` (${esc(tr(NATIVE_MARKUP_CONTEXTS[value.context]||value.context))})`:''}`:''}`:tr('Not assessed');
+  return `<details class="native-markup"><summary>${tr('Reflected markup ledger')} · ${Number(markup.candidates)} ${tr('candidate insertion points')} · ${Number(markup.evaluated)} ${tr('evaluated')} · ${Number(markup.confirmed)} ${tr('confirmed markup reflections')} · ${Number(markup.omitted)} ${tr('omitted')}</summary>${(markup.rows||[]).map(row=>`<details class="native-markup-row"><summary><span class="mono">${esc(row.path)}</span> · ${esc(row.name)} · ${esc(tr(NATIVE_MARKUP_OUTCOMES[row.outcome]||row.outcome))} · ${esc(tr(NATIVE_MARKUP_CONFIDENCE[row.confidence]||row.confidence))}</summary><p>${tr('Baseline')}: ${observation(row.baseline)}</p><p>${tr('Control')}: ${observation(row.control)}</p>${(row.tests||[]).map((test,index)=>`<p>${tr('Test')} ${Number(index)+1}: ${observation(test)}</p>`).join('')}<p>${tr('Evidence hash')}: <span class="mono">${esc(row.evidence_hash)}</span> · ${tr('Typed inputs')}: ${esc(row.placement)}</p></details>`).join('')}<p class="muted">${tr('A confirmed row means two independent benign probes were reflected verbatim as HTML element markup. Script execution, XSS, SQL injection and every other vulnerability remain unverified. No payload or response body is retained.')}</p></details>`;
+}
+function nativeSqlPanel(sql){
+  if(!sql)return '';
+  const observation=value=>value?`HTTP ${Number(value.status)} · ${Number(value.length)} ${tr('bytes')} · <span class="mono">${esc(value.body_hash||tr('Not assessed'))}</span> · ${tr(value.complete?'complete':'incomplete')}${value.payload_present?` · ${esc(tr('Payload observed'))}`:''}${value.error_class?` · ${esc(tr(NATIVE_SQL_ERROR_CLASSES[value.error_class]||value.error_class))}`:''}`:tr('Not assessed');
+  return `<details class="native-sql"><summary>${tr('SQL error-signature ledger')} · ${Number(sql.candidates)} ${tr('candidate insertion points')} · ${Number(sql.evaluated)} ${tr('evaluated')} · ${Number(sql.confirmed)} ${tr('confirmed SQL error signatures')} · ${Number(sql.omitted)} ${tr('omitted')}</summary>${(sql.rows||[]).map(row=>`<details class="native-sql-row"><summary><span class="mono">${esc(row.path)}</span> · ${esc(row.name)} · ${esc(tr(NATIVE_SQL_OUTCOMES[row.outcome]||row.outcome))} · ${esc(tr(NATIVE_SQL_CONFIDENCE[row.confidence]||row.confidence))}</summary><p>${tr('Baseline')}: ${observation(row.baseline)}</p><p>${tr('Control')}: ${observation(row.control)}</p>${(row.tests||[]).map((test,index)=>`<p>${tr('Test')} ${Number(index)+1}: ${observation(test)}</p>`).join('')}<p>${tr('Evidence hash')}: <span class="mono">${esc(row.evidence_hash)}</span> · ${tr('Typed inputs')}: ${esc(row.placement)}</p></details>`).join('')}<p class="muted">${tr('A confirmed row means two independent benign probes produced the same stable SQL error-signature reflection on a query input while controls did not. It is an error-disclosure indicator, not proof of injection, exploitation or data access. No payload or response body is retained.')}</p></details>`;
+}
+const NATIVE_AUTHZ_OUTCOMES={denied_observed:'Denied observed',allowed_observed:'Allowed observed',unexpectedly_allowed:'Unexpectedly allowed',unexpectedly_denied:'Unexpectedly denied',inconclusive:'Inconclusive',unassessed:'Unassessed'};
+function nativeAuthorizationPanel(authorization){
+  if(!authorization)return '';
+  const observation=value=>value?`HTTP ${Number(value.status)} · ${Number(value.length)} ${tr('bytes')} · <span class="mono">${esc(value.body_hash||tr('Not assessed'))}</span> · ${tr(value.complete?'complete':'incomplete')}${value.login_form?` · ${tr('Login form')}`:''}${value.success_marker_present?` · ${tr('Success marker observed')}`:''}`:tr('Not assessed');
+  return `<details class="native-authorization"><summary>${tr('Authorization-expectation ledger')} · ${Number(authorization.candidates)} ${tr('candidates')} · ${Number(authorization.evaluated)} ${tr('evaluated')} · ${Number(authorization.violations)} ${tr('violations')} · ${Number(authorization.omitted)} ${tr('omitted')}</summary>${(authorization.rows||[]).map(row=>`<details class="native-authorization-row"><summary><span class="mono">${esc(row.path)}</span>${row.object_id?` · ${tr('Object')} <span class="mono">${esc(row.object_id)}</span>`:''} · ${esc(tr('Role'))} ${esc(row.role)} · ${esc(tr('Declaration'))} ${esc(tr(row.declaration==='allowed'?'allowed':'denied'))} · ${esc(tr(NATIVE_AUTHZ_OUTCOMES[row.outcome]||row.outcome))} · ${esc(tr(NATIVE_SQL_CONFIDENCE[row.confidence]||row.confidence))}</summary><p>${tr('Observation')}: ${observation(row.observation)}</p>${row.object_id?`<p>${tr('Object marker observed')}: ${tr(row.observation.success_marker_present?'yes':'no')} · ${tr('Owner proof')}: ${tr(row.owner_proven?'yes':'no')}</p>`:''}${row.baseline_hash?`<p>${tr('Baseline hash')}: <span class="mono">${esc(row.baseline_hash)}</span></p>`:''}${row.login_baseline_hash?`<p>${tr('Login/error baseline hash')}: <span class="mono">${esc(row.login_baseline_hash)}</span></p>`:''}<p>${tr('Evidence hash')}: <span class="mono">${esc(row.evidence_hash)}</span> · ${tr('Success marker declared')}: ${tr(row.marker_declared?'yes':'no')}</p></details>`).join('')}<p class="muted">${tr('A confirmed row means a declared role/object expectation was not met. For object rows a violation also required owner proof and the role-specific object marker with a body different from the anonymous and login/error baselines; an identical login/error page is never evidence. It does not establish data access, privilege escalation, BOLA/IDOR or any other vulnerability. No object marker, body, secret, cookie or session id is retained.')}</p></details>`;
+}
+function nativeDetectorPanel(section,title,confirmedLabel,note,outcomes,confidences,extra){
+  if(!section)return '';
+  const observation=value=>value?`HTTP ${Number(value.status)} · ${Number(value.length)} ${tr('bytes')} · <span class="mono">${esc(value.body_hash||tr('Not assessed'))}</span> · ${tr(value.complete?'complete':'incomplete')}${value.payload_present?` · ${esc(tr('Payload observed'))}`:''}${extra?extra(value):''}`:tr('Not assessed');
+  return `<details class="native-probe"><summary>${tr(title)} · ${Number(section.candidates)} ${tr('candidate insertion points')} · ${Number(section.evaluated)} ${tr('evaluated')} · ${Number(section.confirmed)} ${tr(confirmedLabel)} · ${Number(section.omitted)} ${tr('omitted')}</summary>${(section.rows||[]).map(row=>`<details class="native-probe-row"><summary><span class="mono">${esc(row.path)}</span> · ${esc(row.name)} · ${esc(tr(outcomes[row.outcome]||row.outcome))} · ${esc(tr(confidences[row.confidence]||row.confidence))}</summary><p>${tr('Baseline')}: ${observation(row.baseline)}</p><p>${tr('Control')}: ${observation(row.control)}</p>${(row.tests||[]).map((test,index)=>`<p>${tr('Test')} ${Number(index)+1}: ${observation(test)}</p>`).join('')}<p>${tr('Evidence hash')}: <span class="mono">${esc(row.evidence_hash)}</span> · ${tr('Typed inputs')}: ${esc(row.placement)}</p></details>`).join('')}<p class="muted">${tr(note)}</p></details>`;
+}
+function nativeTraversalPanel(section){
+  return nativeDetectorPanel(section,'Traversal ledger','confirmed file signatures',TRAVERSAL_NOTE,NATIVE_TRAVERSAL_OUTCOMES,NATIVE_TRAVERSAL_CONFIDENCE,value=>value.signature?` · ${esc(tr(NATIVE_FILE_SIGNATURES[value.signature]||value.signature))}`:'');
+}
+function nativeTemplatePanel(section){
+  return nativeDetectorPanel(section,'Template-evaluation ledger','confirmed evaluations',TEMPLATE_NOTE,NATIVE_TEMPLATE_OUTCOMES,NATIVE_TEMPLATE_CONFIDENCE,value=>value.evaluated_present?` · ${esc(tr('Evaluated result observed'))}`:'');
+}
+function nativeNoSqlPanel(section){
+  return nativeDetectorPanel(section,'NoSQL/XML error ledger','confirmed error signatures',NOSQL_NOTE,NATIVE_NOSQL_OUTCOMES,NATIVE_NOSQL_CONFIDENCE,value=>value.error_class?` · ${esc(tr(NATIVE_NOSQL_CLASSES[value.error_class]||value.error_class))}`:'');
+}
+function nativeSsrfPanel(section){
+  return nativeDetectorPanel(section,'SSRF metadata ledger','confirmed metadata fingerprints',SSRF_NOTE,NATIVE_SSRF_OUTCOMES,NATIVE_SSRF_CONFIDENCE,value=>value.fingerprint?` · ${esc(tr(NATIVE_SSRF_FINGERPRINTS[value.fingerprint]||value.fingerprint))}`:'');
+}
+const NATIVE_XSS_OUTCOMES={executed:'Executed in isolated browser',dom_executed:'DOM execution observed',blocked_csp:'Blocked by CSP',partial_execution:'Partial execution',reflected_unexecuted:'Reflected, not executed',reflected:'Reflected (unconfirmed)',not_reflected:'Not reflected',inconclusive:'Inconclusive',unstable:'Unstable controls',unassessed:'Unassessed'};
+function nativeXssPanel(xss){
+  if(!xss)return '';
+  const observation=value=>value?`HTTP ${Number(value.status)} · ${Number(value.length)} ${tr('bytes')} · <span class="mono">${esc(value.body_hash||tr('Not assessed'))}</span> · ${tr(value.complete?'complete':'incomplete')}${value.payload_present?` · ${esc(tr('Payload observed'))}${value.context?` (${esc(tr(NATIVE_MARKUP_CONTEXTS[value.context]||value.context))})`:''}`:''}${value.oracle_fired?` · ${tr('Oracle fired')}`:''}${value.csp_violation?` · ${tr('CSP violation')}`:''}`:tr('Not assessed');
+  return `<details class="native-xss"><summary>${tr('XSS execution ledger')} · ${Number(xss.candidates)} ${tr('candidate insertion points')} · ${Number(xss.evaluated)} ${tr('evaluated')} · ${Number(xss.confirmed)} ${tr('confirmed executions')} · ${Number(xss.omitted)} ${tr('omitted')}</summary>${(xss.rows||[]).map(row=>`<details class="native-xss-row"><summary><span class="mono">${esc(row.path)}</span> · ${esc(row.name)} · ${esc(tr(NATIVE_XSS_OUTCOMES[row.outcome]||row.outcome))} · ${esc(tr(NATIVE_SQL_CONFIDENCE[row.confidence]||row.confidence))}</summary><p>${tr('Baseline')}: ${observation(row.baseline)}</p><p>${tr('Control')}: ${observation(row.control)}</p>${(row.tests||[]).map((test,index)=>`<p>${tr('Test')} ${Number(index)+1}: ${observation(test)}</p>`).join('')}<p>${tr('Context')}: ${row.context?esc(tr(NATIVE_MARKUP_CONTEXTS[row.context]||row.context)):tr('Not assessed')} · ${tr('Oracle observations')}: ${Number(row.oracle_observations)} · ${tr('CSP violations')}: ${Number(row.csp_observations)}</p><p>${tr('Evidence hash')}: <span class="mono">${esc(row.evidence_hash)}</span> · ${tr('Typed inputs')}: ${esc(row.placement)}</p></details>`).join('')}<p class="muted">${tr('A confirmed row means both independent inert markers executed in the isolated browser with stable marker-free controls. Execution proof uses an inert marker only: no cookie, storage value, DOM text or page data is read and no data extraction or exploitation payload is used. No payload or response body is retained.')}</p></details>`;
+}
+function nativeSqlDiffPanel(diff){
+  if(!diff)return '';
+  const observation=value=>value?`HTTP ${Number(value.status)} · ${Number(value.length)} ${tr('bytes')} · <span class="mono">${esc(value.body_hash||tr('Not assessed'))}</span> · ${tr(value.complete?'complete':'incomplete')}${value.payload_present?` · ${esc(tr('Payload observed'))}`:''}${value.elapsed_ms!=null?` · ${Number(value.elapsed_ms)} ms`:''}`:tr('Not assessed');
+  return `<details class="native-sqldiff"><summary>${tr('SQL differential ledger')} · ${Number(diff.candidates)} ${tr('candidate insertion points')} · ${Number(diff.evaluated)} ${tr('evaluated')} · ${Number(diff.confirmed)} ${tr('confirmed SQL differentials')} · ${Number(diff.omitted)} ${tr('omitted')}</summary>${(diff.rows||[]).map(row=>`<details class="native-sqldiff-row"><summary><span class="mono">${esc(row.path)}</span> · ${esc(row.name)} · ${esc(tr(NATIVE_SQLDIFF_FAMILIES[row.family]||row.family))} · ${esc(tr(NATIVE_SQLDIFF_OUTCOMES[row.outcome]||row.outcome))} · ${esc(tr(NATIVE_SQL_OUTCOME_CONFIDENCE[row.confidence]||row.confidence))}</summary>${(row.rounds||[]).map((round,index)=>`<p><strong>${tr('Round')} ${Number(index)+1}</strong></p><p>${tr('True A')}: ${observation(round.positive_a)} · ${tr('False A')}: ${observation(round.negative_a)}</p><p>${tr('Baseline')}: ${observation(round.baseline)} · ${tr('Control')}: ${observation(round.control)}</p><p>${tr('True B')}: ${observation(round.positive_b)} · ${tr('False B')}: ${observation(round.negative_b)}</p>`).join('')}<p>${tr('Evidence hash')}: <span class="mono">${esc(row.evidence_hash)}</span> · ${tr('Typed inputs')}: ${esc(row.placement)}</p></details>`).join('')}<p class="muted">${tr('A confirmed row means the same true/false class separation (or delay/no-delay separation) reproduced on two independent rounds while controls did not. It is an injection-behavior indicator; data extraction was not attempted and no payload or response body is retained.')}</p></details>`;
+}
+
+const STORED_XSS_NOTE="A confirmed row means two approved writes completed exactly once, both read-back pages carried their own unique markers verbatim, both inert markers executed in the isolated browser, and the declared restoration succeeded (or the fixture is disposable). It is an indicator for this scoped fixture, not proof of data access or exploitation. No payload, marker or body is retained.";
+const COMMAND_NOTE="A confirmed row means two independent inert probes produced the same stable command-engine output signature with one shared body hash while controls did not. It is an output indicator, not proof of command injection, execution or data access. No payload or response body is retained.";
+const LDAP_NOTE="A confirmed row means the same stable directory-error or result-differential signature reproduced on two independent rounds while controls did not. It is a directory-filter indicator, not proof of LDAP injection, bypass, enumeration or data access. No payload or response body is retained.";
+const XPATH_NOTE="A confirmed row means the same stable parser/evaluation signature or result differential reproduced on two independent rounds while controls did not. It is an XPath indicator, not proof of injection, disclosure or data access. No payload or response body is retained.";
+const XXE_NOTE="A confirmed row means both approved XML documents expanded their own local, non-network entity while plain-XML controls did not. No external entity, network request or file path is sent, and this is not proof of file disclosure, SSRF or data access. No payload or response body is retained.";
+const CRLF_NOTE="A confirmed row means both independent percent-encoded CRLF probes injected the same bounded response header while controls did not. It is a header-injection indicator, not proof of response splitting, cache poisoning or exploitation. No payload, header value or response body is retained.";
+const NATIVE_COMMAND_OUTCOMES={command_signature:'Command-engine signature',signature:'Signature (partial)',no_signature:'No signature',inconclusive:'Inconclusive',unstable:'Unstable controls',unassessed:'Unassessed'};
+const NATIVE_COMMAND_CLASSES={shell_syntax:'Shell syntax error',shell_not_found:'Command not found',windows_shell:'Windows shell error',powershell:'PowerShell error'};
+const NATIVE_LDAP_OUTCOMES={directory_signature:'Directory signature',partial_signature:'Signature (partial)',no_signature:'No signature',inconclusive:'Inconclusive',unstable:'Unstable controls',unassessed:'Unassessed'};
+const NATIVE_LDAP_CLASSES={java_ldap:'Java LDAP error',open_ldap:'OpenLDAP error',dotnet_directory:'.NET directory error',python_ldap:'Python LDAP error',protocol_error:'LDAP protocol error',invalid_syntax:'Invalid filter or DN',result_differential:'Result differential'};
+const NATIVE_XPATH_OUTCOMES={xpath_signature:'XPath signature',partial_signature:'Signature (partial)',no_signature:'No signature',inconclusive:'Inconclusive',unstable:'Unstable controls',unassessed:'Unassessed'};
+const NATIVE_XPATH_CLASSES={java_xpath:'Java XPath error',dotnet_xpath:'.NET XPath error',libxml_xpath:'libxml2 XPath error',syntax:'XPath syntax error',evaluation:'XPath evaluation error',result_differential:'Result differential'};
+const NATIVE_XXE_OUTCOMES={entity_expansion:'Entity expansion',expansion_observed:'Expansion observed (partial)',no_expansion:'No expansion',inconclusive:'Inconclusive',unstable:'Unstable controls',unassessed:'Unassessed'};
+const NATIVE_CRLF_OUTCOMES={injected_header:'Injected header',header_observed:'Header observed (partial)',no_injected_header:'No injected header',inconclusive:'Inconclusive',unstable:'Unstable controls',unassessed:'Unassessed'};
+const NATIVE_STORED_OUTCOMES={stored_executed:'Stored execution observed',partial_execution:'Partial execution',not_stored:'Not stored',restoration_required:'Restoration required',inconclusive:'Inconclusive',unstable:'Unstable controls',unassessed:'Unassessed'};
+const NATIVE_RESTORATION={disposable:'Disposable fixture',succeeded:'Restoration succeeded',failed:'Restoration failed',not_run:'Restoration not run'};
+function nativeSignatureLabel(signature){if(!signature)return '';if(typeof signature==='string')return signature;const keys=Object.keys(signature);return keys.length?signature[keys[0]]:'';}
+function nativeCommandPanel(section){return nativeDetectorPanel(section,'Command-engine ledger','confirmed signatures',COMMAND_NOTE,NATIVE_COMMAND_OUTCOMES,NATIVE_SQL_OUTCOME_CONFIDENCE,value=>value.signature?` · ${esc(tr(NATIVE_COMMAND_CLASSES[value.signature]||value.signature))}`:'');}
+function nativeCrlfPanel(section){return nativeDetectorPanel(section,'CRLF header-injection ledger','confirmed injected headers',CRLF_NOTE,NATIVE_CRLF_OUTCOMES,NATIVE_SQL_OUTCOME_CONFIDENCE,value=>value.signature?` · ${esc(tr('Injected header observed'))}`:'');}
+function nativeRoundPanel(section,title,confirmedLabel,note,outcomes,classes){
+  if(!section)return '';
+  const observation=value=>value?`HTTP ${Number(value.status)} · ${Number(value.length)} ${tr('bytes')} · <span class="mono">${esc(value.body_hash||tr('Not assessed'))}</span> · ${tr(value.complete?'complete':'incomplete')}${value.payload_present?` · ${esc(tr('Payload observed'))}`:''}${value.error_class?` · ${esc(tr(classes[value.error_class]||value.error_class))}`:''}`:tr('Not assessed');
+  const label=row=>nativeSignatureLabel(row.signature);
+  return `<details class="native-probe"><summary>${tr(title)} · ${Number(section.candidates)} ${tr('candidate insertion points')} · ${Number(section.evaluated)} ${tr('evaluated')} · ${Number(section.confirmed)} ${tr(confirmedLabel)} · ${Number(section.omitted)} ${tr('omitted')}</summary>${(section.rows||[]).map(row=>`<details class="native-probe-row"><summary><span class="mono">${esc(row.path)}</span> · ${esc(row.name)} · ${esc(tr(outcomes[row.outcome]||row.outcome))} · ${esc(tr(NATIVE_SQL_OUTCOME_CONFIDENCE[row.confidence]||row.confidence))}${label(row)?` · ${esc(tr(classes[label(row)]||label(row)))}`:''}</summary>${(row.rounds||[]).map((round,index)=>`<p><strong>${tr('Round')} ${Number(index)+1}</strong></p><p>${tr('Probe A')}: ${observation(round.probe_a)} · ${tr('Probe B')}: ${observation(round.probe_b)}</p><p>${tr('Baseline')}: ${observation(round.baseline)} · ${tr('Control')}: ${observation(round.control)}</p>`).join('')}<p>${tr('Evidence hash')}: <span class="mono">${esc(row.evidence_hash)}</span> · ${tr('Typed inputs')}: ${esc(row.placement)}</p></details>`).join('')}<p class="muted">${tr(note)}</p></details>`;
+}
+function nativeLdapPanel(section){return nativeRoundPanel(section,'LDAP directory ledger','confirmed directory signatures',LDAP_NOTE,NATIVE_LDAP_OUTCOMES,NATIVE_LDAP_CLASSES);}
+function nativeXpathPanel(section){return nativeRoundPanel(section,'XPath ledger','confirmed XPath signatures',XPATH_NOTE,NATIVE_XPATH_OUTCOMES,NATIVE_XPATH_CLASSES);}
+function nativeXxePanel(section){
+  if(!section)return '';
+  const observation=value=>value?`HTTP ${Number(value.status)} · ${Number(value.length)} ${tr('bytes')} · <span class="mono">${esc(value.body_hash||tr('Not assessed'))}</span> · ${tr(value.complete?'complete':'incomplete')}${value.payload_present?` · ${esc(tr('Raw entity echoed'))}`:''}${value.signature?` · ${esc(tr('Entity expansion observed'))}`:''}`:tr('Not assessed');
+  return `<details class="native-probe"><summary>${tr('XML entity ledger')} · ${Number(section.candidates)} ${tr('declared fixtures')} · ${Number(section.evaluated)} ${tr('evaluated')} · ${Number(section.confirmed)} ${tr('confirmed expansions')} · ${Number(section.omitted)} ${tr('omitted')}</summary>${(section.rows||[]).map(row=>`<details class="native-probe-row"><summary><span class="mono">${esc(row.path)}</span> · ${esc(tr('XML part'))} ${esc(row.part)} · ${esc(tr(NATIVE_XXE_OUTCOMES[row.outcome]||row.outcome))} · ${esc(tr(NATIVE_SQL_OUTCOME_CONFIDENCE[row.confidence]||row.confidence))}</summary><p>${tr('Baseline')}: ${observation(row.baseline)}</p><p>${tr('Control')}: ${observation(row.control)}</p>${(row.tests||[]).map((test,index)=>`<p>${tr('Document')} ${Number(index)+1}: ${observation(test)}</p>`).join('')}<p>${tr('Evidence hash')}: <span class="mono">${esc(row.evidence_hash)}</span> · ${tr('Typed inputs')}: ${esc(row.placement)}</p></details>`).join('')}<p class="muted">${tr(XXE_NOTE)}</p></details>`;
+}
+function nativeStoredXssPanel(section){
+  if(!section)return '';
+  const observation=value=>value?`HTTP ${Number(value.status)} · ${Number(value.length)} ${tr('bytes')} · <span class="mono">${esc(value.body_hash||tr('Not assessed'))}</span> · ${tr(value.complete?'complete':'incomplete')}${value.marker_present?` · ${esc(tr('Marker read back'))}`:''}${value.oracle_fired?` · ${esc(tr('Oracle fired'))}`:''}`:tr('Not assessed');
+  const write=value=>value?`HTTP ${Number(value.status)} · ${Number(value.length)} ${tr('bytes')} · ${tr(value.complete?'complete':'incomplete')} · ${Number(value.attempts)} ${tr('attempt')}`:tr('Not assessed');
+  return `<details class="native-probe"><summary>${tr('Stored-XSS ledger')} · ${Number(section.candidates)} ${tr('declared fixtures')} · ${Number(section.evaluated)} ${tr('evaluated')} · ${Number(section.confirmed)} ${tr('confirmed stored executions')} · ${Number(section.omitted)} ${tr('omitted')}</summary>${(section.rows||[]).map(row=>`<details class="native-probe-row"><summary><span class="mono">${esc(row.path)}</span> · ${tr('write')} <span class="mono">${esc(row.write_path)}</span> · ${esc(row.field)} · ${esc(tr(NATIVE_STORED_OUTCOMES[row.outcome]||row.outcome))} · ${esc(tr(NATIVE_SQL_OUTCOME_CONFIDENCE[row.confidence]||row.confidence))}</summary><p>${tr('Baseline')}: ${observation(row.baseline)}</p><p>${tr('Control')}: ${observation(row.control)}</p>${(row.tests||[]).map((test,index)=>`<p>${tr('Payload')} ${Number(index)+1}: ${tr('write')} ${write(test.write)} · ${tr('read-back')} ${observation(test.read)}</p>`).join('')}<p>${tr('Restoration')}: ${esc(tr(NATIVE_RESTORATION[row.restoration]||row.restoration))} · ${tr('Evidence hash')}: <span class="mono">${esc(row.evidence_hash)}</span> · ${tr('Typed inputs')}: ${esc(row.placement)}</p></details>`).join('')}<p class="muted">${tr(STORED_XSS_NOTE)}</p></details>`;
+}
+function nativeBflaPanel(bfla){
+  if(!bfla)return '';
+  const observation=value=>value?`HTTP ${Number(value.status)} · ${Number(value.length)} ${tr('bytes')} · <span class="mono">${esc(value.body_hash||tr('Not assessed'))}</span> · ${tr(value.complete?'complete':'incomplete')}${value.login_form?` · ${tr('Login form')}`:''}${value.marker_present?` · ${tr('Success marker observed')}`:''}`:tr('Not assessed');
+  return `<details class="native-bfla"><summary>${tr('BFLA expectation ledger')} · ${Number(bfla.candidates)} ${tr('candidates')} · ${Number(bfla.evaluated)} ${tr('evaluated')} · ${Number(bfla.violations)} ${tr('violations')} · ${Number(bfla.omitted)} ${tr('omitted')}</summary>${(bfla.rows||[]).map(row=>`<details class="native-bfla-row"><summary><span class="mono">${esc(row.path)}</span> · ${esc(tr('Role'))} ${esc(row.role)} · ${esc(tr(row.declaration==='allowed'?'allowed':'denied'))} · ${esc(row.method)} · ${esc(tr(NATIVE_AUTHZ_OUTCOMES[row.outcome]||row.outcome))} · ${esc(tr(NATIVE_SQL_CONFIDENCE[row.confidence]||row.confidence))}</summary><p>${tr('Observation')}: ${observation(row.observation)}</p><p>${tr('Allowed-role proof')}: ${tr(row.allowed_proven?'yes':'no')} · ${tr('Success marker declared')}: ${tr(row.marker_declared?'yes':'no')}</p>${row.anonymous_baseline_hash?`<p>${tr('Baseline hash')}: <span class="mono">${esc(row.anonymous_baseline_hash)}</span></p>`:''}${row.login_baseline_hash?`<p>${tr('Login/error baseline hash')}: <span class="mono">${esc(row.login_baseline_hash)}</span></p>`:''}<p>${tr('Evidence hash')}: <span class="mono">${esc(row.evidence_hash)}</span></p></details>`).join('')}<p class="muted">${tr('A confirmed BFLA row means a declared denied role reached the endpoint with its own marker while an allowed role proved it and the body differed from the anonymous and login/error baselines. It is an expectation violation for a declared role/method and does not prove data access, privilege escalation or BFLA. No marker, body, secret, cookie or session id is retained.')}</p></details>`;
+}
+function nativeWebScanPanel(reports,context=''){return (reports||[]).map((report,index)=>`<section class="native-web-report"><h3>${tr('Cumo native web scanner')}</h3><p><span class="mono">${esc(report.origin)}</span> · ${date(report.assessed_at)} · ${badge(report.status)} · ${Number(report.requests)} ${tr('requests')} · ${Number(report.bytes)} bytes · ${Number(report.blocked)} ${tr('blocked')}</p>${(report.limitations||[]).map(text=>`<p class="muted">${esc(text)}</p>`).join('')}${nativeSessionReport(report)}${nativeWebCoverage(report)}${nativeApiInventoryPanel(report.api)}${nativeBrowserPanel(report.browser)}${nativeVerificationPanel(report.verification)}${nativeMarkupPanel(report.markup)}${nativeSqlPanel(report.sql)}${nativeSqlDiffPanel(report.sql_diff)}${nativeTraversalPanel(report.traversal)}${nativeTemplatePanel(report.template)}${nativeNoSqlPanel(report.nosql)}${nativeSsrfPanel(report.ssrf)}${nativeXssPanel(report.xss)}${nativeStoredXssPanel(report.stored_xss)}${nativeCommandPanel(report.command)}${nativeLdapPanel(report.ldap)}${nativeXpathPanel(report.xpath)}${nativeXxePanel(report.xxe)}${nativeCrlfPanel(report.crlf)}${nativeAuthorizationPanel(report.authorization)}${nativeBflaPanel(report.bfla)}${report.checkpoint?.pending?.length&&context?button('native-web-resume',tr('Prepare continuation'),'play',false,context+' data-index="'+index+'"'):''}<h4>${tr('Discovered web surfaces')}</h4>${(report.surfaces||[]).map(surface=>`<p><strong>${esc(surface.source)}</strong> <span class="mono">${esc(surface.method)} ${esc(surface.path)}</span>${surface.inputs?.length?' · '+esc(surface.inputs.join(', ')):''}${surface.insertions?.length?' · '+tr('Typed inputs')+': '+esc(surface.insertions.map(item=>item.name+' ('+item.placement+')').join(', ')):''}${surface.password?' · '+tr('Password input observed'):''}</p>`).join('')}${(report.pages||[]).map(page=>`<details class="native-web-page"><summary><span class="mono">GET ${esc(page.path)}</span> · HTTP ${Number(page.status)} · ${esc(page.media_type)}${page.kind&&page.kind!=='page'?' · '+esc(page.kind):''}${page.catch_all?' · '+tr('Catch-all candidate'):''}${page.query_names?.length?' · '+esc(page.query_names.join(', ')):''}</summary>${page.session_generation?`<p>${tr('Session generation')}: ${Number(page.session_generation)}</p>`:''}<p>SHA-256: <span class="mono">${esc(page.body_hash||tr('Not assessed'))}</span></p>${page.template?`<p>${tr('Endpoint template')}: <span class="mono">${esc(page.template)}</span></p>`:''}${nativeChecksPanel(page.checks)}</details>`).join('')}</section>`).join('');}
+function prepareNativeWebContinuation(element){
+  const task=state.tasks.find(task=>task.id===element.dataset.task),service=task?.assets.find(asset=>asset.host===element.dataset.host)?.services.find(service=>service.port===Number(element.dataset.port)),report=service?.fingerprint?.web_scans?.[Number(element.dataset.index)];
+  if(!report?.checkpoint?.pending?.length)throw new Error('No resumable web frontier was recorded');
+  const config=task.advanced?.web_scanner||{};newScan('Web');const form=document.getElementById('scan-form');
+  form.elements.name.value=('Web continuation · '+report.origin).slice(0,120);form.elements.targets.value=report.origin+(report.checkpoint.root||'/');form.elements.ports.value=String(service.port);form.elements.advanced_host_liveness.checked=false;
+  form.elements.native_web_enabled.checked=true;form.elements.nuclei_enabled.checked=false;
+  for(const [name,key] of [['pages','max_pages'],['requests','max_requests'],['depth','max_depth'],['seconds','max_seconds'],['queries','max_query_variants'],['templates','max_template_variants'],['retries','max_retries']])if(config[key]!=null)form.elements['native_web_'+name].value=config[key];
+  form.elements.native_web_kib.value=Math.ceil((config.max_bytes||262144)/1024);
+  for(const [name,key] of [['robots','discover_robots'],['sitemap','discover_sitemap'],['soft404','soft404_checks'],['redact_identifiers','redact_identifiers']])form.elements['native_web_'+name].checked=config[key]??(name==='redact_identifiers');
+  form.elements.native_web_reflection_limit.value=config.max_reflection_checks||2;form.elements.native_web_reflection_checks.checked=!!config.reflection_checks&&!config.resume;
+  form.elements.native_web_markup_limit.value=config.max_markup_checks||2;form.elements.native_web_markup_checks.checked=!!config.markup_checks&&!config.resume;
+  form.elements.native_web_sql_limit.value=config.max_sql_checks||2;form.elements.native_web_sql_checks.checked=!!config.sql_checks&&!config.resume;form.elements.native_web_sql_diff_limit.value=config.max_sql_diff_checks||2;form.elements.native_web_sql_diff_checks.checked=!!config.sql_diff_checks&&!config.resume;form.elements.native_web_sql_timing_limit.value=config.max_sql_timing_checks||2;form.elements.native_web_sql_timing_checks.checked=!!config.sql_timing_checks&&!config.resume;
+  for(const family of ['traversal','template','nosql','ssrf']){form.elements['native_web_'+family+'_limit'].value=config['max_'+family+'_checks']||2;form.elements['native_web_'+family+'_checks'].checked=!!config[family+'_checks']&&!config.resume;}
+  form.elements.native_web_xss_execution_limit.value=config.max_xss_execution_checks||2;form.elements.native_web_xss_execution_checks.checked=!!config.xss_execution_checks&&!config.resume;
+  form.elements.native_web_authorization_limit.value=config.max_authorization_checks||2;form.elements.native_web_authorization_checks.checked=!!config.authorization_checks&&!config.resume;form.elements.native_web_authorization_expectations.value=JSON.stringify(config.authorization_expectations||[],null,2);form.elements.native_web_bfla_limit.value=config.max_bfla_checks||2;form.elements.native_web_bfla_checks.checked=!!config.bfla_checks&&!config.resume;form.elements.native_web_bfla_expectations.value=JSON.stringify(config.bfla_expectations||[],null,2);
+  for(const family of ['stored_xss','command','ldap','xpath','xxe','crlf']){const limit=form.elements['native_web_'+family+'_limit'];if(limit)limit.value=config['max_'+family+'_checks']||(family==='stored_xss'||family==='xxe'?1:2);const checks=form.elements['native_web_'+family+'_checks'];if(checks)checks.checked=!!config[family+'_checks']&&!config.resume;}
+  if(form.elements.native_web_stored_xss_fixtures)form.elements.native_web_stored_xss_fixtures.value=JSON.stringify(config.stored_xss_fixtures||[],null,2);
+  if(form.elements.native_web_xxe_fixtures)form.elements.native_web_xxe_fixtures.value=JSON.stringify(config.xxe_fixtures||[],null,2);
+  for(const name of ['allow_paths','deny_paths','redact_path_keys'])form.elements['native_web_'+name].value=(config[name]||[]).join('\n');
+  form.elements.native_web_api_operations.value=config.max_api_operations||64;form.elements.native_web_api_get_discovery.checked=!!config.api_get_discovery;form.elements.native_web_api_get_paths.value=(config.api_get_paths||[]).join('\n');form.elements.native_web_api_catalogs.value=JSON.stringify(config.api_catalogs||[]);
+  form.querySelector('.native-api-applied').innerHTML=(config.api_catalogs||[]).map(nativeApiCatalogPanel).join('');
+  form.elements.native_web_resume.value=JSON.stringify(report.checkpoint);
+  form.querySelector('.native-web-resume-notice').textContent=tr('Continuation rechecks selected metadata and controls. Review budgets and scope before creating a new task. Query values and masked pending paths cannot be resumed.');
+  form.elements.ports.dispatchEvent(new Event('input',{bubbles:true}));updateScanSelection(form);
+}
+Object.assign(trText,{
+ 'Maximum stored-XSS fixtures':'Azami stored-XSS fixture sayısı',
+ 'Maximum command-signature insertion points':'Azami komut-imzası giriş noktası',
+ 'Maximum LDAP insertion points':'Azami LDAP giriş noktası',
+ 'Maximum XPath insertion points':'Azami XPath giriş noktası',
+ 'Maximum XML entity fixtures':'Azami XML varlık fixture sayısı',
+ 'Maximum CRLF insertion points':'Azami CRLF giriş noktası',
+ 'Verify stored script execution behind an operator-declared write/read fixture (never data extraction)':'Operatör tanımlı yazma/okuma fixture arkasında kayıtlı betik çalışmasını doğrula (asla veri çıkarma)',
+ 'Verify stable command-engine output signature (never injection proof)':'Kararlı komut motoru çıktı imzasını doğrula (asla enjeksiyon kanıtı)',
+ 'Verify stable LDAP directory-filter signature (never injection proof)':'Kararlı LDAP dizin filtresi imzasını doğrula (asla enjeksiyon kanıtı)',
+ 'Verify stable XPath signature (never injection proof)':'Kararlı XPath imzasını doğrula (asla enjeksiyon kanıtı)',
+ 'Verify local XML entity expansion behind an explicit fixture (no external entity or network)':'Açık fixture arkasında yerel XML varlık genişlemesini doğrula (harici varlık veya ağ yok)',
+ 'Verify CRLF-injected response headers (never exploitation proof)':'CRLF ile enjekte edilen yanıt başlıklarını doğrula (asla istismar kanıtı)',
+ 'Stored-XSS write/read fixtures (JSON array)':'Stored-XSS yazma/okuma fixture’ları (JSON dizisi)',
+ 'XML endpoint fixtures (JSON array)':'XML uç nokta fixture’ları (JSON dizisi)',
+ 'Stored-XSS and XML entity checks are disabled by default and require an operator-declared fixture. Stored checks write one inert marker payload through an approved one-use permit, read it back, execute it only in the isolated browser and require a successful restoration or a disposable declaration. XML checks send one local-entity document as a single multipart text/xml part; no external entity, network request or file path is sent. Neither family proves data access or exploitation.':'Stored-XSS ve XML varlık denetimleri varsayılan olarak kapalıdır ve operatör tanımlı fixture gerektirir. Stored denetimi onaylı tek kullanımlık izinle bir inert işaret yükü yazar, geri okur, yalnızca izole tarayıcıda çalıştırır ve başarılı geri yükleme veya disposable bildirimi ister. XML denetimi tek bir yerel varlık belgesini tek multipart text/xml parçası olarak gönderir; harici varlık, ağ isteği veya dosya yolu gönderilmez. Hiçbir aile veri erişimini veya istismarı kanıtlamaz.',
+ 'Stored-XSS fixtures':'Stored-XSS fixture sayısı',
+ 'Command-signature insertion points':'Komut-imzası giriş noktası',
+ 'LDAP insertion points':'LDAP giriş noktası',
+ 'XPath insertion points':'XPath giriş noktası',
+ 'XML entity fixtures':'XML varlık fixture sayısı',
+ 'CRLF insertion points':'CRLF giriş noktası',
+ 'Stored-XSS verification requires a fresh scan.':'Stored-XSS doğrulaması yeni tarama gerektirir.',
+ 'Stored-XSS verification requires anonymous native discovery. Clear the sessions first.':'Stored-XSS doğrulaması anonim yerel keşif gerektirir. Önce oturumları temizleyin.',
+ 'Command-signature verification requires a fresh scan.':'Komut-imzası doğrulaması yeni tarama gerektirir.',
+ 'Command-signature verification requires anonymous native discovery. Clear the sessions first.':'Komut-imzası doğrulaması anonim yerel keşif gerektirir. Önce oturumları temizleyin.',
+ 'LDAP verification requires a fresh scan.':'LDAP doğrulaması yeni tarama gerektirir.',
+ 'LDAP verification requires anonymous native discovery. Clear the sessions first.':'LDAP doğrulaması anonim yerel keşif gerektirir. Önce oturumları temizleyin.',
+ 'XPath verification requires a fresh scan.':'XPath doğrulaması yeni tarama gerektirir.',
+ 'XPath verification requires anonymous native discovery. Clear the sessions first.':'XPath doğrulaması anonim yerel keşif gerektirir. Önce oturumları temizleyin.',
+ 'XML entity verification requires a fresh scan.':'XML varlık doğrulaması yeni tarama gerektirir.',
+ 'XML entity verification requires anonymous native discovery. Clear the sessions first.':'XML varlık doğrulaması anonim yerel keşif gerektirir. Önce oturumları temizleyin.',
+ 'CRLF verification requires a fresh scan.':'CRLF doğrulaması yeni tarama gerektirir.',
+ 'CRLF verification requires anonymous native discovery. Clear the sessions first.':'CRLF doğrulaması anonim yerel keşif gerektirir. Önce oturumları temizleyin.',
+ 'Stored-XSS ledger':'Stored-XSS defteri','confirmed stored executions':'doğrulanmış kayıtlı çalıştırma','declared fixtures':'bildirilen fixture',
+ 'Command-engine ledger':'Komut motoru defteri','confirmed signatures':'doğrulanmış imza',
+ 'CRLF header-injection ledger':'CRLF başlık enjeksiyonu defteri','confirmed injected headers':'doğrulanmış enjekte başlık',
+ 'LDAP directory ledger':'LDAP dizin defteri','confirmed directory signatures':'doğrulanmış dizin imzası',
+ 'XPath ledger':'XPath defteri','confirmed XPath signatures':'doğrulanmış XPath imzası',
+ 'XML entity ledger':'XML varlık defteri','confirmed expansions':'doğrulanmış genişleme',
+ 'Round':'Tur','Probe A':'Sonda A','Probe B':'Sonda B','Document':'Belge','Payload':'Yük','write':'yazma','read-back':'geri okuma','attempt':'deneme',
+ 'Restoration':'Geri yükleme','Restoration succeeded':'Geri yükleme başarılı','Restoration failed':'Geri yükleme başarısız','Restoration not run':'Geri yükleme çalıştırılmadı','Disposable fixture':'Disposable fixture',
+ 'Marker read back':'İşaret geri okundu','Oracle fired':'Oracle tetiklendi','Raw entity echoed':'Ham varlık yansıtıldı','Entity expansion observed':'Varlık genişlemesi gözlendi','Injected header observed':'Enjekte başlık gözlendi',
+ 'XML part':'XML parçası','Stored execution observed':'Kayıtlı çalıştırma gözlendi','Partial execution':'Kısmi çalıştırma','Not stored':'Kaydedilmedi','Restoration required':'Geri yükleme gerekli',
+ 'Command-engine signature':'Komut motoru imzası','Signature (partial)':'İmza (kısmi)','No signature':'İmza yok','Directory signature':'Dizin imzası','XPath signature':'XPath imzası','Entity expansion':'Varlık genişlemesi','Expansion observed (partial)':'Genişleme gözlendi (kısmi)','No expansion':'Genişleme yok','Injected header':'Enjekte başlık','Header observed (partial)':'Başlık gözlendi (kısmi)','No injected header':'Enjekte başlık yok',
+ 'Shell syntax error':'Kabuk sözdizimi hatası','Command not found':'Komut bulunamadı','Windows shell error':'Windows kabuk hatası','PowerShell error':'PowerShell hatası',
+ 'Java LDAP error':'Java LDAP hatası','OpenLDAP error':'OpenLDAP hatası','.NET directory error':'.NET dizin hatası','Python LDAP error':'Python LDAP hatası','LDAP protocol error':'LDAP protokol hatası','Invalid filter or DN':'Geçersiz filtre veya DN',
+ 'Java XPath error':'Java XPath hatası','.NET XPath error':'.NET XPath hatası','libxml2 XPath error':'libxml2 XPath hatası','XPath syntax error':'XPath sözdizimi hatası','XPath evaluation error':'XPath değerlendirme hatası','Result differential':'Sonuç farkı'
+});
+Object.assign(trText,{
+ "Body budget (KiB)":"Gövde bütçesi (KiB)",
+ "Time budget (seconds)":"Süre bütçesi (saniye)",
+ "Query variants per parameter set":"Parametre grubu başına query çeşidi",
+ "Paths per endpoint template":"Uç nokta şablonu başına yol",
+ "Retries for transient HTTP status":"Geçici HTTP durumu için tekrar",
+ "Discovery and path policy":"Keşif ve yol politikası",
+ "Read origin-root robots.txt and respect its rules":"Origin kökündeki robots.txt dosyasını oku ve kurallarına uy",
+ "Read origin-root sitemap.xml and same-origin indexes":"Origin kökündeki sitemap.xml ve aynı origin indekslerini oku",
+ "Compare two missing-path controls for catch-all responses":"Genel yanıtlar için iki eksik yol kontrolünü karşılaştır",
+ "Mask path identifiers in stored evidence":"Kayıtlı kanıtta yol tanımlayıcılarını maskele",
+ "Metadata options explicitly permit origin-root metadata requests. Application links still obey the selected URL subtree and path rules. Query values are never stored; query discovery is off at zero. Forms and action-like URLs are not submitted.":"Metadata seçenekleri origin köküne metadata isteğine açıkça izin verir. Uygulama bağlantıları seçili URL alt ağacına ve yol kurallarına uyar. Query değerleri saklanmaz; sıfırda query keşfi kapalıdır. Formlar ve işlem niteliğindeki URL’ler gönderilmez.",
+ "Allowed path prefixes (one per line; empty allows all)":"İzin verilen yol önekleri (satır başına bir; boşsa tümü)",
+ "Excluded path prefixes (one per line; exclusions win)":"Dışlanan yol önekleri (satır başına bir; dışlamalar öncelikli)",
+ "Additional sensitive path keys (one per line)":"Ek hassas yol anahtarları (satır başına bir)",
+ "Earlier coverage gaps":"Önceki kapsam eksikleri",
+ "Discovery coverage":"Keşif kapsamı",
+ "Candidate evaluations":"Aday değerlendirmeleri",
+ "Duplicates":"Tekrarlar",
+ "Excluded by scope":"Kapsam dışında",
+ "Excluded by path policy":"Yol politikasının dışında",
+ "Excluded by robots":"Robots kuralının dışında",
+ "Queries not followed":"İzlenmeyen query adayları",
+ "Query limit":"Query sınırı",
+ "Depth limit":"Derinlik sınırı",
+ "Frontier limit":"Kuyruk sınırı",
+ "Template limit":"Şablon sınırı",
+ "Retry requests":"Tekrar istekleri",
+ "Failed requests":"Başarısız istekler",
+ "Catch-all candidates":"Genel yanıt adayları",
+ "Pending candidates":"Bekleyen adaylar",
+ "Not resumable":"Sürdürülemeyen adaylar",
+ "Counters describe this run. Template admission counts include earlier continuation runs. Catch-all matches are candidates, not vulnerability or route-existence proof.":"Sayaçlar bu çalışmayı gösterir. Şablon kabul sayıları önceki devam çalışmalarını da içerir. Genel yanıt eşleşmeleri adaydır; zafiyet veya yol varlığı kanıtı değildir.",
+ "Prepare continuation":"Devam taramasını hazırla",
+ "Catch-all candidate":"Genel yanıt adayı",
+ "Endpoint template":"Uç nokta şablonu",
+ "Continuation rechecks selected metadata and controls. Review budgets and scope before creating a new task. Query values and masked pending paths cannot be resumed.":"Devam taraması seçili metadata ve kontrolleri tekrar değerlendirir. Yeni görev oluşturmadan önce bütçeyi ve kapsamı gözden geçirin. Query değerleri ve maskelenen bekleyen yollar sürdürülemez.",
+ 'Cumo native web scanner':'Cumo yerel web tarayıcısı',
+ 'Independent of Nuclei. Bounded same-origin discovery and passive checks, with optional isolated browser execution. Forms and injection verification are not executed. Explicit live sessions can be used for static GET discovery.':'Nuclei’den bağımsızdır. Sınırlı, aynı origin üzerinde GET keşfi, form/girdi envanteri ve pasif cookie/başlık kontrolleri yapar. Form gönderimi, JavaScript çalıştırma ve enjeksiyon doğrulaması henüz uygulanmadı.',
+ "Maximum pages":"En fazla sayfa","Maximum requests":"En fazla istek","Maximum depth":"En fazla derinlik",
+ 'Maximum query verification insertion points':'En fazla sorgu doğrulama giriş noktası',
+ 'Compare benign baseline/control/test query markers (unconfirmed only)':'Zararsız baseline/control/test sorgu işaretlerini karşılaştır (yalnızca doğrulanmamış)',
+ 'Compare benign query baseline/control/test markers':'Zararsız sorgu baseline/control/test işaretlerini karşılaştır',
+ 'Query verification insertion points':'Sorgu doğrulama giriş noktaları',
+ 'Query verification requires a fresh scan.':'Sorgu doğrulaması yeni bir tarama gerektirir.',
+ 'Query verification requires anonymous native discovery. Clear the sessions first.':'Sorgu doğrulaması anonim yerel keşif gerektirir. Önce oturumları temizleyin.',
+ 'Query verification ledger':'Sorgu doğrulama defteri',
+ 'candidate insertion points':'aday giriş noktası','evaluated':'değerlendirildi','omitted':'atlandı',
+ 'Baseline':'Başlangıç','Control':'Kontrol','Test':'Test','Evidence hash':'Kanıt özeti',
+ 'Reflected (unconfirmed)':'Yansıdı (doğrulanmamış)','Not reflected':'Yansımadı','Inconclusive':'Belirsiz',
+ 'Unstable baseline/control':'Kararsız başlangıç/kontrol','Unassessed':'Değerlendirilmedi','Unconfirmed':'Doğrulanmamış','Confirmed':'Doğrulandı',
+ 'complete':'tam','incomplete':'eksik',
+ 'Reflection and response differences are unconfirmed observations. Confirmed verification is not available in this increment, and these rows never establish XSS, SQL injection or any vulnerability.':'Yansıma ve yanıt farkları doğrulanmamış gözlemlerdir. Bu sürümde doğrulanmış sonuç üretilmez; bu satırlar XSS, SQL enjeksiyonu veya herhangi bir zafiyet kanıtı oluşturmaz.',
+ 'Maximum reflected-markup insertion points':'En fazla yansıtılmış işaretleme giriş noktası',
+ 'Verify reflected HTML element markup only (never script execution)':'Yalnızca yansıtılmış HTML öğe işaretlemesini doğrula (betik yürütmeyi asla)',
+ 'Verify reflected HTML element markup (script execution not verified)':'Yansıtılmış HTML öğe işaretlemesini doğrula (betik yürütme doğrulanmadı)',
+ 'Reflected-markup verification requires a fresh scan.':'Yansıtılmış işaretleme doğrulaması yeni bir tarama gerektirir.',
+ 'Reflected-markup verification requires anonymous native discovery. Clear the sessions first.':'Yansıtılmış işaretleme doğrulaması anonim yerel keşif gerektirir. Önce oturumları temizleyin.',
+ 'Reflected-markup insertion points':'Yansıtılmış işaretleme giriş noktaları',
+ 'Reflected markup ledger':'Yansıtılmış işaretleme defteri',
+ 'confirmed markup reflections':'doğrulanmış işaretleme yansıması',
+ 'Payload observed':'Yük gözlendi',
+ 'Reflected markup (confirmed)':'Yansıtılmış işaretleme (doğrulandı)','Reflected (unconfirmed)':'Yansıdı (doğrulanmamış)',
+ 'Confirmed (markup only)':'Doğrulandı (yalnızca işaretleme)',
+ 'Element markup':'Öğe işaretlemesi','Attribute context':'Öznitelik bağlamı','Raw-text context':'Ham metin bağlamı','Comment context':'Yorum bağlamı','CDATA context':'CDATA bağlamı','Other context':'Diğer bağlam',
+ 'A confirmed row means two independent benign probes were reflected verbatim as HTML element markup. Script execution, XSS, SQL injection and every other vulnerability remain unverified. No payload or response body is retained.':'Doğrulanmış satır, iki bağımsız zararsız denemenin HTML öğe işaretlemesi olarak birebir yansıtıldığı anlamına gelir. Betik yürütme, XSS, SQL enjeksiyonu ve diğer tüm zafiyetler doğrulanmamıştır. Yük veya yanıt gövdesi saklanmaz.',
+ 'Verify stable SQL error-signature reflection (never injection proof)':'Kararlı SQL hata imzası yansımasını doğrula (asla enjeksiyon kanıtı değil)',
+ 'Verify stable SQL error-signature reflection (injection unverified)':'Kararlı SQL hata imzası yansımasını doğrula (enjeksiyon doğrulanmadı)',
+ 'SQL error-signature verification requires a fresh scan.':'SQL hata imzası doğrulaması yeni bir tarama gerektirir.',
+ 'SQL error-signature verification requires anonymous native discovery. Clear the sessions first.':'SQL hata imzası doğrulaması anonim yerel keşif gerektirir. Önce oturumları temizleyin.',
+ 'SQL error-signature insertion points':'SQL hata imzası giriş noktaları',
+ 'SQL error-signature ledger':'SQL hata imzası defteri',
+ 'confirmed SQL error signatures':'doğrulanmış SQL hata imzası',
+ 'SQL error signature':'SQL hata imzası','Error signature (partial)':'Hata imzası (kısmi)','No error signature':'Hata imzası yok',
+ 'SQL syntax error':'SQL söz dizimi hatası','Unclosed quotation':'Kapatılmamış tırnak','SQLite error':'SQLite hatası','Oracle error':'Oracle hatası','PostgreSQL error':'PostgreSQL hatası','MySQL error':'MySQL hatası','ODBC error':'ODBC hatası','SQL client exception':'SQL istemci istisnası',
+ 'A confirmed row means two independent benign probes produced the same stable SQL error-signature reflection on a query input while controls did not. It is an error-disclosure indicator, not proof of injection, exploitation or data access. No payload or response body is retained.':'Doğrulanmış satır, iki bağımsız zararsız denemenin bir sorgu girdisinde aynı kararlı SQL hata imzası yansımasını ürettiğini, kontrollerin ise üretmediğini gösterir. Bu bir hata ifşası göstergesidir; enjeksiyon, sömürü veya veri erişimi kanıtı değildir. Yük veya yanıt gövdesi saklanmaz.',
+ 'Verify stable sensitive-file signature after traversal-shaped values (never file-access proof)':'Geçiş şekilli değerlerden sonra kararlı hassas dosya imzasını doğrula (asla dosya erişimi kanıtı değil)',
+ 'Verify evaluated template expression reflection (never injection proof)':'Değerlendirilmiş şablon ifadesi yansımasını doğrula (asla enjeksiyon kanıtı değil)',
+ 'Verify stable NoSQL/XML error-signature reflection (never injection proof)':'Kararlı NoSQL/XML hata imzası yansımasını doğrula (asla enjeksiyon kanıtı değil)',
+ 'Verify stable metadata-endpoint fingerprint after host-shaped values (never SSRF proof; no external request)':'Ana makine şekilli değerlerden sonra kararlı metadata uç noktası parmak izini doğrula (asla SSRF kanıtı değil; dış istek yok)',
+ 'Traversal verification requires a fresh scan.':'Geçiş doğrulaması yeni bir tarama gerektirir.',
+ 'Traversal verification requires anonymous native discovery. Clear the sessions first.':'Geçiş doğrulaması anonim yerel keşif gerektirir. Önce oturumları temizleyin.',
+ 'Template verification requires a fresh scan.':'Şablon doğrulaması yeni bir tarama gerektirir.',
+ 'Template verification requires anonymous native discovery. Clear the sessions first.':'Şablon doğrulaması anonim yerel keşif gerektirir. Önce oturumları temizleyin.',
+ 'NoSQL/XML verification requires a fresh scan.':'NoSQL/XML doğrulaması yeni bir tarama gerektirir.',
+ 'NoSQL/XML verification requires anonymous native discovery. Clear the sessions first.':'NoSQL/XML doğrulaması anonim yerel keşif gerektirir. Önce oturumları temizleyin.',
+ 'SSRF verification requires a fresh scan.':'SSRF doğrulaması yeni bir tarama gerektirir.',
+ 'SSRF verification requires anonymous native discovery. Clear the sessions first.':'SSRF doğrulaması anonim yerel keşif gerektirir. Önce oturumları temizleyin.',
+ 'Maximum traversal insertion points':'Azami geçiş giriş noktası','Maximum template-evaluation insertion points':'Azami şablon değerlendirme giriş noktası','Maximum NoSQL/XML insertion points':'Azami NoSQL/XML giriş noktası','Maximum SSRF insertion points':'Azami SSRF giriş noktası',
+ 'Traversal insertion points':'Geçiş giriş noktaları','Template-evaluation insertion points':'Şablon değerlendirme giriş noktaları','NoSQL/XML insertion points':'NoSQL/XML giriş noktaları','SSRF insertion points':'SSRF giriş noktaları',
+ 'Traversal ledger':'Geçiş defteri','Template-evaluation ledger':'Şablon değerlendirme defteri','NoSQL/XML error ledger':'NoSQL/XML hata defteri','SSRF metadata ledger':'SSRF metadata defteri',
+ 'confirmed file signatures':'doğrulanmış dosya imzası','confirmed evaluations':'doğrulanmış değerlendirme','confirmed error signatures':'doğrulanmış hata imzası','confirmed metadata fingerprints':'doğrulanmış metadata parmak izi',
+ 'Sensitive-file signature':'Hassas dosya imzası','File signature (partial)':'Dosya imzası (kısmi)','No file signature':'Dosya imzası yok','INI file signature':'INI dosya imzası','Account-file signature':'Hesap dosyası imzası',
+ 'Evaluated expression':'Değerlendirilmiş ifade','Expression observed (partial)':'İfade gözlendi (kısmi)','Not evaluated':'Değerlendirilmedi','Evaluated result observed':'Değerlendirilmiş sonuç gözlendi',
+ 'Database error signature':'Veritabanı hata imzası','No error signature':'Hata imzası yok','MongoDB error':'MongoDB hatası','Document-database error':'Belge veritabanı hatası','XML parser error':'XML ayrıştırıcı hatası','Driver exception':'Sürücü istisnası',
+ 'Metadata fingerprint':'Metadata parmak izi','Fingerprint observed (partial)':'Parmak izi gözlendi (kısmi)','No fingerprint':'Parmak izi yok','AWS metadata document':'AWS metadata belgesi','Instance-metadata document':'Örnek metadata belgesi','IAM credential document':'IAM kimlik belgesi',
+ 'A confirmed row means two independent traversal-shaped probes produced one stable known sensitive-file signature on a query input while controls did not. It is a file-exposure indicator, not proof of file access, traversal exploitation or data disclosure. No payload or response body is retained.':'Doğrulanmış satır, iki bağımsız geçiş şekilli denemenin bir sorgu girdisinde kontrollerde olmayan tek bir kararlı hassas dosya imzası ürettiğini gösterir. Bu bir dosya ifşası göstergesidir; dosya erişimi, geçiş sömürüsü veya veri ifşası kanıtı değildir. Yük veya yanıt gövdesi saklanmaz.',
+ 'A confirmed row means two independent expression probes both reflected the evaluated result while controls contained neither the raw probe nor the evaluated token. It is a template-evaluation indicator, not proof of injection, code execution or data access. No payload or response body is retained.':'Doğrulanmış satır, iki bağımsız ifade denemesinin de değerlendirilmiş sonucu yansıttığını, kontrollerin ise ne ham denemeyi ne de değerlendirilmiş belirteci içerdiğini gösterir. Bu bir şablon değerlendirme göstergesidir; enjeksiyon, kod yürütme veya veri erişimi kanıtı değildir. Yük veya yanıt gövdesi saklanmaz.',
+ 'A confirmed row means two independent probes produced the same stable NoSQL/XML error-class signature on a query input while controls did not. It is an error-disclosure indicator, not proof of injection or data access. No payload or response body is retained.':'Doğrulanmış satır, iki bağımsız denemenin bir sorgu girdisinde kontrollerde olmayan aynı kararlı NoSQL/XML hata sınıfı imzasını ürettiğini gösterir. Bu bir hata ifşası göstergesidir; enjeksiyon veya veri erişimi kanıtı değildir. Yük veya yanıt gövdesi saklanmaz.',
+ 'A confirmed row means two independent host-shaped probes produced the same stable metadata-endpoint fingerprint on a query input while controls did not. No external request is ever sent. It is an indicator, not proof of SSRF, metadata access or credential exposure. No payload or response body is retained.':'Doğrulanmış satır, iki bağımsız ana makine şekilli denemenin bir sorgu girdisinde kontrollerde olmayan aynı kararlı metadata uç noktası parmak izini ürettiğini gösterir. Hiçbir dış istek gönderilmez. Bu bir göstergedir; SSRF, metadata erişimi veya kimlik bilgisi ifşası kanıtı değildir. Yük veya yanıt gövdesi saklanmaz.',
+ 'Verify declared role/object authorization expectations (never data-access proof)':'Bildirilen rol/nesne yetkilendirme beklentilerini doğrula (asla veri erişimi kanıtı değil)',
+ 'Authorization-expectation verification requires a fresh scan.':'Yetkilendirme beklentisi doğrulaması yeni bir tarama gerektirir.',
+ 'Authorization-expectation verification requires at least two session references.':'Yetkilendirme beklentisi doğrulaması en az iki oturum referansı gerektirir.',
+ 'Authorization-expectation checks':'Yetkilendirme beklentisi denetimleri',
+ 'Authorization expectations (JSON array)':'Yetkilendirme beklentileri (JSON dizisi)',
+ 'Each expectation names one retained GET path, either allowed_roles or denied_roles (exactly one list), and an optional contains success marker. Optional objects declare a stable operator object_id label, the owner_role and one unique marker per probed role (at most 8). The owner request must prove the object first and a non-owner body must carry its own marker and differ from the anonymous and login/error baselines; response similarity is never evidence. Nothing is inferred and no object id is guessed. No POST or mutation is sent. A confirmed expectation violation does not prove data access, privilege escalation or BOLA/IDOR.':'Her beklenti, korunan bir GET yolunu, allowed_roles veya denied_roles listelerinden yalnızca birini ve isteğe bağlı bir contains başarı işaretini adlandırır. İsteğe bağlı objects, kararlı bir operatör object_id etiketi, owner_role ve denetlenen her rol için benzersiz bir işaret (en fazla 8) bildirir. Önce sahip isteği nesnenin varlığını kanıtlamalı; sahip olmayan yanıt kendi işaretini taşımalı ve anonim ile giriş/hata temellerinden farklı olmalıdır; yalnızca yanıt benzerliği kanıt değildir. Hiçbir şey çıkarılmaz ve nesne kimliği tahmin edilmez. POST veya değişiklik gönderilmez. Doğrulanmış bir beklenti ihlali veri erişimi, yetki yükseltme veya BOLA/IDOR kanıtı değildir.',
+ 'Authorization expectations':'Yetkilendirme beklentileri',
+ 'Authorization-expectation ledger':'Yetkilendirme beklentisi defteri',
+ 'denied_observed':'Reddedildi gözlendi','allowed_observed':'İzin verildi gözlendi','unexpectedly_allowed':'Beklenmedik izin','unexpectedly_denied':'Beklenmedik ret','inconclusive':'Sonuçsuz','unassessed':'Değerlendirilmedi',
+ 'A confirmed row means a declared role/object expectation was not met. For object rows a violation also required owner proof and the role-specific object marker with a body different from the anonymous and login/error baselines; an identical login/error page is never evidence. It does not establish data access, privilege escalation, BOLA/IDOR or any other vulnerability. No object marker, body, secret, cookie or session id is retained.':'Doğrulanmış satır, bildirilen bir rol/nesne beklentisinin karşılanmadığı anlamına gelir. Nesne satırlarında ihlal ayrıca sahip kanıtı, role özgü nesne işareti ve anonim ile giriş/hata temellerinden farklı bir gövde gerektirir; aynı giriş/hata sayfası asla kanıt değildir. Veri erişimi, yetki yükseltme, BOLA/IDOR veya başka bir zafiyet kanıtı değildir. Nesne işareti, gövde, sır, çerez veya oturum kimliği saklanmaz.',
+ 'Role':'Rol','Declaration':'Bildirim','Outcome':'Sonuç','Object':'Nesne','Object marker observed':'Nesne işareti gözlendi','Owner proof':'Sahip kanıtı','Login/error baseline hash':'Giriş/hata temel özeti','Object fixtures':'Nesne fikstürleri',
+ 'candidates':'aday','violations':'ihlal','Login form':'Giriş formu','Success marker observed':'Başarı işareti gözlendi','Success marker declared':'Başarı işareti bildirildi','Observation':'Gözlem','Baseline hash':'Temel özet','allowed':'izin verildi','denied':'reddedildi','yes':'evet','no':'hayır',
+ 'Denied observed':'Reddedildi gözlendi','Allowed observed':'İzin verildi gözlendi','Unexpectedly allowed':'Beklenmedik izin','Unexpectedly denied':'Beklenmedik ret',
+ 'confirmed':'doğrulanmış','unconfirmed':'doğrulanmamış',
+ 'Discovered web surfaces':'Keşfedilen web yüzeyleri','Typed inputs':'Tipli girdiler','Password input observed':'Parola girdisi gözlendi',
+ 'requests':'istek','blocked':'engellendi',
+ 'Maximum XSS execution insertion points':'Azami XSS yürütme giriş noktası',
+ 'Verify script execution in an isolated browser with inert markers (never data extraction)':'Yalıtılmış tarayıcıda etkisiz işaretlerle betik yürütmeyi doğrula (asla veri çıkarımı değil)',
+ 'Verify script execution in an isolated browser with inert markers (no data extraction)':'Yalıtılmış tarayıcıda etkisiz işaretlerle betik yürütmeyi doğrula (veri çıkarımı yok)',
+ 'XSS execution requires a fresh scan.':'XSS yürütme doğrulaması yeni bir tarama gerektirir.',
+ 'XSS execution requires anonymous native discovery. Clear the sessions first.':'XSS yürütme doğrulaması anonim yerel keşif gerektirir. Önce oturumları temizleyin.',
+ 'XSS execution insertion points':'XSS yürütme giriş noktaları',
+ 'XSS execution ledger':'XSS yürütme defteri',
+ 'confirmed executions':'doğrulanmış yürütme',
+ 'Executed in isolated browser':'Yalıtılmış tarayıcıda yürütüldü','DOM execution observed':'DOM yürütmesi gözlendi','Blocked by CSP':'CSP tarafından engellendi','Partial execution':'Kısmi yürütme','Reflected, not executed':'Yansıdı, yürütülmedi',
+ 'Oracle fired':'Oracle tetiklendi','Oracle observations':'Oracle gözlemleri','CSP violations':'CSP ihlalleri','CSP violation':'CSP ihlali',
+ 'A confirmed row means both independent inert markers executed in the isolated browser with stable marker-free controls. Execution proof uses an inert marker only: no cookie, storage value, DOM text or page data is read and no data extraction or exploitation payload is used. No payload or response body is retained.':'Doğrulanmış satır, iki bağımsız etkisiz işaretin yalıtılmış tarayıcıda kararlı ve işaretsiz kontrollerle yürütüldüğü anlamına gelir. Yürütme kanıtı yalnızca etkisiz bir işaret kullanır: çerez, depolama değeri, DOM metni veya sayfa verisi okunmaz; veri çıkarımı veya sömürü yükü kullanılmaz. Yük veya yanıt gövdesi saklanmaz.'
+});
+function nativeScanOptions(fields){return {web_scanner:nativeWebScanOptions(fields),discovery_profile:fields.has('advanced_extended_checks')?String(fields.get('advanced_discovery_profile')||''):'',sap_control:fields.has('advanced_extended_checks')&&fields.has('advanced_sap_control'),arp_discovery:fields.has('advanced_arp_discovery'),dns_record_types:fields.has('advanced_extended_checks')?String(fields.get('advanced_dns_record_types')||'').split(/[,\s]+/).filter(Boolean).map(s=>s.toUpperCase()):[],...Object.fromEntries(['tcp','host_liveness','udp','icmp_ping','mdns','upnp','netbios','llmnr','os_fingerprinting','fid','cdn_waf','exclude_printers','local_neighbor','trace_route','extended_checks','afp_guest_inventory','mms_identify','cics_inventory','netbus_inventory','netbus_anonymous_check','teamspeak2_guest_inventory','irc_guest_inventory','smb_inventory','smb_server_inventory','smb_account_inventory','smb_service_inventory','smb_registry_inventory','profinet_cm_lookup','ntp_monitor_inventory','http_readonly_vulnerability_checks','http_put_probe','http_mutation_checks','secret_extraction','execution_checks','disruption_checks','intrusive_mutation','fuzz_checks','exploit_checks','brute_force','omp_target_inventory','metasploit_info_inventory','local_broadcast_discovery','external_service_queries'].map(key=>[key,fields.has('advanced_'+key)])),udp_ports:fields.get('advanced_udp_ports')||'53,123,161',trace_port:Number(fields.get('advanced_trace_port')||33434),trace_hops:Number(fields.get('advanced_trace_hops')||16),sip_user_candidates:fields.has('advanced_extended_checks')?String(fields.get('advanced_sip_user_candidates')||'').split(/[,\s]+/).filter(Boolean):[],kerberos_realm:fields.has('advanced_extended_checks')?String(fields.get('advanced_kerberos_realm')||'').trim():'',kerberos_user_candidates:fields.has('advanced_extended_checks')?String(fields.get('advanced_kerberos_user_candidates')||'').split(/[,\s]+/).filter(Boolean):[],oracle_sid:fields.has('advanced_extended_checks')?String(fields.get('advanced_oracle_sid')||'').trim():'',oracle_user_candidates:fields.has('advanced_extended_checks')?String(fields.get('advanced_oracle_user_candidates')||'').split(/[,\s]+/).filter(Boolean):[],domino_user_candidates:fields.has('advanced_extended_checks')?String(fields.get('advanced_domino_user_candidates')||'').split(/[,\n]+/).map(s=>s.trim()).filter(Boolean):[],dns_zone:fields.has('advanced_extended_checks')?String(fields.get('advanced_dns_zone')||'').trim():'',ldap_search_base:fields.has('advanced_extended_checks')?String(fields.get('advanced_ldap_search_base')||'').trim():'',http_put_path:fields.has('advanced_http_put_probe')?String(fields.get('advanced_http_put_path')||'').trim():'',http_metadata_paths:fields.has('advanced_extended_checks')?String(fields.get('advanced_http_metadata_paths')||'').split(/\r?\n/).map(s=>s.trim()).filter(Boolean):[],http_virtual_hosts:fields.has('advanced_extended_checks')?String(fields.get('advanced_http_virtual_hosts')||'').split(/\r?\n/).map(s=>s.trim()).filter(Boolean):[],socks_echo_target:fields.has('advanced_extended_checks')?String(fields.get('advanced_socks_echo_target')||'').trim():'',pjl_ready_message:fields.has('advanced_extended_checks')?String(fields.get('advanced_pjl_ready_message')||'').trim():'',execution_command:fields.has('advanced_execution_checks')?String(fields.get('advanced_execution_command')||'').trim():'',ssh_userauth_username:fields.has('advanced_extended_checks')?String(fields.get('advanced_ssh_userauth_username')||'').trim():'',ssh_userauth_public_key:fields.has('advanced_extended_checks')?String(fields.get('advanced_ssh_userauth_public_key')||'').trim():'',ssh_userauth_hostkey:fields.has('advanced_extended_checks')?String(fields.get('advanced_ssh_userauth_hostkey')||'').trim():'',nrpe_checks:fields.has('advanced_extended_checks')?String(fields.get('advanced_nrpe_checks')||'').split(/[,\s]+/).filter(Boolean):[],ftp_data_ports:fields.has('advanced_extended_checks')?String(fields.get('advanced_ftp_data_ports')||'').split(/[,\s]+/).filter(Boolean).map(Number):[],known_tls_fingerprints:String(fields.get('advanced_known_tls_fingerprints')||'').split(/\r?\n/).map(s=>s.trim()).filter(Boolean),dns_candidates:fields.has('advanced_extended_checks')?String(fields.get('advanced_dns_candidates')||'').split(/[,\s]+/).filter(Boolean):[],dns_ipv6_scope:fields.has('advanced_extended_checks')?String(fields.get('advanced_dns_ipv6_scope')||'').trim():'',irc_channels:fields.has('advanced_extended_checks')?String(fields.get('advanced_irc_channels')||'').split(/[,\s]+/).filter(Boolean):[],tftp_filenames:fields.has('advanced_extended_checks')?String(fields.get('advanced_tftp_filenames')||'').split(/\r?\n/).map(s=>s.trim()).filter(Boolean):[],tftp_transfer_ports:fields.has('advanced_extended_checks')?String(fields.get('advanced_tftp_transfer_ports')||'').split(/[,\s]+/).filter(Boolean).map(Number):[],smb_share:fields.has('advanced_extended_checks')?String(fields.get('advanced_smb_share')||'').trim():'',smb_directory:fields.has('advanced_extended_checks')?String(fields.get('advanced_smb_directory')||'').trim():'',informix_instance:fields.has('advanced_extended_checks')?String(fields.get('advanced_informix_instance')||'').trim():'',informix_database:fields.has('advanced_extended_checks')?String(fields.get('advanced_informix_database')||'').trim():'',informix_query:fields.has('advanced_extended_checks')?String(fields.get('advanced_informix_query')||'').trim():'',coap_resource:fields.has('advanced_extended_checks')?(fields.get('advanced_coap_resource')||'/.well-known/core'):'/.well-known/core',external_service_endpoint:fields.has('advanced_external_service_queries')?String(fields.get('advanced_external_service_endpoint')||'').trim():'',external_service_api_key:fields.has('advanced_external_service_queries')?String(fields.get('advanced_external_service_api_key')||'').trim():'',external_service_aux:fields.has('advanced_external_service_queries')?String(fields.get('advanced_external_service_aux')||'').trim():'',wake_on_lan_mac:fields.has('advanced_local_broadcast_discovery')?String(fields.get('advanced_wake_on_lan_mac')||'').trim():'',wake_on_lan_broadcast:fields.has('advanced_local_broadcast_discovery')?String(fields.get('advanced_wake_on_lan_broadcast')||'').trim():''};}
 function initializeNativeTargetPlanning(form){
   const targets=form.querySelector('[name=targets]');if(!targets)return;
   const panel=document.createElement('details');panel.className='native-target-planner';
@@ -1521,6 +2749,7 @@ function initializeAuxiliaryDiscovery(form){
 function initializeNativePreflight(form){
   initializeNativeTargetPlanning(form);
   initializeAuxiliaryDiscovery(form);
+  initializeNativeWebScanner(form);
   initializeScanSelection(form);
   const section=form.querySelector('.scan-flow-step[data-step="1"]');if(!section)return;
   const panel=document.createElement('section');panel.className='native-preflight notice';
@@ -1556,7 +2785,7 @@ function setScanStep(next,validate=true){
 }
 function renderScanReview(form){
   const value=name=>form.elements.namedItem(name)?.value||'',enabled=name=>form.elements.namedItem(name)?.checked;
-  document.getElementById('scan-review').innerHTML=`<h3>${tr('Review scan configuration')}</h3><p>${tr('Mandatory service detection')}: HTTP · HTTPS · RDP · VNC · ${tr('Always enabled')}</p><dl class="scan-review-facts"><div><dt>${tr('Task name')}</dt><dd>${esc(value('name'))}</dd></div><div><dt>${tr('Targets')}</dt><dd><pre>${esc(value('targets'))}</pre></dd></div><div><dt>${tr('Exclusions')}</dt><dd><pre>${esc(value('exclusions')||tr('None'))}</pre></dd></div><div><dt>TCP / UDP</dt><dd class="mono">TCP ${tr(enabled('advanced_tcp')?'enabled':'disabled')}: ${esc(value('ports'))} / UDP ${tr(enabled('advanced_udp')?'enabled':'disabled')}: ${esc(value('advanced_udp_ports'))}</dd></div><div><dt>${tr('Checks')}</dt><dd>${['assessments','nuclei_enabled','audit_enabled','ad_discovery'].map((name,i)=>`${tr(['Vulnerability scan','Nuclei web assessment','Credential audit','Active Directory assessment'][i])}: ${tr(enabled(name)?'enabled':'disabled')}`).join(' · ')}</dd></div><div><dt>${tr('Additional discovery profiles')}</dt><dd>${tr('Protocol profile')}: ${enabled('advanced_extended_checks')?esc(value('advanced_discovery_profile')||tr('Automatic by selected port')):tr('disabled')} · ARP: ${tr(enabled('advanced_arp_discovery')?'enabled':'disabled')} · SAPControl: ${tr(enabled('advanced_extended_checks')&&enabled('advanced_sap_control')?'enabled':'disabled')} · ${tr('DNS record types')}: ${enabled('advanced_extended_checks')?esc(value('advanced_dns_record_types')||tr('None')):tr('disabled')}</dd></div></dl><p class="muted">${['advanced_local_neighbor','advanced_trace_route','advanced_extended_checks'].map((name,index)=>`${tr(['Resolve on-link IPv4 / IPv6 neighbors','Trace the observed network path','Extended native protocol checks'][index])}: ${tr(enabled(name)?'enabled':'disabled')}`).join(' · ')}. ${enabled('advanced_trace_route')?'UDP '+esc(value('advanced_trace_port'))+' · '+esc(value('advanced_trace_hops'))+' hops. ':''}${tr('Review the scope before creating the task. Credentials are never shown in this summary.')}</p>`;
+  document.getElementById('scan-review').innerHTML=`<h3>${tr('Review scan configuration')}</h3><p>${tr('Cumo native web scanner')}: ${tr(enabled('native_web_enabled')?'enabled':'disabled')} · ${esc(value('native_web_pages'))} ${tr('Maximum pages')} · ${esc(value('native_web_requests'))} ${tr('Maximum requests')}</p>${nativeWebReview(form)}<p>${tr('Mandatory service detection')}: HTTP · HTTPS · RDP · VNC · ${tr('Always enabled')}</p><dl class="scan-review-facts"><div><dt>${tr('Task name')}</dt><dd>${esc(value('name'))}</dd></div><div><dt>${tr('Targets')}</dt><dd><pre>${esc(value('targets'))}</pre></dd></div><div><dt>${tr('Exclusions')}</dt><dd><pre>${esc(value('exclusions')||tr('None'))}</pre></dd></div><div><dt>TCP / UDP</dt><dd class="mono">TCP ${tr(enabled('advanced_tcp')?'enabled':'disabled')}: ${esc(value('ports'))} / UDP ${tr(enabled('advanced_udp')?'enabled':'disabled')}: ${esc(value('advanced_udp_ports'))}</dd></div><div><dt>${tr('Checks')}</dt><dd>${['assessments','nuclei_enabled','audit_enabled','ad_discovery'].map((name,i)=>`${tr(['Vulnerability scan','Nuclei web assessment','Credential audit','Active Directory assessment'][i])}: ${tr(enabled(name)?'enabled':'disabled')}`).join(' · ')}</dd></div><div><dt>${tr('Additional discovery profiles')}</dt><dd>${tr('Protocol profile')}: ${enabled('advanced_extended_checks')?esc(value('advanced_discovery_profile')||tr('Automatic by selected port')):tr('disabled')} · ARP: ${tr(enabled('advanced_arp_discovery')?'enabled':'disabled')} · SAPControl: ${tr(enabled('advanced_extended_checks')&&enabled('advanced_sap_control')?'enabled':'disabled')} · ${tr('DNS record types')}: ${enabled('advanced_extended_checks')?esc(value('advanced_dns_record_types')||tr('None')):tr('disabled')}</dd></div></dl><p class="muted">${['advanced_local_neighbor','advanced_trace_route','advanced_extended_checks'].map((name,index)=>`${tr(['Resolve on-link IPv4 / IPv6 neighbors','Trace the observed network path','Extended native protocol checks'][index])}: ${tr(enabled(name)?'enabled':'disabled')}`).join(' · ')}. ${enabled('advanced_trace_route')?'UDP '+esc(value('advanced_trace_port'))+' · '+esc(value('advanced_trace_hops'))+' hops. ':''}${tr('Review the scope before creating the task. Credentials are never shown in this summary.')}</p>`;
 }
 document.addEventListener('change',event=>{if(event.target.id!=='scan-ad-enabled'||!event.target.checked)return;const form=event.target.form;form.elements.ports.value=scanPortsWithAd(form.elements.ports.value);form.dispatchEvent(new Event('input',{bubbles:true}));});
 document.addEventListener('invalid',event=>{const step=event.target.closest?.('.scan-flow-step');if(step)setScanStep(Number(step.dataset.step),false);},true);
@@ -1582,7 +2811,7 @@ function taskDetail(id){const t=state.tasks.find(t=>t.id===id);if(!t)return;show
 let assetContext=null;
 function discoveryResponded(asset){return Boolean(asset.services.some(s=>Number(s.port)>0)||asset.discovery?.host_checks?.some(c=>c.status==='observed')||asset.discovery?.os_fingerprint||asset.discovery?.liveness?.outcome==='alive'||asset.discovery?.ping?.status==='responded'||(asset.discovery?.udp||[]).some(port=>port.status==='responded'));}
 function livenessMethod(label,result){return result?`<div class="notice">${icon('network')}<span>${label}: <strong>${esc(result.status)}</strong>${result.latency_ms!==null&&result.latency_ms!==undefined?' · '+Number(result.latency_ms).toFixed(2)+' ms':''}<br>${esc(result.evidence)}</span></div>`:'';}
-function additionalPortAnalysisOptions(task){const a=task?.advanced;if(!a?.extended_checks)return {};return {advanced:{extended_checks:true,discovery_profile:a.discovery_profile||'',sap_control:Boolean(a.sap_control),dns_zone:a.dns_zone||'',dns_record_types:a.dns_record_types||[]}};}
+function additionalPortAnalysisOptions(task){const a=task?.advanced;if(!a?.extended_checks&&!a?.web_scanner?.enabled)return {};return {advanced:{...(a.extended_checks?{extended_checks:true,discovery_profile:a.discovery_profile||'',sap_control:Boolean(a.sap_control),dns_zone:a.dns_zone||'',dns_record_types:a.dns_record_types||[]}:{}),...(a.web_scanner?.enabled?{web_scanner:{...a.web_scanner,resume:null}}:{})}};}
 function identityEvidencePanel(rows){return rows?.length?`<section><h3>${tr('Identity evidence sources')}</h3>${rows.map(r=>`<p><strong>${esc(r.product)}</strong> ${esc(r.version||'')} · ${esc(r.protocol)}<br><small>${esc(r.source)} · ${tr('Server advertisement')}${r.mac_address?' · '+esc(r.mac_address):''}${r.hostname?' · '+esc(r.hostname):''}${r.operating_system?' · '+esc(r.operating_system):''}</small></p>`).join('')}</section>`:'';}
 function nativeDiscoveryPanel(report){
  const neighbor=report?.neighbor,path=report?.network_path;
@@ -1615,10 +2844,10 @@ function certificateInventoryPanel(cert){
   const facts=[['Subject',cert.subject],['Issuer',cert.issuer],['SHA-256',cert.sha256],['Certificate SHA-1 (legacy)',cert.sha1],['Public key SHA-256 (SPKI)',cert.public_key_sha256],['Serial number',cert.serial_number_hex],['Signature algorithm',cert.signature_algorithm],['Public key algorithm',cert.public_key_algorithm],['Public key bits',cert.public_key_bits],['Not before',cert.not_before==null?'':date(cert.not_before)],['Not after',cert.not_after==null?'':date(cert.not_after)]];
   return `<section class="certificate-inventory"><h3>${tr('TLS certificate inventory')}</h3><p class="muted">${tr(cert.metadata_complete?'Complete bounded public certificate metadata':'Legacy or incomplete certificate metadata')}</p><dl class="fingerprint-facts">${facts.map(([label,value])=>`<div><dt>${esc(tr(label))}</dt><dd class="mono" data-no-translate>${esc(value==null||value===''?tr('Not recorded'):String(value))}</dd></div>`).join('')}</dl>${(cert.extensions||[]).length?`<details><summary>${tr('Public certificate extensions')} · ${cert.extensions.length}</summary>${cert.extensions.map(extension=>`<details class="technology-detail"><summary>${esc(extension.oid)} ${extension.critical?tr('Critical'):''}</summary><pre>${esc(extension.value||tr('No decoded display value'))}</pre><details><summary>${tr('Encoded public extension')}</summary><pre>${esc(extension.der_hex||'')}</pre></details></details>`).join('')}</details>`:''}</section>`;
 }
-function fingerprintPanel(service){
+function fingerprintPanel(service,context=''){
   const f=service.fingerprint||{};
   const facts=[['Verified service',f.service_name],['Software vendor',f.vendor],['Product',f.product],['Version',f.version],['Observed hostname',f.hostname],['Operating system',f.operating_system],['OS confidence',f.os_confidence],['Device class',f.device_class],['Observed MAC',f.mac_address],['Interface OUI registrant',f.hardware_vendor]];
-  return (typeof safeObservationPanel==='function'?safeObservationPanel(f.safe_observation):'')+(typeof inventoryChecksPanel==='function'?inventoryChecksPanel(f.inventory_checks):'')+serviceDetectionPanel(f.service_detection)+identityEvidencePanel(f.identity_evidence)+nativeChecksPanel(f.protocol_checks)+certificateInventoryPanel(f.certificate)+`<dl class="fingerprint-facts">${facts.map(([label,value])=>`<div><dt>${label}</dt><dd>${fingerprintFactValue(label,value,f)}</dd></div>`).join('')}</dl><h3>Observed technologies</h3>${(f.technologies||[]).map(t=>`<details class="technology-detail"><summary>${technologyIcon(t.name)}${esc(t.name)} ${esc(t.version||'')}</summary><pre>${esc(t.evidence)}</pre></details>`).join('')||'<p class="muted">No supported technology signature observed.</p>'}<h3>Protocol & identification evidence</h3>${(f.evidence||[]).map(e=>`<pre>${esc(e)}</pre>`).join('')}${(f.errors||[]).map(e=>`<p class="muted">${esc(e)}</p>`).join('')}<h3>OS fingerprint hints</h3>${(f.os_hints||[]).map(h=>`<p><strong>${technologyIcon(h.family)}${esc(h.family)}</strong> · ${esc(h.confidence)}<br>${esc(h.evidence)}</p>`).join('')||'<p class="muted">No explicit OS banner signature observed.</p>'}<h3>TCP/IP stack traits</h3>${f.tcp_stack?`<dl class="fingerprint-facts"><div><dt>TTL</dt><dd>${f.tcp_stack.ttl}</dd></div><div><dt>TCP window</dt><dd>${f.tcp_stack.window_size}</dd></div><div><dt>IPv4 DF</dt><dd>${f.tcp_stack.dont_fragment?'Set':'Not set'}</dd></div><div><dt>MSS</dt><dd>${f.tcp_stack.mss??'Not observed'}</dd></div><div><dt>Window scale</dt><dd>${f.tcp_stack.window_scale??'Not observed'}</dd></div><div><dt>TCP options</dt><dd>${(f.tcp_stack.tcp_options||[]).map(esc).join(', ')||'Not observed'}</dd></div></dl>`:'<p class="muted">Raw TCP/IP traits require packet-capture scan mode.</p>'}<h3>CDN / WAF</h3>${(f.edge_services||[]).map(e=>`<p><strong>${technologyIcon(e.name)}${esc(e.name)} · ${esc(e.kind)}</strong><br>${esc(e.evidence)}<small>${esc(e.confidence)}</small></p>`).join('')||'<p class="muted">No supported edge signature observed.</p>'}<h3>Web feature IDs</h3>${Object.entries(f.web_fids||{}).map(([url,fid])=>`<details><summary>${esc(url)}</summary><pre>${esc(fid)}</pre>${button('fid-filter','Find matching features','search',false,`data-fid="${attr(fid)}"`)}</details>`).join('')||'<p class="muted">No web feature ID recorded.</p>'}<p class="muted">OS hints can come from banners or TCP/IP traits and remain unverified; packet traits are only available in packet-capture mode. OUI alone never sets an OS. Device class is a coarse keyword label. Edge labels are header claims. FID v1 is not a product or vulnerability identity.</p>`;
+  return (typeof safeObservationPanel==='function'?safeObservationPanel(f.safe_observation):'')+(typeof inventoryChecksPanel==='function'?inventoryChecksPanel(f.inventory_checks):'')+serviceDetectionPanel(f.service_detection)+identityEvidencePanel(f.identity_evidence)+nativeChecksPanel(f.protocol_checks)+nativeWebScanPanel(f.web_scans,context)+certificateInventoryPanel(f.certificate)+`<dl class="fingerprint-facts">${facts.map(([label,value])=>`<div><dt>${label}</dt><dd>${fingerprintFactValue(label,value,f)}</dd></div>`).join('')}</dl><h3>Observed technologies</h3>${(f.technologies||[]).map(t=>`<details class="technology-detail"><summary>${technologyIcon(t.name)}${esc(t.name)} ${esc(t.version||'')}</summary><pre>${esc(t.evidence)}</pre></details>`).join('')||'<p class="muted">No supported technology signature observed.</p>'}<h3>Protocol & identification evidence</h3>${(f.evidence||[]).map(e=>`<pre>${esc(e)}</pre>`).join('')}${(f.errors||[]).map(e=>`<p class="muted">${esc(e)}</p>`).join('')}<h3>OS fingerprint hints</h3>${(f.os_hints||[]).map(h=>`<p><strong>${technologyIcon(h.family)}${esc(h.family)}</strong> · ${esc(h.confidence)}<br>${esc(h.evidence)}</p>`).join('')||'<p class="muted">No explicit OS banner signature observed.</p>'}<h3>TCP/IP stack traits</h3>${f.tcp_stack?`<dl class="fingerprint-facts"><div><dt>TTL</dt><dd>${f.tcp_stack.ttl}</dd></div><div><dt>TCP window</dt><dd>${f.tcp_stack.window_size}</dd></div><div><dt>IPv4 DF</dt><dd>${f.tcp_stack.dont_fragment?'Set':'Not set'}</dd></div><div><dt>MSS</dt><dd>${f.tcp_stack.mss??'Not observed'}</dd></div><div><dt>Window scale</dt><dd>${f.tcp_stack.window_scale??'Not observed'}</dd></div><div><dt>TCP options</dt><dd>${(f.tcp_stack.tcp_options||[]).map(esc).join(', ')||'Not observed'}</dd></div></dl>`:'<p class="muted">Raw TCP/IP traits require packet-capture scan mode.</p>'}<h3>CDN / WAF</h3>${(f.edge_services||[]).map(e=>`<p><strong>${technologyIcon(e.name)}${esc(e.name)} · ${esc(e.kind)}</strong><br>${esc(e.evidence)}<small>${esc(e.confidence)}</small></p>`).join('')||'<p class="muted">No supported edge signature observed.</p>'}<h3>Web feature IDs</h3>${Object.entries(f.web_fids||{}).map(([url,fid])=>`<details><summary>${esc(url)}</summary><pre>${esc(fid)}</pre>${button('fid-filter','Find matching features','search',false,`data-fid="${attr(fid)}"`)}</details>`).join('')||'<p class="muted">No web feature ID recorded.</p>'}<p class="muted">OS hints can come from banners or TCP/IP traits and remain unverified; packet traits are only available in packet-capture mode. OUI alone never sets an OS. Device class is a coarse keyword label. Edge labels are header claims. FID v1 is not a product or vulnerability identity.</p>`;
 }
 function credentialPanel(task,service,host){const audit=service.audit||{attempts:0,matches:[],errors:[]};return `<div class="notice">${icon('shield')}<span>${task.audit?.enabled?'Credential auditing was enabled for this task. Accepted credentials are an authentication result, not automatically a vulnerability.':'Credential auditing was not enabled for this task. Select it separately when creating a new scan.'}</span></div><p><strong>${audit.attempts||0}</strong> attempts · <strong>${(audit.matches||[]).length}</strong> accepted credential sets</p><div class="actions">${button('configure-port-audit','Configure audit of this port','settings',true,`${dataAttrs(task.id,host)} data-port="${service.port}"`)}</div>${(audit.matches||[]).map(m=>`<div class="finding-row"><span class="badge completed">Accepted</span><span>${esc(tr(credentialOrigin(m)))} · ${esc(factoryProfile(m)?.product||'')} · ${esc(m.protocol)} · ${esc(m.username || ((m.protocol==='snmp'||m.protocol==='vnc')?'password entry':''))}<small>Supplied password entry ${m.password_index+1} · password value is not retained</small></span></div>`).join('')}${(audit.errors||[]).map(e=>`<div class="error-box">${esc(e)}</div>`).join('')}<p class="muted">TLS protocols require trusted certificates; SSH requires a known host key. Missing adapter dependencies and incomplete authentication are shown as errors rather than success.</p>`;}
 function assetDetail(taskId,host,selectedPort=null,tab='evidence'){
@@ -1634,7 +2863,7 @@ function assetDetail(taskId,host,selectedPort=null,tab='evidence'){
   const risk=related.length?related.map(f=>`<button class="finding-row" data-action="finding-detail" data-task="${attr(taskId)}" data-id="${attr(f.id)}">${badge(f.severity)}<span>${esc(f.title)}</span>${badge(f.status)}${icon('arrow')}</button>`).join(''):`<div class="notice">${icon('shield')}<span>No built-in exposure rule matched this port. This does not establish the absence of vulnerabilities.</span></div>`;
   const history=analyses.length?analyses.map(t=>`<button class="finding-row" data-action="task-detail" data-id="${attr(t.id)}">${icon('tasks')}<span>${esc(t.name)}<small>${date(t.created_at)}</small></span>${badge(t.status)}${icon('arrow')}</button>`).join(''):'<p class="muted">No additional single-port analysis yet. Analyze this port again to create a separate task and preserve the current evidence.</p>';
   const tabs={discovery:'Discovery',evidence:'Evidence',fingerprint:'Vendor & technologies',credentials:'Credential audit',web:'Web & screenshots',findings:`Findings (${related.length})`,history:'Analysis history'};
-  showInspection({kind:'asset',taskId,host,port,tab},dialogHeader(esc(host),`Asset workspace · ${esc(task.name)}`)+`${assetIdentity(task,asset)}<div class="asset-workbench"><aside class="port-sidebar"><h3>Open TCP ports</h3>${asset.services.map(s=>{const svc=protocolServiceKey(s.fingerprint?.service_name||s.name);const fam=protocolFamilyKey(s.fingerprint?.service_name||s.name);return `<button class="port-choice protocol-tint ${s.port===port?'selected':''}" data-action="port-detail" data-protocol="${attr(svc)}" data-family="${attr(fam)}" ${dataAttrs(taskId,host)} data-port="${s.port}" ${s.port===port?'aria-current="true"':''}>${serviceIdentityIcon(s)}<strong>${s.port}</strong><span>${esc(s.name)}<small>${(s.web_pages||[]).length?`${s.web_pages.length} web endpoint(s)`:'TCP service'}</small></span>${icon('arrow')}</button>`;}).join('')}</aside><section class="port-analysis"><div class="port-heading"><div><span class="eyebrow">TCP PORT ${port}</span><h2>${serviceIdentityIcon(service)}${esc(service.name)}</h2>${serviceTechnologyBadges(service)}<span class="status-line"><span class="online-dot"></span>Open in this assessment</span></div><div class="actions">${button('reanalyze-port','Analyze port again','refresh',true,attrs)}${button('asset-refresh','Reload results','refresh',false,attrs)}${button('export-port','Export evidence','download',false,attrs)}</div></div><div class="port-tabs" role="tablist" aria-label="Port analysis">${Object.entries(tabs).map(([key,label])=>`<button role="tab" aria-selected="${tab===key}" data-action="port-tab" ${attrs} data-tab="${key}">${label}</button>`).join('')}</div><div class="port-tab-content" role="tabpanel" aria-label="${tabs[tab]}">${({discovery:discoveryPanel(asset),evidence,fingerprint:fingerprintPanel(service),credentials:credentialPanel(task,service,host),web,findings:risk,history})[tab]||evidence}</div></section></div><form id="asset-form" data-task="${attr(taskId)}" data-host="${attr(host)}"><div class="dialog-body"><div class="form-section">ASSET CONTEXT · SHARED ACROSS PORTS</div><div class="field-row"><div class="field"><label for="asset-tags">Tags</label><input id="asset-tags" name="tags" maxlength="300" placeholder="production, infrastructure" value="${attr(draftTags)}"></div><div class="field"><label for="asset-notes">Notes</label><textarea id="asset-notes" name="notes" maxlength="8000" placeholder="Add ownership or follow-up actions…">${esc(draftNotes)}</textarea></div></div><p class="error-inline" id="asset-error" role="alert"></p></div><div class="dialog-footer"><button class="button" type="button" data-action="close">Close</button><button class="button primary" type="submit">${icon('check')}Save context</button></div></form>`);
+  showInspection({kind:'asset',taskId,host,port,tab},dialogHeader(esc(host),`Asset workspace · ${esc(task.name)}`)+`${assetIdentity(task,asset)}<div class="asset-workbench"><aside class="port-sidebar"><h3>Open TCP ports</h3>${asset.services.map(s=>{const svc=protocolServiceKey(s.fingerprint?.service_name||s.name);const fam=protocolFamilyKey(s.fingerprint?.service_name||s.name);return `<button class="port-choice protocol-tint ${s.port===port?'selected':''}" data-action="port-detail" data-protocol="${attr(svc)}" data-family="${attr(fam)}" ${dataAttrs(taskId,host)} data-port="${s.port}" ${s.port===port?'aria-current="true"':''}>${serviceIdentityIcon(s)}<strong>${s.port}</strong><span>${esc(s.name)}<small>${(s.web_pages||[]).length?`${s.web_pages.length} web endpoint(s)`:'TCP service'}</small></span>${icon('arrow')}</button>`;}).join('')}</aside><section class="port-analysis"><div class="port-heading"><div><span class="eyebrow">TCP PORT ${port}</span><h2>${serviceIdentityIcon(service)}${esc(service.name)}</h2>${serviceTechnologyBadges(service)}<span class="status-line"><span class="online-dot"></span>Open in this assessment</span></div><div class="actions">${button('reanalyze-port','Analyze port again','refresh',true,attrs)}${button('asset-refresh','Reload results','refresh',false,attrs)}${button('export-port','Export evidence','download',false,attrs)}</div></div><div class="port-tabs" role="tablist" aria-label="Port analysis">${Object.entries(tabs).map(([key,label])=>`<button role="tab" aria-selected="${tab===key}" data-action="port-tab" ${attrs} data-tab="${key}">${label}</button>`).join('')}</div><div class="port-tab-content" role="tabpanel" aria-label="${tabs[tab]}">${({discovery:discoveryPanel(asset),evidence,fingerprint:fingerprintPanel(service,attrs),credentials:credentialPanel(task,service,host),web,findings:risk,history})[tab]||evidence}</div></section></div><form id="asset-form" data-task="${attr(taskId)}" data-host="${attr(host)}"><div class="dialog-body"><div class="form-section">ASSET CONTEXT · SHARED ACROSS PORTS</div><div class="field-row"><div class="field"><label for="asset-tags">Tags</label><input id="asset-tags" name="tags" maxlength="300" placeholder="production, infrastructure" value="${attr(draftTags)}"></div><div class="field"><label for="asset-notes">Notes</label><textarea id="asset-notes" name="notes" maxlength="8000" placeholder="Add ownership or follow-up actions…">${esc(draftNotes)}</textarea></div></div><p class="error-inline" id="asset-error" role="alert"></p></div><div class="dialog-footer"><button class="button" type="button" data-action="close">Close</button><button class="button primary" type="submit">${icon('check')}Save context</button></div></form>`);
   dialog.classList.add('asset-dialog');assetContext={taskId,host,port,tab};
 }
 
@@ -1702,6 +2931,7 @@ function exportRemediationPlan(){
   toast(`Exported ${rows.length-1} remediation items`);
 }
 
+async function downloadReportPack(scope){const workspaceId=currentWorkspaceId();const headers={};if(workspaceId)headers['X-Cumo-Workspace']=workspaceId;const response=await fetch('/api/report/'+encodeURIComponent(scope),{headers,signal:AbortSignal.timeout(180000)});if(!response.ok){const message=await response.text();throw new Error(message.slice(0,300)||'Report pack could not be created');}const result=await response.json().catch(()=>null);const html=result&&typeof result.document==='string'?result.document:null;if(!html)throw new Error('Report pack response was not a document');const blob=new Blob([html],{type:'text/html; charset=utf-8'});const url=URL.createObjectURL(blob);const link=document.createElement('a');link.href=url;link.download='cumo-report-'+scope+'.html';document.body.append(link);link.click();link.remove();setTimeout(()=>URL.revokeObjectURL(url),1000);toast(tr('Report pack downloaded'));}
 async function downloadReport(kind,template='technical'){const tasks=selectedTasks();if(!tasks.length){toast('Create or import a task before generating a report');return;}const ids=tasks.map(task=>encodeURIComponent(task.id)).join(',');const workspaceId=currentWorkspaceId();const headers={};if(workspaceId)headers['X-Cumo-Workspace']=workspaceId;const response=await fetch(`/api/report.${kind}?tasks=${ids}&template=${encodeURIComponent(template||'technical')}`,{headers,signal:AbortSignal.timeout(180000)});if(!response.ok){const message=await response.text();throw new Error(message.slice(0,300)||'Report could not be created');}const blob=await response.blob();const url=URL.createObjectURL(blob);const link=document.createElement('a');link.href=url;link.download=kind==='pdf'?'cumo-assessment.pdf':`cumo-assessment-${template||'technical'}.html`;document.body.append(link);link.click();link.remove();setTimeout(()=>URL.revokeObjectURL(url),1000);toast(kind==='pdf'?'PDF assessment downloaded':'HTML assessment downloaded');}
 
 document.addEventListener('click',async event=>{
@@ -1713,6 +2943,7 @@ document.addEventListener('click',async event=>{
     if(await handleOperationsAction(element))return;
     if(handleAnalysisAction(element))return;
     if(action.startsWith('go-')){location.hash=action.slice(3);return;}
+    if(action==='native-web-resume'){prepareNativeWebContinuation(element);return;}
     if(action==='settings'){location.hash='settings';return;}
     if(action==='workspace-select'){
       if(busy)return;busy=true;
@@ -1793,6 +3024,7 @@ document.addEventListener('click',async event=>{
     if(action==='remediation-export'){exportRemediationPlan();return;}
     if(action==='json-export'){const backup=await api('/api/export');backup.tasks=selectedTasks();download('cumo-tasks.json','application/json',JSON.stringify(backup,null,2));toast('Task and vulnerability intelligence backup downloaded');return;}
     if(action==='html-report'||action==='pdf-report'){if(busy)return;busy=true;element.disabled=true;await downloadReport(action==='pdf-report'?'pdf':'html',element.dataset.template||'technical');element.disabled=false;return;}
+    if(action==='report-pack'){if(busy)return;busy=true;element.disabled=true;try{await downloadReportPack(element.dataset.scope||'executive');}catch(error){toast(error.message);}finally{busy=false;if(element.isConnected)element.disabled=false;}return;}
     if(action==='task-append'){openTaskAppendDialog(element.dataset.id);return;}
     if(action==='task-append-confirm'){if(busy)return;busy=true;element.disabled=true;try{await api(`/api/tasks/${encodeURIComponent(element.dataset.id)}/append`,{});dialog.close();await refresh();toast(tr('Task added to the queue'));}catch(error){toast(error.message);}finally{busy=false;if(element.isConnected)element.disabled=false;}return;}
     if(action==='log-export'){download('cumo-events.json','application/json',JSON.stringify(state.events,null,2));return;}
@@ -1890,9 +3122,9 @@ function setNavigation(open){
 }
 matchMedia('(min-width: 761px)').addEventListener('change',()=>{setNavigation(false);});
 document.addEventListener('keydown',event=>{if(event.key==='Tab'&&document.body.classList.contains('menu-open')){const links=Array.from(document.querySelectorAll('.sidebar a[href],.sidebar summary')).filter(el=>el.getClientRects().length);const first=links[0],last=links[links.length-1];if(event.shiftKey&&document.activeElement===first){event.preventDefault();last?.focus();}else if(!event.shiftKey&&document.activeElement===last){event.preventDefault();first?.focus();}}if(event.key==='Escape'&&document.body.classList.contains('menu-open')){setNavigation(false);document.querySelector('[data-action=menu]')?.focus();}});
-window.addEventListener('hashchange',()=>{page=location.hash==='#ad'?'tasks':pageNames[location.hash.slice(1)]?location.hash.slice(1):'overview';query='';document.getElementById('global-search').value='';severityFilter='all';statusFilter='all';confidenceFilter='all';if(page==='findings'&&pendingFindingSeverity){severityFilter=pendingFindingSeverity;statusFilter='open';}pendingFindingSeverity=null;setNavigation(false);render();window.scrollTo(0,0);});
+window.addEventListener('hashchange',()=>{page=location.hash==='#ad'?'tasks':pageNames[location.hash.slice(1)]?location.hash.slice(1):'overview';query='';document.getElementById('global-search').value='';severityFilter='all';statusFilter='all';confidenceFilter='all';resetWebSecurityView();if(page==='findings'&&pendingFindingSeverity){severityFilter=pendingFindingSeverity;statusFilter='open';}pendingFindingSeverity=null;setNavigation(false);render();window.scrollTo(0,0);});
 matchMedia('(prefers-color-scheme: dark)').addEventListener('change',applyTheme);
-restoreVisualPreferences();restoreSidebarPreference();hydrateIcons();refresh();setInterval(()=>{if(!busy&&!refreshInFlight&&!document.hidden)refresh(page!=='settings');},2000);
+restoreVisualPreferences();restoreSidebarPreference();hydrateIcons();refresh();setInterval(()=>{if(!busy&&!refreshInFlight&&!document.hidden&&page!=='web-scan')refresh(page!=='settings');},2000);
 
 dialog.addEventListener('close',()=>{captureViewer=null;captureReturn=null;inspectionContext=null;inspectionHistory=[];inspectionDrafts.clear();markInspectedAsset();const opsForm=document.getElementById('ops-form');if(opsForm){opsForm.__passphrase='';const pass=opsForm.querySelector('[name=passphrase]');if(pass)pass.value='';}taskLogSession=null;auditPasswords=[];const password=dialog.querySelector('#audit-password');if(password)password.value='';});
 
@@ -1903,3 +3135,267 @@ document.addEventListener('input',event=>{if(event.target.id==='task-log-filter'
 Object.assign(trText,{'Change the search or task status filter.':'Aramayı veya görev durumu filtresini değiştirin.','Task status':'Görev durumu','All statuses':'Tüm durumlar','tasks':'görev'});
 
 document.addEventListener('keydown',event=>{if(!event.target.matches?.('.capture-protocol-tabs [role=tab]')||!['ArrowLeft','ArrowRight','Home','End'].includes(event.key))return;const tabs=Array.from(document.querySelectorAll('.capture-protocol-tabs [role=tab]'));let index=tabs.indexOf(event.target);index=event.key==='Home'?0:event.key==='End'?tabs.length-1:(index+(event.key==='ArrowRight'?1:-1)+tabs.length)%tabs.length;event.preventDefault();screenshotKind=tabs[index].dataset.kind;screenshotPage=0;render();document.getElementById('screenshots-tab-'+screenshotKind)?.focus({preventScroll:true});});
+function nativeSessionReferences(value){
+ let result;try{result=JSON.parse(value||'[]');}catch{throw new Error(tr('Invalid public session references.'));}
+ if(!Array.isArray(result)||result.length>3||result.some(ref=>!ref||typeof ref.id!=='string'||typeof ref.role!=='string'||Object.keys(ref).some(key=>!['id','role'].includes(key))||!/^[A-Za-z0-9_-]{1,100}$/.test(ref.id)||!/^[A-Za-z0-9_-]{1,50}$/.test(ref.role)||ref.role==='anonymous')||new Set(result.map(ref=>ref.id)).size!==result.length||new Set(result.map(ref=>ref.role)).size!==result.length)throw new Error(tr('Use at most three distinct live session references and role names.'));
+ return result;
+}
+function initializeNativeSessions(form,panel){
+ const widget=document.createElement('details');widget.className='native-session-options';
+ widget.innerHTML=`<summary>${tr('Authenticated discovery')}</summary><p>${tr('Select live workspace sessions for one explicit HTTP(S) URL and port. Anonymous discovery and roles share the page, request, body and time budgets. Missing sessions remain unassessed.')}</p><p class="muted">${tr('A session journey runs only with browser discovery. Reserve an initial state plus its steps per role; refresh and identity checks need additional allowance.')}</p><input type="hidden" name="native_web_sessions" value="[]"><input type="hidden" name="native_session_workspace" value="${attr(currentWorkspaceId())}"><button type="button" class="button small native-session-load">${tr('Load available sessions')}</button><p class="native-session-message" role="status"></p><div class="native-session-choices"></div><div class="native-session-selected"></div>`;
+ panel.querySelector('div').append(widget);form.dataset.nativeSessionWorkspace=currentWorkspaceId();
+ widget.querySelector('.native-session-load').addEventListener('click',async event=>{
+  const context=currentWorkspaceId(),button=event.currentTarget;button.disabled=true;
+  try{if(form.dataset.nativeSessionWorkspace!==context)throw new Error(tr('The workspace changed. Reopen this scan form.'));const result=await api('/api/native/web-sessions');if(!form.isConnected||context!==currentWorkspaceId())return;
+   form.nativeSessionChoices=result.sessions||[];widget.querySelector('.native-session-choices').innerHTML=form.nativeSessionChoices.map(session=>`<label class="check-row"><input type="checkbox" data-native-session="${attr(session.id)}"><span>${esc(session.role)} · ${esc(session.origin)}${esc(session.root)} · ${esc(tr(session.state))}${session.browser_journey_steps?' · '+Number(session.browser_journey_steps)+' '+esc(tr('Browser journey steps')):''}</span></label>`).join('');updateNativeSessionControls(form);
+  }catch(error){if(context===currentWorkspaceId())widget.querySelector('.native-session-message').textContent=error.message;}finally{if(button.isConnected)button.disabled=false;}
+ });
+ const updateChoice=event=>{
+  const input=event.target.closest('[data-native-session]');if(!input)return;
+  const field=form.elements.native_web_sessions,session=(form.nativeSessionChoices||[]).find(session=>session.id===input.dataset.nativeSession);if(!session)return;
+  try{const previous=nativeSessionReferences(field.value),next=previous.filter(ref=>ref.id!==session.id);if(input.checked)next.push({id:session.id,role:session.role});nativeSessionReferences(JSON.stringify(next));field.value=JSON.stringify(next);updateScanSelection(form);field.dispatchEvent(new Event('input',{bubbles:true}));}
+  catch(error){input.checked=false;widget.querySelector('.native-session-message').textContent=error.message;}
+ };
+ widget.addEventListener('input',updateChoice);widget.addEventListener('change',updateChoice);
+ widget.addEventListener('click',event=>{const button=event.target.closest('[data-native-session-remove]');if(!button)return;event.preventDefault();form.elements.native_web_sessions.value=JSON.stringify(nativeSessionReferences(form.elements.native_web_sessions.value).filter(ref=>ref.id!==button.dataset.nativeSessionRemove));updateScanSelection(form);form.elements.native_web_sessions.dispatchEvent(new Event('input',{bubbles:true}));});
+}
+function updateNativeSessionControls(form){
+ const field=form.elements.native_web_sessions,widget=form.querySelector('.native-session-options');if(!field||!widget)return;
+ let refs;try{refs=nativeSessionReferences(field.value);}catch{return;}
+ const metadata=Number(!!form.elements.native_web_robots?.checked)+Number(!!form.elements.native_web_sitemap?.checked),controls=2*Number(!!form.elements.native_web_soft404?.checked),pages=(refs.length+1)*(metadata+controls+1),requests=metadata+controls+1+refs.length*(metadata+2*controls+(form.elements.native_web_browser_enabled.checked?4:2));
+ const contexts=refs.length+1;for(const [name,min] of [['states',contexts],['events',16*contexts],['cpu_seconds',contexts]])form.elements['native_web_browser_'+name].min=String(min);
+ if(form.elements.native_web_pages)form.elements.native_web_pages.min=refs.length?String(pages):'1';
+ if(form.elements.native_web_requests)form.elements.native_web_requests.min=refs.length?String(Math.max(requests,Number(form.elements.native_web_pages?.value)||pages)):'1';
+ widget.querySelector('.native-session-selected').innerHTML=refs.map(ref=>`<p class="native-session-reference">${esc(ref.role)} · <code>${esc(ref.id)}</code> <button type="button" class="button small" data-native-session-remove="${attr(ref.id)}">${tr('Remove')}</button></p>`).join('');
+ for(const input of widget.querySelectorAll('[data-native-session]')){
+  const session=(form.nativeSessionChoices||[]).find(session=>session.id===input.dataset.nativeSession);let allowed=false;
+  try{const target=new URL(form.elements.targets.value.trim()),origin=new URL(session.origin);const root=session.root||'/';allowed=target.origin===origin.origin&&Number(form.elements.ports.value)===Number(target.port||(target.protocol==='https:'?443:80))&&(root==='/'||target.pathname===root||target.pathname.startsWith(root+'/'));}catch{}
+  input.checked=refs.some(ref=>ref.id===session.id);input.disabled=(!input.checked&&(refs.length>=3||refs.some(ref=>ref.role===session.role)))||!allowed||session.state!=='ready'||!form.elements.native_web_enabled.checked||form.elements.advanced_udp.checked||!!form.elements.native_web_resume.value||form.dataset.nativeSessionWorkspace!==currentWorkspaceId();input.title=input.disabled?tr('Enable native discovery and select the session URL/port with UDP off.'):'';
+ }
+ widget.querySelector('.native-session-message').textContent=refs.length?`${tr('Shared minimum')}: ${pages} ${tr('Maximum pages')} · ${requests} ${tr('Maximum requests')}${form.elements.native_web_browser_enabled.checked?` · ${contexts} ${tr('Maximum browser states')} · ${16*contexts} ${tr('Maximum browser events')} · ${contexts} ${tr('Browser CPU budget (seconds)')}`:''}`:'';
+ const selected=refs.map(ref=>(form.nativeSessionChoices||[]).find(session=>session.id===ref.id&&session.role===ref.role));
+ if(form.elements.native_web_browser_enabled.checked&&selected.some(session=>session?.browser_journey_steps)){
+  const states=1+selected.reduce((n,session)=>n+1+Number(session?.browser_journey_steps||0),0),interactions=selected.reduce((n,session)=>n+Number(session?.browser_journey_interactions??session?.browser_journey_steps??0),0);
+  const attempts=metadata+controls+1+selected.reduce((n,session)=>n+metadata+2*controls+(Number(session?.browser_journey_steps)?Number(session.browser_journey_min_requests||6+6*session.browser_journey_steps):4),0);
+  const missing=Number(form.elements.native_web_browser_states.value)<states||Number(form.elements.native_web_browser_interactions.value)<interactions||Number(form.elements.native_web_requests.value)<attempts;
+  widget.querySelector('.native-session-message').textContent+=` · ${tr('Declared journey minimum')}: ${states} ${tr('Maximum browser states')} · ${interactions} ${tr('Maximum browser interactions')} · ${attempts} ${tr('Maximum requests')} · ${tr('Assets and refresh require additional allowance.')}${missing?' '+tr('Entered limits leave steps unassessed.'):''}`;
+ }
+
+}
+function nativeSessionReview(config){return config.sessions?.length?`<p>${tr(config.browser.enabled?'Authenticated browser discovery':'Authenticated discovery')} · ${tr('Shared budgets')}</p>${config.sessions.map(ref=>`<p>${esc(ref.role)} · <code>${esc(ref.id)}</code></p>`).join('')}`:'';}
+function nativeSessionReport(report){
+ const session=report.session;if(!session)return `<p>${tr('Discovery context')}: ${tr('Anonymous')}</p>`;
+ return `<div class="native-session-report"><p><strong>${tr('Discovery context')}: ${esc(session.reference.role)}</strong> · ${esc(tr({observed:'Identity and response observed',unassessed:'Not assessed',limited:'Limited',unavailable:'Not available'}[session.state]||session.state))}</p><p><code>${esc(session.reference.id)}</code> · ${tr('Session generation')}: ${session.initial_generation?Number(session.initial_generation)+'–'+Number(session.final_generation):tr('Not assessed')} · ${tr('Last assertion')}: ${date(session.asserted_at)}</p><p>${esc(session.reason)}</p></div>`;
+}
+function prepareNativeSessionDiscovery(id){
+ const panel=document.getElementById('detection-panel');if(panel?.dataset.detectionWorkspace!==currentWorkspaceId())throw new Error(tr('The workspace changed. Reopen this scan form.'));
+ const session=(detectionData?.web_sessions||[]).find(session=>session.id===id&&session.state==='ready');if(!session)throw new Error(tr('Select a live verified session first.'));
+ const origin=new URL(session.origin);newScan('Web');const form=document.getElementById('scan-form');
+ form.elements.name.value=('Authenticated discovery · '+session.role).slice(0,120);form.elements.targets.value=session.origin+(session.root||'/');form.elements.ports.value=origin.port||(origin.protocol==='https:'?'443':'80');form.elements.advanced_udp.checked=false;form.elements.advanced_udp_ports.value='';form.elements.advanced_tcp.checked=true;form.elements.native_web_enabled.checked=true;form.elements.assessments.checked=true;form.elements.nuclei_enabled.checked=false;
+ form.elements.native_web_sessions.value=JSON.stringify([{id:session.id,role:session.role}]);form.querySelector('.native-session-options').open=true;form.elements.ports.dispatchEvent(new Event('input',{bubbles:true}));updateScanSelection(form);
+}
+Object.assign(trText,{'Authenticated static discovery':'Oturumlu statik keşif','Select live workspace sessions for one explicit HTTP(S) URL and port. Anonymous discovery and roles share the page, request, body and time budgets. Missing sessions remain unassessed.':'Tek bir açık HTTP(S) URL ve port için bu çalışma alanındaki canlı oturumları seçin. Anonim keşif ve roller sayfa, istek, veri ve süre bütçelerini paylaşır. Eksik oturumlar değerlendirilmez.','Load available sessions':'Kullanılabilir oturumları yükle','Invalid public session references.':'Geçersiz açık oturum referansları.','Use at most three distinct live session references and role names.':'En fazla üç farklı canlı oturum referansı ve rol adı kullanın.','The workspace changed. Reopen this scan form.':'Çalışma alanı değişti. Bu tarama formunu yeniden açın.','Selected sessions require static TCP discovery. Clear the sessions first.':'Seçilen oturumlar statik TCP keşfi gerektirir. Önce oturum seçimlerini kaldırın.','Enable static native discovery and select the session URL/port with UDP and browser discovery off.':'Statik yerel keşfi açın; UDP ve tarayıcı keşfi kapalıyken oturumun URL ve portunu seçin.','Shared minimum':'Ortak asgari sınır','Shared budgets':'Ortak bütçeler','Discovery context':'Keşif bağlamı','Anonymous':'Anonim','Session generation':'Oturum nesli','Identity and response observed':'Kimlik ve yanıt gözlemlendi','Not available':'Kullanılamıyor','Last assertion':'Son doğrulama','Session maintenance requests':'Oturum bakım istekleri','Session maintenance bytes':'Oturum bakım verisi','Select a live verified session first.':'Önce canlı ve doğrulanmış bir oturum seçin.'});
+
+Object.assign(trText,{'Pages and counters are retained from the earlier assessment shown above. This attempt did not establish current coverage.':'Sayfalar ve sayaçlar yukarıda tarihi gösterilen önceki değerlendirmeden korunmuştur. Bu deneme güncel kapsamı doğrulamadı.'});
+
+Object.assign(trText,{"Authenticated discovery": "Oturumlu keşif", "Authenticated browser discovery": "Oturumlu tarayıcı keşfi", "Selected sessions require TCP discovery. Clear the sessions first.": "Seçili oturumlar TCP keşfi gerektirir. Önce oturum seçimlerini kaldırın.", "Enable native discovery and select the session URL/port with UDP off.": "Yerel keşfi açın; UDP kapalıyken oturumun URL ve portunu seçin.", "Independent of Nuclei. Bounded same-origin discovery and passive checks, with optional isolated browser execution. Explicit live sessions support scoped GET discovery; discovered forms and injection verification are not executed.": "Nuclei’den bağımsızdır. Aynı kaynakta sınırlı keşif ve pasif kontroller, isteğe bağlı izole tarayıcı çalıştırması. Açıkça seçilen canlı oturumlar kapsamlı GET keşfini destekler; keşfedilen formlar ve enjeksiyon doğrulaması çalıştırılmaz.", "Explores bounded client states and link/button interactions through scoped GET requests. Select live sessions for authenticated contexts. Browser-added credentials and non-GET requests are blocked. Chromium and supported Linux isolation are required.": "Kapsamdaki GET istekleriyle sınırlı istemci durumlarını ve bağlantı/düğme etkileşimlerini araştırır. Oturumlu bağlamlar için canlı oturum seçin. Tarayıcının eklediği kimlik bilgileri ve GET dışındaki istekler engellenir. Chromium ve desteklenen Linux izolasyonu gerekir.", "Browser states and advertisements do not prove vulnerability or complete coverage. GET caches belong to one discovery context and generation. Authenticated reuse requires live identity checks. Raw DOM, session and input values are omitted.": "Tarayıcı durumları ve bildirimleri zafiyet veya eksiksiz kapsam kanıtı değildir. GET önbellekleri tek keşif bağlamına ve oturum nesline aittir. Oturumlu yeniden kullanım canlı kimlik doğrulaması gerektirir. Ham DOM, oturum ve girdi değerleri saklanmaz.", "Response replayed in its discovery context": "Yanıt kendi keşif bağlamında yeniden kullanıldı", "Live session identity or scope unavailable": "Canlı oturum kimliği veya kapsamı kullanılamıyor", "Session changed; a fresh browser context is required": "Oturum değişti; yeni bir tarayıcı bağlamı gerekir"});
+
+Object.assign(trText,{"Web security": "Web güvenliği", "Cumo and Nuclei web findings, evidence and review decisions in one place.": "Cumo ve Nuclei web bulguları, kanıtları ve inceleme kararları tek yerde.", "New web scan": "Yeni web taraması", "Web inventory": "Web envanteri", "Open web findings": "Açık web bulguları", "High / critical": "Yüksek / kritik", "Affected endpoints": "Etkilenen uç noktalar", "Findings in view": "Görünümdeki bulgular", "Web finding summary": "Web bulgu özeti", "Web finding register": "Web bulgu listesi", "Template matches, response indicators and software candidates keep their original evidence and confidence.": "Şablon eşleşmeleri, yanıt göstergeleri ve yazılım adayları özgün kanıt ve güven düzeyleriyle gösterilir.", "Finding source": "Bulgu kaynağı", "All sources": "Tüm kaynaklar", "Assessment type": "Değerlendirme türü", "All assessment types": "Tüm değerlendirme türleri", "Response policies": "Yanıt politikaları", "Web/API checks": "Web/API kontrolleri", "Web exposure": "Web maruziyeti", "TLS & certificates": "TLS ve sertifikalar", "Software candidates": "Yazılım adayları", "Template matches": "Şablon eşleşmeleri", "Source scan": "Kaynak tarama", "Clear filters": "Filtreleri temizle", "Export filtered findings": "Filtrelenen bulguları dışa aktar", "No web findings in this view": "Bu görünümde web bulgusu yok", "Change the filters or review a scan with recorded web findings.": "Filtreleri değiştirin veya web bulguları kaydedilmiş bir taramayı inceleyin.", "Web findings exported": "Web bulguları dışa aktarıldı"});
+
+Object.assign(trText,{'Template match':'Şablon eşleşmesi','Version candidate':'Sürüm adayı','Response policy indicator':'Yanıt politikası göstergesi','Observed behavior':'Gözlenen davranış'});
+
+Object.assign(trText,{'Browser session contexts':'Tarayıcı oturum bağlamları','Each refreshed session uses a fresh browser context. Earlier states keep their generation; counters share the same run allowance.':'Yenilenen her oturum yeni bir tarayıcı bağlamı kullanır. Önceki durumların oturum nesli korunur; sayaçlar aynı çalışma bütçesini paylaşır.','Session refreshed':'Oturum yenilendi','Browser states':'Tarayıcı durumları','No state collected':'Durum toplanmadı','Session refreshed; previous context stopped':'Oturum yenilendi; önceki bağlam durduruldu'});
+Object.assign(trText,{'Explicit browser journey':'Açık tarayıcı akışı','Browser journey steps':'Tarayıcı akış adımları','Checkpoints match URL and visible DOM conditions; they do not confirm a vulnerability or server-side workflow state.':'Kontrol noktaları URL ve görünür DOM koşullarını eşleştirir; zafiyet veya sunucu tarafı iş akışı durumunu doğrulamaz.','Initial checkpoint':'Başlangıç kontrol noktası','Browser state':'Tarayıcı durumu','Checkpoint matched':'Kontrol noktası eşleşti','URL and DOM condition matched':'URL ve DOM koşulu eşleşti','Expected URL or DOM condition did not match':'Beklenen URL veya DOM koşulu eşleşmedi','Action target was missing, ambiguous, hidden or unsupported':'Eylem hedefi eksik, belirsiz, gizli veya desteklenmiyor','A complete live DOM state was unavailable':'Eksiksiz canlı DOM durumu kullanılamadı','Shared allowance prevented this step':'Paylaşılan bütçe bu adımı engelledi','Execution ended before checkpoint verification':'Kontrol noktası doğrulanmadan çalışma sona erdi'});
+
+Object.assign(trText,{'A session journey runs only with browser discovery. Reserve an initial state plus its steps per role; refresh and identity checks need additional allowance.':'Oturum akışı yalnızca tarayıcı keşfinde çalışır. Her rol için başlangıç durumu ve adımları kadar bütçe ayırın; yenileme ve kimlik kontrolleri ek bütçe gerektirir.'});
+
+Object.assign(trText,{'Browser execution profile':'Tarayıcı çalışma profili','Bounded':'Sınırlı','Workflow':'İş akışı','Select Bounded before disabling browser discovery.':'Tarayıcı keşfini kapatmadan önce Sınırlı profilini seçin.','Reduce states, interactions and requests to the Bounded limits first.':'Önce durum, etkileşim ve istek sayılarını Sınırlı profilinin sınırlarına indirin.','Workflow permits 32 states, 32 interactions and 256 requests. Enter budgets explicitly; time, CPU, body and page limits remain shared.':'İş akışı profili 32 durum, 32 etkileşim ve 256 isteğe izin verir. Bütçeleri açıkça girin; süre, CPU, veri ve sayfa sınırları ortak kalır.','Bounded permits 8 states, 16 interactions and 64 requests. Profile selection preserves entered budgets.':'Sınırlı profil 8 durum, 16 etkileşim ve 64 isteğe izin verir. Profil seçimi girilen bütçeleri korur.','Declared journey minimum':'Tanımlı akışların asgari bütçesi','Assets and refresh require additional allowance.':'Kaynak dosyaları ve yenileme ek bütçe gerektirir.','Entered limits leave steps unassessed.':'Girilen sınırlar bazı adımları değerlendirme dışında bırakır.'});
+
+Object.assign(trText,{
+ 'Web scan':'Web taraması',
+ 'Launch a bounded engine-only web scan, follow it live, and review Cumo and optional Nuclei findings.':'Sınırlı, yalnızca motor kapsamlı bir web taraması başlatın, canlı izleyin ve Cumo ile isteğe bağlı Nuclei bulgularını inceleyin.',
+ 'Scan one or more targets with a profile, follow the phases live, and review Cumo and optional Nuclei findings.':'Bir veya daha fazla hedefi bir profille tarayın, aşamaları canlı izleyin ve Cumo ile isteğe bağlı Nuclei bulgularını inceleyin.',
+ 'Refresh status':'Durumu yenile',
+ 'Web scan launcher':'Web taraması başlatıcı',
+ 'One explicit target. Cumo follows only that origin with the configured page, request, body, depth and time budgets.':'Tek bir açık hedef. Cumo yalnızca bu kaynağı yapılandırılmış sayfa, istek, veri, derinlik ve süre bütçeleriyle izler.',
+ 'Engine-only':'Yalnızca motor',
+ 'Target (IP, domain or URL)':'Hedef (IP, alan adı veya URL)',
+ 'Auto':'Otomatik',
+ 'Port (optional)':'Port (isteğe bağlı)',
+ 'Nuclei (optional)':'Nuclei (isteğe bağlı)',
+ 'Adds Nuclei template matching to this scan. Nuclei findings are tagged separately from the Cumo engine.':'Bu taramaya Nuclei şablon eşleştirmesi ekler. Nuclei bulguları Cumo motorundan ayrı etiketlenir.',
+ 'Limits':'Sınırlar',
+ 'Pages':'Sayfalar',
+ 'Requests':'İstekler',
+ 'Depth':'Derinlik',
+ 'Body budget (KiB)':'Veri bütçesi (KiB)',
+ 'Time budget (seconds)':'Süre bütçesi (saniye)',
+ 'Preview':'Önizle',
+ 'Start web scan':'Web taramasını başlat',
+ 'Preview the prepared request before starting. Preview never contacts the target.':'Başlatmadan önce hazırlanan isteği önizleyin. Önizleme hedefe hiçbir zaman bağlanmaz.',
+ 'Prepared request':'Hazırlanan istek',
+ 'Target':'Hedef',
+ 'Port':'Port',
+ 'Scope':'Kapsam',
+ 'Engine-only scope (Cumo native web scanner)':'Yalnızca motor kapsamı (Cumo yerel web tarayıcısı)',
+ 'Nuclei':'Nuclei',
+ 'On':'Açık',
+ 'Off':'Kapalı',
+ 'Page limit':'Sayfa sınırı',
+ 'Request limit':'İstek sınırı',
+ 'Depth limit':'Derinlik sınırı',
+ 'Body limit (KiB)':'Veri sınırı (KiB)',
+ 'Time limit (seconds)':'Süre sınırı (saniye)',
+ 'Warnings':'Uyarılar',
+ 'Nuclei is off: every finding from this scan is tagged Cumo; no Nuclei source is recorded.':'Nuclei kapalı: bu taramadaki her bulgu Cumo olarak etiketlenir; Nuclei kaynağı kaydedilmez.',
+ 'Nuclei is enabled: Cumo engine findings are tagged Cumo; Nuclei template matches are tagged Nuclei.':'Nuclei açık: Cumo motoru bulguları Cumo, Nuclei şablon eşleşmeleri Nuclei olarak etiketlenir.',
+ 'Nuclei state was not declared in the prepared request; source tags follow the recorded request.':'Hazırlanan istekte Nuclei durumu belirtilmedi; kaynak etiketleri kaydedilen isteği izler.',
+ 'Prepared task request':'Hazırlanan görev isteği',
+ 'The prepared request is sent unchanged when the scan starts.':'Hazırlanan istek, tarama başladığında değiştirilmeden gönderilir.',
+ 'Live scan flow':'Canlı tarama akışı',
+ 'No web-scan tasks yet':'Henüz web taraması görevi yok',
+ 'Start a web scan above. The live flow and explorer activate when a web-scan task exists.':'Yukarıdan bir web taraması başlatın. Canlı akış ve bulgu gezgini bir web taraması görevi oluştuğunda etkinleşir.',
+ 'Web scan task':'Web taraması görevi',
+ 'Select web scan task':'Web taraması görevini seç',
+ 'Not recorded':'Kaydedilmedi',
+ 'HTTP pages':'HTTP sayfaları',
+ 'Cumo engine':'Cumo motoru',
+ 'Elapsed':'Geçen süre',
+ 'Since queued':'Kuyruğa alındığından beri',
+ 'Cumo findings':'Cumo bulguları',
+ 'Nuclei findings':'Nuclei bulguları',
+ 'Scan queued':'Tarama kuyruğa alındı',
+ 'Scan is queued. No probes have run yet.':'Tarama kuyruğa alındı. Henüz sonda çalışmadı.',
+ 'Scan in progress':'Tarama sürüyor',
+ 'Scan is running. Counts are partial and coverage is not established until it finishes.':'Tarama çalışıyor. Sayaçlar kısmi olup kapsam tarama bitene kadar doğrulanmaz.',
+ 'Scan paused':'Tarama duraklatıldı',
+ 'Scan is paused. Counts are partial and coverage is not established until it finishes.':'Tarama duraklatıldı. Sayaçlar kısmi olup kapsam tarama bitene kadar doğrulanmaz.',
+ 'Scan completed':'Tarama tamamlandı',
+ 'The scan finished. Counts reflect recorded evidence; completion does not prove every route was reachable.':'Tarama tamamlandı. Sayaçlar kaydedilen kanıtı yansıtır; tamamlanma her rotanın erişilebilir olduğunu kanıtlamaz.',
+ 'Scan failed':'Tarama başarısız',
+ 'The scan failed. Only recorded evidence is shown; coverage is incomplete.':'Tarama başarısız oldu. Yalnızca kaydedilen kanıt gösterilir; kapsam eksiktir.',
+ 'Scan stopped':'Tarama durduruldu',
+ 'The scan stopped before completion. Only recorded evidence is shown; coverage is incomplete.':'Tarama tamamlanmadan durdu. Yalnızca kaydedilen kanıt gösterilir; kapsam eksiktir.',
+ 'Scan cancelled':'Tarama iptal edildi',
+ 'The scan was cancelled before completion. Only recorded evidence is shown; coverage is incomplete.':'Tarama tamamlanmadan iptal edildi. Yalnızca kaydedilen kanıt gösterilir; kapsam eksiktir.',
+ 'Scan interrupted':'Tarama kesildi',
+ 'The scan was interrupted before completion. Only recorded evidence is shown; coverage is incomplete.':'Tarama tamamlanmadan kesildi. Yalnızca kaydedilen kanıt gösterilir; kapsam eksiktir.',
+ 'Scan limited':'Tarama sınırla durdu',
+ 'The scan stopped at a configured limit. Omitted work is unassessed, not clean.':'Tarama yapılandırılmış bir sınırda durdu. Atlanan işler değerlendirilmedi; temiz sayılmaz.',
+ 'Scan state not recorded':'Tarama durumu kaydedilmedi',
+ 'No completion record is available; counts may be partial.':'Tamamlanma kaydı yok; sayaçlar kısmi olabilir.',
+ 'Task selection never starts a scan. Actions use the existing task endpoints.':'Görev seçimi hiçbir zaman tarama başlatmaz. İşlemler mevcut görev uç noktalarını kullanır.',
+ 'Findings explorer':'Bulgu gezgini',
+ 'Recorded Cumo engine and Nuclei findings for the selected web-scan task.':'Seçili web taraması görevi için kaydedilmiş Cumo motoru ve Nuclei bulguları.',
+ 'Search':'Ara',
+ 'Search findings, rules, hosts or evidence':'Bulgu, kural, hedef veya kanıt ara',
+ 'All severities':'Tüm önem düzeyleri',
+ 'Rule / family':'Kural / aile',
+ 'All rules / families':'Tüm kurallar / aileler',
+ 'Finding':'Bulgu',
+ 'Source':'Kaynak',
+ 'Endpoint':'Uç nokta',
+ 'Family / rule':'Aile / kural',
+ 'No web findings for this task':'Bu görev için web bulgusu yok',
+ 'Change the filters or search text.':'Filtreleri veya arama metnini değiştirin.',
+ 'Run a web scan or choose another task to inspect recorded web findings.':'Kaydedilmiş web bulgularını incelemek için bir web taraması çalıştırın veya başka bir görev seçin.',
+ 'Web scan analysis':'Web taraması analizi',
+ 'Grouped counts for the selected task, plus the highest-severity open items.':'Seçili görev için gruplanmış sayımlar ve en yüksek önem düzeyindeki açık öğeler.',
+ 'Findings by source':'Kaynağa göre bulgular',
+ 'Findings by severity':'Önem düzeyine göre bulgular',
+ 'Findings by rule / family':'Kural / aileye göre bulgular',
+ 'None recorded':'Kayıt yok',
+ 'Current focus':'Güncel odak',
+ 'Highest-severity open items in this task.':'Bu görevdeki en yüksek önem düzeyindeki açık öğeler.',
+ 'No open items.':'Açık öğe yok.',
+ 'Web-scan report':'Web taraması raporu',
+ 'Exports use the selected task and the web report template.':'Dışa aktarımlar seçili görevi ve web rapor şablonunu kullanır.',
+ 'HTML and PDF reports render the selected web-scan task with template=web.':'HTML ve PDF raporları seçili web taraması görevini template=web ile oluşturur.',
+ 'HTML report':'HTML raporu',
+ 'PDF report':'PDF raporu',
+ 'Select a web-scan task before generating a report.':'Rapor oluşturmadan önce bir web taraması görevi seçin.',
+ 'Web-scan report could not be created':'Web taraması raporu oluşturulamadı',
+ 'Web-scan PDF report downloaded':'Web taraması PDF raporu indirildi',
+ 'Web-scan HTML report downloaded':'Web taraması HTML raporu indirildi',
+ 'Web scan request prepared':'Web taraması isteği hazırlandı',
+ 'Web scan queued':'Web taraması kuyruğa alındı',
+ 'The prepare response did not include a task request.':'Hazırlama yanıtı bir görev isteği içermiyor.',
+ 'The task response did not include a task id.':'Görev yanıtı bir görev kimliği içermiyor.',
+ 'Enter at least one target. Use one target per line, or separate targets with commas or semicolons.':'En az bir hedef girin. Her satıra bir hedef yazın veya hedefleri virgül ya da noktalı virgülle ayırın.',
+ 'A target is longer than 2048 characters.':'Bir hedef 2048 karakterden uzun.',
+ 'A web scan supports at most 1000 targets.':'Bir web taraması en fazla 1000 hedef destekler.',
+ 'The scan name must be 120 characters or fewer.':'Tarama adı en fazla 120 karakter olabilir.',
+ 'The selected file is larger than 1 MiB.':'Seçilen dosya 1 MiB sınırından büyük.',
+ 'The selected file has more than 1000 target lines.':'Seçilen dosyada 1000 satırdan fazla hedef var.',
+ 'The selected file did not contain any targets.':'Seçilen dosyada hedef bulunmadı.',
+ 'The selected file contains binary or NUL content.':'Seçilen dosya ikili veya NUL içeriği barındırıyor.',
+ 'The selected file could not be read.':'Seçilen dosya okunamadı.',
+ 'This browser cannot read local files.':'Bu tarayıcı yerel dosyaları okuyamıyor.',
+ 'Targets loaded from file.':'Hedefler dosyadan yüklendi.',
+ 'Port must be a whole number between 1 and 65535.':'Port 1 ile 65535 arasında bir tam sayı olmalıdır.',
+ 'Probes':'Sondalar',
+ 'HTTP':'HTTP',
+ 'HTTPS':'HTTPS',
+ 'Scan one or more targets with a profile. There are no operator limits, but Cumo keeps internal safety ceilings and the scan can be stopped at any time.':'Bir veya daha fazla hedefi bir profille tarayın. Operatör sınırı yoktur; ancak Cumo iç güvenlik tavanlarını korur ve tarama her an durdurulabilir.',
+ 'Scan name (optional)':'Tarama adı (isteğe bağlı)',
+ 'Web scan · example.test':'Web taraması · example.test',
+ 'Targets (one per line or comma/semicolon separated)':'Hedefler (her satıra bir tane veya virgül/noktalı virgülle ayrılmış)',
+ 'targets':'hedef',
+ 'Load target file':'Hedef dosyası yükle',
+ 'The file is read in this browser only. It is never uploaded or sent anywhere.':'Dosya yalnızca bu tarayıcıda okunur. Hiçbir yere yüklenmez veya gönderilmez.',
+ 'Scan profile':'Tarama profili',
+ 'Full automated scan':'Tam otomatik tarama',
+ 'Crawl and path discovery only':'Yalnızca tarama ve yol keşfi',
+ 'Headers/cookie policy only':'Yalnızca başlık/çerez politikası',
+ 'XSS only':'Yalnızca XSS',
+ 'SQL injection only':'Yalnızca SQL enjeksiyonu',
+ 'SQL error-based differential only':'Yalnızca SQL hata tabanlı fark testi',
+ 'SQL timing only':'Yalnızca SQL zamanlama testi',
+ 'Path traversal only':'Yalnızca yol geçişi',
+ 'Template checks only':'Yalnızca şablon kontrolleri',
+ 'NoSQL injection only':'Yalnızca NoSQL enjeksiyonu',
+ 'SSRF only':'Yalnızca SSRF',
+ 'XSS execution only':'Yalnızca XSS çalıştırma',
+ 'Command injection only':'Yalnızca komut enjeksiyonu',
+ 'LDAP injection only':'Yalnızca LDAP enjeksiyonu',
+ 'XPath injection only':'Yalnızca XPath enjeksiyonu',
+ 'CRLF injection only':'Yalnızca CRLF enjeksiyonu',
+ 'Headers/cookie policy':'Başlık/çerez politikası',
+ 'XSS':'XSS',
+ 'SQL injection':'SQL enjeksiyonu',
+ 'SQL error-based differential':'SQL hata tabanlı fark testi',
+ 'SQL timing':'SQL zamanlama testi',
+ 'Path traversal':'Yol geçişi',
+ 'Template checks':'Şablon kontrolleri',
+ 'NoSQL injection':'NoSQL enjeksiyonu',
+ 'SSRF':'SSRF',
+ 'XSS execution':'XSS çalıştırma',
+ 'Command injection':'Komut enjeksiyonu',
+ 'LDAP injection':'LDAP enjeksiyonu',
+ 'XPath injection':'XPath enjeksiyonu',
+ 'CRLF injection':'CRLF enjeksiyonu',
+ 'Profile policy':'Profil politikası',
+ 'Crawl and path discovery run first; detection families run only after the crawl completes.':'Önce tarama ve yol keşfi çalışır; tespit aileleri yalnızca tarama tamamlandıktan sonra çalışır.',
+ 'Crawl and path discovery are disabled for this profile.':'Bu profilde tarama ve yol keşfi kapalıdır.',
+ 'Crawl and path discovery':'Tarama ve yol keşfi',
+ 'Enabled families':'Etkin aileler',
+ 'No detection families':'Tespit ailesi yok',
+ 'Scans have no operator limits. Internal safety ceilings still bound every run, and crawling always completes before detection begins.':'Taramalarda operatör sınırı yoktur. İç güvenlik tavanları her çalışmayı sınırlar ve tarama her zaman tespitten önce tamamlanır.',
+ 'Not reported yet':'Henüz bildirilmedi',
+ 'Name':'Ad',
+ 'Target count':'Hedef sayısı',
+ 'Effective targets':'Etkin hedefler',
+ 'Effective ports':'Etkin portlar',
+ 'Profile':'Profil',
+ 'Queued':'Kuyrukta',
+ 'Crawling':'Tarama',
+ 'Detection':'Tespit',
+ 'Completed':'Tamamlandı',
+ 'Scan phases':'Tarama aşamaları',
+ 'Latest findings':'Son bulgular',
+ 'Latest 10 findings, newest first':'En yeni 10 bulgu, en yeniden eskiye',
+ 'No findings recorded yet.':'Henüz bulgu kaydedilmedi.',
+ 'Untitled finding':'Adsız bulgu',
+ 'Scan partial':'Tarama kısmi',
+ 'The scan ended with partial coverage. Omitted work is unassessed, not clean.':'Tarama kısmi kapsamla sona erdi. Atlanan işler değerlendirilmedi; temiz sayılmaz.'
+});

@@ -7,6 +7,10 @@ fn watch(root: &Path, relative: &str) -> io::Result<()> {
     if path.is_dir() {
         for entry in fs::read_dir(path)? {
             let entry = entry?;
+            // Test-only framework packages are not Rust/runtime inputs.
+            if entry.file_name() == "node_modules" {
+                continue;
+            }
             let child = entry
                 .path()
                 .strip_prefix(root)

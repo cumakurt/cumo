@@ -1,0 +1,8 @@
+{
+  "status": 200,
+  "headers": {
+    "Content-Type": "text/javascript"
+  },
+  "body": "app.js",
+  "notes": "Script body has no sourceMappingURL comment and no map file."
+}
