@@ -445,7 +445,6 @@ fn policy_fingerprint_tracks_xss_execution_independently() {
 }
 
 #[test]
-#[ignore = "requires an installed Chromium"]
 fn reflected_payload_execution_confirms_in_the_isolated_browser() {
     let report = run_fixture(Mode::ExecuteData, &config(1, 12));
     report.validate().unwrap();
@@ -467,7 +466,6 @@ fn reflected_payload_execution_confirms_in_the_isolated_browser() {
 }
 
 #[test]
-#[ignore = "requires an installed Chromium"]
 fn dom_execution_without_server_reflection_confirms() {
     let report = run_fixture(Mode::Dom, &config(1, 12));
     report.validate().unwrap();
@@ -479,7 +477,6 @@ fn dom_execution_without_server_reflection_confirms() {
 }
 
 #[test]
-#[ignore = "requires an installed Chromium"]
 fn csp_blocked_execution_is_unconfirmed() {
     let report = run_fixture(Mode::Csp, &config(1, 12));
     report.validate().unwrap();
@@ -493,7 +490,6 @@ fn csp_blocked_execution_is_unconfirmed() {
 }
 
 #[test]
-#[ignore = "requires an installed Chromium"]
 fn attribute_only_reflection_is_unconfirmed() {
     let report = run_fixture(Mode::AttributeOnly, &config(1, 12));
     report.validate().unwrap();
@@ -506,7 +502,6 @@ fn attribute_only_reflection_is_unconfirmed() {
 }
 
 #[test]
-#[ignore = "requires an installed Chromium"]
 fn escaped_reflection_is_unconfirmed() {
     let report = run_fixture(Mode::Escaped, &config(1, 12));
     report.validate().unwrap();
@@ -518,7 +513,6 @@ fn escaped_reflection_is_unconfirmed() {
 }
 
 #[test]
-#[ignore = "requires an installed Chromium"]
 fn one_of_two_markers_never_confirms() {
     let report = run_fixture(Mode::OneMarker, &config(1, 12));
     report.validate().unwrap();
@@ -530,7 +524,6 @@ fn one_of_two_markers_never_confirms() {
 }
 
 #[test]
-#[ignore = "requires an installed Chromium"]
 fn unstable_controls_never_confirm() {
     let report = run_fixture(Mode::ReflectAll, &config(1, 12));
     report.validate().unwrap();
@@ -542,7 +535,6 @@ fn unstable_controls_never_confirm() {
 }
 
 #[test]
-#[ignore = "requires an installed Chromium"]
 fn encoded_body_never_confirms() {
     let report = run_fixture(Mode::Encoded, &config(1, 12));
     report.validate().unwrap();

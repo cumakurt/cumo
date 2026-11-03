@@ -149,6 +149,9 @@ pub(crate) trait Handler {
     fn allow_workers(&self) -> bool {
         true
     }
+    fn full_site(&self) -> bool {
+        false
+    }
     fn active(&mut self) -> bool;
     fn next_navigation(&mut self) -> Option<String>;
     fn begin_state(&mut self, sequence: usize, source: &str);
@@ -1023,7 +1026,12 @@ impl<'a> Driver<'a> {
                     return Err(Stop::Initialization);
                 }
             }
-            let value=self.call(Some(&session),"Runtime.evaluate",json!({"expression":include_str!("discovery.js"),"returnByValue":true,"awaitPromise":false,"timeout":1000}))?;
+            let full_site = self.handler.full_site();
+            let expression = include_str!("discovery.js").replace(
+                "})(false)",
+                if full_site { "})(true)" } else { "})(false)" },
+            );
+            let value=self.call(Some(&session),"Runtime.evaluate",json!({"expression":expression,"returnByValue":true,"awaitPromise":false,"timeout":1000}))?;
             if value.get("exceptionDetails").is_some() {
                 return Err(Stop::Protocol);
             }
@@ -1034,13 +1042,13 @@ impl<'a> Driver<'a> {
                     .ok_or(Stop::Protocol)?,
             )
             .map_err(|_| Stop::Protocol)?;
-            if snapshot.html.len() > 262144
-                || snapshot.links.len() > 64
-                || snapshot.forms.len() > 16
-                || snapshot.actions.len() > 32
-                || snapshot.forms.iter().any(|form| form.inputs.len() > 64)
+            if snapshot.html.len() > if full_site { 4194304 } else { 262144 }
+                || (!full_site && snapshot.links.len() > 64)
+                || (!full_site && snapshot.forms.len() > 16)
+                || (!full_site && snapshot.actions.len() > 32)
+                || (!full_site && snapshot.forms.iter().any(|form| form.inputs.len() > 64))
                 || snapshot.actions.iter().any(|action| {
-                    action.index > 2048
+                    (!full_site && action.index > 2048)
                         || action.signature.len() > 4096
                         || action.label.len() > 320
                         || action.href.len() > 4096
@@ -1131,7 +1139,7 @@ impl<'a> Driver<'a> {
                 *interactions += 1;
                 self.start_state(*states, "interaction");
                 self.synchronize_cookies(&session)?;
-                let args = json!({"index":action.index,"signature":action.signature});
+                let args = json!({"index":action.index,"signature":action.signature,"fullSite":self.handler.full_site()});
                 let expression = format!("({})({args})", CLICK);
                 self.call(
                     Some(&session),
@@ -1320,7 +1328,7 @@ fn request_header<'a>(request: &'a Value, name: &str) -> Option<&'a str> {
     }
     Some(value)
 }
-const CLICK: &str = r#"function(args){const roots=[document],items=[];for(let i=0;i<roots.length&&i<16;i++){for(const element of roots[i].querySelectorAll('*')){if(items.length>=2048)break;if(element.shadowRoot&&roots.length<16)roots.push(element.shadowRoot);if(element.tagName==='IFRAME'){try{if(element.contentDocument&&roots.length<16)roots.push(element.contentDocument);}catch(_){}}items.push(element);}}const actions=items.filter(element=>(element.tagName==='A'&&element.hasAttribute('href'))||(element.tagName==='BUTTON'&&!element.form)||(element.getAttribute('role')==='link'&&!element.form));const element=actions[args.index];if(!element)return false;const descriptor={tag:element.tagName,href:element.tagName==='A'?element.href:'',label:String(element.textContent||'').trim().slice(0,80)};if(JSON.stringify(descriptor)!==args.signature)return false;element.click();return true;}"#;
+const CLICK: &str = r#"function(args){const roots=[document],items=[];for(let i=0;i<roots.length&&(args.fullSite||i<16);i++){for(const element of roots[i].querySelectorAll('*')){if(!args.fullSite&&items.length>=2048)break;if(element.shadowRoot&&(args.fullSite||roots.length<16))roots.push(element.shadowRoot);if(element.tagName==='IFRAME'){try{if(element.contentDocument&&(args.fullSite||roots.length<16))roots.push(element.contentDocument);}catch(_){}}items.push(element);}}const actions=items.filter(element=>(element.tagName==='A'&&element.hasAttribute('href'))||(element.tagName==='BUTTON'&&!element.form)||(element.getAttribute('role')==='link'&&!element.form));const element=actions[args.index];if(!element)return false;const descriptor={tag:element.tagName,href:element.tagName==='A'?element.href:'',label:String(element.textContent||'').trim().slice(0,80)};if(JSON.stringify(descriptor)!==args.signature)return false;element.click();return true;}"#;
 /// Inert page/worker instrumentation. Never evaluates application code; only
 /// wraps constructors/listeners the document itself installs. postMessage
 /// payloads carry shapes and origin-check access, never message values.

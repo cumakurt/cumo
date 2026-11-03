@@ -543,6 +543,7 @@ fn run() -> Result<(), String> {
         return Ok(());
     }
     let mut port = 8362u16;
+    let mut bind_address: std::net::IpAddr = "127.0.0.1".parse().unwrap();
     let mut directory = PathBuf::from("/usr/local/cumo");
     let mut stdio = false;
     let mut open = false;
@@ -550,6 +551,9 @@ fn run() -> Result<(), String> {
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
         match arg.as_str() {
+            "--bind" => {
+                bind_address = parse_loopback_address(&args.next().ok_or("Missing bind address")?)?;
+            }
             "--port" => {
                 port = args
                     .next()
@@ -571,7 +575,7 @@ fn run() -> Result<(), String> {
             }
             "--help" | "-h" => {
                 println!(
-                    "Cumo 0.1\nUsage: cumo [--port 8362] [--data-dir /usr/local/cumo] [--open] [--stdio] [--update-nvd]\nBinds only 127.0.0.1. --open launches your browser. --stdio accepts JSON API requests without starting scans, updates or a server. --update-nvd refreshes the complete NVD mirror and exits. Normal server startup refreshes NVD in the background."
+                    "Cumo 0.1\nUsage: cumo [--bind 127.0.0.1] [--port 8362] [--data-dir /usr/local/cumo] [--open] [--stdio] [--update-nvd]\nBinds only loopback addresses. --open launches your browser. --stdio accepts JSON API requests without starting scans, updates or a server. --update-nvd refreshes the complete NVD mirror and exits. Normal server startup refreshes NVD in the background."
                 );
                 return Ok(());
             }
@@ -618,10 +622,12 @@ fn run() -> Result<(), String> {
         }
         return Ok(());
     }
-    let listener = TcpListener::bind(("127.0.0.1", port))
-        .map_err(|e| format!("Listen on 127.0.0.1:{port}: {e}"))?;
-    let port = listener.local_addr().map_err(|e| e.to_string())?.port();
-    let host = format!("127.0.0.1:{port}");
+    let address = std::net::SocketAddr::new(bind_address, port);
+    let listener = TcpListener::bind(address).map_err(|e| format!("Listen on {address}: {e}"))?;
+    let host = listener
+        .local_addr()
+        .map_err(|e| e.to_string())?
+        .to_string();
     let mut secret = [0u8; 32];
     std::fs::File::open("/dev/urandom")
         .and_then(|mut f| f.read_exact(&mut secret))
@@ -743,7 +749,7 @@ fn dispatch_request(
     }
     let (entry, store) = engine.resolve(workspace)?;
     let mut value = api::dispatch(&store, method, path, body)?;
-    if method == "GET" && path == "/api/state" {
+    if method == "GET" && matches!(path, "/api/state" | "/api/state?view=workspace") {
         value["workspace"] = serde_json::json!({
             "id": entry.id,
             "name": entry.name,
@@ -968,4 +974,14 @@ fn serve(
         "/favicon.svg"=>respond(stream,200,"image/svg+xml",br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 40 40"><rect width="40" height="40" rx="12" fill="#167861"/><path d="M28 12a11 11 0 1 0 0 16" fill="none" stroke="white" stroke-width="3"/></svg>"##),
         _=>respond(stream,404,"text/plain",b"Not found"),
     }
+}
+
+fn parse_loopback_address(value: &str) -> Result<std::net::IpAddr, String> {
+    let address: std::net::IpAddr = value
+        .parse()
+        .map_err(|_| "Bind address must be a loopback IP address")?;
+    if !address.is_loopback() {
+        return Err("Bind address must be a loopback IP address".into());
+    }
+    Ok(address)
 }

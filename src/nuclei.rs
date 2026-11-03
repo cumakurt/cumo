@@ -407,6 +407,12 @@ fn run_process(
             .spawn()
             .map_err(|e| format!("Start Nuclei dependency: {e}"))?,
     );
+    let pacing = crate::scan_runtime::live::current();
+    let has_live_api = command.get_args().any(|arg| arg == "-http-api-endpoint");
+    let _live_control = pacing
+        .as_ref()
+        .filter(|_| has_live_api)
+        .map(|control| control.attach_nuclei(child.0.id()));
     let stdout = child.0.stdout.take().ok_or("Missing stdout")?;
     let stderr = child.0.stderr.take().ok_or("Missing stderr")?;
     let (sender, receiver) = mpsc::sync_channel(128);
@@ -480,6 +486,12 @@ fn run_process(
                     kill(-(child.0.id() as i32), 18);
                 }
                 paused = false;
+            }
+            if desired == Control::Run
+                && has_live_api
+                && let Some(pacing) = &pacing
+            {
+                pacing.sync_nuclei()?;
             }
             match receiver.recv_timeout(Duration::from_millis(100)) {
                 Ok((stdout, line)) => output(stdout, &line?)?,
@@ -949,7 +961,7 @@ pub fn scan_task(store: &SharedStore, id: &str) -> Result<(), String> {
     let _templates = TEMPLATE_USE
         .read()
         .map_err(|_| "Nuclei template-use lock failed")?;
-    let (config, targets, proxy) = {
+    let (mut config, targets, proxy, full_site) = {
         let db = store.lock().map_err(|_| "Workspace lock failed")?;
         let task = db
             .workspace
@@ -961,7 +973,12 @@ pub fn scan_task(store: &SharedStore, id: &str) -> Result<(), String> {
             return Ok(());
         };
         crate::net_policy::validate_http_proxy(&task.http_proxy)?;
-        (config, web_targets(task), task.http_proxy.clone())
+        (
+            config,
+            web_targets(task),
+            task.http_proxy.clone(),
+            task.advanced.web_scanner.full_site,
+        )
     };
     let result = (|| {
         validate(&config)?;
@@ -988,6 +1005,12 @@ pub fn scan_task(store: &SharedStore, id: &str) -> Result<(), String> {
                 ..Default::default()
             };
             task.phase = "nuclei".into();
+            if let Some(control) = crate::scan_runtime::live::current() {
+                let tuning = control.snapshot().tuning;
+                config.rate_limit = tuning.operations_per_second;
+                config.concurrency = tuning.concurrency as u32;
+                config.bulk_size = tuning.concurrency as u32;
+            }
             db.event(format!(
                 "Task {id}: Nuclei started for {} discovered web targets",
                 targets.len()
@@ -1013,11 +1036,18 @@ pub fn scan_task(store: &SharedStore, id: &str) -> Result<(), String> {
         let path = scratch.write("targets.txt", input.as_bytes())?;
         let mut command = base_command(&config, &scratch)?;
         command.args(scan_args(&config, &path, &proxy));
+        if crate::scan_runtime::live::current().is_some() {
+            command.args(["-http-api-endpoint", "127.0.0.2:0"]);
+        }
         let mut seen = BTreeSet::new();
         let mut saved = Instant::now();
         run_process(
             &mut command,
-            Duration::from_secs(u64::from(config.max_minutes) * 60),
+            Duration::from_secs(if full_site {
+                u32::MAX as u64
+            } else {
+                u64::from(config.max_minutes) * 60
+            }),
             || {
                 store
                     .lock()
@@ -1099,6 +1129,9 @@ pub fn scan_task(store: &SharedStore, id: &str) -> Result<(), String> {
                             }
                         } else if value.get("requests").is_some() {
                             task.nuclei_report.requests = number(&value["requests"]);
+                            if let Some(control) = crate::scan_runtime::live::current() {
+                                control.observe_nuclei(number(&value["requests"]));
+                            }
                             task.nuclei_report.errors = number(&value["errors"]);
                             task.nuclei_report.templates = number(&value["templates"]);
                             task.nuclei_report.percent = number(&value["percent"]).min(100);

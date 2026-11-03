@@ -27,6 +27,8 @@ pub struct PackageEvidence {
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Fingerprint {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub rule_evaluations: Vec<crate::vulnerability::RuleEvaluation>,
     pub identity_evidence: Vec<crate::native_metadata::Identity>,
     pub service_detection: Option<crate::service_probe::Detection>,
     pub safe_observation: Option<crate::safe_scan::Observation>,

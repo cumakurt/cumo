@@ -170,7 +170,6 @@ fn browser_asset_budget_does_not_broaden_existing_protocol_workflows() {
     assert_eq!(site.finish().len(), 2);
 }
 #[test]
-#[ignore = "requires isolated Chromium and loopback sockets"]
 fn browser_graph_reuses_native_collection_redacts_state_and_never_submits_or_leaves_scope() {
     let canary = TcpListener::bind("127.0.0.1:0").unwrap();
     canary.set_nonblocking(true).unwrap();
@@ -248,12 +247,8 @@ fn browser_graph_reuses_native_collection_redacts_state_and_never_submits_or_lea
     }));
 }
 #[test]
-#[ignore = "requires real React/Vue/Angular fixtures, isolated Chromium and loopback sockets"]
 fn real_framework_fixtures_expose_client_routes_fetch_xhr_workers_and_service_worker_attempts() {
-    let fixtures =
-        std::path::PathBuf::from(std::env::var_os("CUMO_WEB_FRAMEWORK_FIXTURES").expect(
-            "Build tools/build-web-browser-fixtures.cjs and set CUMO_WEB_FRAMEWORK_FIXTURES",
-        ));
+    let fixtures = crate::web_scanner::test_support::framework_fixtures();
     for framework in ["react", "vue", "angular"] {
         let bundle = std::fs::read(fixtures.join(format!("{framework}.js"))).unwrap();
         assert!(
@@ -352,7 +347,6 @@ fn real_framework_fixtures_expose_client_routes_fetch_xhr_workers_and_service_wo
 }
 
 #[test]
-#[ignore = "requires isolated Chromium and loopback sockets"]
 fn browser_robots_and_path_rules_precede_network_collection() {
     let site = Site::new(|path| match path {
         "/robots.txt" => reply("text/plain", "User-agent: Cumo\nDisallow: /app/blocked\n"),
@@ -395,7 +389,6 @@ fn browser_robots_and_path_rules_precede_network_collection() {
     );
 }
 #[test]
-#[ignore = "requires isolated Chromium and loopback sockets"]
 fn browser_event_and_request_budgets_stop_floods_without_unrecorded_http() {
     let site = Site::new(|path| {
         if path == "/app" {
@@ -421,7 +414,6 @@ fn browser_event_and_request_budgets_stop_floods_without_unrecorded_http() {
     assert_eq!(site.finish().len(), report.requests);
 }
 #[test]
-#[ignore = "requires isolated Chromium and loopback sockets"]
 fn browser_honors_csp_and_does_not_execute_encoded_or_ambiguous_bodies() {
     for kind in ["csp", "encoded", "ambiguous"] {
         let site = Site::new(move |_| {
@@ -450,7 +442,6 @@ fn browser_honors_csp_and_does_not_execute_encoded_or_ambiguous_bodies() {
     }
 }
 #[test]
-#[ignore = "requires isolated Chromium and loopback sockets"]
 fn browser_follows_only_independently_scoped_redirects() {
     let canary = TcpListener::bind("127.0.0.1:0").unwrap();
     canary.set_nonblocking(true).unwrap();
@@ -480,7 +471,6 @@ fn browser_follows_only_independently_scoped_redirects() {
     );
 }
 #[test]
-#[ignore = "requires isolated Chromium and loopback sockets"]
 fn browser_cancellation_is_prompt_and_removes_its_private_profile() {
     let prefix = format!("cumo-browser-{}-", std::process::id());
     let profiles = || {
@@ -509,7 +499,6 @@ fn browser_cancellation_is_prompt_and_removes_its_private_profile() {
     site.finish();
 }
 #[test]
-#[ignore = "requires isolated Chromium and loopback sockets"]
 fn browser_watchdog_stops_a_busy_renderer_and_enforces_aggregate_memory_threshold() {
     let site = Site::new(|_| {
         reply(
@@ -550,7 +539,6 @@ fn browser_watchdog_stops_a_busy_renderer_and_enforces_aggregate_memory_threshol
 }
 
 #[test]
-#[ignore = "requires isolated Chromium and loopback sockets"]
 fn browser_state_events_and_hash_routes_survive_import_reload_and_html_without_dom_values() {
     use std::sync::Mutex;
     let site = Site::new(|_| {
@@ -639,7 +627,6 @@ fn browser_state_events_and_hash_routes_survive_import_reload_and_html_without_d
 }
 
 #[test]
-#[ignore = "requires isolated Chromium and loopback sockets"]
 fn browser_transient_retries_share_budgets_and_retain_the_final_response() {
     let mut calls = 0;
     let site = Site::new(move |_| {
@@ -695,7 +682,6 @@ fn browser_transient_retries_share_budgets_and_retain_the_final_response() {
 }
 
 #[test]
-#[ignore = "requires isolated Chromium and loopback sockets"]
 fn large_api_documents_remain_observed_http_with_explicit_parser_coverage_limits() {
     let document=serde_json::json!({"openapi":"3.1.0","description":"x".repeat(40000),"paths":{"/app/users":{"get":{}}}}).to_string();
     let site = Site::new(move |_| reply("application/json", &document));
@@ -714,4 +700,123 @@ fn large_api_documents_remain_observed_http_with_explicit_parser_coverage_limits
     assert!(report.pages[0].body_complete);
     assert!(report.pages[0].bytes > 32768);
     assert_eq!(site.finish().len(), 1);
+}
+
+#[test]
+fn native_crawl_discovers_links_after_a_large_html_document() {
+    let html = format!(
+        "<main>{}</main><a href='/app/child'>child</a>",
+        "x".repeat(164720)
+    );
+    let site = Site::new(move |path| {
+        if path == "/app" {
+            reply("text/html", &html)
+        } else {
+            reply("text/html", "<h1>Child</h1>")
+        }
+    });
+    let config = Config {
+        full_site: true,
+        enabled: true,
+        max_pages: 4,
+        max_requests: 8,
+        max_depth: 2,
+        max_bytes: 1048576,
+        max_seconds: 10,
+        discover_robots: false,
+        discover_sitemap: false,
+        soft404_checks: false,
+        ..Default::default()
+    };
+    let report = site.run(&config);
+    assert!(
+        report.pages.iter().any(|page| page.path == "/app"),
+        "Large seed was not collected: {:?}",
+        report.limitations
+    );
+    assert!(report.pages.iter().any(|page| page.path == "/app/child"));
+    assert!(report.bytes > 164720);
+    report.validate().unwrap();
+    assert_eq!(site.finish().len(), report.requests);
+}
+
+#[test]
+fn whole_site_browser_ignores_legacy_run_quotas_and_renders_the_complete_frontier() {
+    let site = Site::new(|path| {
+        if path == "/app" {
+            let links = (b'a'..=b'l')
+                .map(|letter| format!("<a href='/app/{}'>Page</a>", char::from(letter)))
+                .collect::<String>();
+            reply(
+                "text/html",
+                format!(
+                    "<!doctype html><html><head><title>Full site</title></head><body>{links}<script>const a=document.createElement('a');a.href='/app/rendered';a.textContent='Rendered';document.body.append(a);</script></body></html>"
+                ),
+            )
+        } else {
+            reply(
+                "text/html",
+                "<!doctype html><html><head><title>Page</title></head><body>Leaf<a href='/app'>Home</a><form action='/search' method='GET'><input name='q'></form></body></html>",
+            )
+        }
+    });
+    let mut settings = config();
+    settings.full_site = true;
+    settings.max_pages = 1;
+    settings.max_requests = 1;
+    settings.max_depth = 0;
+    settings.max_seconds = 1;
+    settings.max_bytes = 32768;
+    settings.browser.max_states = 1;
+    settings.browser.max_interactions = 0;
+    settings.browser.max_events = 16;
+    settings.discover_robots = false;
+    settings.discover_sitemap = false;
+    settings.soft404_checks = false;
+    let report = site.run(&settings);
+    assert!(
+        report.pages.iter().any(|page| page.path == "/"),
+        "Whole-site mode must include the origin root"
+    );
+    assert!(
+        report.pages.iter().any(|page| page.path == "/app/rendered"),
+        "Rendered links must be discovered: {:?}",
+        report.limitations
+    );
+    for letter in b'a'..=b'l' {
+        assert!(
+            report
+                .pages
+                .iter()
+                .any(|page| page.path == format!("/app/{}", char::from(letter)))
+        );
+    }
+    assert!(
+        report
+            .browser
+            .as_ref()
+            .is_some_and(|browser| browser.states.len() > settings.browser.max_states)
+    );
+    let browser = report.browser.as_ref().unwrap();
+    assert_eq!(
+        browser
+            .events
+            .iter()
+            .filter(|event| event.source == "dom_link" && event.path.as_deref() == Some("/app"))
+            .count(),
+        1,
+        "Repeated navigation advertisements must not grow the event ledger"
+    );
+    assert!(
+        report
+            .surfaces
+            .iter()
+            .filter(|surface| surface.path == "/search"
+                && surface.inputs.iter().any(|name| name == "q"))
+            .count()
+            <= 2,
+        "The same static/browser form must be retained once per source"
+    );
+    report.validate().unwrap();
+    assert_eq!(site.finish().len(), report.requests);
 }

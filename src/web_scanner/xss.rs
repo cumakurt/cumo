@@ -25,7 +25,7 @@ use std::time::Instant;
 /// Per-run candidate ceiling; the configuration ceiling is and must remain this low.
 const MAX_ROWS: usize = 4;
 const MAX_CANDIDATES: usize = 128;
-const MAX_BODY_BYTES: usize = 32768;
+const MAX_BODY_BYTES: usize = 1048576;
 const MARKER_HEX_LEN: usize = 16;
 const MAX_SUBRESOURCES: usize = 8;
 /// The driver bounds oracle calls independently; these are the handler-side expectations.
@@ -647,9 +647,21 @@ impl Xss {
     where
         F: Fn(&str) -> bool,
     {
-        if self.rows.len() > MAX_ROWS
-            || self.candidates > MAX_CANDIDATES
-            || self.omitted > MAX_CANDIDATES
+        self.validate_for_coverage(in_scope, false)
+    }
+
+    pub(super) fn validate_for_coverage<F>(
+        &self,
+        in_scope: F,
+        full_site: bool,
+    ) -> Result<(), String>
+    where
+        F: Fn(&str) -> bool,
+    {
+        if (!full_site
+            && (self.rows.len() > MAX_ROWS
+                || self.candidates > MAX_CANDIDATES
+                || self.omitted > MAX_CANDIDATES))
             || self.rows.len() + self.omitted != self.candidates
             || self.evaluated > self.rows.len()
             || self.confirmed > self.rows.len()
@@ -662,7 +674,8 @@ impl Xss {
         for row in &self.rows {
             if !in_scope(&row.path)
                 || row.path.contains('?')
-                || scope::normalize(&row.path).as_deref() != Some(row.path.as_str())
+                || scope::normalize_for_coverage(&row.path, full_site).as_deref()
+                    != Some(row.path.as_str())
                 || !scope::valid_name(&row.name)
                 || row.placement != Placement::Query
                 || !digest(&row.evidence_hash)

@@ -203,7 +203,7 @@ impl Frontier {
         if source != "seed"
             && path.contains('?')
             && (kind != Kind::Page
-                || config.max_query_variants == 0
+                || (!config.full_site && config.max_query_variants == 0)
                 || !policy::query_allowed(&path, config))
         {
             coverage.query_suppressed += 1;
@@ -219,24 +219,26 @@ impl Frontier {
             coverage.duplicates += 1;
             return;
         }
-        if depth > config.max_depth {
+        if !config.full_site && depth > config.max_depth {
             coverage.depth_limited += 1;
             return;
         }
         let known = self.seen.contains(&key);
-        if !known && self.seen.len() >= MAX_PAGES_CEILING {
+        if !config.full_site && !known && self.seen.len() >= MAX_PAGES_CEILING {
             coverage.frontier_limited += 1;
             return;
         }
         let template = policy::display(&path, config, true);
-        if !known
+        if !config.full_site
+            && !known
             && self.templates.get(&template).copied().unwrap_or(0) >= config.max_template_variants
         {
             coverage.template_limited += 1;
             return;
         }
         let query = policy::query_key(&path);
-        if source != "seed"
+        if !config.full_site
+            && source != "seed"
             && path.contains('?')
             && !known
             && self.queries.get(&query).copied().unwrap_or(0) >= config.max_query_variants
@@ -287,6 +289,10 @@ impl Frontier {
         coverage: &mut Coverage,
     ) -> Option<Checkpoint> {
         coverage.pending = self.queue.len();
+        if config.full_site {
+            coverage.checkpoint_omitted = coverage.pending;
+            return None;
+        }
         if config.browser.enabled {
             coverage.checkpoint_omitted += self.queue.len();
             return None;
@@ -344,5 +350,34 @@ impl Frontier {
             templates: self.templates.clone(),
             queries: self.queries.clone(),
         })
+    }
+}
+
+#[cfg(test)]
+mod full_site_checkpoint_tests {
+    use super::*;
+    #[test]
+    fn pending_full_site_paths_are_explicitly_unrepresented_by_a_legacy_checkpoint() {
+        let config = Config {
+            full_site: true,
+            ..Default::default()
+        };
+        let mut frontier = Frontier::new(&config);
+        let mut coverage = Coverage::default();
+        frontier.offer(
+            "/pending".into(),
+            0,
+            "seed",
+            Kind::Page,
+            &config,
+            &mut coverage,
+        );
+        assert!(
+            frontier
+                .checkpoint("https://example.test", "/", &config, &mut coverage)
+                .is_none()
+        );
+        assert_eq!(coverage.pending, 1);
+        assert_eq!(coverage.checkpoint_omitted, coverage.pending);
     }
 }

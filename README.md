@@ -723,6 +723,10 @@ python3 tools/validate-native.py --tls --ssh --target-dir target/ad-validated
 
 `--no-release` skips the release build. Logs default to `target/native-validation`. `--tls` selects named local fixtures only.
 
+The complete Web scanner suite (including all browser and authentication fixtures)
+runs with `./tools/test-web-scanner.sh`. See [Web scanner test prerequisites and network
+isolation](docs/web-scanner-testing.md). These tests require Chromium and Node.js.
+
 Developer checks:
 
 ```sh

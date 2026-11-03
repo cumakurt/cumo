@@ -231,9 +231,27 @@ pub enum Confidence {
 
 /// Detect a local entity-expansion signature in a complete body.
 ///
-/// The unique expanded token must appear while the raw entity declaration and the literal outer
-/// reference are absent, so a plain echo of the submitted document is never treated as
-/// expansion. The matched text is not retained.
+/// Scan a complete body for an escaped or raw copy of the probe document.
+///
+/// A server that HTML-escapes the submitted XML still contains the entity marker, so
+/// expansion detection must reject the escaped declaration and outer reference too.
+pub fn raw_payload_present(body: &[u8]) -> bool {
+    ["<!ENTITY", "&lt;!ENTITY", "&#60;!ENTITY", "&#x3c;!ENTITY"]
+        .iter()
+        .any(|needle| body_contains_ci(body, needle.as_bytes()))
+}
+
+fn body_contains_ci(body: &[u8], needle: &[u8]) -> bool {
+    !needle.is_empty()
+        && body.len() >= needle.len()
+        && body
+            .windows(needle.len())
+            .any(|window| window.eq_ignore_ascii_case(needle))
+}
+
+/// True when the unique expanded token appears while the raw entity declaration and the literal
+/// or escaped outer reference are absent, so a plain echo of the submitted document is never
+/// treated as expansion. The matched text is not retained.
 pub fn entity_signature(body: &[u8], payload: &Payload) -> Option<Signature> {
     let contains = |needle: &str| {
         !needle.is_empty()
@@ -244,7 +262,17 @@ pub fn entity_signature(body: &[u8], payload: &Payload) -> Option<Signature> {
     if !contains(&payload.marker) {
         return None;
     }
-    if contains("<!ENTITY") || contains(&payload.outer_reference) {
+    if raw_payload_present(body) {
+        return None;
+    }
+    let outer_name = payload
+        .outer_reference
+        .trim_start_matches('&')
+        .trim_end_matches(';');
+    if ["&", "&amp;", "&#38;", "&#x26;"]
+        .iter()
+        .any(|prefix| contains(&format!("{prefix}{outer_name};")))
+    {
         return None;
     }
     Some(Signature::EntityExpansion)
@@ -605,6 +633,14 @@ mod tests {
         );
         let echoed = format!("<echo>{}</echo>", first.xml);
         assert_eq!(entity_signature(echoed.as_bytes(), &first), None);
+        // An HTML-escaped echo still contains the marker but not the declaration or
+        // expansion. It must never be treated as entity expansion.
+        let escaped = format!(
+            "<pre>&lt;!ENTITY innera \"{}\"&gt; &amp;cumo-outer-innera;</pre>",
+            first.marker
+        );
+        assert_eq!(entity_signature(escaped.as_bytes(), &first), None);
+        assert!(raw_payload_present(escaped.as_bytes()));
         assert_eq!(entity_signature(b"stable page", &first), None);
         assert_eq!(entity_signature(b"", &first), None);
     }

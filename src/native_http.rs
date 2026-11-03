@@ -458,6 +458,7 @@ fn request_with_budget(
     budget: RequestBudget,
     active: &mut dyn FnMut() -> bool,
 ) -> Result<Response, String> {
+    let _operation = crate::scan_runtime::live::operation()?;
     let timeout = budget.timeout;
     let deadline = Instant::now() + timeout;
     if !active() {

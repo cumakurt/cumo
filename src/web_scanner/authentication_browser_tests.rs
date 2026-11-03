@@ -85,7 +85,6 @@ fn explicit_browser_storage_inputs_are_bounded_private_and_use_declared_variable
     }
 }
 #[test]
-#[ignore = "requires Chromium isolation and controlled loopback HTTP peers"]
 fn role_renderers_storage_assets_cache_and_evidence_are_separate_with_shared_limits() {
     let mut issued = 0usize;
     let site = Fixture::with_timeout(Duration::from_secs(45), move |request| {
@@ -277,7 +276,6 @@ fn role_renderers_storage_assets_cache_and_evidence_are_separate_with_shared_lim
     }
 }
 #[test]
-#[ignore = "requires Chromium isolation and controlled loopback HTTP peers"]
 fn server_expiry_between_browser_requests_cannot_replay_a_private_cache_entry() {
     let valid = Arc::new(AtomicBool::new(true));
     let peer = valid.clone();
@@ -342,7 +340,6 @@ fn server_expiry_between_browser_requests_cannot_replay_a_private_cache_entry() 
     );
 }
 #[test]
-#[ignore = "requires Chromium isolation and controlled loopback HTTP peers"]
 fn refresh_restarts_fresh_storage_and_cache_only_with_remaining_shared_allowances() {
     for cached in [false, true] {
         for restart in [false, true] {
@@ -539,7 +536,6 @@ fn refresh_restarts_fresh_storage_and_cache_only_with_remaining_shared_allowance
     }
 }
 #[test]
-#[ignore = "requires Chromium isolation and controlled loopback HTTP peers"]
 fn revocation_and_changed_source_observations_stop_busy_role_renderers_without_waiting_for_dom() {
     for revoke in [false, true] {
         let busy = Arc::new(AtomicBool::new(false));
@@ -610,7 +606,6 @@ fn revocation_and_changed_source_observations_stop_busy_role_renderers_without_w
     }
 }
 #[test]
-#[ignore = "requires Chromium isolation, controlled loopback peers and isolated workspace files"]
 fn role_browser_reports_survive_export_import_and_reload_without_runtime_storage_or_cookies() {
     let site = Fixture::with_timeout(Duration::from_secs(45), |request| {
         (
@@ -721,7 +716,6 @@ fn role_browser_reports_survive_export_import_and_reload_without_runtime_storage
     site.finish();
 }
 #[test]
-#[ignore = "requires Chromium isolation and controlled loopback HTTP peers"]
 fn required_client_storage_failure_keeps_the_browser_document_unassessed() {
     let site = Fixture::with_timeout(Duration::from_secs(45), |request| {
         (
@@ -771,7 +765,6 @@ fn required_client_storage_failure_keeps_the_browser_document_unassessed() {
     site.finish();
 }
 #[test]
-#[ignore = "requires Chromium isolation and controlled loopback HTTP peers"]
 fn repeated_refreshes_consume_state_allowances_and_never_loop_or_reuse_old_renderers() {
     let valid = Arc::new(AtomicBool::new(true));
     let peer = valid.clone();
@@ -818,6 +811,8 @@ fn repeated_refreshes_consume_state_allowances_and_never_loop_or_reuse_old_rende
     let registry = Registry::default();
     let mut config = config();
     config.browser.max_states = 4;
+    // This case exercises state exhaustion, not variable Chromium startup CPU cost.
+    config.browser.max_cpu_seconds = 20;
     let mut value = input(site.address.port(), "admin");
     value["refresh"] =
         json!([{"path":"/app/refresh","method":"POST","encoding":"json","status":200}]);
@@ -828,7 +823,11 @@ fn repeated_refreshes_consume_state_allowances_and_never_loop_or_reuse_old_rende
     let browser = private.browser.as_ref().unwrap();
     assert_eq!(browser.contexts.len(), 3, "{private:?}");
     assert_eq!(browser.states.len(), 3);
-    assert_eq!(private.session.as_ref().unwrap().final_generation, 4);
+    assert_eq!(
+        private.session.as_ref().unwrap().final_generation,
+        4,
+        "{private:?}"
+    );
     assert!(browser.states.iter().all(|state| state.dom_hash.is_none()));
     assert!(
         browser
@@ -874,7 +873,6 @@ fn repeated_refreshes_consume_state_allowances_and_never_loop_or_reuse_old_rende
     );
 }
 #[test]
-#[ignore = "requires Chromium isolation and controlled loopback HTTP peers"]
 fn refreshed_contexts_resample_catch_all_controls_in_the_same_generation() {
     let valid = Arc::new(AtomicBool::new(true));
     let peer = valid.clone();
@@ -958,7 +956,6 @@ fn refreshed_contexts_resample_catch_all_controls_in_the_same_generation() {
     site.finish();
 }
 #[test]
-#[ignore = "requires Chromium isolation and controlled loopback HTTP peers"]
 fn refresh_during_snapshot_does_not_schedule_actions_from_the_expired_dom() {
     let mut assertions = 0;
     let mut refreshed = false;

@@ -461,6 +461,8 @@ fn forged_violation_import_is_rejected() {
     );
     assert_eq!(row.outcome, authorization::Outcome::UnexpectedlyAllowed);
     let mut report = Report {
+        suggestions: vec![],
+        full_site: false,
         version: 5,
         assessed_at: 0,
         origin: "http://127.0.0.1".into(),
@@ -551,6 +553,8 @@ fn finding_identity_and_triage_are_stable() {
         true,
     );
     let report = Report {
+        suggestions: vec![],
+        full_site: false,
         version: 5,
         assessed_at: 0,
         origin: "http://127.0.0.1".into(),
@@ -1037,6 +1041,8 @@ fn bola_forged_violation_import_is_rejected() {
     );
     assert_eq!(row.outcome, authorization::Outcome::UnexpectedlyAllowed);
     let report = Report {
+        suggestions: vec![],
+        full_site: false,
         version: 5,
         assessed_at: 0,
         origin: "http://127.0.0.1".into(),

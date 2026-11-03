@@ -3,8 +3,9 @@
 //!
 //! Two independent predicate-shaped probes are compared against a matched baseline/control pair
 //! in two interleaved rounds. A row is confirmed only when the same stable XPath parser-error
-//! class or the same stable result differential appears in both probes on BOTH rounds and is
-//! absent from the controls. This is an XPath-filter indicator for a query input. It never
+//! class appears in both probes on BOTH rounds and is absent from the controls. A stable result
+//! differential is recorded as an observation but never confirms, because a generic rejection
+//! page produces the same shape. This is an XPath-filter indicator for a query input. It never
 //! establishes XPath injection, authentication bypass, document disclosure or any other
 //! vulnerability. No payload or response body is retained.
 
@@ -15,7 +16,7 @@ use std::collections::BTreeSet;
 /// Per-run candidate ceiling; the configuration ceiling is and must remain this low.
 const MAX_ROWS: usize = 4;
 const MAX_CANDIDATES: usize = 128;
-const MAX_BODY_BYTES: usize = 32768;
+const MAX_BODY_BYTES: usize = 1048576;
 const PROBE_HEX_LEN: usize = 16;
 /// Probes sent per interleaved round: predicate A, predicate B, baseline, control.
 pub const PROBES_PER_ROUND: usize = 4;
@@ -158,7 +159,8 @@ pub enum Signature {
     /// Both probes surfaced the same bounded XPath parser/evaluation error class.
     #[serde(rename = "xpath_error")]
     XPathError(XPathError),
-    /// Both probes returned one byte-identical body different from the stable controls.
+    /// Both probes returned one byte-identical body different from the stable controls. A
+    /// generic rejection page looks identical, so this class is recorded but never confirmed.
     ResultDifferential,
 }
 
@@ -327,8 +329,8 @@ fn round_status(round: &Round) -> RoundStatus {
 /// Each round requires: all four observations complete with body hashes; baseline and control
 /// identical in status and body hash and carrying neither payload nor XPath error; both probes
 /// on the baseline status and byte-identical to each other. The round passes with a signature
-/// only when both probes carry the same bounded XPath error class, or when both probes share one
-/// body different from the stable controls (a result differential).
+/// when both probes carry the same bounded XPath error class. A shared body different from the
+/// stable controls is recorded as a result differential but never confirms.
 ///
 /// One round, an echoed probe without a differential, a signature already present in controls,
 /// instability, truncation or encoding can never confirm.
@@ -366,7 +368,14 @@ pub fn evaluate(candidate: &CandidateObservation) -> Assessment {
             _ => None,
         })
         .collect::<Vec<_>>();
-    if signatures.len() == REQUIRED_ROUNDS && signatures[0] == signatures[1] {
+    // Only a stable, signature-class-specific diagnostic can confirm. A bare result
+    // differential (one shared body different from the controls) is exactly what a
+    // generic input-validation or WAF rejection page produces for both probe shapes,
+    // so it stays an observation and never becomes a finding.
+    let confirmed_class = signatures
+        .iter()
+        .all(|signature| !matches!(signature, Signature::ResultDifferential));
+    if signatures.len() == REQUIRED_ROUNDS && signatures[0] == signatures[1] && confirmed_class {
         return assessment(Outcome::XPathSignature, Confidence::Confirmed);
     }
     if !signatures.is_empty() {
@@ -548,9 +557,21 @@ impl Xpath {
     where
         F: Fn(&str) -> bool,
     {
-        if self.rows.len() > MAX_ROWS
-            || self.candidates > MAX_CANDIDATES
-            || self.omitted > MAX_CANDIDATES
+        self.validate_for_coverage(in_scope, false)
+    }
+
+    pub(super) fn validate_for_coverage<F>(
+        &self,
+        in_scope: F,
+        full_site: bool,
+    ) -> Result<(), String>
+    where
+        F: Fn(&str) -> bool,
+    {
+        if (!full_site
+            && (self.rows.len() > MAX_ROWS
+                || self.candidates > MAX_CANDIDATES
+                || self.omitted > MAX_CANDIDATES))
             || self.rows.len() + self.omitted != self.candidates
             || self.evaluated > self.rows.len()
             || self.confirmed > self.rows.len()
@@ -563,7 +584,8 @@ impl Xpath {
         for row in &self.rows {
             if !in_scope(&row.path)
                 || row.path.contains('?')
-                || scope::normalize(&row.path).as_deref() != Some(row.path.as_str())
+                || scope::normalize_for_coverage(&row.path, full_site).as_deref()
+                    != Some(row.path.as_str())
                 || !scope::valid_name(&row.name)
                 || row.placement != Placement::Query
                 || !digest(&row.evidence_hash)
@@ -730,10 +752,11 @@ mod tests {
     }
 
     #[test]
-    fn stable_result_differential_on_two_rounds_confirms() {
+    fn stable_result_differential_alone_never_confirms() {
+        // A generic rejection page shared by both probe shapes is not XPath evidence.
         let assessment = evaluate(&candidate(vec![differential_round(), differential_round()]));
-        assert_eq!(assessment.outcome, Outcome::XPathSignature);
-        assert_eq!(assessment.confidence, Confidence::Confirmed);
+        assert_eq!(assessment.outcome, Outcome::PartialSignature);
+        assert_eq!(assessment.confidence, Confidence::Unconfirmed);
     }
 
     #[test]

@@ -115,7 +115,6 @@ fn reference_configuration_is_scoped_before_resolution_and_reserves_each_browser
     assert!(crate::advanced::validate(&options).is_err());
 }
 #[test]
-#[ignore = "requires controlled loopback HTTP peers"]
 fn roles_keep_pages_api_observations_findings_and_shared_counters_separate() {
     let site = Fixture::new(|request| {
         let role = request
@@ -238,7 +237,6 @@ fn roles_keep_pages_api_observations_findings_and_shared_counters_separate() {
     assert!(records.iter().any(|r| r.path == "/app/query?view=blue"));
 }
 #[test]
-#[ignore = "requires controlled loopback HTTP peers"]
 fn minimum_joint_budget_preserves_each_selected_role_and_missing_references_do_not_fallback() {
     let site = Fixture::new(|request| {
         let body = if request.path == "/app/me" {
@@ -291,7 +289,6 @@ fn minimum_joint_budget_preserves_each_selected_role_and_missing_references_do_n
     assert_eq!(site.finish().len(), 5); // create + three shared attempts + separate anonymous baseline
 }
 #[test]
-#[ignore = "requires controlled loopback HTTP peers"]
 fn encoded_baseline_bytes_and_unreadable_role_reserves_share_the_allowance() {
     let site = Fixture::new(|request| {
         if request.path == "/app/me" {
@@ -328,7 +325,6 @@ fn encoded_baseline_bytes_and_unreadable_role_reserves_share_the_allowance() {
     assert_eq!(site.finish().len(), 4);
 }
 #[test]
-#[ignore = "requires controlled loopback HTTP peers"]
 fn role_metadata_is_anonymous_and_robots_policy_applies_before_private_collection() {
     let site = Fixture::new(|request| {
         let body = if request.path == "/robots.txt" {
@@ -387,7 +383,6 @@ fn role_metadata_is_anonymous_and_robots_policy_applies_before_private_collectio
     assert!(!records.iter().any(|r| r.path == "/app/private"));
 }
 #[test]
-#[ignore = "requires controlled loopback HTTP peers"]
 fn refresh_between_pages_keeps_exact_generation_and_maintenance_evidence() {
     let stale = Arc::new(AtomicBool::new(false));
     let expired = stale.clone();
@@ -469,7 +464,6 @@ fn refresh_between_pages_keeps_exact_generation_and_maintenance_evidence() {
 }
 
 #[test]
-#[ignore = "requires controlled loopback HTTP peers"]
 fn discovery_asset_allowance_keeps_query_cookie_paths_and_legacy_route_bounds_distinct() {
     let site = Fixture::new(|request| {
         if request.path == "/app/me" {
@@ -525,7 +519,6 @@ fn discovery_asset_allowance_keeps_query_cookie_paths_and_legacy_route_bounds_di
     assert_eq!(site.finish().len(), 3);
 }
 #[test]
-#[ignore = "requires controlled loopback HTTP peers"]
 fn origin_backoff_carries_across_anonymous_collection_role_assertion_and_role_collection() {
     for mode in 0..3 {
         let armed = Arc::new(AtomicBool::new(false));
@@ -609,7 +602,6 @@ fn origin_backoff_carries_across_anonymous_collection_role_assertion_and_role_co
     }
 }
 #[test]
-#[ignore = "requires controlled loopback HTTP peers"]
 fn a_failed_role_does_not_consume_or_replace_another_roles_identity() {
     let failed = Arc::new(AtomicBool::new(false));
     let expired = failed.clone();
@@ -669,7 +661,6 @@ fn a_failed_role_does_not_consume_or_replace_another_roles_identity() {
     }));
 }
 #[test]
-#[ignore = "requires controlled loopback HTTP peers"]
 fn source_observation_and_exact_origin_subtree_are_checked_for_fresh_scan_access() {
     let site = Fixture::new(|request| {
         (
@@ -737,7 +728,6 @@ fn source_observation_and_exact_origin_subtree_are_checked_for_fresh_scan_access
     );
 }
 #[test]
-#[ignore = "requires controlled loopback HTTP peers and isolated workspace files"]
 fn fresh_task_references_survive_export_import_while_runtime_credentials_do_not() {
     let site = Fixture::new(|request| {
         (
@@ -840,7 +830,6 @@ fn fresh_task_references_survive_export_import_while_runtime_credentials_do_not(
     site.finish();
 }
 #[test]
-#[ignore = "requires controlled loopback HTTP peers and a bounded pause callback"]
 fn paused_work_never_receives_a_new_deadline_for_each_role() {
     let site = Fixture::new(|_| (200, vec![], "identity:admin".into()));
     let registry = Registry::default();
@@ -875,7 +864,6 @@ fn paused_work_never_receives_a_new_deadline_for_each_role() {
     assert_eq!(site.finish().len(), 1);
 }
 #[test]
-#[ignore = "requires controlled loopback HTTP peers"]
 fn protected_gets_denials_and_valid_password_forms_keep_identity_continuity() {
     let site = Fixture::new(|request| {
         let role = request
@@ -950,7 +938,6 @@ fn protected_gets_denials_and_valid_password_forms_keep_identity_continuity() {
     assert!(records.iter().all(|r| r.method == "GET"));
 }
 #[test]
-#[ignore = "requires controlled loopback HTTP peers"]
 fn a_login_form_after_server_expiry_never_becomes_authenticated_page_coverage() {
     let expired = Arc::new(AtomicBool::new(false));
     let stale = expired.clone();

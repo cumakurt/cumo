@@ -264,6 +264,23 @@ fn config_requires_anonymous_fresh_fixtures_and_sufficient_budgets() {
 }
 
 #[test]
+fn duplicate_fixture_identity_is_rejected() {
+    let first = fixture(false, true);
+    let second = first.clone();
+    let mut config = config(first.clone());
+    config.max_stored_xss_checks = 2;
+    config.stored_xss_fixtures = vec![first, second];
+    config.max_requests = 1 + 8 * config.stored_xss_fixtures.len() + 2;
+    config.max_bytes = 32768 * (config.stored_xss_fixtures.len() + 3);
+    assert!(config.validate().is_err());
+    // A different write path gives the row a distinct finding identity.
+    if let Some(fixture) = config.stored_xss_fixtures.get_mut(1) {
+        fixture.permit.path = "/comments/other".into();
+    }
+    config.validate().unwrap();
+}
+
+#[test]
 fn declared_fixture_outside_the_selected_subtree_is_not_probed() {
     let server = Server::new(Mode::Stored);
     let report = run(
@@ -373,7 +390,6 @@ fn forged_confirmed_section_is_rejected_without_a_browser() {
 }
 
 #[test]
-#[ignore = "requires an installed Chromium"]
 fn stored_marker_execution_confirms_with_succeeded_restoration() {
     let report = run_fixture(Mode::Stored, &config(fixture(false, true)));
     report.validate().unwrap();
@@ -397,7 +413,6 @@ fn stored_marker_execution_confirms_with_succeeded_restoration() {
 }
 
 #[test]
-#[ignore = "requires an installed Chromium"]
 fn disposable_fixture_confirms_without_restoration() {
     let report = run_fixture(Mode::Stored, &config(fixture(true, false)));
     report.validate().unwrap();
@@ -407,7 +422,6 @@ fn disposable_fixture_confirms_without_restoration() {
 }
 
 #[test]
-#[ignore = "requires an installed Chromium"]
 fn failed_restoration_is_never_confirmed() {
     let report = run_fixture(Mode::RestorationFail, &config(fixture(false, true)));
     report.validate().unwrap();
@@ -420,7 +434,6 @@ fn failed_restoration_is_never_confirmed() {
 }
 
 #[test]
-#[ignore = "requires an installed Chromium"]
 fn unstored_payload_is_not_confirmed() {
     let report = run_fixture(Mode::NotStored, &config(fixture(false, true)));
     report.validate().unwrap();
@@ -430,7 +443,6 @@ fn unstored_payload_is_not_confirmed() {
 }
 
 #[test]
-#[ignore = "requires an installed Chromium"]
 fn one_stored_marker_is_partial_only() {
     let report = run_fixture(Mode::OneMarker, &config(fixture(false, true)));
     report.validate().unwrap();
@@ -441,7 +453,6 @@ fn one_stored_marker_is_partial_only() {
 }
 
 #[test]
-#[ignore = "requires an installed Chromium"]
 fn confirmed_row_becomes_a_low_severity_cwe79_web_finding() {
     let server = Server::new(Mode::Stored);
     let port = server.address.port();

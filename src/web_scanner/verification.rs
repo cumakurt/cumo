@@ -12,7 +12,7 @@ use std::collections::BTreeSet;
 /// Per-run candidate ceiling; the configuration ceiling is and must remain this low.
 const MAX_ROWS: usize = 8;
 const MAX_CANDIDATES: usize = 128;
-const MAX_BODY_BYTES: usize = 32768;
+const MAX_BODY_BYTES: usize = 1048576;
 
 pub const DEFAULT_MAX_REFLECTION_CHECKS: usize = 2;
 
@@ -46,7 +46,10 @@ pub fn probe_path(route: &str, name: &str, marker: &str) -> Option<String> {
     if route.len() > 900
         || !route.starts_with('/')
         || route.starts_with("//")
-        || route.contains(['?', '#', '\\', '%'])
+        || route.contains(['?', '#', '\\'])
+        || route.to_ascii_lowercase().contains("%2f")
+        || route.to_ascii_lowercase().contains("%5c")
+        || scope::normalize_for_coverage(route, true).as_deref() != Some(route)
         || !scope::valid_name(name)
     {
         return None;
@@ -223,9 +226,21 @@ impl Verification {
     where
         F: Fn(&str) -> bool,
     {
-        if self.rows.len() > MAX_ROWS
-            || self.candidates > MAX_CANDIDATES
-            || self.omitted > MAX_CANDIDATES
+        self.validate_for_coverage(in_scope, false)
+    }
+
+    pub(super) fn validate_for_coverage<F>(
+        &self,
+        in_scope: F,
+        full_site: bool,
+    ) -> Result<(), String>
+    where
+        F: Fn(&str) -> bool,
+    {
+        if (!full_site
+            && (self.rows.len() > MAX_ROWS
+                || self.candidates > MAX_CANDIDATES
+                || self.omitted > MAX_CANDIDATES))
             || self.rows.len() + self.omitted != self.candidates
             || self.evaluated > self.rows.len()
         {
@@ -236,7 +251,8 @@ impl Verification {
         for row in &self.rows {
             if !in_scope(&row.path)
                 || row.path.contains('?')
-                || scope::normalize(&row.path).as_deref() != Some(row.path.as_str())
+                || scope::normalize_for_coverage(&row.path, full_site).as_deref()
+                    != Some(row.path.as_str())
                 || !scope::valid_name(&row.name)
                 || row.placement != Placement::Query
                 || !digest(&row.evidence_hash)
@@ -358,6 +374,8 @@ mod tests {
             assert!(probe_path(route, "q", &test).is_none(), "{route}");
         }
         assert!(probe_path("/app/search", "bad name", &test).is_none());
+        assert!(probe_path("/urun/%C3%A7elik", "q", &test).is_some());
+        assert!(probe_path("/x%2F", "q", &test).is_none());
     }
 
     #[test]

@@ -103,7 +103,7 @@ pub fn query_allowed(path: &str, config: &Config) -> bool {
     };
     !query.is_empty()
         && query.len() <= 512
-        && query.split('&').count() <= 8
+        && (config.full_site || query.split('&').count() <= 8)
         && query.split('&').all(|part| {
             let (key, value) = part.split_once('=').unwrap_or((part, ""));
             scope::valid_name(key)
@@ -119,7 +119,7 @@ pub fn query_allowed(path: &str, config: &Config) -> bool {
                 ]
                 .iter()
                 .any(|name| key.eq_ignore_ascii_case(name))
-                && value.len() <= 128
+                && (config.full_site || value.len() <= 128)
                 && value
                     .bytes()
                     .all(|b| b.is_ascii_alphanumeric() || b"_-.~".contains(&b))
@@ -134,6 +134,9 @@ pub fn query_key(path: &str) -> String {
 }
 pub fn fingerprint(config: &Config) -> String {
     let mut policy = serde_json::json!({"allow":config.allow_paths,"deny":config.deny_paths,"redact":config.redact_path_keys,"identifiers":config.redact_identifiers,"queries":config.max_query_variants,"templates":config.max_template_variants,"depth":config.max_depth,"robots":config.discover_robots,"sitemap":config.discover_sitemap,"soft404":config.soft404_checks});
+    if config.full_site {
+        policy["full_site"] = serde_json::json!(true);
+    }
     if config.api_get_discovery
         || !config.api_catalogs.is_empty()
         || !config.api_get_paths.is_empty()

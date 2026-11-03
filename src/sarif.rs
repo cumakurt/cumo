@@ -24,12 +24,17 @@ const REDACTED: &str = "[redacted]";
 /// `access_token` wins over `token`.
 const SENSITIVE_KEYS: &[&str] = &[
     "set-cookie",
+    "x-amz-security-token",
+    "aws_session_token",
     "client_secret",
     "access_token",
     "refresh_token",
     "authorization",
+    "jsessionid",
     "session_id",
     "sessionid",
+    "api-key",
+    "x-api-key",
     "password",
     "passwd",
     "apikey",
@@ -375,7 +380,9 @@ fn redact_sensitive_values(value: &str) -> String {
 fn match_sensitive_key(lower: &str, index: usize) -> Option<&'static str> {
     if index > 0 {
         let previous = lower.as_bytes()[index - 1];
-        if previous.is_ascii_alphanumeric() || previous == b'_' {
+        // `_` and `-` are key separators (`AWS_SESSION_TOKEN`, `X-Api-Key`), not
+        // identifier characters, so a match after them is still a boundary.
+        if previous.is_ascii_alphanumeric() {
             return None;
         }
     }
@@ -581,7 +588,7 @@ mod tests {
         let mut entry = finding("f1", "cumo-secret", "high");
         entry.title = "Credential exposure".into();
         entry.evidence =
-            "password=synthetic-password-marker access_token=synthetic-token-marker http://user:synthetic-proxy-marker@127.0.0.1/login"
+            "password=synthetic-password-marker access_token=synthetic-token-marker http://user:synthetic-proxy-marker@127.0.0.1/login JSESSIONID=synthetic-jsession-marker AWS_SESSION_TOKEN=synthetic-aws-session-marker X-Api-Key: synthetic-api-key-header-marker"
                 .into();
         entry.references = vec!["https://example.test/?api_key=synthetic-key-marker".into()];
         let document = build(&[&task("task", vec![entry])]).unwrap();
@@ -591,6 +598,9 @@ mod tests {
             "synthetic-token-marker",
             "synthetic-proxy-marker",
             "synthetic-key-marker",
+            "synthetic-jsession-marker",
+            "synthetic-aws-session-marker",
+            "synthetic-api-key-header-marker",
         ] {
             assert!(!serialized.contains(marker), "{marker} leaked");
         }

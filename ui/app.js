@@ -2,6 +2,13 @@
 'use strict';
 
 const paths = {
+  'scan-overview':'<path d="M18 4a9 9 0 1 0 3 11M12 7v5l3 2M18 2v6h-6"/><circle cx="12" cy="12" r="1"/>',
+  'scan-structure':'<path d="M4 3v16h5M4 7h5m5 0h6M14 19h6"/><path d="M9 4h5v6H9zm0 12h5v6H9z"/>',
+  'scan-start':'<path d="M18 4a9 9 0 1 0 3 11M18 2v6h-5M9 8l7 4-7 4z"/>',
+  'scan-pause':'<path d="M18 4a9 9 0 1 0 3 11M18 2v6h-5M9 8v8m5-8v8"/>',
+  'scan-stop':'<path d="M18 4a9 9 0 1 0 3 11M18 2v6h-5M8 8h7v8H8z"/>',
+  'scan-restart':'<path d="M18 4a9 9 0 1 0 3 11M18 2v6h-5M8 13a4 4 0 0 1 7-3m-1-3 2 4-4 1"/>',
+  'scan-speed':'<path d="M19 6a9 9 0 1 0 1 11M12 12l5-7M5 14h2m3 4v-2m-3-9 2 2"/><circle cx="12" cy="12" r="2"/><path d="M19 3v5h-5"/>',
   analysis:'<path d="M3 3v18h18M7 16v-4m5 4V6m5 10V9"/>',
   overview:'<rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/>',
   assets:'<rect x="3" y="3" width="18" height="7" rx="2"/><rect x="3" y="14" width="18" height="7" rx="2"/><path d="M7 6.5h.01M7 17.5h.01M11 6.5h6M11 17.5h6"/>',
@@ -448,6 +455,7 @@ function currentWorkspaceId(){
 }
 let refreshGeneration=0,refreshSequence=0,refreshInFlight=0;
 function invalidateWorkspaceCaches(){
+  webScanTaskUpdatedAt.clear();webScanUpdatedAt=0;
   if(typeof taskStatusScope!=='undefined'){taskStatusScope='all';taskPage=0;}
   if(typeof adData!=='undefined'){adRequestGeneration++;adData=null;adWorkspace='';adLoading=false;adLastRefresh=0;adMessage='';adAnalysisFilters=adAnalysisDefaults();adAnalysisPage=0;adCoveragePage=0;}
   if(typeof detectionData!=='undefined'){detectionRequestGeneration++;detectionData=null;detectionWorkspace='';detectionLoading=false;detectionMessage='';detectionCatalog=null;detectionNextOffset=0;detectionPackageEndpoint='';}
@@ -515,7 +523,7 @@ function applyDensity(){
   control.innerHTML=icon('layers')+`<span>${tr(visualDensity==='compact'?'Compact':'Comfortable')}</span>`;
 }
 function renderNavigation(){
-  const groups=[['daily','Daily workspace',['overview','tasks','network','assets','screenshots','findings','web-security','web-scan']],['analysis','Analysis',['analysis']],['operations','Operations management',['operations','assurance','web','accounts','reports','activity']],['tools','Reference and tools',['rules','nvd','icons','capabilities','services']]];
+  const groups=[['daily','Daily workspace',['overview','tasks','assets','findings','web-scan']],['analysis','Analysis',['analysis','network','screenshots','web-security']],['operations','Operations management',['operations','assurance','web','accounts','reports','activity']],['tools','Reference and tools',['rules','nvd','icons','capabilities','services']]];
   const link=id=>{const item=navigation.find(n=>n?.[0]===id);return `<a class="nav-item ${page===id?'active':''}" href="#${id}" ${page===id?'aria-current="page"':''} title="${attr(tr(item[2]))}" aria-label="${attr(tr(item[2]))}">${icon(item[1])}<span class="nav-label">${tr(item[2])}</span>${id==='tasks'?runningTaskBadge():id==='assets'?`<span class="nav-count">${new Set(state.tasks.flatMap(t=>t.assets.map(a=>a.host))).size}</span>`:id==='findings'?`<span class="nav-count">${state.tasks.reduce((n,t)=>n+t.findings.filter(f=>f.status==='open').length,0)}</span>`:id==='web-security'?`<span class="nav-count">${webSecurityEntries(state.tasks).filter(finding=>finding.status==='open').length}</span>`:''}</a>`;};
   return groups.map(([id,label,pages],index)=>index===0?`<div class="nav-daily">${pages.map(link).join('')}</div>`:`<details class="nav-group" data-group="${id}" ${(sidebarCollapsed&&matchMedia('(min-width: 761px)').matches)||pages.includes(page)||navGroupOpen[id]?'open':''}><summary>${tr(label)}${icon('arrow')}</summary><div class="nav-group-links">${pages.map(link).join('')}</div></details>`).join('');
 }
@@ -560,6 +568,7 @@ function markInspectedAsset(){
 function enhanceWorkspace(root){
   applyDensity();applyTableColumns(root);
   for(const tablist of root.querySelectorAll('[role=tablist]')){
+    if(tablist.classList.contains('web-scan-tabs'))continue;
     const tabs=Array.from(tablist.querySelectorAll('[role=tab]'));if(tabs.length<2)continue;
     const identity=tablist.getAttribute('aria-label')||'Sections';
     const label=document.createElement('label');label.className='mobile-section-picker';label.append(document.createTextNode(tr('Section')));
@@ -723,7 +732,7 @@ function taskPhaseRows(task){
   });
 }
 function taskPhaseStrip(task){return `<section id="task-phase-strip" class="task-phase-strip" data-task="${attr(task.id)}" aria-label="${attr(tr('Scan stages'))}"><ol>${taskPhaseRows(task).map((row,i)=>`<li class="${attr(row.tone)}"><span class="stage-number mono">${i+1}</span><div><strong>${tr(row.label)}</strong><span>${esc(tr(row.status))}</span><small>${esc(row.detail)}</small></div></li>`).join('')}</ol><p>${tr('Stage records show collected evidence, not proof that every check completed.')} ${tr('Current engine phase')}: <span class="mono">${esc(task.phase||tr('Not recorded'))}</span></p></section>`;}
-function updateTaskPhaseStrip(){const node=document.getElementById('task-phase-strip'),task=state.tasks.find(t=>t.id===node?.dataset.task);if(task)node.outerHTML=taskPhaseStrip(task);}
+function updateTaskPhaseStrip(){const node=document.getElementById('task-phase-strip'),task=state.tasks.find(t=>t.id===node?.dataset.task);if(task){node.outerHTML=taskPhaseStrip(task);const summary=document.getElementById('scan-evidence-summary');if(summary)summary.outerHTML=scanEvidenceSummary(task);}}
 
 function taskSummaryPanel(task){if(!task.finished_at)return '';const summary=taskSummary(task);return `<section class="panel space-top"><div class="panel-header"><h3>Scan summary</h3><span class="badge outline">${task.status==='completed'?'Complete':esc(task.status)}</span></div><div class="panel-body"><p>${summary.assets} assets · ${summary.services} services · ${summary.findings} findings · ${summary.acceptedAccounts} accepted accounts · ${summary.errors} errors</p><small>Findings by severity: ${Object.entries(summary.severities).map(([severity,count])=>`${esc(severity)} ${count}`).join(' · ')}</small></div></section>`;}
 function desktopNotificationsEnabled(){try{return localStorage.getItem('cumo.desktopNotifications')==='true';}catch{return false;}}
@@ -750,15 +759,21 @@ async function refresh(renderView=true){
   refreshInFlight++;
   const expectedWorkspace=currentWorkspaceId();
   try{
-    const next=await api('/api/state');
+    const next=await api('/api/state?view=workspace',undefined,60000);
     if(generation!==refreshGeneration||sequence!==refreshSequence)return;
     if(expectedWorkspace&&next.workspace?.id&&next.workspace.id!==expectedWorkspace&&next.workspace.id!==currentWorkspaceId())return;
     if(next.workspace?.id){try{localStorage.setItem('cumo.workspaceId',next.workspace.id);}catch{}}
     if(!initialLoad)notifyTaskCompletions(state,next);
     const changed=JSON.stringify(stateWithoutMirror(next))!==JSON.stringify(stateWithoutMirror(state))||disconnected||initialLoad;
+    for(const task of next.tasks||[])for(const preview of task.web_event_previews||[]){
+      const browser=task.assets?.[preview.asset_index]?.services?.[preview.service_index]?.fingerprint?.web_scans?.[preview.report_index]?.browser;
+      if(browser)Object.defineProperty(browser,'event_preview_total',{value:preview.event_count,enumerable:false});
+    }
+    webScanUpdatedAt=Date.now();webScanTaskUpdatedAt.clear();
     state=next;updateWorkspaceChrome();updateRunningTaskCount();rules=next.exposure_rules||rules;initializeRuleSelection(rules);
     disconnected=false;initialLoad=false;applyTheme();
     if(renderView&&changed)render();else if(renderView){updateNvdLive();updateNucleiLive();updateTaskPhaseStrip();}
+    updateLiveSpeedCharts();updateTaskPhaseStrip();
     const live=document.getElementById('task-live');
     if(live){const task=state.tasks.find(t=>t.id===live.dataset.task);if(task){live.textContent=localizeText(`${task.status} · ${task.checked}/${task.total} endpoints · ${task.phase||'discovery'}`);}}
     document.getElementById('connection-status').textContent=tr('Engine connected');
@@ -791,7 +806,7 @@ function date(timestamp){
   return dateFormatters.get(locale).format(value);
 }
 function badge(value){const label=String(value||'').replaceAll('_',' ');return `<span class="badge ${attr(value)}">${['running','completed','queued'].includes(value)?'<span class="online-dot"></span>':''}${esc(tr(label.charAt(0).toUpperCase()+label.slice(1)))}</span>`;}
-function button(action,label,ico,primary=false,extra=''){return `<button type="button" class="button ${primary?'primary':''}" data-action="${action}" ${extra}>${icon(ico)}${label}</button>`;}
+function button(action,label,ico,primary=false,extra=''){ico=({'task-pause':'scan-pause','task-resume':'scan-start','task-stop':'scan-stop','task-restart':'scan-restart','task-rerun':'scan-restart','web-scan-start':'scan-start'})[action]||ico;return `<button type="button" class="button ${primary?'primary':''}" data-action="${action}" ${extra}>${icon(ico)}${label}</button>`;}
 function heading(title,subtitle,actions=''){return `<div class="page-heading"><div><div class="eyebrow"><span class="online-dot"></span> NETWORK WORKSPACE</div><h1>${title}</h1><p>${subtitle}</p></div><div class="actions">${actions}</div></div>`;}
 function empty(ico,title,message,action=''){return `<div class="empty"><span class="empty-icon">${icon(ico)}</span><h3>${title}</h3><p>${message}</p>${action}</div>`;}
 function taskSelect(){return `<select id="task-filter" aria-label="Filter by scan task"><option value="all">All scan tasks</option>${state.tasks.map(t=>`<option value="${attr(t.id)}" ${taskFilter===t.id?'selected':''}>${esc(t.name)}</option>`).join('')}</select>`;}
@@ -801,12 +816,111 @@ function table(headers,rows,kind=''){
   const custom=['asset-register','finding-register'].includes(kind);return `${custom?columnSettings(headers,kind):''}<div class="table-wrap"><table ${custom?`data-column-key="${kind}"`:''} class="record-table ${attr(kind)}"><thead><tr>${headers.map((h,i)=>`<th scope="col" data-column-index="${i}">${h}</th>`).join('')}</tr></thead><tbody>${body.join('')}</tbody></table></div>`;
 }
 function dataAttrs(task,host){return `data-task="${attr(task)}" data-host="${attr(host)}"`;}
+// Live controls use measured engine samples; selected ceilings are never progress.
+Object.assign(trText,{
+ 'Live speed':'Canlı tarama hızı','Speed ceiling':'Hız sınırı','Concurrent operations':'Eş zamanlı işlem',
+ 'Measured':'Ölçülen','Selected ceiling':'Seçilen sınır','Applying…':'Uygulanıyor…','Applied':'Uygulandı',
+ 'Nuclei keeps its startup request-rate ceiling. Concurrency can be changed live.':'Nuclei, başlangıçtaki istek hızı sınırını korur. Eş zamanlı işlem sayısı canlı değiştirilebilir.',
+ 'Waiting for the engine':'Motor bekleniyor','operations/s':'işlem/sn','in flight':'devam eden işlem',
+ 'Existing operations finish before a lower concurrency takes effect. Actual speed depends on the target and scan phase.':'Eş zamanlılık azaltıldığında başlamış işlemler tamamlanır. Gerçek hız hedefe ve tarama aşamasına bağlıdır.',
+ 'Native operations started per second; last 60 seconds.':'Saniyede başlayan yerel işlemler; son 60 saniye.',
+ 'Nuclei request rate; last 60 samples.':'Nuclei istek hızı; son 60 örnek.',
+ 'Restart scan':'Taramayı yeniden başlat','No measurements yet':'Henüz ölçüm yok',
+ 'Saved; waiting for engine acknowledgement':'Kaydedildi; motorun uygulaması bekleniyor',
+ 'Whole-site discovery follows reachable links on the selected origin. You can stop the scan at any time.':'Tüm site keşfi, seçilen kaynak adresindeki erişilebilir bağlantıları izler. Taramayı istediğiniz zaman durdurabilirsiniz.',
+ 'Suggested targets':'Önerilen hedefler','Use as a new target':'Yeni hedef olarak kullan','Subdomain':'Alt alan adı','Linked address':'Bağlantı verilen adres',
+ 'Suggestions are passive observations. External addresses are scanned only after you start a separate scan.':'Öneriler pasif gözlemlerdir. Harici adresler yalnızca ayrı bir tarama başlattığınızda taranır.'
+});
+const liveSpeedRequests=new Map();
+const liveSpeedTimers=new Map();
+function liveSpeedTuning(task){
+ return task.live_scan?.tuning||task.scan_tuning||{operations_per_second:task.web_scan?10:(state.settings.scan_rate||100),concurrency:task.web_scan?4:(state.settings.socket_concurrency||16)};
+}
+function liveSpeedValues(value,maximum){
+ return [...new Set([1,2,4,5,8,10,16,20,32,50,64,100,128,250,256,500,512,1000,1024,2000,5000,10000,value,maximum])].filter(n=>Number.isInteger(n)&&n>0&&n<=maximum).sort((a,b)=>a-b);
+}
+function liveSpeedChart(task){
+ const metrics=task.live_scan,tuning=liveSpeedTuning(task),external=String(task.phase||'').toLowerCase().includes('nuclei')&&metrics?.nuclei_rate!=null;
+ const values=(external?metrics?.nuclei_history:metrics?.history)||[];
+ const ceiling=tuning.operations_per_second,maximum=Math.max(1,ceiling,...values);
+ const y=value=>102-Math.min(maximum,Math.max(0,value))/maximum*86;
+ const points=values.map((value,index)=>`${40+index/Math.max(1,values.length-1)*548},${y(value).toFixed(2)}`).join(' ');
+ return `<svg class="scan-speed-chart" viewBox="0 0 600 122" role="img" aria-label="${attr(tr(external?'Nuclei request rate; last 60 samples.':'Native operations started per second; last 60 seconds.'))}">${[0,maximum/2,maximum].map(value=>`<path class="speed-baseline" d="M40 ${y(value)}H588"/><text class="speed-axis" x="32" y="${y(value)+4}" text-anchor="end">${Number(value.toFixed(1))}</text>`).join('')}<path class="speed-ceiling" d="M40 ${y(ceiling)}H588"/>${values.length?`<polygon class="speed-area" points="40,102 ${points} 588,102"/><polyline class="speed-measured" points="${points}"/>`:''}</svg><p class="muted speed-chart-caption">${esc(tr(values.length?(external?'Nuclei request rate; last 60 samples.':'Native operations started per second; last 60 seconds.'):'No measurements yet'))}</p>`;
+}
+function liveSpeedPanel(task,context='web'){
+ if(!['queued','running','paused'].includes(task.status))return '';
+ const measured=task.phase==='nuclei'?task.live_scan?.nuclei_rate:task.live_scan?.operations_per_second;
+ const tuning=liveSpeedTuning(task),limits=task.speed_limits||{operations_per_second:task.nuclei?500:10000,concurrency:task.web_scan?64:1024};
+ const control=(key,label)=>{
+  const maximum=Math.max(1,Number(limits[key])||1),value=Math.min(maximum,Number(tuning[key])||1),values=liveSpeedValues(value,maximum),id=`live-speed-${context}-${task.id}-${key}`;
+  return `<div class="scan-speed-control"><label for="${attr(id)}">${esc(tr(label))}<output for="${attr(id)}" data-speed-value="${key}">${value.toLocaleString()}</output></label><input id="${attr(id)}" type="range" data-speed-key="${key}" data-values="${attr(JSON.stringify(values))}" min="0" max="${values.length-1}" step="1" value="${values.indexOf(value)}" ${key==='operations_per_second'&&task.phase==='nuclei'?'disabled':''} aria-valuetext="${value}" aria-describedby="${attr('speed-help-'+context+'-'+task.id)}"><div class="speed-range-ends"><span>1</span><span>${maximum.toLocaleString()}</span></div></div>`;
+ };
+ return `<section class="scan-speed-panel" data-speed-task="${attr(task.id)}" data-page="${attr(page)}" aria-label="${attr(tr('Live speed'))}"><div class="speed-heading"><h3>${icon('scan-speed')}${esc(tr('Live speed'))}</h3><span class="speed-apply-status" role="status">${esc(tr(task.live_scan?'Applied':'Waiting for the engine'))}</span></div><div class="speed-readings"><span><i class="speed-legend measured"></i>${tr('Measured')} <strong data-speed-measured>${measured==null?'—':Number(measured).toLocaleString(undefined,{maximumFractionDigits:1})}</strong> ${tr('operations/s')}</span><span><i class="speed-legend ceiling"></i>${tr('Selected ceiling')} <strong data-speed-ceiling>${tuning.operations_per_second}</strong> ${tr('operations/s')}</span><span><strong data-speed-inflight>${task.live_scan?.in_flight??'—'}</strong> ${tr('in flight')}</span></div><div data-speed-chart>${liveSpeedChart(task)}</div><div class="speed-sliders">${control('operations_per_second','Speed ceiling')}${control('concurrency','Concurrent operations')}</div><p class="speed-engine-note" data-nuclei-speed-note ${task.phase==='nuclei'?'':'hidden'}>${esc(tr('Nuclei keeps its startup request-rate ceiling. Concurrency can be changed live.'))}</p><p class="muted" id="${attr('speed-help-'+context+'-'+task.id)}">${esc(tr('Existing operations finish before a lower concurrency takes effect. Actual speed depends on the target and scan phase.'))}</p></section>`;
+}
+function updateLiveSpeedCharts(force=false){
+ for(const panel of document.querySelectorAll('[data-speed-task]')){
+  const task=state.tasks.find(task=>task.id===panel.dataset.speedTask);if(!task)continue;
+  panel.querySelector('[data-speed-key=operations_per_second]').disabled=task.phase==='nuclei'||!['queued','running','paused'].includes(task.status);
+  panel.querySelector('[data-nuclei-speed-note]').hidden=task.phase!=='nuclei';
+  if(!['queued','running','paused'].includes(task.status)){for(const input of panel.querySelectorAll('input'))input.disabled=true;panel.querySelector('.speed-apply-status').textContent=tr(task.status);}
+  const metrics=task.live_scan,external=String(task.phase||'').toLowerCase().includes('nuclei')&&metrics?.nuclei_rate!=null;
+  panel.querySelector('[data-speed-measured]').textContent=metrics?Number(external?metrics.nuclei_rate:metrics.operations_per_second).toLocaleString(undefined,{maximumFractionDigits:1}):'—';
+  panel.querySelector('[data-speed-inflight]').textContent=metrics?.in_flight??'—';
+  panel.querySelector('[data-speed-chart]').innerHTML=liveSpeedChart(task);
+  if(['queued','running','paused'].includes(task.status)&&!liveSpeedRequests.has(task.id)&&!panel.dataset.speedError)panel.querySelector('.speed-apply-status').textContent=tr(metrics?.control_pending?'Saved; waiting for engine acknowledgement':metrics?'Applied':'Waiting for the engine');
+  if(force||(!liveSpeedRequests.has(task.id)&&!panel.contains(document.activeElement))){
+   const tuning=liveSpeedTuning(task);
+   panel.querySelector('[data-speed-ceiling]').textContent=tuning.operations_per_second;
+   for(const input of panel.querySelectorAll('[data-speed-key]')){
+    const values=JSON.parse(input.dataset.values),value=tuning[input.dataset.speedKey],index=values.indexOf(value);
+    if(index>=0){input.value=index;input.setAttribute('aria-valuetext',value);panel.querySelector(`[data-speed-value="${input.dataset.speedKey}"]`).textContent=value.toLocaleString();}
+   }
+  }
+ }
+}
+async function applyLiveSpeed(id,tuning){
+ const previous=liveSpeedRequests.get(id);
+ if(previous){previous.next=tuning;return;}
+ const request={next:tuning};liveSpeedRequests.set(id,request);let failed=false;
+ for(const panel of document.querySelectorAll('[data-speed-task]'))if(panel.dataset.speedTask===id)delete panel.dataset.speedError;
+ try{
+  while(request.next){
+   const next=request.next;request.next=null;
+   for(const panel of document.querySelectorAll('[data-speed-task]'))if(panel.dataset.speedTask===id)panel.querySelector('.speed-apply-status').textContent=tr('Applying…');
+   const result=await api(`/api/tasks/${encodeURIComponent(id)}/speed`,next);
+   const task=state.tasks.find(task=>task.id===id);if(task){task.scan_tuning=result.tuning;if(result.live_scan)task.live_scan=result.live_scan;else if(task.live_scan){task.live_scan.tuning=result.tuning;task.live_scan.control_pending=String(task.phase||'').toLowerCase().includes('nuclei');}}
+  }
+  for(const panel of document.querySelectorAll('[data-speed-task]'))if(panel.dataset.speedTask===id)panel.querySelector('.speed-apply-status').textContent=tr('Applied');
+ }catch(error){
+  failed=true;toast(error.message);
+  for(const panel of document.querySelectorAll('[data-speed-task]'))if(panel.dataset.speedTask===id){panel.dataset.speedError=error.message;panel.querySelector('.speed-apply-status').textContent=error.message;}
+  await refresh(false);
+ }finally{liveSpeedRequests.delete(id);updateLiveSpeedCharts(failed);}
+}
+document.addEventListener('input',event=>{
+ const input=event.target;if(!input.dataset?.speedKey)return;
+ const panel=input.closest('[data-speed-task]'),values=JSON.parse(input.dataset.values),value=values[Number(input.value)];
+ input.setAttribute('aria-valuetext',value);panel.querySelector(`[data-speed-value="${input.dataset.speedKey}"]`).textContent=value.toLocaleString();
+ if(input.dataset.speedKey==='operations_per_second')panel.querySelector('[data-speed-ceiling]').textContent=value;
+ const id=panel.dataset.speedTask,tuning={};
+ for(const control of panel.querySelectorAll('[data-speed-key]'))tuning[control.dataset.speedKey]=JSON.parse(control.dataset.values)[Number(control.value)];
+ clearTimeout(liveSpeedTimers.get(id));liveSpeedTimers.set(id,setTimeout(()=>{liveSpeedTimers.delete(id);applyLiveSpeed(id,tuning);},200));
+});
+document.addEventListener('change',event=>{
+ if(!event.target.dataset?.speedKey)return;
+ const panel=event.target.closest('[data-speed-task]'),tuning={};
+ clearTimeout(liveSpeedTimers.get(panel.dataset.speedTask));liveSpeedTimers.delete(panel.dataset.speedTask);
+ for(const input of panel.querySelectorAll('[data-speed-key]'))tuning[input.dataset.speedKey]=JSON.parse(input.dataset.values)[Number(input.value)];
+ applyLiveSpeed(panel.dataset.speedTask,tuning);
+});
+
 function scanActions(task,omitPrimary=false){
   const active=['running','paused','queued'].includes(task.status);
   const parts=[];
-  if(!omitPrimary&&task.status==='running')parts.push(`<button type="button" class="icon-button" title="Pause scan" aria-label="Pause ${attr(task.name)}" data-action="task-pause" data-id="${attr(task.id)}" data-keep-visible="1">${icon('pause')}</button>`);
-  if(!omitPrimary&&task.status==='paused')parts.push(`<button type="button" class="icon-button" title="Resume scan" aria-label="Resume ${attr(task.name)}" data-action="task-resume" data-id="${attr(task.id)}" data-keep-visible="1">${icon('play')}</button>`);
-  if(active&&!omitPrimary)parts.push(`<button type="button" class="icon-button" title="Stop scan" aria-label="Stop ${attr(task.name)}" data-action="task-stop" data-id="${attr(task.id)}" data-keep-visible="1">${icon('stop')}</button>`);
+  if(!omitPrimary&&task.status==='running')parts.push(button('task-pause',tr('Pause scan'),'scan-pause',false,`data-id="${attr(task.id)}" data-keep-visible="1"`));
+  if(!omitPrimary&&task.status==='paused')parts.push(button('task-resume',tr('Resume scan'),'scan-start',true,`data-id="${attr(task.id)}" data-keep-visible="1"`));
+  if(active&&!omitPrimary)parts.push(button('task-stop',tr('Stop scan'),'scan-stop',false,`data-id="${attr(task.id)}" data-keep-visible="1"`));
+  if(active&&!omitPrimary)parts.push(button('task-restart',tr('Restart scan'),'refresh',false,`data-id="${attr(task.id)}" ${task.restart_pending?'disabled':''}`));
   if(!active)parts.push(`<button type="button" class="icon-button" title="Run again" aria-label="Run ${attr(task.name)} again" data-action="task-rerun" data-id="${attr(task.id)}">${icon('refresh')}</button>`);
   if(!['running','paused'].includes(task.status))parts.push(`<button type="button" class="icon-button" title="Delete task" aria-label="Delete ${attr(task.name)}" data-action="task-delete" data-id="${attr(task.id)}">${icon('trash')}</button>`);
   return parts.length?`<div class="actions">${parts.join('')}</div>`:'';
@@ -835,6 +949,7 @@ function restoreWorkspaceView(snapshot){
 }
 
 function render(){
+  if(document.activeElement?.closest('[data-speed-task]')?.dataset.page===page||[...document.querySelectorAll('[data-speed-task]')].some(panel=>panel.dataset.page===page&&liveSpeedRequests.has(panel.dataset.speedTask))){updateLiveSpeedCharts();return;}
   if(page==='tasks'&&document.activeElement?.closest('#surface-scan-form'))return;
   if(page==='tasks'&&adWorkspace===detectionContext()&&(adBusy||document.activeElement?.closest('#ad-form,#ad-subnet-form')))return;
   if(page==='nvd'&&document.activeElement?.closest('#detection-panel')?.dataset?.detectionWorkspace===currentWorkspaceId()&&document.activeElement?.matches?.('input,select,textarea'))return;
@@ -1014,11 +1129,17 @@ function webScanUtf8Length(text){
   for(const character of String(text??'')){const code=character.codePointAt(0);bytes+=code<0x80?1:code<0x800?2:code<0x10000?3:4;}
   return bytes;
 }
-// Targets are entered one per line, or separated with commas/semicolons. Parsing is
-// local only and never sends the raw text anywhere.
+// Targets are entered one per line, or separated with commas/semicolons. Tokens that
+// contain `://` are kept whole so commas and semicolons inside a URL query or path are
+// not mistaken for separators. Parsing is local only and never sends the raw text anywhere.
 function parseWebScanTargetText(text){
   const targets=[],seen=new Set();
-  for(const token of String(text??'').split(/[\n\r,;]+/)){
+  const values=[];
+  for(const token of String(text??'').split(/\s+/)){
+    if(token.includes('://'))values.push(token.replace(/[,;]+$/,''));
+    else values.push(...token.split(/[,;]+/));
+  }
+  for(const token of values){
     const value=token.trim();
     if(!value)continue;
     if(value.length>WEB_SCAN_MAX_TARGET_LENGTH)throw new Error(tr('A target is longer than 2048 characters.'));
@@ -1095,7 +1216,7 @@ function webScanStopPolling(){
 function resetWebScanView(){
   webScanWorkspace=currentWorkspaceId();webScanRequestGeneration+=1;
   webScanTaskId='';webScanKnownTaskIds=webScanRememberedTaskIds(webScanWorkspace);webScanPreview=null;webScanError='';webScanBusy=false;webScanReportBusy=false;
-  webScanDraft=webScanDraftDefaults();webScanFilters=webScanFilterDefaults();
+  webScanDraft=webScanDraftDefaults();webScanFilters=webScanFilterDefaults();webScanTab='overview';webScanLaunchOpen=false;webScanSiteSearch='';webScanSitePage=0;webScanSiteOrigin='all';
   webScanStopPolling();
 }
 function syncWebScanScope(){
@@ -1207,12 +1328,17 @@ async function startWebScan(){
     // The prepare response owns the task payload; it is posted unchanged.
     const prepared=await prepareWebScanRequest();
     if(!webScanRequestIsCurrent(generation,workspace))return;
-    const created=await api('/api/tasks',prepared.request,30000);
+    // Prepare is deliberately workspace-read-only, so enqueue-time policy and limit
+    // checks run here before creating anything. This surfaces a rejection up front
+    // instead of after the operator pressed Start.
+    await api('/api/scan/preview',prepared.request,30000);
+    if(!webScanRequestIsCurrent(generation,workspace))return;
+    const created = await api('/api/tasks', prepared.request, 30000);
     if(!webScanRequestIsCurrent(generation,workspace))return;
     const id=created?.id||created?.task?.id||prepared.request?.id||'';
     if(!id)throw new Error(tr('The task response did not include a task id.'));
     webScanPreview=prepared;
-    webScanTaskId=id;
+    webScanTaskId=id;webScanLaunchOpen=false;webScanTab='overview';document.querySelector('.web-scan-new-draft')?.removeAttribute('open');
     rememberWebScanTaskId(id);
     if(!webScanKnownTaskIds.includes(id))webScanKnownTaskIds.unshift(id);
     webScanFilters=webScanFilterDefaults(id);
@@ -1226,19 +1352,26 @@ function webScanTaskServices(task){
   return (task?.assets||[]).flatMap(asset=>(asset.services||[]).map(service=>({...service,host:asset.host})));
 }
 function webScanPageCount(task){
-  if(!task||!Array.isArray(task.assets))return null;
-  const urls=new Set();
-  for(const service of webScanTaskServices(task)){
-    for(const page of service.web_pages||[])if(page?.url)urls.add(page.url);
-    for(const report of service.fingerprint?.web_scans||[])for(const page of report?.pages||[])if(page?.url)urls.add(page.url);
+ if(!task||!Array.isArray(task.assets))return task?.live_scan?.web?.length?task.live_scan.web.reduce((sum,row)=>sum+Number(row.pages||0),0):null;
+ const identities=new Set(),covered=new Set(),captures=new Set();
+ for(const service of webScanTaskServices(task)){
+  for(const page of service.web_pages||[])if(page?.url)captures.add(page.url);
+  for(const report of service.fingerprint?.web_scans||[])for(const page of report.pages||[]){
+   if(page.kind&&page.kind!=='page')continue;
+   let url=page.url;try{if(!url&&report.origin&&page.path)url=new URL(page.path,report.origin).href;}catch{}
+   if(url)covered.add(url);
+   if(page.identity_hash)identities.add((report.origin||'')+'|'+page.identity_hash);else if(url)identities.add(url);
   }
-  return urls.size;
+ }
+ for(const url of captures)if(!covered.has(url))identities.add(url);
+ return Math.max(identities.size,(task.live_scan?.web||[]).reduce((sum,row)=>sum+Number(row.pages||0),0));
 }
 function webScanRequestCounts(task){
   if(!task)return null;
   let cumo=0,nuclei=0,reported=false;
   for(const service of webScanTaskServices(task))for(const report of service.fingerprint?.web_scans||[]){reported=true;cumo+=Number(report?.requests||0);}
-  if(task.nuclei_report&&task.nuclei_report.requests!=null){reported=true;nuclei=Number(task.nuclei_report.requests||0);}
+  if(task.nuclei_report&&task.nuclei_report.requests!=null){nuclei=Number(task.nuclei_report.requests||0);if(nuclei>0||task.nuclei_report.status==='running')reported=true;}
+  if(task.live_scan?.web?.length){reported=true;cumo=Math.max(cumo,task.live_scan.web.reduce((sum,row)=>sum+Number(row.requests||0),0));}
   return reported?{cumo,nuclei,total:cumo+nuclei}:null;
 }
 function webScanFindingCounts(task){
@@ -1264,17 +1397,20 @@ function webScanReported(value,render){
   if(value===undefined||value===null||value===''||(Array.isArray(value)&&!value.length))return webScanNotReported();
   return render?render(value):esc(String(value));
 }
-const WEB_SCAN_PHASES=[['queued','Queued'],['crawling','Crawling'],['detection','Detection'],['completed','Completed']];
+const WEB_SCAN_PHASES=[['queued','Queued'],['crawling','Crawler discovery'],['detection','Cumo security checks'],['completed','Completed']];
 const WEB_SCAN_TERMINAL_STATUSES=['completed','failed','stopped','cancelled','canceled','interrupted','limited','partial'];
 // The crawl stage always finishes before detection starts, so a running task with an
 // unrecognised phase is shown as crawling rather than claiming detection coverage.
 function webScanPhaseIndex(task){
   const status=String(task?.status||'').toLowerCase();
-  if(WEB_SCAN_TERMINAL_STATUSES.includes(status))return 3;
+  if(status==='completed')return 3;
   if(status==='queued')return 0;
+  const live=task?.live_scan?.web||[];
+  if(live.some(row=>['crawl','browser'].includes(row.phase)))return 1;
+  if(live.some(row=>row.phase==='detection'))return 2;
   const phase=String(task?.phase||'').toLowerCase();
   if(/detect|nuclei|assess|injection|crawl_done|scan/.test(phase))return 2;
-  if(/crawl|discover|resolve|service|fingerprint|capture|target/.test(phase))return 1;
+  if(/crawl|discover|resolve|service|fingerprint|capture|screenshot|target/.test(phase))return 1;
   return ['running','paused'].includes(status)?1:0;
 }
 function webScanTerminalTone(status){
@@ -1286,11 +1422,13 @@ function webScanTimeline(task){
   const status=String(task?.status||'').toLowerCase();
   const index=webScanPhaseIndex(task);
   const terminal=WEB_SCAN_TERMINAL_STATUSES.includes(status);
-  const steps=WEB_SCAN_PHASES.map(([key,label],position)=>{
+  const steps=WEB_SCAN_PHASES.map(([key,defaultLabel],position)=>{
+    let label=defaultLabel;
     let stateName='pending';
     if(position<index)stateName='done';
     else if(position===index)stateName=terminal?`terminal ${webScanTerminalTone(status)}`:'active';
     const current=position===index?' aria-current="step"':'';
+    if(position===index&&terminal&&status!=='completed')label=status;
     return `<li class="web-scan-phase ${stateName}" data-phase="${attr(key)}"${current}><span class="web-scan-phase-dot" aria-hidden="true"></span><span>${esc(tr(label))}</span></li>`;
   }).join('');
   return `<ol class="web-scan-timeline" aria-label="${attr(tr('Scan phases'))}">${steps}</ol>`;
@@ -1331,13 +1469,13 @@ function webScanWarnings(result){
 function webScanEffectiveState(result=webScanPreview){
   const request=result?.request&&typeof result.request==='object'?result.request:{};
   const effective=result?.effective&&typeof result.effective==='object'?result.effective:{};
-  const requestTargets=Array.isArray(request.targets)?request.targets:(request.target?[request.target]:[]);
+  const requestTargets=Array.isArray(request.targets)?request.targets:(typeof request.targets==='string'?parseWebScanTargetText(request.targets):(request.target?[request.target]:[]));
   const targets=Array.isArray(effective.targets)&&effective.targets.length?effective.targets:requestTargets;
   const ports=Object.prototype.hasOwnProperty.call(effective,'ports')?effective.ports:(Object.prototype.hasOwnProperty.call(request,'ports')?request.ports:request.port);
   const scheme=effective.scheme??request.scheme??null;
   const profile=effective.profile??request.profile??webScanDraft.profile;
   const families=Array.isArray(effective.families)?effective.families:null;
-  const crawl=typeof effective.crawl==='boolean'?effective.crawl:null;
+  const crawl=typeof effective.crawl==='boolean'?effective.crawl:(effective.crawl&&typeof effective.crawl==='object'?effective.crawl.enabled===true||effective.crawl.paths===true:null);
   const nuclei=typeof effective.nuclei==='boolean'?effective.nuclei:(typeof request.nuclei==='boolean'?request.nuclei:null);
   return {request,name:request.name??result?.name??webScanDraft.name??'',targets,ports,scheme,profile,families,crawl,nuclei};
 }
@@ -1390,56 +1528,217 @@ function webScanLauncherPanel(){
   const draft=webScanDraft,disabled=webScanBusy?'disabled':'';
   const schemeOptions=[['auto','Auto'],['http','HTTP'],['https','HTTPS']].map(([value,label])=>`<option value="${value}" ${draft.scheme===value?'selected':''}>${tr(label)}</option>`).join('');
   const profileOptions=WEB_SCAN_PROFILES.map(([value,label])=>`<option value="${value}" ${draft.profile===value?'selected':''}>${esc(tr(label))}</option>`).join('');
-  return `<section class="panel web-scan-launcher" aria-label="${attr(tr('Web scan launcher'))}"><div class="panel-header"><div><h2>${tr('Web scan launcher')}</h2><p>${tr('Scan one or more targets with a profile. There are no operator limits, but Cumo keeps internal safety ceilings and the scan can be stopped at any time.')}</p></div><span class="badge outline">${tr('Engine-only')}</span></div>
-    <div id="web-scan-form" class="web-scan-form">
-      <div class="field-row web-scan-primary-fields">
-        <div class="field"><label for="web-scan-name">${tr('Scan name (optional)')}</label><input id="web-scan-name" name="name" type="text" maxlength="${WEB_SCAN_MAX_NAME_LENGTH}" value="${attr(draft.name)}" placeholder="${attr(tr('Web scan · example.test'))}" autocomplete="off" spellcheck="false"></div>
-        <div class="field"><label for="web-scan-scheme">${tr('Scheme')}</label><select id="web-scan-scheme" name="scheme">${schemeOptions}</select></div>
-        <div class="field"><label for="web-scan-port">${tr('Port (optional)')}</label><input id="web-scan-port" name="port" type="number" inputmode="numeric" min="1" max="65535" value="${attr(draft.port)}"></div>
+  return `<section class="panel web-scan-launcher" aria-label="${attr(tr('Web scan launcher'))}"><div class="panel-header"><div><h2>${tr('Web scan launcher')}</h2><p>${esc(tr('Whole-site discovery follows reachable links on the selected origin. You can stop the scan at any time.'))}</p></div></div>
+    <div id="web-scan-form" class="web-scan-form web-scan-quick-start">
+      <div class="field web-scan-target-field"><label for="web-scan-targets">${tr('Targets (one per line or comma/semicolon separated)')}</label><textarea id="web-scan-targets" name="targets" rows="3" placeholder="https://example.com" spellcheck="false" autocomplete="off" ${disabled}>${esc(draft.targets)}</textarea>
+        <div class="web-scan-target-meta"><span><strong id="web-scan-target-count">${webScanTargetCount(draft.targets)}</strong> ${tr('targets')}</span><button type="button" class="button small" data-action="web-scan-load-file" ${disabled}>${tr('Load target file')}</button><input id="web-scan-target-file" type="file" accept=".txt,.csv,text/plain,text/csv" hidden></div>
       </div>
-      <div class="field web-scan-target-field"><label for="web-scan-targets">${tr('Targets (one per line or comma/semicolon separated)')}</label><textarea id="web-scan-targets" name="targets" rows="5" placeholder="example.com, https://app.test/x" spellcheck="false" autocomplete="off">${esc(draft.targets)}</textarea>
-        <div class="web-scan-target-meta"><span><strong id="web-scan-target-count">${webScanTargetCount(draft.targets)}</strong> ${tr('targets')}</span><button type="button" class="button small" data-action="web-scan-load-file">${tr('Load target file')}</button><input id="web-scan-target-file" type="file" accept=".txt,.csv,text/plain,text/csv" hidden></div>
-        <small class="muted">${esc(tr('The file is read in this browser only. It is never uploaded or sent anywhere.'))}</small>
-      </div>
-      <div class="field-row web-scan-profile-row">
-        <div class="field"><label for="web-scan-profile">${tr('Scan profile')}</label><select id="web-scan-profile" name="profile">${profileOptions}</select></div>
-        <label class="checkbox-label web-scan-nuclei"><input id="web-scan-nuclei" name="nuclei" type="checkbox" ${draft.nuclei?'checked':''}><span><strong>${tr('Nuclei (optional)')}</strong><small>${tr('Adds Nuclei template matching to this scan. Nuclei findings are tagged separately from the Cumo engine.')}</small></span></label>
-      </div>
-      <div id="web-scan-policy">${webScanPolicyCard()}</div>
-      <p class="web-scan-limit-note">${icon('info')}<span>${esc(tr('Scans have no operator limits. Internal safety ceilings still bound every run, and crawling always completes before detection begins.'))}</span></p>      <p class="error-inline" id="web-scan-error" role="alert">${esc(webScanError)}</p>
-      <div class="actions">${button('web-scan-preview',tr('Preview'),'search',false,disabled)}${button('web-scan-start',tr('Start web scan'),'play',true,disabled)}</div>
-    </div>
-    <div id="web-scan-preview" aria-live="polite">${webScanPreviewPanel()}</div></section>`;
+      <p class="error-inline" id="web-scan-error" role="alert">${esc(webScanError)}</p>
+      <div class="actions">${button('web-scan-start',tr('Start web scan'),'play',true,disabled)}</div>
+      <details class="web-scan-advanced" data-view-key="web-scan-advanced"><summary>${tr('Advanced options')}</summary>
+       <div class="field-row web-scan-primary-fields">
+        <div class="field"><label for="web-scan-name">${tr('Scan name (optional)')}</label><input id="web-scan-name" name="name" type="text" maxlength="${WEB_SCAN_MAX_NAME_LENGTH}" value="${attr(draft.name)}" autocomplete="off" ${disabled}></div>
+        <div class="field"><label for="web-scan-scheme">${tr('Scheme')}</label><select id="web-scan-scheme" name="scheme" ${disabled}>${schemeOptions}</select></div>
+        <div class="field"><label for="web-scan-port">${tr('Port (optional)')}</label><input id="web-scan-port" name="port" type="number" min="1" max="65535" value="${attr(draft.port)}" ${disabled}></div>
+       </div>
+       <div class="field-row web-scan-profile-row"><div class="field"><label for="web-scan-profile">${tr('Scan profile')}</label><select id="web-scan-profile" name="profile" ${disabled}>${profileOptions}</select></div>
+        <label class="checkbox-label web-scan-nuclei"><input id="web-scan-nuclei" name="nuclei" type="checkbox" ${draft.nuclei?'checked':''} ${disabled}><span><strong>${tr('Nuclei (optional)')}</strong><small>${tr('Adds Nuclei template matching to this scan. Nuclei findings are tagged separately from the Cumo engine.')}</small></span></label></div>
+       <div id="web-scan-policy">${webScanPolicyCard()}</div>
+       <div class="actions">${button('web-scan-preview',tr('Preview'),'search',false,disabled)}</div>
+       <div id="web-scan-preview" aria-live="polite">${webScanPreviewPanel()}</div>
+      </details>
+    </div></section>`;
 }
 function webScanLiveFeed(task){
   const findings=webScanRecentFindings(task);
   return `<section class="web-scan-feed" aria-label="${attr(tr('Latest findings'))}"><div class="web-scan-feed-head"><h3>${tr('Latest findings')}</h3><span class="muted">${tr('Latest 10 findings, newest first')}</span></div>
     ${findings.length?`<ul>${findings.map(finding=>`<li><button type="button" class="web-scan-feed-item" data-action="finding-detail" data-task="${attr(task.id)}" data-id="${attr(finding.id)}">${badge(finding.severity||'info')}<span class="badge outline web-scan-source-badge ${attr(finding.webScanSource)}" data-source="${attr(finding.webScanSource)}">${esc(tr(finding.webScanSource==='nuclei'?'Nuclei':'Cumo engine'))}</span><strong>${esc(finding.title||finding.rule_id||tr('Untitled finding'))}</strong><span class="mono">${esc(finding.host??'')}${finding.port!=null?':'+esc(finding.port):''}</span></button></li>`).join('')}</ul>`:`<p class="muted">${tr('No findings recorded yet.')}</p>`}</section>`;
 }
+function webScanSuggestionsPanel(task){
+ const rows=new Map();
+ const reports=[...webScanReports(task),...(task.live_scan?.web||[])];
+ for(const report of reports)for(const suggestion of report.suggestions||[]){
+  const prior=rows.get(suggestion.origin);rows.set(suggestion.origin,prior?{...prior,observations:Math.max(prior.observations,suggestion.observations)}:suggestion);
+ }
+ if(!rows.size)return '';
+ return `<section class="web-scan-suggestions"><h3>${tr('Suggested targets')}</h3><p class="muted">${tr('Suggestions are passive observations. External addresses are scanned only after you start a separate scan.')}</p><ul>${[...rows.values()].map(row=>`<li><div><strong class="mono">${esc(row.origin)}</strong><small>${tr(row.kind==='subdomain'?'Subdomain':'Linked address')} · ${esc(row.source)} · ${esc(row.source_path)} · ${Number(row.observations)||1}</small></div>${button('web-scan-suggestion',tr('Use as a new target'),'plus',false,`data-origin="${attr(row.origin)}"`)}</li>`).join('')}</ul></section>`;
+}
+// A task workspace keeps configuration separate from investigation.
+Object.assign(trText,{
+ 'Scan overview':'Tarama özeti','Site structure':'Site yapısı','Scan statistics':'İstatistikler','Scan events':'Olaylar',
+ 'New web scan':'Yeni web taraması','Highest reported severity':'Raporlanan en yüksek önem',
+ 'Results pending':'Sonuçlar bekleniyor','No findings reported':'Bulgu raporlanmadı',
+ 'Findings need review; severity is not proof of exploitability.':'Bulgular inceleme gerektirir; önem derecesi istismar kanıtı değildir.',
+ 'Live activity':'Canlı etkinlik','Discovered pages':'Keşfedilen sayfa','Measured speed':'Ölçülen hız',
+ 'Target information':'Hedef bilgisi','Scope':'Kapsam','Same origin':'Aynı kaynak adresi','Authentication':'Kimlik doğrulama',
+ 'Anonymous':'Anonim','Configured sessions':'Yapılandırılmış oturumlar','Recorded services':'Kaydedilen servisler',
+ 'No estimated completion percentage is shown while the crawl frontier is growing.':'Keşif kapsamı büyürken tahmini tamamlanma yüzdesi gösterilmez.',
+ 'Open live speed controls':'Canlı hız ayarlarını aç','Search discovered paths':'Keşfedilen yollarda ara',
+ 'No page inventory yet':'Henüz sayfa envanteri yok','Page inventory will appear as observations are published.':'Gözlemler yayımlandıkça sayfa envanteri burada görünür.',
+ 'Live preview shows recent observations; counters cover the full scan. The full inventory remains available in the saved results.':'Canlı önizleme son gözlemleri gösterir; sayaçlar taramanın tamamını kapsar. Envanterin tamamı kaydedilen sonuçlarda kullanılabilir.',
+ 'Origin':'Kaynak adresi','Path':'Yol','HTTP status':'HTTP durumu','Content type':'İçerik türü',
+ 'Recorded coverage':'Kaydedilen kapsam','Pending paths':'Bekleyen yollar','Transport failures':'İletişim hataları',
+ 'No task events recorded yet':'Henüz tarama olayı kaydedilmedi','Only events for the selected task are shown.':'Yalnızca seçilen taramanın olayları gösterilir.',
+ 'Page details':'Sayfa ayrıntıları','Observation identity':'Gözlem kimliği','Identifiers are redacted; distinct observations are retained.':'Tanımlayıcılar gizlenir; farklı gözlemler ayrı tutulur.',
+ 'Loading vulnerability catalog':'Güvenlik kataloğu yükleniyor',
+ 'Assessment is incomplete. Findings and coverage may change.':'Değerlendirme tamamlanmadı. Bulgular ve kapsam değişebilir.',
+ 'Discovery desk':'Web keşfi','Recent discovered paths':'Son keşfedilen yollar','View all discovered paths':'Tüm keşfedilen yolları incele',
+ 'Successful responses':'Başarılı yanıtlar','Redirects':'Yönlendirmeler','HTTP errors':'HTTP hataları','Observed content':'Gözlenen içerik',
+ 'Engine reporting':'Motor veri gönderiyor','Waiting for engine activity':'Motor etkinliği bekleniyor','Live updates delayed':'Canlı veri gecikti',
+ 'Last successful update':'Son başarılı güncelleme','Active requests':'Etkin istekler','Current stage':'Geçerli aşama',
+ 'Waiting for the first page response. Discovery results will appear here as the engine publishes them.':'İlk sayfa yanıtı bekleniyor. Motor gözlemleri yayımladıkça bulunan yollar burada görünecek.',
+ 'Response distribution covers the visible inventory, not all requests.':'Yanıt dağılımı görünen envanteri kapsar; tüm isteklerin dağılımı değildir.',
+ 'Scan status is unavailable until the engine reconnects.':'Motorla bağlantı kurulana kadar güncel tarama durumu bilinmiyor.',
+ 'Recorded results are partial.':'Kaydedilen sonuçlar kısmidir.','Browser event preview':'Tarayıcı olay önizlemesi',
+ 'Download the evidence export for the full ledger.':'Tam kayıt için kanıtları dışa aktarın.',
+ "Crawler discovery":"Crawler · sayfa keşfi",
+ "Cumo security checks":"Cumo · güvenlik kontrolleri",
+ "Discovering pages and inputs":"Sayfalar ve girdiler keşfediliyor",
+ "Page and input inventory":"Sayfa ve girdi envanteri",
+ "Links, forms and response checks are collected during discovery.":"Keşif sırasında bağlantılar, formlar ve yanıt kontrolleri toplanır.",
+ "Active checks follow discovery. Final findings are saved after service analysis.":"Aktif kontroller keşiften sonra çalışır. Nihai bulgular servis analizi sonunda kaydedilir.",
+ "Rule execution evidence":"Kural çalışma kayıtları",
+ "Evaluating rules":"Kurallar değerlendiriliyor",
+ "Response checks":"Yanıt kontrolü",
+ "Risk indicators":"Risk göstergesi",
+ "Observations":"Gözlem",
+ "Catalog evaluations":"Katalog değerlendirmesi",
+ "Observations are not vulnerabilities. No match does not prove safety; unavailable evidence is not a passed check.":"Gözlemler güvenlik açığı değildir. Eşleşme olmaması güvenli olduğunu kanıtlamaz; eksik kanıt başarılı kontrol sayılmaz.",
+ "No execution evidence recorded yet.":"Henüz kural çalışma kaydı yok.",
+ "Check execution details":"Kontrol ayrıntıları",
+ "No eligible inputs":"Uygun girdi yok",
+ "eligible inputs":"uygun girdi",
+ "No match in recorded evidence":"Kayıtlı kanıtta eşleşme yok",
+ 'Scan controls':'Tarama kontrolleri','Review findings':'Bulguları incele','Report':'Rapor'
+});
+let webScanUpdatedAt=0;
+const webScanTaskUpdatedAt=new Map();
+let webScanTab='overview',webScanLaunchOpen=false,webScanSiteSearch='',webScanSiteOrigin='all',webScanSitePage=0;
+const WEB_SCAN_TABS=[['overview','Scan overview','scan-overview'],['findings','Findings explorer','findings'],['structure','Site structure','scan-structure'],['statistics','Scan statistics','analysis'],['events','Scan events','activity']];
+function webScanReports(task){return webScanTaskServices(task).flatMap(service=>(service.fingerprint?.web_scans||[]).map(report=>({...report,host:service.host,port:service.port})));}
+function webScanInventory(task){
+ const rows=new Map();
+ for(const report of webScanReports(task))for(const observation of report.pages||[]){
+  if(observation.kind&&observation.kind!=='page')continue;
+  const origin=report.origin||'',key=origin+'|'+(observation.identity_hash||observation.url||observation.path);
+  rows.set(key,{...observation,key,origin,source:'Cumo engine'});
+ }
+ for(const report of task?.live_scan?.web||[])for(const observation of report.preview||[]){
+  const key=report.origin+'|'+(observation.identity_hash||observation.path);
+  if(!rows.has(key))rows.set(key,{...observation,key,origin:report.origin,source:'Cumo engine'});
+ }
+ return [...rows.values()];
+}
+function webScanControls(task){
+ const extra=`data-id="${attr(task.id)}"`,buttons=[];
+ if(task.status==='running')buttons.push(button('task-pause',tr('Pause scan'),'scan-pause',false,extra));
+ if(task.status==='paused')buttons.push(button('task-resume',tr('Resume scan'),'scan-start',true,extra));
+ if(['running','paused','queued'].includes(task.status))buttons.push(button('task-stop',tr('Stop scan'),'scan-stop',false,extra));
+ buttons.push(button('task-restart',tr('Restart scan'),'scan-restart',false,extra+(task.restart_pending?' disabled':'')));
+ return buttons.join('');
+}
+function webScanWorkspaceHeader(task){
+ const candidates=webScanCandidateTasks();if(!candidates.some(row=>row.id===task.id))candidates.unshift(task);
+ return `<header class="web-scan-workspace-head"><div class="web-scan-task-heading"><span class="section-index">CUMO / WEB SCAN</span><h2>${esc(task.name||task.id)}</h2><p class="mono">${esc(task.targets)}</p></div><div class="web-scan-workspace-actions"><label class="web-scan-task-picker"><span>${tr('Web scan task')}</span><select id="web-scan-task-select" aria-label="${attr(tr('Select web scan task'))}">${candidates.map(row=>`<option value="${attr(row.id)}" ${row.id===task.id?'selected':''}>${esc(webScanTaskLabel(row))}</option>`).join('')}</select></label><div class="actions" aria-label="${attr(tr('Scan controls'))}">${badge(task.status)}${webScanControls(task)}${['running','paused'].includes(task.status)?button('web-scan-speed',tr('Live speed'),'scan-speed'):''}</div></div></header>`;
+}
+function webScanRiskPanel(task){
+ const rows=webScanFindingsFor(task),open=rows.filter(row=>!['resolved','not_applicable','accepted'].includes(row.status)),levels=['critical','high','medium','low','info'];
+ const counts=levels.map(level=>open.filter(row=>row.severity===level).length),highest=levels.find((_,index)=>counts[index])||'',active=['queued','running','paused'].includes(task.status);
+ const title=highest?tr(highest):tr(active?'Results pending':'No findings reported');
+ return `<section class="panel web-scan-risk" data-severity="${attr(highest||'unassessed')}"><div class="panel-body"><p class="section-index">${tr('Highest reported severity')}</p><div class="web-scan-risk-title">${icon('scan-overview')}<h3>${esc(title)}</h3></div><p class="muted">${tr(highest?'Findings need review; severity is not proof of exploitability.':active?'Assessment is incomplete. Findings and coverage may change.':'No findings recorded yet.')}</p><div class="web-severity-strip" aria-label="${attr(tr('Findings by severity'))}">${levels.map((level,index)=>`<button type="button" data-action="web-scan-severity" data-severity="${level}" class="severity-count ${level}" aria-label="${attr(tr(level)+' '+counts[index])}"><strong>${counts[index]}</strong><span>${esc(tr(level))}</span></button>`).join('')}</div><button class="text-link" data-action="web-scan-tab" data-tab="findings">${tr('Review findings')} ${icon('arrow')}</button></div></section>`;
+}
+function webScanCurrentPhase(task){
+ const active=(task.live_scan?.web||[]).filter(row=>row.phase!=='complete');
+ const phases=[...new Set(active.map(row=>row.phase))];
+ return phases.length?phases.map(phase=>tr(({crawl:'Crawler discovery',browser:'Isolated browser discovery',detection:'Cumo security checks'})[phase]||phase)).join(' · '):tr(task.phase||'discovery');
+}
+function webScanTargetPanel(task){
+ const reports=webScanReports(task),services=webScanTaskServices(task),sessions=task.advanced?.web_scanner?.sessions||[];
+ const facts=[['Targets',task.targets],['Scope',reports.length?Array.from(new Set(reports.map(report=>report.origin))).join('\n'):tr('Same origin')],['Authentication',sessions.length?tr('Configured sessions')+' · '+sessions.length:tr('Anonymous')],['Recorded services',String(services.length)],['Created',date(task.created_at)]];
+ return `<section class="panel web-scan-target-info"><div class="panel-header"><h3>${tr('Target information')}</h3></div><dl class="web-scan-facts">${facts.map(([label,value])=>`<div><dt>${esc(tr(label))}</dt><dd>${esc(value||tr('Not reported yet'))}</dd></div>`).join('')}</dl></section>`;
+}
+function webScanSummaryMetrics(task){
+ const requests=webScanRequestCounts(task),pages=webScanPageCount(task),metrics=task.live_scan,rate=metrics?(task.phase==='nuclei'?metrics.nuclei_rate:metrics.operations_per_second):null;
+ const values=[['Elapsed',webScanElapsed(task)||null],['Requests',requests?.total],['Measured speed',rate==null?null:Number(rate).toLocaleString(undefined,{maximumFractionDigits:1})],['Discovered pages',pages]];
+ return `<div class="web-scan-summary-metrics">${values.map(([label,value])=>`<div><span>${esc(tr(label))}</span><strong>${value==null?webScanNotReported():esc(typeof value==='number'?value.toLocaleString():value)}</strong>${label==='Measured speed'?`<small>${tr('operations/s')}</small>`:''}</div>`).join('')}</div>`;
+}
+function webScanStatusBanner(task){
+ const observedAt=webScanTaskUpdatedAt.get(task.id)||webScanUpdatedAt;
+ const stale=disconnected||(['queued','running','paused'].includes(task.status)&&observedAt>0&&Date.now()-observedAt>15000),running=task.status==='running',metrics=task.live_scan;
+ const receiving=running&&metrics&&(Number(metrics.in_flight)>0||Number(metrics.operations_per_second)>0);
+ const title=stale?'Live updates delayed':({running:'Scan in progress',paused:'Scan paused',queued:'Scan queued',completed:'Scan completed',interrupted:'Scan interrupted',stopped:'Scan stopped',failed:'Scan failed',cancelled:'Scan cancelled',canceled:'Scan cancelled',limited:'Scan limited',partial:'Scan partial'})[task.status]||task.status;
+ const detail=stale?'Scan status is unavailable until the engine reconnects.':task.status==='queued'?(task.waiting_reason||'Waiting for the engine'):running?(receiving?'Engine reporting':'Waiting for engine activity'):task.status==='completed'?'The scan finished. Counts reflect recorded evidence; completion does not prove every route was reachable.':'Recorded results are partial.';
+ return `<section id="web-scan-status-banner" class="web-scan-status-banner" data-status="${attr(stale?'stale':task.status)}" aria-label="${attr(tr('Scan status'))}"><div class="web-scan-status-symbol">${icon(stale?'activity':running?'scan-start':task.status==='paused'?'scan-pause':'scan-overview')}</div><div class="web-scan-status-copy"><h3>${esc(tr(title))}</h3><p>${esc(tr(detail))}</p></div><dl><div><dt>${tr('Current stage')}</dt><dd>${esc(webScanCurrentPhase(task))}</dd></div><div><dt>${tr('Active requests')}</dt><dd>${metrics?Number(metrics.in_flight||0):'—'}</dd></div><div><dt>${tr('Last successful update')}</dt><dd>${observedAt?new Date(observedAt).toLocaleTimeString(state.settings?.language==='tr'?'tr-TR':'en-GB'):'—'}</dd></div></dl></section>`;
+}
+function updateWebScanStatus(){const node=document.getElementById('web-scan-status-banner');if(node){const task=currentWebScanTask();if(task)node.outerHTML=webScanStatusBanner(task);}}
+setInterval(updateWebScanStatus,1000);
+function webScanDiscoveryDesk(task){
+ const inventory=webScanInventory(task),recent=inventory.slice(-8).reverse();
+ const distribution=[['Successful responses',inventory.filter(row=>row.status>=200&&row.status<300).length,'success'],['Redirects',inventory.filter(row=>row.status>=300&&row.status<400).length,'redirect'],['HTTP errors',inventory.filter(row=>row.status>=400).length,'error']];
+ const types=[...new Set(inventory.map(row=>row.media_type).filter(Boolean))];
+ return `<section class="panel web-discovery-desk"><div class="panel-header"><div><span class="section-index">${tr('Discovery desk')}</span><h3>${tr('Recent discovered paths')}</h3></div><button class="button" data-action="web-scan-tab" data-tab="structure">${tr('View all discovered paths')}${icon('arrow')}</button></div><div class="web-discovery-distribution" aria-label="${attr(tr('HTTP status'))}">${distribution.map(([label,count,tone])=>`<div class="${tone}"><strong>${count.toLocaleString()}</strong><span>${tr(label)}</span><div class="web-response-track"><i style="width:${inventory.length?count/inventory.length*100:0}%"></i></div></div>`).join('')}</div><p class="web-discovery-caption">${tr('Response distribution covers the visible inventory, not all requests.')}</p>${recent.length?`<ul class="web-discovery-paths">${recent.map(row=>`<li><span class="http-code http-${Math.floor(Number(row.status||0)/100)}">${esc(row.status||'—')}</span><button class="text-link" data-action="web-scan-page" data-key="${attr(row.key)}"><strong class="mono">${esc(row.path||'/')}</strong><span>${esc(row.origin)}</span></button><span class="web-content-type">${esc(row.media_type||'—')}</span></li>`).join('')}</ul>`:empty('scan-structure',tr('No page inventory yet'),tr('Waiting for the first page response. Discovery results will appear here as the engine publishes them.'))}${types.length?`<footer><span>${tr('Observed content')}</span>${types.map(type=>`<span class="badge outline">${esc(type)}</span>`).join('')}</footer>`:''}</section>`;
+}
+function webScanExecutionPanel(task){
+ const live=task.live_scan?.web||[],contexts=live.length?live:(task.web_execution||[]);
+ const checks=contexts.flatMap(row=>row.rule_checks||[]);
+ const ledger=webScanTaskServices(task).flatMap(service=>service.fingerprint?.rule_evaluations||[]);
+ const total=key=>checks.reduce((sum,row)=>sum+Number(row[key]||0),0);
+ const labels={pending:'Pending',running:'Running',disabled:'Disabled',no_candidates:'No eligible inputs',not_assessed:'Not assessed',partial:'Partial',evaluated:'Evaluated'};
+ const titles={reflection:'Reflection',markup:'HTML injection',sql:'SQL errors',sql_diff:'SQL differential',traversal:'Path traversal',template:'Template injection',nosql:'NoSQL',ssrf:'SSRF',xss_execution:'Browser XSS',command:'Command injection',crlf:'HTTP header injection',ldap:'LDAP',xpath:'XPath',xxe:'XML external entities',stored_xss:'Stored XSS'};
+ const active=live.filter(row=>row.phase!=='complete'),crawling=active.some(row=>['crawl','browser'].includes(row.phase)),detecting=active.some(row=>row.phase==='detection');
+ return `<section class="panel web-execution"><div class="web-execution-stages"><div class="${crawling?'is-active':''}"><span class="section-index">01 · ${tr('Crawler discovery')}</span><h3>${tr(crawling?'Discovering pages and inputs':'Page and input inventory')}</h3><p>${tr('Links, forms and response checks are collected during discovery.')}</p></div><div class="${detecting?'is-active':''}"><span class="section-index">02 · ${tr('Cumo security checks')}</span><h3>${detecting?esc(active.filter(row=>row.active_check).map(row=>titles[row.active_check]||row.active_check).join(' · ')||tr('Evaluating rules')):tr('Rule execution evidence')}</h3><p>${tr('Active checks follow discovery. Final findings are saved after service analysis.')}</p></div></div><div class="web-execution-counts">${[['Response checks',total('evaluated')],['Risk indicators',total('indicators')],['Observations',total('observed')],['Not assessed',total('unassessed')],['Catalog evaluations',ledger.length]].map(([label,count])=>`<div><strong>${count.toLocaleString()}</strong><span>${tr(label)}</span></div>`).join('')}</div><p class="web-execution-note">${tr('Observations are not vulnerabilities. No match does not prove safety; unavailable evidence is not a passed check.')}</p>${!contexts.length&&!ledger.length?`<p class="web-execution-note">${tr('No execution evidence recorded yet.')}</p>`:''}<details><summary>${tr('Check execution details')}</summary>${contexts.map(context=>`<h4 class="mono">${esc(context.origin)}</h4><div class="web-check-families">${(context.families||[]).map(row=>`<div data-state="${attr(row.state)}"><strong>${esc(titles[row.id]||row.id)}</strong><span>${tr(labels[row.state]||'Not assessed')}</span><small>${row.evaluated==null?'—':Number(row.evaluated)} / ${row.candidates==null?'—':Number(row.candidates)} ${tr('eligible inputs')}</small></div>`).join('')}</div>${(context.rule_checks||[]).length?table([tr('Rule'),tr('Response checks'),tr('Risk indicators'),tr('Observations'),tr('Not assessed')],context.rule_checks.map(row=>`<tr><td>${esc(row.title)}</td><td>${Number(row.evaluated)}</td><td>${Number(row.indicators)}</td><td>${Number(row.observed)}</td><td>${Number(row.unassessed)}</td></tr>`)):''}`).join('')}${ledger.length?table([tr('Rule'),tr('Result')],ledger.map(row=>`<tr><td>${esc(row.title)}</td><td>${tr(row.matched?'Matched':'No match in recorded evidence')}</td></tr>`)):''}</details></section>`;
+}
+function webScanOverview(task){
+ return `${webScanSummaryMetrics(task)}${webScanExecutionPanel(task)}<div class="web-scan-main-grid"><div class="web-scan-discovery-column">${webScanDiscoveryDesk(task)}${webScanSuggestionsPanel(task)}</div><aside class="web-scan-evidence-column">${webScanRiskPanel(task)}<section class="panel web-scan-recent-findings"><div class="panel-body">${webScanLiveFeed(task)}</div></section></aside></div>${['running','paused','queued'].includes(task.status)?liveSpeedPanel(task):''}<details class="web-scan-target-details"><summary>${tr('Target information')}</summary>${webScanTargetPanel(task)}</details>`;
+}
+function webScanSitePanel(task){
+ const all=webScanInventory(task),origins=[...new Set(all.map(row=>row.origin))],query=webScanSiteSearch.toLowerCase();
+ const rows=all.filter(row=>(webScanSiteOrigin==='all'||row.origin===webScanSiteOrigin)&&(!query||[row.origin,row.path,row.status,row.media_type].join(' ').toLowerCase().includes(query))).sort((a,b)=>(a.origin+a.path).localeCompare(b.origin+b.path));
+ const pages=Math.max(1,Math.ceil(rows.length/50));webScanSitePage=Math.min(webScanSitePage,pages-1);
+ const visible=rows.slice(webScanSitePage*50,webScanSitePage*50+50);
+ return `<section class="panel web-scan-site"><div class="panel-header"><div><h3>${tr('Site structure')}</h3><p>${tr('Identifiers are redacted; distinct observations are retained.')}</p>${(task.live_scan?.web||[]).some(row=>row.pages>row.preview?.length)?`<p>${tr('Live preview shows recent observations; counters cover the full scan. The full inventory remains available in the saved results.')}</p>`:''}</div><span class="badge outline">${rows.length.toLocaleString()}</span></div><div class="web-scan-site-toolbar"><label><span>${tr('Search discovered paths')}</span><input id="web-scan-site-search" type="search" value="${attr(webScanSiteSearch)}" placeholder="/products/"></label><label><span>${tr('Origin')}</span><select id="web-scan-site-origin"><option value="all">${tr('All targets')}</option>${origins.map(origin=>`<option value="${attr(origin)}" ${origin===webScanSiteOrigin?'selected':''}>${esc(origin)}</option>`).join('')}</select></label></div>${visible.length?table([tr('Path'),tr('HTTP status'),tr('Content type'),tr('Origin')],visible.map(row=>`<tr><td><button class="text-link mono" data-action="web-scan-page" data-key="${attr(row.key)}">${icon('scan-structure')}${esc(row.path||'/')}</button></td><td><span class="http-code http-${Math.floor(Number(row.status||0)/100)}">${esc(row.status??tr('Not reported yet'))}</span></td><td>${esc(row.media_type||tr('Not reported yet'))}</td><td class="mono">${esc(row.origin)}</td></tr>`),'web-scan-site-table'):empty('scan-structure',tr('No page inventory yet'),tr('Page inventory will appear as observations are published.'))}<div class="web-scan-pagination"><span>${rows.length.toLocaleString()} ${tr('Discovered pages')} · ${webScanSitePage+1}/${pages}</span><div class="actions">${button('web-scan-site-page',tr('Previous'),'arrow',false,`data-page="${webScanSitePage-1}" ${webScanSitePage===0?'disabled':''}`)}${button('web-scan-site-page',tr('Next'),'arrow',false,`data-page="${webScanSitePage+1}" ${webScanSitePage+1>=pages?'disabled':''}`)}</div></div></section>`;
+}
+function webScanStatistics(task){
+ const reports=webScanReports(task),coverage={};
+ for(const report of reports)for(const [key,value] of Object.entries(report.coverage||{}))if(typeof value==='number')coverage[key]=(coverage[key]||0)+value;
+ const counters=[['Requests',reports.reduce((sum,report)=>sum+Number(report.requests||0),0)],['Discovered pages',webScanPageCount(task)],['Pending paths',coverage.pending],['Transport failures',coverage.failures]];
+ return webScanAnalysisPanel(task)+`<section class="panel web-scan-coverage"><div class="panel-header"><h3>${tr('Recorded coverage')}</h3></div><div class="web-scan-summary-metrics">${counters.map(([label,value])=>`<div><span>${tr(label)}</span><strong>${value==null||!reports.length?webScanNotReported():Number(value).toLocaleString()}</strong></div>`).join('')}</div>${reports.map(report=>`<details><summary>${esc(report.origin||tr('Not reported yet'))} · ${esc(tr(report.status||'Not reported yet'))}</summary><ul>${(report.limitations||[]).map(reason=>`<li>${esc(reason)}</li>`).join('')}</ul></details>`).join('')}</section>`;
+}
+function webScanEventBelongs(event,id){
+ if(!id)return false;
+ const message=String(event.message||'');
+ // Match the same Unicode-aware task-id boundaries as task_log::belongs.
+ const boundary=value=>!value||!/[\p{Alphabetic}\p{N}_-]/u.test(value);
+ let at=message.indexOf(id);
+ while(at!==-1){if(boundary([...message.slice(0,at)].at(-1))&&boundary([...message.slice(at+id.length)][0]))return true;at=message.indexOf(id,at+id.length);}
+ return false;
+}
+function webScanTaskEvents(task){return (state.events||[]).filter(event=>webScanEventBelongs(event,task.id)).slice().sort((a,b)=>Number(b.timestamp)-Number(a.timestamp));}
+function webScanEventsPanel(task){
+ const events=webScanTaskEvents(task);
+ return `<section class="panel web-scan-events"><div class="panel-header"><div><h3>${tr('Scan events')}</h3><p>${tr('Only events for the selected task are shown.')}</p></div>${button('task-log-toggle',tr('Show live task log'),'activity',false,`data-id="${attr(task.id)}"`)}</div>${events.length?`<ol>${events.map(event=>`<li><time>${date(event.timestamp)}</time><span>${esc(localizeText(event.message))}</span></li>`).join('')}</ol>`:empty('activity',tr('No task events recorded yet'),tr('Only events for the selected task are shown.'))}</section>`;
+}
+function webScanActivateTab(tab,focus=false){
+ if(!WEB_SCAN_TABS.some(([key])=>key===tab))return;
+ webScanTab=tab;
+ for(const button of document.querySelectorAll('[data-scan-tab]')){const selected=button.dataset.scanTab===tab;button.setAttribute('aria-selected',String(selected));button.tabIndex=selected?0:-1;if(selected&&focus)button.focus();}
+ for(const panel of document.querySelectorAll('[data-web-scan-panel]'))panel.hidden=panel.dataset.webScanPanel!==tab;
+}
+function webScanTaskWorkspace(task){
+ const panels={overview:webScanOverview(task),findings:webScanFindingsPanel(task),structure:webScanSitePanel(task),statistics:webScanStatistics(task),events:webScanEventsPanel(task)};
+ return `<section class="web-scan-workspace web-scan-live" data-task="${attr(task.id)}" aria-label="${attr(tr('Live scan flow'))}">${webScanWorkspaceHeader(task)}${webScanStatusBanner(task)}${webScanTimeline(task)}<nav class="web-scan-tabs" role="tablist" aria-label="${attr(tr('Web scan'))}">${WEB_SCAN_TABS.map(([key,label,ico])=>`<button type="button" id="web-scan-tab-${key}" role="tab" data-scan-tab="${key}" data-action="web-scan-tab" data-tab="${key}" aria-controls="web-scan-panel-${key}" aria-selected="${webScanTab===key}" tabindex="${webScanTab===key?0:-1}">${icon(ico)}${esc(tr(label))}${key==='findings'?`<span class="tab-count">${webScanFindingsFor(task).length}</span>`:''}</button>`).join('')}</nav>${WEB_SCAN_TABS.map(([key])=>`<div role="tabpanel" id="web-scan-panel-${key}" data-web-scan-panel="${key}" aria-labelledby="web-scan-tab-${key}" ${webScanTab===key?'':'hidden'}>${panels[key]}</div>`).join('')}</section>`;
+}
+document.addEventListener('input',event=>{if(event.target.id==='web-scan-site-search'){webScanSiteSearch=event.target.value;webScanSitePage=0;const panel=document.getElementById('web-scan-panel-structure');const at=event.target.selectionStart;panel.innerHTML=webScanSitePanel(currentWebScanTask());const input=document.getElementById('web-scan-site-search');input.focus();if(at!=null)input.setSelectionRange(at,at);}});
+document.addEventListener('change',event=>{if(event.target.id==='web-scan-site-origin'){webScanSiteOrigin=event.target.value;webScanSitePage=0;render();}});
+document.addEventListener('keydown',event=>{
+ const tab=event.target.dataset?.scanTab;if(!tab||!['ArrowLeft','ArrowRight','Home','End'].includes(event.key))return;
+ event.preventDefault();const keys=WEB_SCAN_TABS.map(([key])=>key),index=keys.indexOf(tab);
+ webScanActivateTab(event.key==='Home'?keys[0]:event.key==='End'?keys.at(-1):keys[(index+(event.key==='ArrowRight'?1:-1)+keys.length)%keys.length],true);
+});
+
 function webScanLivePanel(task){
   if(!task)return `<section class="panel web-scan-live" aria-label="${attr(tr('Live scan flow'))}"><div class="panel-header"><div><h2>${tr('Live scan flow')}</h2></div></div>${empty('globe',tr('No web-scan tasks yet'),tr('Start a web scan above. The live flow and explorer activate when a web-scan task exists.'),button('web-scan-start','Start web scan','play',true))}</section>`;
-  const candidates=webScanCandidateTasks();
-  if(!candidates.some(candidate=>candidate.id===task.id))candidates.unshift(task);
-  const options=candidates.map(candidate=>`<option value="${attr(candidate.id)}" ${candidate.id===task.id?'selected':''}>${esc(webScanTaskLabel(candidate))}</option>`).join('');
-  const counts=webScanFindingCounts(task);
-  const requests=webScanRequestCounts(task);
-  const pages=webScanPageCount(task);
-  const elapsed=webScanElapsed(task);
-  const controls=[];
-  if(task.status==='running')controls.push(button('task-pause','Pause scan','pause',false,`data-id="${attr(task.id)}"`));
-  if(task.status==='paused')controls.push(button('task-resume','Resume scan','play',false,`data-id="${attr(task.id)}"`));
-  if(['running','paused','queued'].includes(task.status))controls.push(button('task-stop','Stop scan','stop',false,`data-id="${attr(task.id)}"`));
-  controls.push(button('web-scan-refresh','Refresh status','refresh'));
-  const metrics=[
-    ['Phase',task.phase?esc(tr(task.phase)):webScanNotReported()],
-    ['HTTP pages',pages===null?webScanNotReported():`<span class="mono">${pages}</span>`],
-    ['Requests',requests===null?webScanNotReported():`<span class="mono">${requests.total}</span><small>${tr('Cumo engine')}: ${requests.cumo} · ${tr('Nuclei')}: ${requests.nuclei}</small>`],
-    ['Elapsed',elapsed?`<span class="mono">${esc(elapsed)}</span><small>${tr('Since queued')}</small>`:webScanNotReported()],
-    ['Cumo findings',counts===null?webScanNotReported():`<span class="mono">${counts.cumo}</span>`],
-    ['Nuclei findings',counts===null?webScanNotReported():`<span class="mono">${counts.nuclei}</span>`]
-  ];
-  return `<section class="panel web-scan-live" data-task="${attr(task.id)}" aria-label="${attr(tr('Live scan flow'))}"><div class="panel-header"><div><h2>${tr('Live scan flow')}</h2><p><strong>${esc(task.name||task.id)}</strong> · <span class="mono">${esc(task.targets)}</span></p></div><div class="actions web-scan-live-actions"><label class="web-scan-task-picker"><span>${tr('Web scan task')}</span><select id="web-scan-task-select" aria-label="${attr(tr('Select web scan task'))}">${options}</select></label>${badge(task.status)}</div></div>
-    <div class="panel-body">${webScanStateNotice(task)}${webScanTimeline(task)}${webScanProbesPanel(task)}<div class="web-scan-metrics">${metrics.map(([label,value])=>`<div><span>${tr(label)}</span><strong>${value}</strong></div>`).join('')}</div><div class="actions web-scan-controls">${controls.join('')}</div>${webScanLiveFeed(task)}<p class="muted">${esc(tr('Task selection never starts a scan. Actions use the existing task endpoints.'))}</p></div></section>`;
+  return webScanTaskWorkspace(task);
 }
 function webScanSortHeader(key,label){
   const active=webScanFilters.sort===key,direction=active?(webScanFilters.dir==='asc'?'ascending':'descending'):'none';
@@ -1526,13 +1825,34 @@ function webScanView(){
   syncWebScanScope();
   const task=currentWebScanTask();
   if(webScanFilters.task!==(task?.id||''))webScanFilters=webScanFilterDefaults(task?.id||'');
-  return heading(tr('Web scan'),tr('Scan one or more targets with a profile, follow the phases live, and review Cumo and optional Nuclei findings.'),button('web-scan-refresh','Refresh status','refresh'))+
-    webScanLauncherPanel()+webScanLivePanel(task)+webScanFindingsPanel(task)+webScanAnalysisPanel(task)+webScanExportPanel(task);
+  return heading(tr('Web scan'),tr('Scan one or more targets with a profile, follow the phases live, and review Cumo and optional Nuclei findings.'),button('web-scan-open-launcher',tr('New web scan'),'plus',true)+button('web-scan-refresh','Refresh status','refresh'))+
+    (task?`<details class="web-scan-new-draft" data-view-key="web-scan-new-draft" ${webScanLaunchOpen?'open':''}><summary>${tr('New web scan')}</summary>${webScanLauncherPanel()}</details>`:webScanLauncherPanel())+webScanLivePanel(task)+webScanExportPanel(task);
 }
 function selectWebScanTask(id){
   webScanTaskId=state.tasks.some(task=>task.id===id)?id:'';
-  webScanFilters=webScanFilterDefaults(webScanTaskId);
+  webScanFilters=webScanFilterDefaults(webScanTaskId);webScanSitePage=0;webScanSiteOrigin='all';webScanSiteSearch='';
   if(page==='web-scan')render();
+}
+async function refreshWebScanTask(){
+ const selected=currentWebScanTask();if(!selected)return;
+ const generation=refreshGeneration,sequence=++refreshSequence,id=selected.id,workspace=currentWorkspaceId();
+ refreshInFlight++;
+ try{
+  const result=await api(`/api/tasks/${encodeURIComponent(id)}/workspace`);
+  if(generation!==refreshGeneration||sequence!==refreshSequence||workspace!==currentWorkspaceId()||currentWebScanTask()?.id!==id)return;
+  if(result.task?.id!==id)throw new Error('Invalid task workspace response');
+  const next=result.task;
+  for(const preview of next.web_event_previews||[]){const browser=next.assets?.[preview.asset_index]?.services?.[preview.service_index]?.fingerprint?.web_scans?.[preview.report_index]?.browser;if(browser)Object.defineProperty(browser,'event_preview_total',{value:preview.event_count,enumerable:false});}
+  notifyTaskCompletions(state,{tasks:[next]});
+  state.tasks=state.tasks.map(task=>task.id===id?next:task);
+  state.events=[...(state.events||[]).filter(event=>!webScanEventBelongs(event,id)),...(result.events||[])];
+  webScanTaskUpdatedAt.set(id,Date.now());disconnected=false;updateRunningTaskCount();
+  document.getElementById('connection-status').textContent=tr('Engine connected');
+  if(page==='web-scan')render();updateLiveSpeedCharts();
+ }catch(error){
+  if(generation!==refreshGeneration||sequence!==refreshSequence||workspace!==currentWorkspaceId()||currentWebScanTask()?.id!==id)return;
+  disconnected=true;document.getElementById('connection-status').textContent=tr('Engine disconnected');updateWebScanStatus();
+ }finally{refreshInFlight--;}
 }
 function webScanLifecycle(){
   if(page!=='web-scan'){webScanStopPolling();return;}
@@ -1545,7 +1865,7 @@ function webScanLifecycle(){
     if(page!=='web-scan'||document.hidden||webScanBusy){webScanStopPolling();return;}
     const selected=currentWebScanTask();
     if(!selected||!['queued','running','paused'].includes(selected.status)){webScanStopPolling();return;}
-    if(!busy&&!refreshInFlight)refresh(true);
+    if(!busy&&!refreshInFlight)refreshWebScanTask();
   },2000);
 }
 async function downloadWebScanReport(kind){
@@ -1568,6 +1888,15 @@ document.addEventListener('click',async event=>{
   const action=element.dataset.action;if(!action?.startsWith('web-scan-'))return;
   event.preventDefault?.();
   try{
+    if(action==='web-scan-tab'){webScanActivateTab(element.dataset.tab);return;}
+    if(action==='web-scan-speed'){webScanActivateTab('overview');document.querySelector('[data-speed-task] [data-speed-key=operations_per_second]:not(:disabled),[data-speed-task] [data-speed-key=concurrency]')?.focus();return;}
+    if(action==='web-scan-open-launcher'){webScanLaunchOpen=true;const draft=document.querySelector('.web-scan-new-draft');if(draft)draft.open=true;document.getElementById('web-scan-targets')?.focus();return;}
+    if(action==='web-scan-severity'){webScanFilters.severity=element.dataset.severity;webScanFilters.page=0;webScanTab='findings';render();return;}
+    if(action==='web-scan-site-page'){webScanSitePage=Math.max(0,Number(element.dataset.page)||0);render();return;}
+    if(action==='web-scan-page'){
+      const row=webScanInventory(currentWebScanTask()).find(row=>row.key===element.dataset.key);if(!row)return;
+      showDialog(dialogHeader(tr('Page details'),esc(row.origin))+`<div class="dialog-body"><h3 class="mono">${esc(row.path)}</h3><dl class="web-scan-facts"><div><dt>${tr('HTTP status')}</dt><dd>${esc(row.status)}</dd></div><div><dt>${tr('Content type')}</dt><dd>${esc(row.media_type||tr('Not reported yet'))}</dd></div><div><dt>${tr('Observation identity')}</dt><dd class="mono">${esc(row.identity_hash||tr('Not reported yet'))}</dd></div></dl><p class="muted">${tr('Identifiers are redacted; distinct observations are retained.')}</p></div>`);return;
+    }
     if(action==='web-scan-preview'){await previewWebScan();return;}
     if(action==='web-scan-start'){await startWebScan();return;}
     if(action==='web-scan-load-file'){document.getElementById('web-scan-target-file')?.click();return;}
@@ -1687,7 +2016,23 @@ async function openTaskLog(id){
 }
 
 let taskStatusScope='all',taskPage=0;
-function tasksView(){const tasks=state.tasks.filter(t=>matches(t.name,t.targets,t.status)&&(taskStatusScope==='all'||t.status===taskStatusScope)),pages=Math.max(1,Math.ceil(tasks.length/50));taskPage=Math.min(taskPage,pages-1);return heading('Scan tasks','Plan discoveries, follow progress, and revisit previous results.',button('import','Import tasks','upload')+button('compare-scans','Compare scans','compare')+button('new-scan','New scan','plus',true))+adScanView()+(typeof safeScanForm==='function'?safeScanForm():'')+`<section class="panel"><div class="panel-header"><h2>Task history & queue</h2><label class="task-status-filter">${tr('Task status')} <select id="task-status-scope" aria-label="${attr(tr('Task status'))}">${['all',...new Set([...state.tasks.map(t=>t.status),...(taskStatusScope==='all'?[]:[taskStatusScope])])].map(status=>`<option value="${attr(status)}" ${taskStatusScope===status?'selected':''}>${status==='all'?tr('All statuses'):esc(tr(status.charAt(0).toUpperCase()+status.slice(1)))}</option>`).join('')}</select></label><span class="badge outline">${tasks.length} tasks</span></div>${tasks.length?table(['Task / scope','Status','Last activity','Progress','Assets','Actions'],tasks.slice(taskPage*50,(taskPage+1)*50).map(t=>`<tr class="${['running','paused','queued'].includes(t.status)?'task-row-live':''}"><td><button class="text-link" data-action="task-detail" data-id="${attr(t.id)}"><strong>${esc(t.name)}</strong></button><small class="mono">${esc(t.targets.slice(0,55))}${t.targets.length>55?'…':''}</small></td><td>${badge(t.status)}${t.error?'<small class="error-inline">Scan error · open details</small>':''}${t.status==='running'&&t.phase?`<small>${esc(localizeText(t.phase))}</small>`:''}${nvdScanWaiting(t)?'<small>Waiting for the initial NVD catalog</small>':''}</td><td><div class="task-timing">${taskTiming(t)}</div></td><td>${scanProgressBar(t)}</td><td>${t.assets.length}</td><td><div class="task-row-actions">${nextScanAction(t)}${button('task-live-log','Live logs','activity',false,`data-id="${attr(t.id)}"`)}${scanActions(t,true)}</div></td></tr>`),'task-table'):empty('tasks',query||taskStatusScope!=='all'?'No matching tasks':'Ready for your first discovery',query||taskStatusScope!=='all'?'Change the search or task status filter.':'Enter a host, an IP range or a subnet. Your scan history will appear here.',button('new-scan','Create a scan task','plus',true))}${pages>1?`<div class="panel-footer"><span>${taskPage+1} / ${pages} · ${tasks.length} ${tr('tasks')}</span><div class="actions">${button('task-page',tr('Previous'),'arrow',false,`data-delta="-1" ${taskPage===0?'disabled':''}`)}${button('task-page',tr('Next'),'arrow',false,`data-delta="1" ${taskPage+1>=pages?'disabled':''}`)}</div></div>`:''}</section>`;}
+Object.assign(trText,{
+ 'Scan activity':'Tarama etkinliği','Matching scan tasks':'Aramayla eşleşen taramalar','In progress':'Çalışıyor','Waiting':'Bekliyor','Needs attention':'İnceleme gerekiyor',
+ 'No active scans':'Etkin tarama yok','Recorded evidence':'Kaydedilen kanıtlar','Recorded findings':'Kaydedilen bulgular','Scan configuration':'Tarama yapılandırması',
+ 'Task status distribution':'Tarama durum dağılımı','Open scan details':'Tarama ayrıntılarını aç','No findings recorded':'Kaydedilmiş bulgu yok'
+});
+function scanActivitySummary(tasks){
+ const groups=[['running','In progress','scan-start'],['waiting','Waiting','clock'],['completed','Completed','check'],['attention','Needs attention','findings']];
+ const category=task=>task.status==='running'?'running':['queued','paused'].includes(task.status)?'waiting':task.status==='completed'?'completed':'attention';
+ const counts=Object.fromEntries(groups.map(([key])=>[key,tasks.filter(task=>category(task)===key).length]));
+ const active=tasks.filter(task=>['running','paused','queued'].includes(task.status)).slice(0,3);
+ return `<section class="scan-activity-summary" aria-label="${attr(tr('Scan activity'))}"><div class="scan-activity-heading"><div><span class="section-index">CUMO / ${tr('Scan activity')}</span><h2>${tr('Task status distribution')}</h2></div><span>${tasks.length.toLocaleString()} ${tr('Matching scan tasks')}</span></div><div class="scan-status-chart" role="img" aria-label="${attr(groups.map(([key,label])=>tr(label)+': '+counts[key]).join(', '))}">${groups.filter(([key])=>counts[key]).map(([key])=>`<span class="tone-${key}" style="flex:${counts[key]}"></span>`).join('')}</div><div class="scan-status-legend">${groups.map(([key,label,ico])=>`<div class="tone-${key}"><span class="scan-legend-icon">${icon(ico)}</span><div><strong>${counts[key].toLocaleString()}</strong><span>${tr(label)}</span></div></div>`).join('')}</div>${active.length?`<div class="scan-active-list">${active.map(task=>`<button class="scan-active-task" data-action="task-detail" data-id="${attr(task.id)}"><span class="scan-active-mark tone-${category(task)}">${icon(task.web_scan?'globe':'network')}</span><span><strong>${esc(task.name||task.id)}</strong><small>${esc(tr(task.waiting_reason||task.phase||task.status))}</small></span>${badge(task.status)}${icon('arrow')}</button>`).join('')}</div>`:`<p class="scan-no-active">${icon('scan-pause')}${tr('No active scans')}</p>`}</section>`;
+}
+function scanEvidenceSummary(task){
+ const summary=taskSummary(task),levels=['critical','high','medium','low','info'];
+ return `<section id="scan-evidence-summary" class="scan-evidence-summary" aria-label="${attr(tr('Recorded evidence'))}"><div class="scan-evidence-counts">${[['assets',summary.assets,'Assets'],['network',summary.services,'Services'],['findings',summary.findings,'Recorded findings']].map(([ico,value,label])=>`<div>${icon(ico)}<strong>${Number(value).toLocaleString()}</strong><span>${tr(label)}</span></div>`).join('')}</div><div class="scan-evidence-severity"><h3>${tr('Findings by severity')}</h3><div class="scan-severity-chart" role="img" aria-label="${attr(levels.map(level=>tr(level)+': '+summary.severities[level]).join(', '))}">${levels.filter(level=>summary.severities[level]).map(level=>`<span class="severity-${level}" style="flex:${summary.severities[level]}"></span>`).join('')}</div>${summary.findings?`<div class="scan-severity-legend">${levels.map(level=>`<span class="severity-${level}"><i></i>${esc(tr(level))}<strong>${summary.severities[level]}</strong></span>`).join('')}</div>`:`<p class="muted">${tr('No findings recorded')}</p>`}</div></section>`;
+}
+function tasksView(){const tasks=state.tasks.filter(t=>matches(t.name,t.targets,t.status)&&(taskStatusScope==='all'||t.status===taskStatusScope)),pages=Math.max(1,Math.ceil(tasks.length/50));taskPage=Math.min(taskPage,pages-1);return heading('Scan tasks','Plan discoveries, follow progress, and revisit previous results.',button('import','Import tasks','upload')+button('compare-scans','Compare scans','compare')+button('new-scan','New scan','plus',true))+scanActivitySummary(state.tasks.filter(t=>matches(t.name,t.targets,t.status)))+adScanView()+(typeof safeScanForm==='function'?safeScanForm():'')+`<section class="panel"><div class="panel-header"><h2>Task history & queue</h2><label class="task-status-filter">${tr('Task status')} <select id="task-status-scope" aria-label="${attr(tr('Task status'))}">${['all',...new Set([...state.tasks.map(t=>t.status),...(taskStatusScope==='all'?[]:[taskStatusScope])])].map(status=>`<option value="${attr(status)}" ${taskStatusScope===status?'selected':''}>${status==='all'?tr('All statuses'):esc(tr(status.charAt(0).toUpperCase()+status.slice(1)))}</option>`).join('')}</select></label><span class="badge outline">${tasks.length} tasks</span></div>${tasks.length?table(['Task / scope','Status','Last activity','Progress','Assets','Actions'],tasks.slice(taskPage*50,(taskPage+1)*50).map(t=>`<tr class="${['running','paused','queued'].includes(t.status)?'task-row-live':''}"><td><button class="text-link" data-action="task-detail" data-id="${attr(t.id)}"><strong>${esc(t.name)}</strong></button><small class="mono">${esc(t.targets.slice(0,55))}${t.targets.length>55?'…':''}</small></td><td>${badge(t.status)}${t.error?'<small class="error-inline">Scan error · open details</small>':''}${t.status==='running'&&t.phase?`<small>${esc(localizeText(t.phase))}</small>`:''}${nvdScanWaiting(t)?'<small>Waiting for the initial NVD catalog</small>':''}</td><td><div class="task-timing">${taskTiming(t)}</div></td><td>${scanProgressBar(t)}</td><td>${t.assets.length}</td><td><div class="task-row-actions">${nextScanAction(t)}${button('task-live-log','Live logs','activity',false,`data-id="${attr(t.id)}"`)}${scanActions(t,true)}</div></td></tr>`),'task-table'):empty('tasks',query||taskStatusScope!=='all'?'No matching tasks':'Ready for your first discovery',query||taskStatusScope!=='all'?'Change the search or task status filter.':'Enter a host, an IP range or a subnet. Your scan history will appear here.',button('new-scan','Create a scan task','plus',true))}${pages>1?`<div class="panel-footer"><span>${taskPage+1} / ${pages} · ${tasks.length} ${tr('tasks')}</span><div class="actions">${button('task-page',tr('Previous'),'arrow',false,`data-delta="-1" ${taskPage===0?'disabled':''}`)}${button('task-page',tr('Next'),'arrow',false,`data-delta="1" ${taskPage+1>=pages?'disabled':''}`)}</div></div>`:''}</section>`;}
 document.addEventListener('change',event=>{if(event.target.id==='task-status-scope'){taskStatusScope=event.target.value;taskPage=0;render();}});
 
 
@@ -2262,7 +2607,7 @@ function nativeWebScanOptions(fields){
   const bfla_checks=enabled&&sessions.length>=2&&!resume&&fields.has('native_web_bfla_checks');
   let bfla_expectations=[];try{bfla_expectations=JSON.parse(fields.get('native_web_bfla_expectations')||'[]');}catch{bfla_expectations=[];}
   let authorization_expectations=[];try{authorization_expectations=JSON.parse(fields.get('native_web_authorization_expectations')||'[]');}catch{authorization_expectations=[];}
-  const result={enabled,max_pages:Number(fields.get('native_web_pages')||8),max_requests:Number(fields.get('native_web_requests')||12),max_depth:Number(fields.get('native_web_depth')||2),max_bytes:Number(fields.get('native_web_kib')||256)*1024,max_seconds:Number(fields.get('native_web_seconds')||10),discover_robots:fields.has('native_web_robots'),discover_sitemap:fields.has('native_web_sitemap'),soft404_checks:fields.has('native_web_soft404'),allow_paths:lines('allow_paths'),deny_paths:lines('deny_paths'),redact_path_keys:lines('redact_path_keys'),redact_identifiers:!enabled||fields.has('native_web_redact_identifiers'),max_query_variants:Number(fields.get('native_web_queries')||0),max_template_variants:Number(fields.get('native_web_templates')||4),max_retries:Number(fields.get('native_web_retries')||0),resume,api_catalogs:JSON.parse(fields.get('native_web_api_catalogs')||'[]'),api_get_discovery:fields.has('native_web_api_get_discovery'),api_get_paths:lines('api_get_paths'),max_api_operations:Number(fields.get('native_web_api_operations')||64),reflection_checks,max_reflection_checks:Number(fields.get('native_web_reflection_limit')||2),markup_checks,max_markup_checks:Number(fields.get('native_web_markup_limit')||2),sql_checks,max_sql_checks:Number(fields.get('native_web_sql_limit')||2),sql_diff_checks,max_sql_diff_checks:Number(fields.get('native_web_sql_diff_limit')||2),sql_timing_checks,max_sql_timing_checks:Number(fields.get('native_web_sql_timing_limit')||2),traversal_checks,max_traversal_checks:Number(fields.get('native_web_traversal_limit')||2),template_checks,max_template_checks:Number(fields.get('native_web_template_limit')||2),nosql_checks,max_nosql_checks:Number(fields.get('native_web_nosql_limit')||2),ssrf_checks,max_ssrf_checks:Number(fields.get('native_web_ssrf_limit')||2),xss_execution_checks,max_xss_execution_checks:Number(fields.get('native_web_xss_execution_limit')||2),authorization_checks,max_authorization_checks:Number(fields.get('native_web_authorization_limit')||2),authorization_expectations,bfla_checks,max_bfla_checks:Number(fields.get('native_web_bfla_limit')||2),bfla_expectations,stored_xss_checks,max_stored_xss_checks:Number(fields.get('native_web_stored_xss_limit')||1),stored_xss_fixtures:jsonList('stored_xss_fixtures'),command_checks,max_command_checks:Number(fields.get('native_web_command_limit')||2),ldap_checks,max_ldap_checks:Number(fields.get('native_web_ldap_limit')||2),xpath_checks,max_xpath_checks:Number(fields.get('native_web_xpath_limit')||2),xxe_checks,max_xxe_checks:Number(fields.get('native_web_xxe_limit')||1),xxe_fixtures:jsonList('xxe_fixtures'),crlf_checks,max_crlf_checks:Number(fields.get('native_web_crlf_limit')||2),browser:nativeBrowserOptions(fields)};
+  const result={enabled,full_site:enabled&&!resume,max_pages:Number(fields.get('native_web_pages')||8),max_requests:Number(fields.get('native_web_requests')||12),max_depth:Number(fields.get('native_web_depth')||2),max_bytes:Number(fields.get('native_web_kib')||256)*1024,max_seconds:Number(fields.get('native_web_seconds')||10),discover_robots:fields.has('native_web_robots'),discover_sitemap:fields.has('native_web_sitemap'),soft404_checks:fields.has('native_web_soft404'),allow_paths:lines('allow_paths'),deny_paths:lines('deny_paths'),redact_path_keys:lines('redact_path_keys'),redact_identifiers:!enabled||fields.has('native_web_redact_identifiers'),max_query_variants:Number(fields.get('native_web_queries')||0),max_template_variants:Number(fields.get('native_web_templates')||4),max_retries:Number(fields.get('native_web_retries')||0),resume,api_catalogs:JSON.parse(fields.get('native_web_api_catalogs')||'[]'),api_get_discovery:fields.has('native_web_api_get_discovery'),api_get_paths:lines('api_get_paths'),max_api_operations:Number(fields.get('native_web_api_operations')||64),reflection_checks,max_reflection_checks:Number(fields.get('native_web_reflection_limit')||2),markup_checks,max_markup_checks:Number(fields.get('native_web_markup_limit')||2),sql_checks,max_sql_checks:Number(fields.get('native_web_sql_limit')||2),sql_diff_checks,max_sql_diff_checks:Number(fields.get('native_web_sql_diff_limit')||2),sql_timing_checks,max_sql_timing_checks:Number(fields.get('native_web_sql_timing_limit')||2),traversal_checks,max_traversal_checks:Number(fields.get('native_web_traversal_limit')||2),template_checks,max_template_checks:Number(fields.get('native_web_template_limit')||2),nosql_checks,max_nosql_checks:Number(fields.get('native_web_nosql_limit')||2),ssrf_checks,max_ssrf_checks:Number(fields.get('native_web_ssrf_limit')||2),xss_execution_checks,max_xss_execution_checks:Number(fields.get('native_web_xss_execution_limit')||2),authorization_checks,max_authorization_checks:Number(fields.get('native_web_authorization_limit')||2),authorization_expectations,bfla_checks,max_bfla_checks:Number(fields.get('native_web_bfla_limit')||2),bfla_expectations,stored_xss_checks,max_stored_xss_checks:Number(fields.get('native_web_stored_xss_limit')||1),stored_xss_fixtures:jsonList('stored_xss_fixtures'),command_checks,max_command_checks:Number(fields.get('native_web_command_limit')||2),ldap_checks,max_ldap_checks:Number(fields.get('native_web_ldap_limit')||2),xpath_checks,max_xpath_checks:Number(fields.get('native_web_xpath_limit')||2),xxe_checks,max_xxe_checks:Number(fields.get('native_web_xxe_limit')||1),xxe_fixtures:jsonList('xxe_fixtures'),crlf_checks,max_crlf_checks:Number(fields.get('native_web_crlf_limit')||2),browser:nativeBrowserOptions(fields)};
   if(sessions.length){if(String(fields.get('native_session_workspace')||'')!==currentWorkspaceId())throw new Error(tr('The workspace changed. Reopen this scan form.'));result.sessions=sessions;}
   return result;
 }
@@ -2302,7 +2647,7 @@ function nativeBrowserContexts(report){
 }
 function nativeBrowserPanel(report){
  if(!report)return '';
- return `<details class="native-browser-report"><summary>${tr('Browser state and network coverage')} · ${esc(tr(report.status))}</summary><p>${tr(report.profile==='workflow'?'Workflow':'Bounded')} · ${Number(report.requests)} ${tr('requests')} · ${Number(report.bytes)} bytes · ${Number(report.interactions)} ${tr('Browser interactions')} · ${tr('Peak aggregate browser RSS')}: ${Number(report.peak_memory_mib)} MiB · CPU ${Number(report.cpu_ms)} ms · ${tr('Omitted browser events')}: ${Number(report.omitted_events)}</p>${(report.limitations||[]).map(reason=>`<p class="muted">${esc(reason)}</p>`).join('')}<p class="muted">${tr('Browser states and advertisements do not prove vulnerability or complete coverage. GET caches belong to one discovery context and generation. Authenticated reuse requires live identity checks. Raw DOM, session and input values are omitted.')}</p>${nativeBrowserContexts(report)}${nativeBrowserJourney(report.journey)}${(report.states||[]).map(state=>`<details class="native-browser-state"><summary>${Number(state.sequence)} · <span class="mono">${esc(state.path||tr('Not assessed'))}${state.client_route?' #'+esc(state.client_route):''}</span> · ${esc(nativeBrowserSource(state.source))} · ${esc(nativeBrowserOutcome(state.outcome))}</summary>${state.session_generation?`<p>${tr('Session generation')}: ${Number(state.session_generation)}</p>`:''}<p>${tr('URL parameter names')}: ${esc((state.query_names||[]).join(', ')||tr('None'))}</p><p>${tr('Client route parameter names')}: ${esc((state.client_query_names||[]).join(', ')||tr('None'))}</p><p>${tr('DOM state hash')}: <span class="mono">${esc(state.dom_hash||tr('Not assessed'))}</span></p>${(report.events||[]).filter(event=>event.state===state.sequence).map(event=>`<details class="native-browser-event"><summary>${esc(nativeBrowserSource(event.source))} · ${esc(event.method)} <span class="mono">${esc(event.path||tr('Outside or unsupported scope'))}</span>${event.status_code?' · HTTP '+Number(event.status_code):''} · ${esc(nativeBrowserOutcome(event.outcome))}</summary>${event.session_generation?`<p>${tr('Session generation')}: ${Number(event.session_generation)}</p>`:''}<p>${esc(nativeBrowserReason(event.reason))}</p><p>${tr('Browser resource type')}: ${esc(event.resource_type)}</p><p>${tr('URL parameter names')}: ${esc((event.query_names||[]).join(', ')||tr('None'))} · ${tr('Network request sent')}: ${tr(event.requested?'enabled':'disabled')}</p></details>`).join('')}</details>`).join('')}</details>`;
+ return `${report.event_preview_total?`<p class="notice">${tr('Browser event preview')}: ${report.events.length} / ${report.event_preview_total}. ${tr('Download the evidence export for the full ledger.')}</p>`:''}<details class="native-browser-report"><summary>${tr('Browser state and network coverage')} · ${esc(tr(report.status))}</summary><p>${tr(report.profile==='workflow'?'Workflow':'Bounded')} · ${Number(report.requests)} ${tr('requests')} · ${Number(report.bytes)} bytes · ${Number(report.interactions)} ${tr('Browser interactions')} · ${tr('Peak aggregate browser RSS')}: ${Number(report.peak_memory_mib)} MiB · CPU ${Number(report.cpu_ms)} ms · ${tr('Omitted browser events')}: ${Number(report.omitted_events)}</p>${(report.limitations||[]).map(reason=>`<p class="muted">${esc(reason)}</p>`).join('')}<p class="muted">${tr('Browser states and advertisements do not prove vulnerability or complete coverage. GET caches belong to one discovery context and generation. Authenticated reuse requires live identity checks. Raw DOM, session and input values are omitted.')}</p>${nativeBrowserContexts(report)}${nativeBrowserJourney(report.journey)}${(report.states||[]).map(state=>`<details class="native-browser-state"><summary>${Number(state.sequence)} · <span class="mono">${esc(state.path||tr('Not assessed'))}${state.client_route?' #'+esc(state.client_route):''}</span> · ${esc(nativeBrowserSource(state.source))} · ${esc(nativeBrowserOutcome(state.outcome))}</summary>${state.session_generation?`<p>${tr('Session generation')}: ${Number(state.session_generation)}</p>`:''}<p>${tr('URL parameter names')}: ${esc((state.query_names||[]).join(', ')||tr('None'))}</p><p>${tr('Client route parameter names')}: ${esc((state.client_query_names||[]).join(', ')||tr('None'))}</p><p>${tr('DOM state hash')}: <span class="mono">${esc(state.dom_hash||tr('Not assessed'))}</span></p>${(report.events||[]).filter(event=>event.state===state.sequence).map(event=>`<details class="native-browser-event"><summary>${esc(nativeBrowserSource(event.source))} · ${esc(event.method)} <span class="mono">${esc(event.path||tr('Outside or unsupported scope'))}</span>${event.status_code?' · HTTP '+Number(event.status_code):''} · ${esc(nativeBrowserOutcome(event.outcome))}</summary>${event.session_generation?`<p>${tr('Session generation')}: ${Number(event.session_generation)}</p>`:''}<p>${esc(nativeBrowserReason(event.reason))}</p><p>${tr('Browser resource type')}: ${esc(event.resource_type)}</p><p>${tr('URL parameter names')}: ${esc((event.query_names||[]).join(', ')||tr('None'))} · ${tr('Network request sent')}: ${tr(event.requested?'enabled':'disabled')}</p></details>`).join('')}</details>`).join('')}</details>`;
 }
 const NATIVE_BROWSER_SOURCES={navigation:'Navigation',interaction:'Interaction',document:'Document',script:'Script',stylesheet:'Stylesheet',fetch:'Fetch',fetch_xhr:'Fetch / XHR',xhr:'XHR',frame:'Frame',worker:'Worker',history:'History route',websocket:'WebSocket attempt',websocket_advertised:'WebSocket advertisement',service_worker:'Service worker registration',dom_link:'DOM link',shadow_link:'Shadow DOM link',form:'Form',shadow_form:'Shadow DOM form',resource:'Resource'};
 function nativeBrowserSource(source){return tr(NATIVE_BROWSER_SOURCES[source]||source);}
@@ -2806,7 +3151,7 @@ function newScan(preset='Default'){auditPasswords=[];
   initializeScanFlow();
 }
 
-function taskDetail(id){const t=state.tasks.find(t=>t.id===id);if(!t)return;showDialog(dialogHeader(esc(t.name),'Discovery task details and controls')+`<div class="dialog-body"><div class="dialog-meta">${badge(t.status)}<span class="badge outline">${t.checked} / ${t.total} probes</span><span class="badge outline">${t.assets.length} assets</span></div>${t.error?`<div class="error-box">${esc(t.error)}</div>`:''}<p id="task-live" class="status-line space-top" data-task="${attr(t.id)}" role="status">${esc(t.status)} · ${t.checked}/${t.total} endpoints · ${esc(t.phase||'discovery')}</p>${taskPhaseStrip(t)}<h3>Scan scope</h3><pre>${esc(t.targets)}</pre><h3>TCP ports</h3><pre>${t.advanced?.tcp===false?'TCP discovery disabled':esc(t.ports)}</pre><h3>Advanced discovery</h3><pre>${esc(JSON.stringify(t.advanced||{tcp:true},null,2))}</pre>${t.exclusions?`<h3>Exclusions</h3><pre>${esc(t.exclusions)}</pre>`:''}<p class="muted">Created ${date(t.created_at)}${t.scheduled_at?' · Scheduled '+date(t.scheduled_at):''}<br>Phase: ${esc(t.phase||'discovery')}<br>Discovery mode: ${esc(t.discovery_mode||state.settings.scan_mode||'pcap')}<br>Random scan IP: ${t.random_scan_ip?'on':'off'}<br>Service identification: on<br>Vulnerability scan: ${t.assessments!==false?'enabled':'disabled'} · Credential auditing ${t.audit?.enabled?'enabled · '+esc(t.audit?.safety_profile||'custom')+' profile':'disabled'} · ${t.findings.length} findings</p>${taskSummaryPanel(t)}<section id="nuclei-task-live" data-task="${attr(t.id)}">${nucleiTaskContents(t)}</section><div class="actions">${scanActions(t)}${button('task-log-toggle','Show live task log','activity',false,`data-id="${attr(t.id)}"`)}</div></div><div class="dialog-footer">${button('task-assets','View assets','assets',true,`data-id="${attr(t.id)}"`)}</div>`,'task-dialog');}
+function taskDetail(id){const t=state.tasks.find(t=>t.id===id);if(!t)return;showDialog(dialogHeader(esc(t.name),'Discovery task details and controls')+`<div class="dialog-body"><div class="dialog-meta">${badge(t.status)}<span class="badge outline">${t.checked} / ${t.total} probes</span><span class="badge outline">${t.assets.length} assets</span></div>${t.error?`<div class="error-box">${esc(t.error)}</div>`:''}<p id="task-live" class="status-line space-top" data-task="${attr(t.id)}" role="status">${esc(t.status)} · ${t.checked}/${t.total} endpoints · ${esc(t.phase||'discovery')}</p><div class="scan-primary-controls actions">${scanActions(t)}${button('task-log-toggle','Show live task log','activity',false,`data-id="${attr(t.id)}"`)}</div>${taskPhaseStrip(t)}${scanEvidenceSummary(t)}${liveSpeedPanel(t,'task-detail')}<details class="scan-configuration"><summary>${tr('Scan configuration')}</summary><h3>Scan scope</h3><pre>${esc(t.targets)}</pre><h3>TCP ports</h3><pre>${t.advanced?.tcp===false?'TCP discovery disabled':esc(t.ports)}</pre><h3>Advanced discovery</h3><pre>${esc(JSON.stringify(t.advanced||{tcp:true},null,2))}</pre>${t.exclusions?`<h3>Exclusions</h3><pre>${esc(t.exclusions)}</pre>`:''}<p class="muted">Created ${date(t.created_at)}${t.scheduled_at?' · Scheduled '+date(t.scheduled_at):''}<br>Phase: ${esc(t.phase||'discovery')}<br>Discovery mode: ${esc(t.discovery_mode||state.settings.scan_mode||'pcap')}<br>Random scan IP: ${t.random_scan_ip?'on':'off'}<br>Service identification: on<br>Vulnerability scan: ${t.assessments!==false?'enabled':'disabled'} · Credential auditing ${t.audit?.enabled?'enabled · '+esc(t.audit?.safety_profile||'custom')+' profile':'disabled'} · ${t.findings.length} findings</p></details>${taskSummaryPanel(t)}<section id="nuclei-task-live" data-task="${attr(t.id)}">${nucleiTaskContents(t)}</section></div><div class="dialog-footer">${button('task-assets','View assets','assets',true,`data-id="${attr(t.id)}"`)}</div>`,'task-dialog');}
 
 let assetContext=null;
 function discoveryResponded(asset){return Boolean(asset.services.some(s=>Number(s.port)>0)||asset.discovery?.host_checks?.some(c=>c.status==='observed')||asset.discovery?.os_fingerprint||asset.discovery?.liveness?.outcome==='alive'||asset.discovery?.ping?.status==='responded'||(asset.discovery?.udp||[]).some(port=>port.status==='responded'));}
@@ -2995,7 +3340,7 @@ document.addEventListener('click',async event=>{
     if(action==='audit-users-file'||action==='audit-passwords-file'){
       const input=document.createElement('input');input.type='file';input.accept='.txt,text/plain';input.onchange=async()=>{try{const file=input.files[0];if(!file)return;if(file.size>65536)throw new Error('Credential list exceeds 64 KiB');const lines=(await file.text()).replace(/^\uFEFF/,'').split(/\r?\n/).filter(line=>line!=='');if(lines.length>100)throw new Error('Use at most 100 entries per credential list');if(action==='audit-passwords-file'){auditPasswords=lines;document.getElementById('audit-password-count').textContent=`${lines.length} passwords loaded (hidden)`;}else document.getElementById('audit-users').value=lines.join('\n');}catch(error){toast(error.message);}};input.click();return;
     }
-    if(action==='export-port'){const task=state.tasks.find(t=>t.id===element.dataset.task);const asset=task?.assets.find(a=>a.host===element.dataset.host);const service=asset?.services.find(s=>s.port===Number(element.dataset.port));if(service)download(`cumo-port-${service.port}.json`,'application/json',JSON.stringify({task:task.name,host:asset.host,service},null,2));return;}
+    if(action==='export-port'){const backup=await api('/api/export');const task=backup.tasks.find(t=>t.id===element.dataset.task);const asset=task?.assets.find(a=>a.host===element.dataset.host);const service=asset?.services.find(s=>s.port===Number(element.dataset.port));if(service)download(`cumo-port-${service.port}.json`,'application/json',JSON.stringify({task:task.name,host:asset.host,service},null,2));return;}
     if(action==='target-file'){const input=document.createElement('input');input.type='file';input.accept='.txt,text/plain';input.onchange=async()=>{try{if(input.files[0].size>65536)throw new Error('Target text file exceeds 64 KiB');document.getElementById('scan-targets').value=await input.files[0].text();}catch(error){toast(error.message);}};input.click();return;}
     if(action==='task-live-log'){await openTaskLog(element.dataset.id);return;}
     if(action==='task-log-monitor'){if(taskLogSession){taskLogSession.paused=!taskLogSession.paused;renderTaskLog();await pollTaskLog();}return;}
@@ -3022,23 +3367,24 @@ document.addEventListener('click',async event=>{
     if(action==='geolocation-kml'){openLocationMap();return;}
     if(action==='csv'){exportCsv();return;}
     if(action==='remediation-export'){exportRemediationPlan();return;}
-    if(action==='json-export'){const backup=await api('/api/export');backup.tasks=selectedTasks();download('cumo-tasks.json','application/json',JSON.stringify(backup,null,2));toast('Task and vulnerability intelligence backup downloaded');return;}
+    if(action==='json-export'){const backup=await api('/api/export');const ids=new Set(selectedTasks().map(task=>task.id));backup.tasks=backup.tasks.filter(task=>ids.has(task.id));download('cumo-tasks.json','application/json',JSON.stringify(backup,null,2));toast('Task and vulnerability intelligence backup downloaded');return;}
     if(action==='html-report'||action==='pdf-report'){if(busy)return;busy=true;element.disabled=true;await downloadReport(action==='pdf-report'?'pdf':'html',element.dataset.template||'technical');element.disabled=false;return;}
     if(action==='report-pack'){if(busy)return;busy=true;element.disabled=true;try{await downloadReportPack(element.dataset.scope||'executive');}catch(error){toast(error.message);}finally{busy=false;if(element.isConnected)element.disabled=false;}return;}
     if(action==='task-append'){openTaskAppendDialog(element.dataset.id);return;}
     if(action==='task-append-confirm'){if(busy)return;busy=true;element.disabled=true;try{await api(`/api/tasks/${encodeURIComponent(element.dataset.id)}/append`,{});dialog.close();await refresh();toast(tr('Task added to the queue'));}catch(error){toast(error.message);}finally{busy=false;if(element.isConnected)element.disabled=false;}return;}
     if(action==='log-export'){download('cumo-events.json','application/json',JSON.stringify(state.events,null,2));return;}
     if(action==='import'){document.getElementById('import-file').click();return;}
+    if(action==='web-scan-suggestion'){webScanDraft={...webScanDraft,targets:element.dataset.origin+'/',name:''};webScanPreview=null;webScanLaunchOpen=true;webScanTab='overview';const draft=document.querySelector('.web-scan-new-draft');if(draft)draft.open=true;render();document.getElementById('web-scan-targets')?.focus();return;}
     if(action.startsWith('task-')){
       if(busy)return;
       const operation=action.slice(5),id=element.dataset.id;
-      if(['delete','rerun'].includes(operation)){
+      if(['delete','rerun','restart'].includes(operation)){
         const task=state.tasks.find(t=>t.id===id);if(!task)return;
-        showDialog(dialogHeader(operation==='delete'?'Delete this scan task?':'Run this scan again?',esc(task.name))+`<div class="dialog-body"><p class="space-top">${operation==='delete'?'This removes the task and its stored assets and findings. Export a backup first if you need to keep them.':'This replaces the existing results, notes and reviews with a new discovery of the same scope. Export a backup first if you need the previous assessment.'}</p></div><div class="dialog-footer"><button class="button" data-action="close">Cancel</button><button class="button ${operation==='delete'?'danger':'primary'}" data-action="confirm-${operation}" data-id="${attr(id)}">${operation==='delete'?'Delete task':'Run again'}</button></div>`);return;
+        showDialog(dialogHeader(operation==='delete'?'Delete this scan task?':operation==='restart'?'Restart scan':'Run this scan again?',esc(task.name))+`<div class="dialog-body"><p class="space-top">${operation==='delete'?'This removes the task and its stored assets and findings. Export a backup first if you need to keep them.':'This replaces the existing results, notes and reviews with a new discovery of the same scope. Export a backup first if you need the previous assessment.'}</p></div><div class="dialog-footer"><button class="button" data-action="close">Cancel</button><button class="button ${operation==='delete'?'danger':'primary'}" data-action="confirm-${operation}" data-id="${attr(id)}">${operation==='delete'?'Delete task':'Run again'}</button></div>`);return;
       }
       busy=true;element.disabled=true;await api(`/api/tasks/${id}/${operation}`,{});await refresh();if(dialog.open)taskDetail(id);toast(`Task ${operation==='stop'?'stopped':operation==='pause'?'paused':'resumed'}`);return;
     }
-    if(action.startsWith('confirm-')){if(busy)return;busy=true;element.disabled=true;await api(`/api/tasks/${element.dataset.id}/${action.slice(8)}`,{});dialog.close();await refresh();toast(action==='confirm-delete'?'Task deleted':'Task added to the queue');}
+    if(action.startsWith('confirm-')){if(busy)return;busy=true;element.disabled=true;await api(`/api/tasks/${element.dataset.id}/${action.slice(8)}`,{});dialog.close();await refresh();toast(action==='confirm-delete'?'Task deleted':action==='confirm-restart'?'Restart requested':'Task added to the queue');}
   }catch(error){toast(error.message);if(element.isConnected)element.disabled=false;}finally{busy=false;}
 });
 

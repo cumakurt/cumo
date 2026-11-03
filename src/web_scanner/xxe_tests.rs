@@ -246,6 +246,31 @@ fn one_document_or_a_raw_echo_stays_unconfirmed() {
 }
 
 #[test]
+fn duplicate_fixture_identity_is_rejected() {
+    let mut first = fixture();
+    let mut second = fixture();
+    second.part = "payload".into();
+    let mut config = Config {
+        enabled: true,
+        max_pages: 1,
+        max_requests: 16,
+        xxe_checks: true,
+        max_xxe_checks: 2,
+        xxe_fixtures: vec![first.clone(), second],
+        ..Default::default()
+    };
+    config.validate().unwrap();
+    // Same path and part would collapse two rows into one finding identity.
+    let mut duplicate = fixture();
+    duplicate.filename = "other.xml".into();
+    config.xxe_fixtures = vec![first.clone(), duplicate];
+    assert!(config.validate().is_err());
+    first.path = "/import/other".into();
+    config.xxe_fixtures = vec![first, fixture()];
+    config.validate().unwrap();
+}
+
+#[test]
 fn stable_origin_without_expansion_has_no_signature() {
     let report = run_fixture(Mode::Stable, &config(8));
     report.validate().unwrap();

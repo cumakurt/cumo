@@ -164,7 +164,10 @@ fn attach(node: Element, stack: &mut [Frame], root: &mut Option<Element>) -> Opt
     Some(())
 }
 pub fn parse(bytes: &[u8]) -> Option<Element> {
-    if bytes.len() > 32768 {
+    parse_for_coverage(bytes, false)
+}
+pub(crate) fn parse_for_coverage(bytes: &[u8], full_site: bool) -> Option<Element> {
+    if !full_site && bytes.len() > 32768 {
         return None;
     }
     let text = std::str::from_utf8(bytes)
@@ -280,7 +283,7 @@ pub fn parse(bytes: &[u8]) -> Option<Element> {
         };
         let (name, fields) = attributes(tag)?;
         count += 1;
-        if count > 512 || stack.len() >= 16 {
+        if (!full_site && count > 512) || stack.len() >= 16 {
             return None;
         }
         let mut namespaces = stack

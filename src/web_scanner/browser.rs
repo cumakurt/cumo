@@ -8,6 +8,33 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 pub mod journey;
 
+// Only the interactive workspace opts into a preview. Persistence and exports
+// retain the complete ledger, including nested serialization after this scope.
+thread_local! {
+    static EVENT_PREVIEW: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+pub(crate) fn with_event_preview<T>(enabled: bool, serialize: impl FnOnce() -> T) -> T {
+    struct Restore(bool);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            EVENT_PREVIEW.set(self.0);
+        }
+    }
+    let _restore = Restore(EVENT_PREVIEW.replace(enabled));
+    serialize()
+}
+fn serialize_events<S: serde::Serializer>(
+    events: &[Event],
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    let count = if EVENT_PREVIEW.get() {
+        events.len().min(256)
+    } else {
+        events.len()
+    };
+    events[..count].serialize(serializer)
+}
+
 /// Maximum retained postMessage rows per browser run.
 pub const MAX_POSTMESSAGE: usize = 32;
 /// Maximum retained postMessage rows per state.
@@ -498,6 +525,7 @@ pub struct Report {
     pub interactions: usize,
     pub omitted_events: usize,
     pub states: Vec<State>,
+    #[serde(serialize_with = "serialize_events")]
     pub events: Vec<Event>,
     pub limitations: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -584,15 +612,15 @@ impl Report {
             || !["complete", "limited", "cancelled", "unassessed", "failed"]
                 .contains(&self.status.as_str())
             || self.isolation != "unix-ipc-only"
-            || self.requests > self.profile.requests()
+            || (!parent.full_site && self.requests > self.profile.requests())
             || (self.profile == Profile::Workflow && parent.version < 4)
-            || self.bytes > 8388608
+            || (!parent.full_site && self.bytes > 8388608)
             || self.peak_memory_mib > 1048576
-            || self.cpu_ms > 86400000
-            || self.interactions > self.profile.interactions()
-            || self.omitted_events > 8192
-            || self.states.len() > self.profile.states()
-            || self.events.len() > 256
+            || (!parent.full_site && self.cpu_ms > 86400000)
+            || (!parent.full_site && self.interactions > self.profile.interactions())
+            || (!parent.full_site && self.omitted_events > 8192)
+            || (!parent.full_site && self.states.len() > self.profile.states())
+            || (!parent.full_site && self.events.len() > 256)
             || self.limitations.len() > 16
             || self
                 .limitations
@@ -680,10 +708,14 @@ impl Report {
             journey.validate(self)?;
         }
         let valid = |path: &str| {
-            contracts::valid_path(path)
-                && (parent.root.is_empty()
-                    || path == parent.root
-                    || path.starts_with(&format!("{}/", parent.root)))
+            (if parent.full_site {
+                scope::normalize_for_coverage(path, true).as_deref() == Some(path)
+                    && !path.contains('?')
+            } else {
+                contracts::valid_path(path)
+            }) && (parent.root.is_empty()
+                || path == parent.root
+                || path.starts_with(&format!("{}/", parent.root)))
         };
         let mut states = std::collections::BTreeSet::new();
         for (index, state) in self.states.iter().enumerate() {
@@ -704,7 +736,7 @@ impl Report {
                     .iter()
                     .any(|name| !scope::valid_name(name))
                 || state.sequence == 0
-                || state.sequence > self.profile.states()
+                || (!parent.full_site && state.sequence > self.profile.states())
                 || !states.insert(state.sequence)
                 || !contracts::digest(&state.id)
                 || !["navigation", "interaction"].contains(&state.source.as_str())
@@ -730,6 +762,35 @@ impl Report {
                 return Err("Invalid browser state evidence".into());
             }
         }
+        // Large whole-site ledgers must not rescan every page for every event.
+        let fallback_hashes = parent
+            .pages
+            .iter()
+            .map(|page| {
+                if page.identity_hash.is_empty() {
+                    super::frontier::hash(&page.path)
+                } else {
+                    String::new()
+                }
+            })
+            .collect::<Vec<_>>();
+        let http_evidence = parent
+            .pages
+            .iter()
+            .zip(&fallback_hashes)
+            .map(|(page, fallback)| {
+                (
+                    page.status,
+                    page.session_generation,
+                    page.path.as_str(),
+                    if page.identity_hash.is_empty() {
+                        fallback.as_str()
+                    } else {
+                        page.identity_hash.as_str()
+                    },
+                )
+            })
+            .collect::<std::collections::HashSet<_>>();
         for event in &self.events {
             let context_valid = if let Some(session) = &parent.session {
                 event.session_generation > 0
@@ -742,10 +803,10 @@ impl Report {
                     } else {
                         event.request_hash.is_empty() && event.identity_hash.is_empty()
                     }
-                    && self
-                        .states
-                        .iter()
-                        .find(|state| state.sequence == event.state)
+                    && event
+                        .state
+                        .checked_sub(1)
+                        .and_then(|index| self.states.get(index))
                         .is_some_and(|state| {
                             state.session_generation == event.session_generation
                                 || (event.reason == "session_generation_changed"
@@ -792,14 +853,17 @@ impl Report {
             }
             if event.status_code.is_some()
                 && event.reason != "retry_scheduled"
-                && !parent.pages.iter().any(|page| {
-                    Some(page.status) == event.status_code
-                        && page.session_generation == event.session_generation
-                        && Some(&page.path) == event.path.as_ref()
-                        && (page.identity_hash == event.identity_hash
-                            || (page.identity_hash.is_empty()
-                                && super::frontier::hash(&page.path) == event.identity_hash))
-                })
+                && !event
+                    .status_code
+                    .zip(event.path.as_deref())
+                    .is_some_and(|(status, path)| {
+                        http_evidence.contains(&(
+                            status,
+                            event.session_generation,
+                            path,
+                            event.identity_hash.as_str(),
+                        ))
+                    })
             {
                 return Err("Browser response has no matching retained HTTP evidence".into());
             }
@@ -918,6 +982,8 @@ mod tests {
 
     fn parent() -> super::super::Report {
         super::super::Report {
+            suggestions: vec![],
+            full_site: false,
             version: 1,
             assessed_at: 0,
             origin: "http://example.test".into(),
@@ -1160,5 +1226,43 @@ mod tests {
         ] {
             assert_eq!(valid_data_shape(shape), expected, "{shape}");
         }
+    }
+}
+
+#[cfg(test)]
+mod workspace_preview_tests {
+    use super::*;
+
+    #[test]
+    fn workspace_preview_never_truncates_exports_or_persistent_events() {
+        #[derive(Serialize)]
+        struct Ledger {
+            #[serde(serialize_with = "serialize_events")]
+            events: Vec<Event>,
+        }
+        let event: Event = serde_json::from_value(serde_json::json!({
+            "state":1,"source":"document","path":"/","identity_hash":"fixture",
+            "query_names":[],"method":"GET","resource_type":"document",
+            "outcome":"captured","reason":"fixture","requested":true,
+            "status_code":200,"bytes":1
+        }))
+        .unwrap();
+        let ledger = Ledger {
+            events: vec![event; 300],
+        };
+        let count = || {
+            serde_json::to_value(&ledger).unwrap()["events"]
+                .as_array()
+                .unwrap()
+                .len()
+        };
+        assert_eq!(count(), 300);
+        with_event_preview(true, || {
+            assert_eq!(count(), 256);
+            with_event_preview(false, || assert_eq!(count(), 300));
+            assert_eq!(count(), 256);
+        });
+        assert_eq!(count(), 300);
+        assert_eq!(ledger.events.len(), 300);
     }
 }

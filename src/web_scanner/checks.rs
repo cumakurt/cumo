@@ -21,7 +21,7 @@ pub struct Insertion {
 /// Build the bounded input-name list and its typed placements from one observed surface.
 /// Both lists share the same 64-entry ceiling so a typed row can never name an input that
 /// the retained, deduplicated surface does not contain.
-pub fn inventory<I, S>(pairs: I) -> (Vec<String>, Vec<Insertion>)
+pub fn inventory_for_coverage<I, S>(pairs: I, full_site: bool) -> (Vec<String>, Vec<Insertion>)
 where
     I: IntoIterator<Item = (S, Placement)>,
     S: AsRef<str>,
@@ -37,18 +37,29 @@ where
         .collect::<Vec<_>>();
     inputs.sort();
     inputs.dedup();
-    inputs.truncate(64);
-    let insertions = typed(
+    if !full_site {
+        inputs.truncate(64);
+    }
+    let insertions = typed_for_coverage(
         pairs
             .iter()
             .filter(|(name, _)| inputs.contains(name))
             .map(|(name, placement)| (name.as_str(), *placement)),
+        full_site,
     );
     (inputs, insertions)
 }
 
 /// Bound the typed rows derived from a retained surface: valid names only, sorted, unique.
+#[cfg(test)]
 pub fn typed<I, S>(pairs: I) -> Vec<Insertion>
+where
+    I: IntoIterator<Item = (S, Placement)>,
+    S: AsRef<str>,
+{
+    typed_for_coverage(pairs, false)
+}
+fn typed_for_coverage<I, S>(pairs: I, full_site: bool) -> Vec<Insertion>
 where
     I: IntoIterator<Item = (S, Placement)>,
     S: AsRef<str>,
@@ -63,7 +74,9 @@ where
         .collect::<Vec<_>>();
     rows.sort();
     rows.dedup();
-    rows.truncate(64);
+    if !full_site {
+        rows.truncate(64);
+    }
     rows
 }
 

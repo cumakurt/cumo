@@ -3,12 +3,8 @@
 use super::*;
 
 #[test]
-#[ignore = "requires real React/Vue/Angular fixtures, Chromium isolation and loopback peers"]
 fn real_framework_refreshes_replace_storage_cookies_and_renderer_before_new_state_evidence() {
-    let fixtures =
-        std::path::PathBuf::from(std::env::var_os("CUMO_WEB_FRAMEWORK_FIXTURES").expect(
-            "Build tools/build-web-browser-fixtures.cjs and set CUMO_WEB_FRAMEWORK_FIXTURES",
-        ));
+    let fixtures = crate::web_scanner::test_support::framework_fixtures();
     for framework in ["react", "vue", "angular"] {
         let bundle = std::fs::read_to_string(fixtures.join(format!("{framework}.js"))).unwrap();
         assert!((10000..=2097152).contains(&bundle.len()));

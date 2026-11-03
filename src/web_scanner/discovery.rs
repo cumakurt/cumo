@@ -140,8 +140,12 @@ pub struct Sitemap {
     pub index: bool,
     pub locations: Vec<String>,
 }
+#[cfg(test)]
 pub fn sitemap(body: &[u8]) -> Option<Sitemap> {
-    let root = crate::native_xml::parse(body)?;
+    sitemap_for_coverage(body, false)
+}
+pub fn sitemap_for_coverage(body: &[u8], full_site: bool) -> Option<Sitemap> {
+    let root = crate::native_xml::parse_for_coverage(body, full_site)?;
     if !["", "http://www.sitemaps.org/schemas/sitemap/0.9"].contains(&root.uri.as_str())
         || !root.text.trim().is_empty()
     {
@@ -152,7 +156,7 @@ pub fn sitemap(body: &[u8]) -> Option<Sitemap> {
         "sitemapindex" => true,
         _ => return None,
     };
-    if root.children.len() > 128 {
+    if !full_site && root.children.len() > 128 {
         return None;
     }
     let mut locations = Vec::new();

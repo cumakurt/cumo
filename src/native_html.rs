@@ -46,6 +46,12 @@ fn entities(value: &str) -> String {
     out
 }
 pub(crate) fn attributes(tag: &str) -> Option<BTreeMap<String, String>> {
+    attributes_for_coverage(tag, false)
+}
+pub(crate) fn attributes_for_coverage(
+    tag: &str,
+    full_site: bool,
+) -> Option<BTreeMap<String, String>> {
     let bytes = tag.as_bytes();
     let mut at = 0;
     let mut attributes = BTreeMap::new();
@@ -98,7 +104,7 @@ pub(crate) fn attributes(tag: &str) -> Option<BTreeMap<String, String>> {
             String::new()
         };
         count += 1;
-        if count > 64 || value.len() > 4096 {
+        if !full_site && (count > 64 || value.len() > 4096) {
             return None;
         }
         if attributes.insert(name, value).is_some() {

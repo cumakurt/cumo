@@ -28,11 +28,17 @@ Supplying both is an error. `scheme` defaults to `auto`, `nuclei` defaults to
 The builder has **no operator limits**: page, request, depth, body-byte and
 time budgets are not part of the request. Unknown fields, including the old
 `limits` object, are rejected so an outdated client gets a clear error rather
-than a silently ignored budget. The internal safety ceilings are applied by the
-builder and are listed below.
+than a silently ignored budget. New launcher requests set `full_site: true`:
+aggregate page, request, depth, elapsed-time and byte quotas do not stop whole-site
+discovery. Legacy numeric fields remain serialized for older clients and explicit
+bounded checkpoint continuations; they do not constrain whole-site runs. Per-response,
+renderer memory/CPU and transport timeouts remain resource protections. See
+[live speed controls](live-scan-speed.md) for execution rate and concurrency.
 
 The endpoint performs no network I/O, no DNS resolution, no task creation and no
-workspace mutation. It never takes the workspace lock. Its response is:
+workspace mutation. It takes one short read lock to snapshot the assurance policy and
+applies the same policy gate as enqueue, so an enforced scope rejects an out-of-scope
+target or Nuclei request at preview time instead of only on start. Its response is:
 
 ```json
 {
@@ -75,11 +81,16 @@ Each target is normalised before it is used:
 
 - the host is lowercased and IPv6 addresses use the canonical text form;
 - the path always starts with `/`;
-- `..` segments (including `%2e%2e`) and invalid percent encoding are rejected;
+- percent-encoded paths are rejected because the native crawler only accepts
+  literal ASCII paths; enter the decoded path instead;
+- empty path segments (`//`) and `..` segments are rejected;
 - the path is limited to 1024 bytes and the whole target to 2048 bytes.
 
-Targets must be unique after normalisation (`example.com` and `EXAMPLE.COM`
-collide). A duplicate is an error naming the normalised target.
+Targets must be unique after normalisation. `example.com` and `EXAMPLE.COM`
+collide, and so do a bare host and an equivalent explicit URL
+(`example.com` and `http://example.com`) because they identify the same
+scheme, host, port and path. A duplicate is an error naming the normalised
+target.
 
 Rejected as ambiguous or unsafe:
 
@@ -92,7 +103,9 @@ Rejected as ambiguous or unsafe:
 - any scheme other than `http` or `https`;
 - a bare host with a port (`example.com:8080`) - use a URL instead;
 - a bare host with a query and no path;
-- an IP address combined with a path - use an http(s) URL.
+- an IP address combined with a path - use an http(s) URL;
+- IP ranges (`192.0.2.1-192.0.2.250`); the launcher scans one explicit host per
+  entry and never expands a range behind the 1000-target limit.
 
 ### Scheme and port precedence
 
@@ -104,6 +117,10 @@ Scheme and port are resolved per target:
 - An explicit `scheme` that conflicts with a target URL scheme is an error. The
   error names the target, and the request never silently rewrites the
   operator's scheme.
+- When the operator supplies an explicit `scheme` or `port`, the derived target
+  is a scheme-qualified URL such as `https://example.com:443/`, so discovery
+  probes only that protocol. A bare host is kept only for `auto` with no port;
+  in that case discovery probes both HTTP and HTTPS on the selected port.
 - An explicit URL port is used when the URL states one. If the explicit `port`
   field disagrees with it, the request is rejected as a conflict naming the
   target.
@@ -199,6 +216,11 @@ discovery observed. Inside the engine, the crawl loop is exhausted before any
 family begins while the frontier still holds pages. The engine drains the
 frontier, records the remaining queue as a checkpoint instead of starting a
 probe, and only then runs the selected detection families in a fixed order.
+Directory discovery is seeded under the selected subtree. A seed that names a
+single file (for example `/app/index.php`) skips directory discovery, so Cumo
+does not probe `/app/index.php/admin` and does not treat the result as a page.
+The restricted subtree for such a seed is its containing directory, because a
+scope equal to the file itself would reject the page's own sibling links.
 
 The response warnings state the engine-only scope, the port union, the profile
 meaning, the crawl-before-detection order, whether a URL path restricts
@@ -221,12 +243,14 @@ is omitted).
 The report contains:
 
 1. target and scope per task, plus the effective native web engine configuration
-   stored on the task;
+   stored on the task. Authorization/BFLA markers, stored-XSS fixture values and
+   session references are transient inputs: only their entry counts are rendered;
 2. discovery coverage: checked and total units, phase, status, observed HTTP
-   endpoints, retained responses, authenticated responses, findings by source,
-   and explicit warnings when the task is partial or incomplete;
-3. discovered HTTP pages and surfaces, with per-family check rows derived from
-   recorded findings;
+   endpoints, retained responses (discovery and engine/session contexts),
+   authenticated responses, findings by source, and explicit warnings when the
+   task is partial or incomplete;
+3. discovered HTTP pages and surfaces, including pages retained by role/session
+   engine contexts, with per-family check rows derived from recorded findings;
 4. a findings table with an explicit **Source** column: `Cumo` for first-party
    web findings and `Nuclei` for `nuclei_template_match` (or `nuclei-` rules),
    alongside severity, endpoint, title, verification/confidence, the SHA-256 of
@@ -234,8 +258,11 @@ The report contains:
 
 All values are HTML-escaped. Response bodies, request headers, cookies, passwords
 and tokens are never included; evidence is represented by a hash and a bounded
-summary. Row counts are bounded (200 endpoints, 400 family rows, 500 findings)
-and the document states when it truncated.
+summary. Operator-declared comparison markers, stored-XSS form values and
+session references are omitted from the engine configuration block and the
+technical template's advanced-options block. Row counts are bounded (200
+endpoints, 400 family rows, 500 findings) and the document states when it
+truncated.
 
 The web template never reads a clock, so two renders over an unchanged workspace
 are byte-identical. The `technical`, `executive` and `remediation` templates are
@@ -254,3 +281,30 @@ unchanged.
   forms and metadata; it is not a wordlist brute force.
 - No parity with third-party scanners is claimed. Nuclei rows are template
   observations, and Cumo findings are bounded first-party checks.
+
+
+## Whole-site discovery and live controls
+
+The launcher now presents targets and Start first. Scheme, port, optional name,
+profile, Nuclei and the read-only request preview are inside Advanced options.
+Preparation remains an internal read-only step; Start enqueues immediately without
+requiring an operator preview round trip.
+
+Whole-site mode starts at both the origin root and any supplied deep path, follows
+reachable same-origin links and sitemaps, and retains distinct discovered routes
+rather than sampling template/query variants. Encoded canonical paths and large HTML
+with inline SVG no longer hide the remaining document. The isolated browser renders
+the static frontier and follows discovered client links beyond legacy state limits.
+A renderer which cannot advance the frontier reports remaining work as unassessed,
+rather than recycling forever. Authentication, mutation guards, origin scope and
+explicit fixture requirements still apply; unreachable or unauthorized functionality
+cannot be claimed as assessed.
+
+External HTTP(S) links produce passive target suggestions with source and origin.
+Subdomains and other linked origins are never automatically added to scan scope.
+Selecting a suggestion fills a new draft; the operator starts its separate scan.
+
+Running and paused tasks expose the same live pacing panel in task details and Web
+scan. Measured speed, selected ceiling, concurrency and in-flight work are distinct.
+Pause, resume, stop and explicit restart remain separate lifecycle operations; speed
+changes never invoke those operations or discard findings.

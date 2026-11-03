@@ -57,7 +57,6 @@ fn explicit_workflow_caps_require_browser_mode_and_preserve_legacy_bounded_seria
 }
 
 #[test]
-#[ignore = "requires isolated Chromium and controlled multi-role loopback peers"]
 fn unequal_multi_role_workflows_reserve_known_requests_states_and_interactions_without_coercion() {
     for short in [false, true] {
         let site = Fixture::with_timeout(Duration::from_secs(45), |request| {
@@ -158,7 +157,6 @@ fn unequal_multi_role_workflows_reserve_known_requests_states_and_interactions_w
 }
 
 #[test]
-#[ignore = "requires isolated Chromium and generation-aware loopback peers"]
 fn workflow_refresh_replay_keeps_more_than_eight_states_and_profile_evidence_within_one_budget() {
     let mut valid = true;
     let mut refreshed = false;

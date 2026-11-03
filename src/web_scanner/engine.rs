@@ -48,6 +48,7 @@ pub(super) struct Runtime<'a> {
 }
 
 struct State<'a> {
+    live: Option<crate::scan_runtime::web_progress::Observer>,
     config: &'a Config,
     scope: scope::Scope,
     origin_scope: scope::Scope,
@@ -59,10 +60,31 @@ struct State<'a> {
     controls: Vec<(u16, String, String)>,
     control_generation: u64,
     sitemap_jobs: usize,
+    prefetched: std::collections::BTreeMap<String, Result<Response, crate::native_wire::Error>>,
+    render_queue: VecDeque<Job>,
+    collecting_static: bool,
     api: inventory::Tracker,
     transport: Option<&'a mut dyn Transport>,
 }
 impl State<'_> {
+    fn publish_live(&self) {
+        if let Some(live) = &self.live {
+            live.publish(&self.report, self.frontier.queue.len());
+        }
+    }
+    fn live_check(&mut self, family: Option<&'static str>) {
+        if let Some(live) = &mut self.live {
+            live.active_check(family);
+        }
+        self.publish_live();
+    }
+    fn live_phase(&mut self, phase: &'static str) {
+        if let Some(live) = &mut self.live {
+            live.phase(phase);
+        }
+        self.publish_live();
+    }
+
     fn generation(&self, kind: Kind) -> u64 {
         if matches!(kind, Kind::Robots | Kind::Sitemap) {
             0
@@ -84,6 +106,82 @@ impl State<'_> {
             policy::identity(path, self.config)
         }
     }
+    fn prefetch(
+        &mut self,
+        first: &Job,
+        endpoint: Endpoint<'_>,
+        deadline: Instant,
+        active: &mut dyn FnMut() -> bool,
+    ) {
+        if !self.config.full_site
+            || self.transport.is_some()
+            || first.kind != Kind::Page
+            || first.attempt > 0
+            || !self.prefetched.is_empty()
+            || !active()
+        {
+            return;
+        }
+        let pacing = crate::scan_runtime::live::current();
+        let parallel = pacing
+            .as_ref()
+            .map_or(4, |control| control.concurrency())
+            .clamp(1, 64);
+        let mut paths = vec![first.path.clone()];
+        paths.extend(
+            self.frontier
+                .queue
+                .iter()
+                .filter(|job| job.kind == Kind::Page && job.attempt == 0)
+                .take(parallel - 1)
+                .map(|job| job.path.clone()),
+        );
+        let cancelled = std::sync::atomic::AtomicBool::new(false);
+        let responses = std::thread::scope(|scope| {
+            let mut handles = Vec::new();
+            for path in paths {
+                let pacing = pacing.clone();
+                let cancelled = &cancelled;
+                handles.push(scope.spawn(move || {
+                    let _pacing = crate::scan_runtime::live::enter(pacing);
+                    let response = crate::native_http::browser_resource(
+                        endpoint,
+                        &path,
+                        1048576,
+                        deadline,
+                        &mut || !cancelled.load(std::sync::atomic::Ordering::Acquire),
+                    );
+                    (path, response)
+                }));
+            }
+            while handles.iter().any(|handle| !handle.is_finished()) {
+                if !active() {
+                    cancelled.store(true, std::sync::atomic::Ordering::Release);
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            handles
+                .into_iter()
+                .map(|handle| handle.join())
+                .collect::<Vec<_>>()
+        });
+        for response in responses {
+            match response {
+                Ok((path, response)) => {
+                    self.report.requests += 1;
+                    if response.is_err() {
+                        self.report.coverage.failures += 1;
+                        self.report.coverage.unknown_body_reserve += 1064960;
+                    }
+                    self.prefetched.insert(path, response);
+                }
+                Err(_) => limit(
+                    &mut self.report,
+                    "A web fetch worker exited unexpectedly; affected work remains unassessed",
+                ),
+            }
+        }
+    }
     fn collect(
         &mut self,
         endpoint: Endpoint<'_>,
@@ -91,16 +189,30 @@ impl State<'_> {
         deadline: Instant,
         active: &mut dyn FnMut() -> bool,
     ) -> Result<Response, String> {
+        if let Some(response) = self.prefetched.remove(&job.path) {
+            return response.map_err(|error| error.reason().to_string());
+        }
         if let Some(transport) = &mut self.transport {
             let result = transport.fetch(&job.path, job.kind, 32768, active);
             self.apply_collection(result)
         } else {
             self.report.requests += 1;
-            crate::native_http::workflow_resource(endpoint, &job.path, "GET", deadline, active)
-                .map_err(|_| {
-                    self.report.coverage.unknown_body_reserve += 32768;
-                    "HTTP collection failed".into()
-                })
+            fetch_resource(
+                &self.report,
+                self.config,
+                endpoint,
+                &job.path,
+                deadline,
+                active,
+            )
+            .map_err(|_| {
+                self.report.coverage.unknown_body_reserve += if self.config.full_site {
+                    1064960
+                } else {
+                    32768
+                };
+                "HTTP collection failed".into()
+            })
         }
     }
     fn apply_collection(&mut self, result: Collection) -> Result<Response, String> {
@@ -170,22 +282,26 @@ impl State<'_> {
 
     fn offer(&mut self, base: &str, reference: &str, depth: u8, source: &str, kind: Kind) {
         let next = if kind == Kind::Sitemap {
-            self.origin_scope.resolve(base, reference)
+            self.origin_scope
+                .resolve_for_coverage(base, reference, self.config.full_site)
         } else {
-            self.scope.resolve(base, reference)
+            self.scope
+                .resolve_for_coverage(base, reference, self.config.full_site)
         };
         let Some(next) = next else {
+            suggestions::record(&mut self.report, self.config, base, reference, source);
             self.report.coverage.candidates += 1;
             self.report.coverage.rejected_scope += 1;
             return;
         };
         if kind == Kind::Page && policy::allows(self.config, &next) {
-            let (inputs, insertions) = super::checks::inventory(
+            let (inputs, insertions) = super::checks::inventory_for_coverage(
                 next.split_once('?')
                     .map(|(_, q)| scope::names(q))
                     .unwrap_or_default()
                     .into_iter()
                     .map(|name| (name, super::Placement::Query)),
+                self.config.full_site,
             );
             record(
                 &mut self.report,
@@ -199,7 +315,8 @@ impl State<'_> {
                 },
             );
         }
-        if kind == Kind::Sitemap
+        if !self.config.full_site
+            && kind == Kind::Sitemap
             && self.sitemap_jobs >= 4
             && !self.frontier.seen.contains(&frontier::hash(&next))
         {
@@ -258,6 +375,14 @@ impl State<'_> {
             })
             .filter(|s| s.len() <= 100)
             .unwrap_or_default();
+        if self.collecting_static
+            && self.config.browser.enabled
+            && job.kind == Kind::Page
+            && (200..300).contains(&response.status)
+            && media == "text/html"
+        {
+            self.render_queue.push_back(job.clone());
+        }
         if media.is_empty() {
             limit(
                 &mut self.report,
@@ -284,7 +409,7 @@ impl State<'_> {
                 "A response matched two missing-path controls; catch-all candidate, not proof of a missing or vulnerable route",
             );
         }
-        let checks = if job.kind == Kind::Page && !catch_all && response.status < 400 {
+        let mut checks = if job.kind == Kind::Page && !catch_all && response.status < 400 {
             crate::native_http_resources::passive_checks(
                 &response,
                 self.scope.origin.starts_with("https:"),
@@ -293,6 +418,14 @@ impl State<'_> {
         } else {
             vec![]
         };
+        if job.kind == Kind::Page && !catch_all {
+            checks.extend(super::exposure::evaluate(
+                &job.path,
+                &response,
+                body_complete,
+                self.report.session.is_none(),
+            ));
+        }
         let selected = policy::display(&job.path, self.config, false);
         if job.kind == Kind::Control {
             let generation = self.generation(job.kind);
@@ -315,9 +448,11 @@ impl State<'_> {
                             self.offer(&job.path, url, 0, "sitemap", Kind::Sitemap);
                         }
                     }
-                    self.robots = Some(robots);
+                    if !self.config.full_site {
+                        self.robots = Some(robots);
+                    }
                 } else {
-                    self.robots_blocked = true;
+                    self.robots_blocked = !self.config.full_site;
                     self.report.coverage.unsupported_documents += 1;
                     limit(
                         &mut self.report,
@@ -327,7 +462,7 @@ impl State<'_> {
             } else if matches!(response.status, 404 | 410) {
                 self.robots = Some(Robots::default());
             } else {
-                self.robots_blocked = true;
+                self.robots_blocked = !self.config.full_site;
                 limit(
                     &mut self.report,
                     "Robots policy unavailable, redirected or inaccessible; application navigation stopped",
@@ -336,7 +471,9 @@ impl State<'_> {
         } else if job.kind == Kind::Sitemap {
             self.report.coverage.sitemaps += 1;
             if response.status == 200 && body_complete {
-                if let Some(map) = discovery::sitemap(&response.body) {
+                if let Some(map) =
+                    discovery::sitemap_for_coverage(&response.body, self.config.full_site)
+                {
                     for url in map.locations {
                         self.offer(
                             &job.path,
@@ -361,10 +498,11 @@ impl State<'_> {
             }
         } else if !catch_all && job.kind == Kind::Page {
             if let Some((_, query)) = job.path.split_once('?') {
-                let (inputs, insertions) = super::checks::inventory(
+                let (inputs, insertions) = super::checks::inventory_for_coverage(
                     scope::names(query)
                         .into_iter()
                         .map(|name| (name, super::Placement::Query)),
+                    self.config.full_site,
                 );
                 record(
                     &mut self.report,
@@ -384,7 +522,13 @@ impl State<'_> {
                     .get("location")
                     .filter(|_| !response.ambiguous.contains("location"))
                 {
-                    self.offer(&job.path, location, job.depth + 1, "link", Kind::Page);
+                    self.offer(
+                        &job.path,
+                        location,
+                        job.depth.saturating_add(1),
+                        "link",
+                        Kind::Page,
+                    );
                 } else {
                     limit(
                         &mut self.report,
@@ -393,26 +537,38 @@ impl State<'_> {
                 }
             }
             if body_complete && (200..300).contains(&response.status) && media == "text/html" {
-                if let Some(document) = surface::parse(&response.body) {
+                if let Some(document) =
+                    surface::parse_for_coverage(&response.body, self.config.full_site)
+                {
                     for reference in document.links {
-                        self.offer(&job.path, &reference, job.depth + 1, "link", Kind::Page);
+                        self.offer(
+                            &job.path,
+                            &reference,
+                            job.depth.saturating_add(1),
+                            "link",
+                            Kind::Page,
+                        );
                     }
                     for reference in document.pagination {
                         self.offer(
                             &job.path,
                             &reference,
-                            job.depth + 1,
+                            job.depth.saturating_add(1),
                             "pagination",
                             Kind::Page,
                         );
                     }
                     for form in document.forms {
-                        if let Some(action) = self.scope.resolve(&job.path, &form.action) {
+                        if let Some(action) = self.scope.resolve_for_coverage(
+                            &job.path,
+                            &form.action,
+                            self.config.full_site,
+                        ) {
                             let query = action
                                 .split_once('?')
                                 .map(|(_, query)| scope::names(query))
                                 .unwrap_or_default();
-                            let (inputs, insertions) = super::checks::inventory(
+                            let (inputs, insertions) = super::checks::inventory_for_coverage(
                                 form.fields
                                     .iter()
                                     .cloned()
@@ -422,6 +578,7 @@ impl State<'_> {
                                             .into_iter()
                                             .map(|name| (name, super::Placement::Query)),
                                     ),
+                                self.config.full_site,
                             );
                             if policy::allows(self.config, &action) {
                                 record(
@@ -531,7 +688,7 @@ impl State<'_> {
                                 password: false,
                             },
                         );
-                        self.catalog(catalog, job.depth + 1);
+                        self.catalog(catalog, job.depth.saturating_add(1));
                     }
                     Err(_) => {
                         self.report.coverage.unsupported_documents += 1;
@@ -620,7 +777,10 @@ impl State<'_> {
         let total = eligible.len();
         let selected = eligible
             .into_iter()
-            .take(self.config.max_reflection_checks)
+            .take(
+                self.config
+                    .candidate_limit(self.config.max_reflection_checks),
+            )
             .collect::<Vec<_>>();
         let mut omitted = total.saturating_sub(selected.len());
         let nonce = crate::operations::id("verification");
@@ -678,11 +838,15 @@ impl State<'_> {
                 self.report.requests += 1;
                 self.report.coverage.maintenance_requests += 1;
                 let response =
-                    crate::native_http::workflow_resource(endpoint, &path, "GET", deadline, active);
+                    fetch_resource(&self.report, self.config, endpoint, &path, deadline, active);
                 let response = match response {
                     Ok(response) => response,
                     Err(_) => {
-                        self.report.coverage.unknown_body_reserve += 32768;
+                        self.report.coverage.unknown_body_reserve += if self.config.full_site {
+                            1064960
+                        } else {
+                            32768
+                        };
                         self.report.coverage.failures += 1;
                         if !active() {
                             self.report.status = "cancelled".into();
@@ -750,7 +914,7 @@ impl State<'_> {
                 {
                     evaluated += 1;
                 }
-                if rows.len() < 8 {
+                if self.config.full_site || rows.len() < 8 {
                     rows.push(Row::assess(route, name, &candidate));
                 } else {
                     omitted += 1;
@@ -778,10 +942,15 @@ impl State<'_> {
     fn probe_budget(&self, deadline: Instant) -> Option<&'static str> {
         if Instant::now() >= deadline {
             Some("Elapsed-time limit reached")
-        } else if self.report.requests >= self.config.max_requests {
+        } else if !self.config.full_site && self.report.requests >= self.config.max_requests {
             Some("Page/request limit reached")
-        } else if self.report.bytes + self.report.coverage.unknown_body_reserve + 32768
-            > self.config.max_bytes
+        } else if !self.config.full_site
+            && self
+                .report
+                .bytes
+                .saturating_add(self.report.coverage.unknown_body_reserve)
+                .saturating_add(32768)
+                > self.config.max_bytes
         {
             Some("Response-body byte budget reached")
         } else {
@@ -820,7 +989,7 @@ impl State<'_> {
         let total = eligible.len();
         let selected = eligible
             .into_iter()
-            .take(self.config.max_markup_checks)
+            .take(self.config.candidate_limit(self.config.max_markup_checks))
             .collect::<Vec<_>>();
         let mut omitted = total.saturating_sub(selected.len());
         let nonce = crate::operations::id("markup");
@@ -880,11 +1049,15 @@ impl State<'_> {
                 self.report.requests += 1;
                 self.report.coverage.maintenance_requests += 1;
                 let response =
-                    crate::native_http::workflow_resource(endpoint, &path, "GET", deadline, active);
+                    fetch_resource(&self.report, self.config, endpoint, &path, deadline, active);
                 let response = match response {
                     Ok(response) => response,
                     Err(_) => {
-                        self.report.coverage.unknown_body_reserve += 32768;
+                        self.report.coverage.unknown_body_reserve += if self.config.full_site {
+                            1064960
+                        } else {
+                            32768
+                        };
                         self.report.coverage.failures += 1;
                         if !active() {
                             self.report.status = "cancelled".into();
@@ -963,7 +1136,7 @@ impl State<'_> {
                 {
                     evaluated += 1;
                 }
-                if rows.len() < 4 {
+                if self.config.full_site || rows.len() < 4 {
                     let row = markup::Row::assess(route, name, &candidate);
                     if row.confidence == markup::Confidence::Confirmed {
                         confirmed += 1;
@@ -1027,7 +1200,7 @@ impl State<'_> {
         let total = eligible.len();
         let selected = eligible
             .into_iter()
-            .take(self.config.max_sql_checks)
+            .take(self.config.candidate_limit(self.config.max_sql_checks))
             .collect::<Vec<_>>();
         let mut omitted = total.saturating_sub(selected.len());
         let nonce = crate::operations::id("sql");
@@ -1087,11 +1260,15 @@ impl State<'_> {
                 self.report.requests += 1;
                 self.report.coverage.maintenance_requests += 1;
                 let response =
-                    crate::native_http::workflow_resource(endpoint, &path, "GET", deadline, active);
+                    fetch_resource(&self.report, self.config, endpoint, &path, deadline, active);
                 let response = match response {
                     Ok(response) => response,
                     Err(_) => {
-                        self.report.coverage.unknown_body_reserve += 32768;
+                        self.report.coverage.unknown_body_reserve += if self.config.full_site {
+                            1064960
+                        } else {
+                            32768
+                        };
                         self.report.coverage.failures += 1;
                         if !active() {
                             self.report.status = "cancelled".into();
@@ -1162,7 +1339,7 @@ impl State<'_> {
                 {
                     evaluated += 1;
                 }
-                if rows.len() < 4 {
+                if self.config.full_site || rows.len() < 4 {
                     let row = sql::Row::assess(route, name, &candidate);
                     if row.confidence == sql::Confidence::Confirmed {
                         confirmed += 1;
@@ -1231,7 +1408,7 @@ impl State<'_> {
         let total = eligible.len();
         let selected = eligible
             .into_iter()
-            .take(candidate_limit)
+            .take(self.config.candidate_limit(candidate_limit))
             .collect::<Vec<_>>();
         let mut omitted = total.saturating_sub(selected.len());
         let nonce = crate::operations::id("sql-diff");
@@ -1314,15 +1491,24 @@ impl State<'_> {
                     let started = Instant::now();
                     self.report.requests += 1;
                     self.report.coverage.maintenance_requests += 1;
-                    let response = crate::native_http::workflow_resource(
-                        endpoint, &path, "GET", deadline, active,
+                    let response = fetch_resource(
+                        &self.report,
+                        self.config,
+                        endpoint,
+                        &path,
+                        deadline,
+                        active,
                     );
                     let elapsed_ms =
                         u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
                     let response = match response {
                         Ok(response) => response,
                         Err(_) => {
-                            self.report.coverage.unknown_body_reserve += 32768;
+                            self.report.coverage.unknown_body_reserve += if self.config.full_site {
+                                1064960
+                            } else {
+                                32768
+                            };
                             self.report.coverage.failures += 1;
                             if !active() {
                                 self.report.status = "cancelled".into();
@@ -1409,7 +1595,7 @@ impl State<'_> {
                 {
                     evaluated += 1;
                 }
-                if rows.len() < 8 {
+                if self.config.full_site || rows.len() < 8 {
                     let row = sql_diff::Row::assess(route, name, &candidate);
                     if row.confidence == sql_diff::Confidence::Confirmed {
                         confirmed += 1;
@@ -1484,7 +1670,10 @@ impl State<'_> {
         let total = eligible.len();
         let selected = eligible
             .into_iter()
-            .take(self.config.max_traversal_checks)
+            .take(
+                self.config
+                    .candidate_limit(self.config.max_traversal_checks),
+            )
             .collect::<Vec<_>>();
         let mut omitted = total.saturating_sub(selected.len());
         let nonce = crate::operations::id("traversal");
@@ -1547,13 +1736,16 @@ impl State<'_> {
                     }
                     report.requests += 1;
                     report.coverage.maintenance_requests += 1;
-                    let response = crate::native_http::workflow_resource(
-                        endpoint, &path, "GET", deadline, active,
-                    );
+                    let response =
+                        fetch_resource(report, self.config, endpoint, &path, deadline, active);
                     let response = match response {
                         Ok(response) => response,
                         Err(_) => {
-                            report.coverage.unknown_body_reserve += 32768;
+                            report.coverage.unknown_body_reserve += if self.config.full_site {
+                                1064960
+                            } else {
+                                32768
+                            };
                             report.coverage.failures += 1;
                             if !active() {
                                 report.status = "cancelled".into();
@@ -1630,7 +1822,7 @@ impl State<'_> {
                 {
                     evaluated += 1;
                 }
-                if rows.len() < 4 {
+                if self.config.full_site || rows.len() < 4 {
                     let row = traversal::Row::assess(route, name, &candidate);
                     if row.confidence == traversal::Confidence::Confirmed {
                         confirmed += 1;
@@ -1671,7 +1863,7 @@ impl State<'_> {
         let total = eligible.len();
         let selected = eligible
             .into_iter()
-            .take(self.config.max_template_checks)
+            .take(self.config.candidate_limit(self.config.max_template_checks))
             .collect::<Vec<_>>();
         let mut omitted = total.saturating_sub(selected.len());
         let nonce = crate::operations::id("template");
@@ -1703,11 +1895,11 @@ impl State<'_> {
                 let mut control = None;
                 let mut tests = Vec::new();
                 let (marker_a, marker_b, _) = verification::markers(&nonce, index);
-                for (kind, value) in [
-                    (0u8, marker_a.as_str()),
-                    (1, marker_b.as_str()),
-                    (2, payloads.0.as_str()),
-                    (3, payloads.1.as_str()),
+                for (kind, value, evaluated) in [
+                    (0u8, marker_a.as_str(), None),
+                    (1, marker_b.as_str(), None),
+                    (2, payloads.0.value.as_str(), Some(payloads.0.evaluated)),
+                    (3, payloads.1.value.as_str(), Some(payloads.1.evaluated)),
                 ] {
                     let Some(path) = verification::probe_path(route, name, value) else {
                         break;
@@ -1732,13 +1924,16 @@ impl State<'_> {
                     }
                     report.requests += 1;
                     report.coverage.maintenance_requests += 1;
-                    let response = crate::native_http::workflow_resource(
-                        endpoint, &path, "GET", deadline, active,
-                    );
+                    let response =
+                        fetch_resource(report, self.config, endpoint, &path, deadline, active);
                     let response = match response {
                         Ok(response) => response,
                         Err(_) => {
-                            report.coverage.unknown_body_reserve += 32768;
+                            report.coverage.unknown_body_reserve += if self.config.full_site {
+                                1064960
+                            } else {
+                                32768
+                            };
                             report.coverage.failures += 1;
                             if !active() {
                                 report.status = "cancelled".into();
@@ -1769,13 +1964,23 @@ impl State<'_> {
                         report.coverage.unknown_body_reserve += response.body.len();
                     }
                     let payload_present = complete
-                        && [&payloads.0, &payloads.1].iter().any(|payload| {
-                            response
-                                .body
-                                .windows(payload.len())
-                                .any(|window| window == payload.as_bytes())
-                        });
-                    let evaluated_present = complete && template::evaluated_token(&response.body);
+                        && [&payloads.0.value, &payloads.1.value]
+                            .iter()
+                            .any(|payload| {
+                                response
+                                    .body
+                                    .windows(payload.len())
+                                    .any(|window| window == payload.as_bytes())
+                            });
+                    // Controls carry no probe token of their own, so any evaluated
+                    // result there rejects the differential.
+                    let evaluated_present = complete
+                        && match evaluated {
+                            Some(token) => template::evaluated_token(&response.body, token),
+                            None => [payloads.0.evaluated, payloads.1.evaluated]
+                                .iter()
+                                .any(|token| template::evaluated_token(&response.body, token)),
+                        };
                     let observation = TemplateObservation {
                         status: response.status,
                         body_hash: complete.then(|| crate::operations::hash(&response.body)),
@@ -1813,7 +2018,7 @@ impl State<'_> {
                 {
                     evaluated += 1;
                 }
-                if rows.len() < 4 {
+                if self.config.full_site || rows.len() < 4 {
                     let row = template::Row::assess(route, name, &candidate);
                     if row.confidence == template::Confidence::Confirmed {
                         confirmed += 1;
@@ -1854,7 +2059,7 @@ impl State<'_> {
         let total = eligible.len();
         let selected = eligible
             .into_iter()
-            .take(self.config.max_nosql_checks)
+            .take(self.config.candidate_limit(self.config.max_nosql_checks))
             .collect::<Vec<_>>();
         let mut omitted = total.saturating_sub(selected.len());
         let nonce = crate::operations::id("nosql");
@@ -1915,13 +2120,16 @@ impl State<'_> {
                     }
                     report.requests += 1;
                     report.coverage.maintenance_requests += 1;
-                    let response = crate::native_http::workflow_resource(
-                        endpoint, &path, "GET", deadline, active,
-                    );
+                    let response =
+                        fetch_resource(report, self.config, endpoint, &path, deadline, active);
                     let response = match response {
                         Ok(response) => response,
                         Err(_) => {
-                            report.coverage.unknown_body_reserve += 32768;
+                            report.coverage.unknown_body_reserve += if self.config.full_site {
+                                1064960
+                            } else {
+                                32768
+                            };
                             report.coverage.failures += 1;
                             if !active() {
                                 report.status = "cancelled".into();
@@ -1998,7 +2206,7 @@ impl State<'_> {
                 {
                     evaluated += 1;
                 }
-                if rows.len() < 4 {
+                if self.config.full_site || rows.len() < 4 {
                     let row = nosql::Row::assess(route, name, &candidate);
                     if row.confidence == nosql::Confidence::Confirmed {
                         confirmed += 1;
@@ -2040,7 +2248,7 @@ impl State<'_> {
         let total = eligible.len();
         let selected = eligible
             .into_iter()
-            .take(self.config.max_ssrf_checks)
+            .take(self.config.candidate_limit(self.config.max_ssrf_checks))
             .collect::<Vec<_>>();
         let mut omitted = total.saturating_sub(selected.len());
         let nonce = crate::operations::id("ssrf");
@@ -2101,13 +2309,16 @@ impl State<'_> {
                     }
                     report.requests += 1;
                     report.coverage.maintenance_requests += 1;
-                    let response = crate::native_http::workflow_resource(
-                        endpoint, &path, "GET", deadline, active,
-                    );
+                    let response =
+                        fetch_resource(report, self.config, endpoint, &path, deadline, active);
                     let response = match response {
                         Ok(response) => response,
                         Err(_) => {
-                            report.coverage.unknown_body_reserve += 32768;
+                            report.coverage.unknown_body_reserve += if self.config.full_site {
+                                1064960
+                            } else {
+                                32768
+                            };
                             report.coverage.failures += 1;
                             if !active() {
                                 report.status = "cancelled".into();
@@ -2184,7 +2395,7 @@ impl State<'_> {
                 {
                     evaluated += 1;
                 }
-                if rows.len() < 4 {
+                if self.config.full_site || rows.len() < 4 {
                     let row = ssrf::Row::assess(route, name, &candidate);
                     if row.confidence == ssrf::Confidence::Confirmed {
                         confirmed += 1;
@@ -2248,7 +2459,10 @@ impl State<'_> {
         let total = eligible.len();
         let selected = eligible
             .into_iter()
-            .take(self.config.max_xss_execution_checks)
+            .take(
+                self.config
+                    .candidate_limit(self.config.max_xss_execution_checks),
+            )
             .collect::<Vec<_>>();
         let mut omitted = total.saturating_sub(selected.len());
         let nonce = crate::operations::id("xss");
@@ -2292,11 +2506,15 @@ impl State<'_> {
                 self.report.requests += 1;
                 self.report.coverage.maintenance_requests += 1;
                 let response =
-                    crate::native_http::workflow_resource(endpoint, &path, "GET", deadline, active);
+                    fetch_resource(&self.report, self.config, endpoint, &path, deadline, active);
                 let response = match response {
                     Ok(response) => response,
                     Err(_) => {
-                        self.report.coverage.unknown_body_reserve += 32768;
+                        self.report.coverage.unknown_body_reserve += if self.config.full_site {
+                            1064960
+                        } else {
+                            32768
+                        };
                         self.report.coverage.failures += 1;
                         if !active() {
                             self.report.status = "cancelled".into();
@@ -2426,7 +2644,7 @@ impl State<'_> {
                 {
                     evaluated += 1;
                 }
-                if rows.len() < 4 {
+                if self.config.full_site || rows.len() < 4 {
                     let row = xss::Row::assess(route, name, &candidate);
                     if row.confidence == xss::Confidence::Confirmed {
                         confirmed += 1;
@@ -2467,7 +2685,7 @@ impl State<'_> {
         let total = eligible.len();
         let selected = eligible
             .into_iter()
-            .take(self.config.max_command_checks)
+            .take(self.config.candidate_limit(self.config.max_command_checks))
             .collect::<Vec<_>>();
         let mut omitted = total.saturating_sub(selected.len());
         let nonce = crate::operations::id("command");
@@ -2559,7 +2777,7 @@ impl State<'_> {
                 {
                     evaluated += 1;
                 }
-                if rows.len() < 4 {
+                if self.config.full_site || rows.len() < 4 {
                     let row = super::command::Row::assess(route, name, &candidate);
                     if row.confidence == super::command::Confidence::Confirmed {
                         confirmed += 1;
@@ -2600,7 +2818,7 @@ impl State<'_> {
         let total = eligible.len();
         let selected = eligible
             .into_iter()
-            .take(self.config.max_crlf_checks)
+            .take(self.config.candidate_limit(self.config.max_crlf_checks))
             .collect::<Vec<_>>();
         let mut omitted = total.saturating_sub(selected.len());
         let nonce = crate::operations::id("crlf");
@@ -2692,7 +2910,7 @@ impl State<'_> {
                 {
                     evaluated += 1;
                 }
-                if rows.len() < 4 {
+                if self.config.full_site || rows.len() < 4 {
                     let row = super::crlf::Row::assess(route, name, &candidate);
                     if row.confidence == super::crlf::Confidence::Confirmed {
                         confirmed += 1;
@@ -2733,7 +2951,7 @@ impl State<'_> {
         let total = eligible.len();
         let selected = eligible
             .into_iter()
-            .take(self.config.max_ldap_checks)
+            .take(self.config.candidate_limit(self.config.max_ldap_checks))
             .collect::<Vec<_>>();
         let mut omitted = total.saturating_sub(selected.len());
         let nonce = crate::operations::id("ldap");
@@ -2837,7 +3055,7 @@ impl State<'_> {
                 {
                     evaluated += 1;
                 }
-                if rows.len() < 4 {
+                if self.config.full_site || rows.len() < 4 {
                     let row = super::ldap::Row::assess(route, name, &candidate);
                     if row.confidence == super::ldap::Confidence::Confirmed {
                         confirmed += 1;
@@ -2878,7 +3096,7 @@ impl State<'_> {
         let total = eligible.len();
         let selected = eligible
             .into_iter()
-            .take(self.config.max_xpath_checks)
+            .take(self.config.candidate_limit(self.config.max_xpath_checks))
             .collect::<Vec<_>>();
         let mut omitted = total.saturating_sub(selected.len());
         let nonce = crate::operations::id("xpath");
@@ -2982,7 +3200,7 @@ impl State<'_> {
                 {
                     evaluated += 1;
                 }
-                if rows.len() < 4 {
+                if self.config.full_site || rows.len() < 4 {
                     let row = super::xpath::Row::assess(route, name, &candidate);
                     if row.confidence == super::xpath::Confidence::Confirmed {
                         confirmed += 1;
@@ -3024,7 +3242,7 @@ impl State<'_> {
         let total = fixtures.len();
         let selected = fixtures
             .into_iter()
-            .take(self.config.max_xxe_checks)
+            .take(self.config.candidate_limit(self.config.max_xxe_checks))
             .collect::<Vec<_>>();
         let mut omitted = total.saturating_sub(selected.len());
         let nonce = crate::operations::id("xxe");
@@ -3095,11 +3313,8 @@ impl State<'_> {
                         break;
                     }
                 };
-                let payload_present = probe.complete
-                    && probe
-                        .body
-                        .windows(b"<!ENTITY".len())
-                        .any(|window| window == b"<!ENTITY");
+                let payload_present =
+                    probe.complete && super::xxe::raw_payload_present(&probe.body);
                 let observation = XxeObservation {
                     status: probe.status,
                     body_hash: probe.complete.then(|| crate::operations::hash(&probe.body)),
@@ -3140,7 +3355,7 @@ impl State<'_> {
                 {
                     evaluated += 1;
                 }
-                if rows.len() < 4 {
+                if self.config.full_site || rows.len() < 4 {
                     let row = super::xxe::Row::assess(&fixture.path, &fixture.part, &candidate);
                     if row.confidence == super::xxe::Confidence::Confirmed {
                         confirmed += 1;
@@ -3183,7 +3398,10 @@ impl State<'_> {
         let total = fixtures.len();
         let selected = fixtures
             .into_iter()
-            .take(self.config.max_stored_xss_checks)
+            .take(
+                self.config
+                    .candidate_limit(self.config.max_stored_xss_checks),
+            )
             .collect::<Vec<_>>();
         let mut omitted = total.saturating_sub(selected.len());
         let nonce = crate::operations::id("stored-xss");
@@ -3414,7 +3632,7 @@ impl State<'_> {
                 {
                     evaluated += 1;
                 }
-                if rows.len() < 4 {
+                if self.config.full_site || rows.len() < 4 {
                     let row = super::stored_xss::Row::assess(
                         &fixture.read_path,
                         &fixture.permit.path,
@@ -3530,6 +3748,38 @@ enum ProbeFailure {
 /// One bounded GET probe through the pinned native transport with the shared policy gates,
 /// budget and maintenance accounting. Redirects are never followed.
 #[allow(clippy::too_many_arguments)]
+// Web documents need a larger response allowance than protocol metadata probes.
+// Reserve header space and charge failed reads conservatively against the same budget.
+fn response_allowance(report: &Report, config: &Config) -> usize {
+    if config.full_site {
+        return 1048576;
+    }
+    config
+        .max_bytes
+        .saturating_sub(report.bytes)
+        .saturating_sub(report.coverage.unknown_body_reserve)
+        .saturating_sub(16384)
+        .min(1048576)
+}
+fn fetch_resource(
+    report: &Report,
+    config: &Config,
+    endpoint: Endpoint<'_>,
+    path: &str,
+    deadline: Instant,
+    active: &mut dyn FnMut() -> bool,
+) -> Result<Response, crate::native_wire::Error> {
+    if !config.full_site {
+        return crate::native_http::workflow_resource(endpoint, path, "GET", deadline, active);
+    }
+    let allowance = response_allowance(report, config);
+    if allowance < 1024 {
+        return Err(crate::native_wire::Error::ByteLimit);
+    }
+    crate::native_http::browser_resource(endpoint, path, allowance, deadline, active)
+}
+
+#[allow(clippy::too_many_arguments)]
 fn fetch_probe(
     report: &mut Report,
     config: &Config,
@@ -3555,11 +3805,11 @@ fn fetch_probe(
     }
     report.requests += 1;
     report.coverage.maintenance_requests += 1;
-    let response = crate::native_http::workflow_resource(endpoint, path, "GET", deadline, active);
+    let response = fetch_resource(report, config, endpoint, path, deadline, active);
     let response = match response {
         Ok(response) => response,
         Err(_) => {
-            report.coverage.unknown_body_reserve += 32768;
+            report.coverage.unknown_body_reserve += if config.full_site { 1064960 } else { 32768 };
             report.coverage.failures += 1;
             if !active() {
                 report.status = "cancelled".into();
@@ -3666,9 +3916,15 @@ fn probe_budget_static(
 ) -> Option<&'static str> {
     if Instant::now() >= deadline {
         Some("Elapsed-time limit reached")
-    } else if report.requests >= config.max_requests {
+    } else if !config.full_site && report.requests >= config.max_requests {
         Some("Page/request limit reached")
-    } else if report.bytes + report.coverage.unknown_body_reserve + 32768 > config.max_bytes {
+    } else if !config.full_site
+        && report
+            .bytes
+            .saturating_add(report.coverage.unknown_body_reserve)
+            .saturating_add(32768)
+            > config.max_bytes
+    {
         Some("Response-body byte budget reached")
     } else {
         None
@@ -3695,7 +3951,7 @@ pub(super) fn initial_report(
         endpoint.address.port(),
         endpoint.tls,
         seed,
-        restricted,
+        restricted && !config.full_site,
     );
     let fallback = crate::targets::http_url(
         if endpoint.tls { "https" } else { "http" },
@@ -3703,7 +3959,7 @@ pub(super) fn initial_report(
         endpoint.address.port(),
         "/",
     );
-    Report {version:if config.browser.enabled {4}else{3},assessed_at:crate::store::now(),origin:scope.as_ref().map(|s|s.origin.clone()).unwrap_or_else(||fallback.trim_end_matches('/').into()),root:scope.as_ref().map(|s|policy::display(&s.root,config,false)).unwrap_or_default(),status:"complete".into(),requests:0,bytes:0,blocked:0,pages:vec![],surfaces:vec![],limitations:vec!["Bounded unauthenticated GET discovery; no form submission, authenticated journey replay or injection verification".into()],coverage:Coverage::default(),templates:Default::default(),checkpoint:None,api:Default::default(),browser:None,session:None,verification:None,markup:None,sql:None,sql_diff:None,traversal:None,template:None,nosql:None,ssrf:None,xss:None,authorization:None,bfla:None,stored_xss:None,command:None,ldap:None,xpath:None,xxe:None,crlf:None}
+    Report {suggestions:vec![],full_site:config.full_site,version:if config.browser.enabled {4}else{3},assessed_at:crate::store::now(),origin:scope.as_ref().map(|s|s.origin.clone()).unwrap_or_else(||fallback.trim_end_matches('/').into()),root:scope.as_ref().map(|s|policy::display(&s.root,config,false)).unwrap_or_default(),status:"complete".into(),requests:0,bytes:0,blocked:0,pages:vec![],surfaces:vec![],limitations:vec!["Bounded unauthenticated GET discovery; no form submission, authenticated journey replay or injection verification".into()],coverage:Coverage::default(),templates:Default::default(),checkpoint:None,api:Default::default(),browser:None,session:None,verification:None,markup:None,sql:None,sql_diff:None,traversal:None,template:None,nosql:None,ssrf:None,xss:None,authorization:None,bfla:None,stored_xss:None,command:None,ldap:None,xpath:None,xxe:None,crlf:None}
 }
 pub fn run(
     endpoint: Endpoint<'_>,
@@ -3730,7 +3986,7 @@ pub fn run(
         config,
         active,
         Runtime {
-            deadline: Instant::now() + Duration::from_secs(config.max_seconds),
+            deadline: config.deadline(),
             transport: None,
             account_collected_bytes: false,
         },
@@ -3750,7 +4006,7 @@ pub(super) fn run_with_runtime<'a>(
         endpoint.address.port(),
         endpoint.tls,
         seed,
-        restricted,
+        restricted && !config.full_site,
     );
     let mut report = initial_report(endpoint, seed, restricted, config);
     if runtime.account_collected_bytes {
@@ -3800,6 +4056,8 @@ pub(super) fn run_with_runtime<'a>(
     )
     .unwrap();
     let mut state = State {
+        live: crate::scan_runtime::live::current()
+            .map(|control| control.web.observer().configured(config)),
         config,
         scope,
         origin_scope,
@@ -3811,6 +4069,9 @@ pub(super) fn run_with_runtime<'a>(
         controls: vec![],
         control_generation: 0,
         sitemap_jobs: 0,
+        prefetched: Default::default(),
+        render_queue: Default::default(),
+        collecting_static: config.full_site,
         api: inventory::Tracker::default(),
         transport: runtime.transport,
     };
@@ -3824,6 +4085,16 @@ pub(super) fn run_with_runtime<'a>(
         }
     }
     if config.resume.is_none() {
+        if config.full_site {
+            state.frontier.offer(
+                "/".into(),
+                0,
+                "seed",
+                Kind::Page,
+                config,
+                &mut state.report.coverage,
+            );
+        }
         state.frontier.offer(
             seed,
             0,
@@ -3862,23 +4133,41 @@ pub(super) fn run_with_runtime<'a>(
         // same bounded frontier before the crawl loop, so they obey scope, robots, path
         // policy, depth, duplicate and budget gates exactly like discovered links, and no
         // detection family can start until this frontier is exhausted.
-        let prefix_root = if state.scope.root == "/" {
-            "/".to_string()
-        } else {
-            format!("{}/", state.scope.root)
-        };
-        for candidate in paths::candidates().into_iter().take(config.max_path_probes) {
-            let Some(path) = paths::under(&prefix_root, candidate) else {
-                continue;
-            };
-            state.frontier.offer(
-                path,
-                1,
-                "directory",
-                Kind::Page,
-                config,
-                &mut state.report.coverage,
+        let seed_route = state.seed.split('?').next().unwrap_or("");
+        let last_segment = seed_route.rsplit('/').next().unwrap_or("");
+        if !last_segment.is_empty() && last_segment.contains('.') {
+            // A file-like seed such as `/app/index.php` scopes discovery to one
+            // resource. Joining directory candidates to it would probe
+            // `/app/index.php/admin` and consume the budget without evidence.
+            limit(
+                &mut state.report,
+                "Directory discovery skipped because the target path names a single resource",
             );
+        } else {
+            let prefix_root = if state.scope.root == "/" {
+                "/".to_string()
+            } else {
+                format!("{}/", state.scope.root)
+            };
+            for candidate in paths::candidates().into_iter().take(config.max_path_probes) {
+                let Some(path) = paths::under(&prefix_root, candidate) else {
+                    continue;
+                };
+                state.frontier.offer(
+                    path,
+                    1,
+                    "directory",
+                    Kind::Page,
+                    config,
+                    &mut state.report.coverage,
+                );
+            }
+        }
+    }
+    if config.full_site && config.discover_paths {
+        let (checks, _) = crate::vulnerability::exposure_probe_plan(None);
+        for check in checks {
+            state.offer("/", &check.path, 1, "cumo-rule", Kind::Page);
         }
     }
     prefix.append(&mut state.frontier.queue);
@@ -3886,20 +4175,27 @@ pub(super) fn run_with_runtime<'a>(
     let deadline = runtime.deadline;
     let mut cadence = Instant::now();
     while let Some(mut job) = state.frontier.queue.pop_front() {
-        if config.browser.enabled && job.kind == Kind::Page {
+        if config.browser.enabled && !config.full_site && job.kind == Kind::Page {
             state.frontier.queue.push_front(job);
             break;
         }
+        state.prefetch(&job, endpoint, deadline, active);
         let reason = if state.robots_blocked {
             Some("Robots policy blocked the remaining frontier")
         } else if Instant::now() >= deadline {
             Some("Elapsed-time limit reached")
-        } else if state.report.requests >= config.max_requests
-            || state.report.pages.len() >= config.max_pages
+        } else if !config.full_site
+            && (state.report.requests >= config.max_requests
+                || state.report.pages.len() >= config.max_pages)
         {
             Some("Page/request limit reached")
-        } else if state.report.bytes + state.report.coverage.unknown_body_reserve + 32768
-            > config.max_bytes
+        } else if !config.full_site
+            && state
+                .report
+                .bytes
+                .saturating_add(state.report.coverage.unknown_body_reserve)
+                .saturating_add(32768)
+                > config.max_bytes
         {
             Some("Response-body byte budget reached")
         } else {
@@ -3960,7 +4256,12 @@ pub(super) fn run_with_runtime<'a>(
         }
         let attempted = state.report.requests;
         let response = state.collect(endpoint, &job, deadline, active);
-        cadence = Instant::now() + Duration::from_millis(100);
+        cadence = Instant::now()
+            + if crate::scan_runtime::live::current().is_some() {
+                Duration::ZERO
+            } else {
+                Duration::from_millis(100)
+            };
         let response = match response {
             Ok(response) => response,
             Err(_) => {
@@ -3986,7 +4287,7 @@ pub(super) fn run_with_runtime<'a>(
                     break;
                 }
                 if job.kind == Kind::Robots {
-                    state.robots_blocked = true;
+                    state.robots_blocked = !config.full_site;
                 }
                 limit(
                     &mut state.report,
@@ -4020,6 +4321,7 @@ pub(super) fn run_with_runtime<'a>(
         }
         let throttled = matches!(response.status, 429 | 503);
         state.consume(&job, response);
+        state.publish_live();
         if throttled {
             state.frontier.queue.push_front(job);
             limit(
@@ -4034,57 +4336,106 @@ pub(super) fn run_with_runtime<'a>(
     // detection probe started while the frontier still holds pages would act on
     // an incomplete inventory; do not move this block into the loop or reorder
     // it before the crawl completes.
+    state.collecting_static = false;
+    for (_, response) in std::mem::take(&mut state.prefetched) {
+        if let Ok(response) = response {
+            let bytes = if state.report.version >= 4 {
+                response.collected_bytes
+            } else {
+                response.body.len()
+            };
+            state.report.bytes += bytes;
+            state.report.coverage.discarded_bytes += bytes;
+        }
+    }
     if config.browser.enabled {
+        if config.full_site {
+            state.frontier.queue.append(&mut state.render_queue);
+        }
+        state.live_phase("browser");
         browser::run(&mut state, endpoint, deadline, active);
     }
+    state.live_phase("detection");
     if config.reflection_checks && state.transport.is_none() {
+        state.live_check(Some("reflection"));
         state.verify(endpoint, deadline, active);
     }
+    state.publish_live();
     if config.markup_checks && state.transport.is_none() {
+        state.live_check(Some("markup"));
         state.verify_markup(endpoint, deadline, active);
     }
+    state.publish_live();
     if config.sql_checks && state.transport.is_none() {
+        state.live_check(Some("sql"));
         state.verify_sql(endpoint, deadline, active);
     }
+    state.publish_live();
     if config.sql_diff_checks && state.transport.is_none() {
+        state.live_check(Some("sql_diff"));
         state.verify_sql_diff_family(endpoint, SqlDiffFamily::Boolean, deadline, active);
     }
+    state.publish_live();
     if config.sql_timing_checks && state.transport.is_none() {
+        state.live_check(Some("sql_diff"));
         state.verify_sql_diff_family(endpoint, SqlDiffFamily::Timing, deadline, active);
     }
+    state.publish_live();
     if config.traversal_checks && state.transport.is_none() {
+        state.live_check(Some("traversal"));
         state.verify_traversal(endpoint, deadline, active);
     }
+    state.publish_live();
     if config.template_checks && state.transport.is_none() {
+        state.live_check(Some("template"));
         state.verify_template(endpoint, deadline, active);
     }
+    state.publish_live();
     if config.nosql_checks && state.transport.is_none() {
+        state.live_check(Some("nosql"));
         state.verify_nosql(endpoint, deadline, active);
     }
+    state.publish_live();
     if config.ssrf_checks && state.transport.is_none() {
+        state.live_check(Some("ssrf"));
         state.verify_ssrf(endpoint, deadline, active);
     }
+    state.publish_live();
     if config.xss_execution_checks && state.transport.is_none() {
+        state.live_check(Some("xss_execution"));
         state.verify_xss(endpoint, deadline, active);
     }
+    state.publish_live();
     if config.command_checks && state.transport.is_none() {
+        state.live_check(Some("command"));
         state.verify_command(endpoint, deadline, active);
     }
+    state.publish_live();
     if config.crlf_checks && state.transport.is_none() {
+        state.live_check(Some("crlf"));
         state.verify_crlf(endpoint, deadline, active);
     }
+    state.publish_live();
     if config.ldap_checks && state.transport.is_none() {
+        state.live_check(Some("ldap"));
         state.verify_ldap(endpoint, deadline, active);
     }
+    state.publish_live();
     if config.xpath_checks && state.transport.is_none() {
+        state.live_check(Some("xpath"));
         state.verify_xpath(endpoint, deadline, active);
     }
+    state.publish_live();
     if config.xxe_checks && state.transport.is_none() {
+        state.live_check(Some("xxe"));
         state.verify_xxe(endpoint, deadline, active);
     }
+    state.publish_live();
     if config.stored_xss_checks && state.transport.is_none() {
+        state.live_check(Some("stored_xss"));
         state.verify_stored_xss(endpoint, deadline, active);
     }
+    state.live_check(None);
     let c = &state.report.coverage;
     state.report.blocked = c.rejected_scope
         + c.rejected_policy
@@ -4123,7 +4474,7 @@ pub(super) fn run_with_runtime<'a>(
             &mut state.report.coverage,
         );
     }
-    state.report.templates = state.frontier.templates;
+    state.report.templates = std::mem::take(&mut state.frontier.templates);
     if state.report.coverage.pending > 0 {
         limit(
             &mut state.report,
@@ -4153,6 +4504,7 @@ pub(super) fn run_with_runtime<'a>(
             "API operation inventory limit reached; omitted declarations remain unassessed",
         );
     }
+    state.publish_live();
     state.report
 }
 

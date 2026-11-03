@@ -126,6 +126,29 @@ fn scope_resolution_blocks_authority_tricks_and_preserves_exact_origin_subtree()
         scope.resolve("/app/index", "../app/child"),
         Some("/app/child".into())
     );
+    // Absolute paths and query values may contain a colon (for example a nested URL);
+    // only a scheme-shaped relative reference is rejected.
+    assert_eq!(scope.resolve("/app/", "/app/a:b"), Some("/app/a:b".into()));
+    assert_eq!(
+        scope.resolve("/app/", "/app/next?url=http://example.test/x"),
+        Some("/app/next?url=http://example.test/x".into())
+    );
+    assert_eq!(
+        scope.resolve("/app/", "?next=http://example.test/x"),
+        Some("/app/?next=http://example.test/x".into())
+    );
+    // A file-like seed widens the restricted subtree to its directory so the page's
+    // own sibling links stay in scope; the file itself is still in scope.
+    let page = scope::Scope::new("example.test", 8443, true, "/app/index.php", true).unwrap();
+    assert_eq!(page.root, "/app");
+    assert_eq!(
+        page.resolve("/app/index.php", "other.php"),
+        Some("/app/other.php".into())
+    );
+    assert_eq!(
+        page.resolve("/app/index.php", "/app/index.php"),
+        Some("/app/index.php".into())
+    );
     for path in [
         "//evil.test/app/",
         "https://evil.test:8443/app/",
@@ -360,6 +383,44 @@ fn directory_discovery_is_part_of_the_crawl_phase_before_detection() {
     assert!(
         admin < first_detection,
         "directory discovery must complete before any detection probe"
+    );
+}
+
+#[test]
+fn directory_discovery_is_skipped_for_a_file_like_seed_path() {
+    let server = Server::new();
+    let report = run(
+        server.endpoint(),
+        "/app/index.php",
+        true,
+        "",
+        &Config {
+            enabled: true,
+            discover_paths: true,
+            max_path_probes: 10,
+            max_pages: 20,
+            max_requests: 60,
+            max_bytes: 1048576,
+            max_seconds: 10,
+            ..Default::default()
+        },
+        &mut || true,
+    );
+    report.validate().unwrap();
+    assert!(
+        report
+            .limitations
+            .iter()
+            .any(|text| text.contains("Directory discovery skipped")),
+        "{:?}",
+        report.limitations
+    );
+    let requests = server.finish();
+    assert!(
+        !requests
+            .iter()
+            .any(|path| path.starts_with("/app/index.php/")),
+        "{requests:?}"
     );
 }
 
@@ -635,7 +696,6 @@ fn distinct_locations_have_distinct_rule_identity_and_missing_reports_are_histor
 }
 
 #[test]
-#[ignore = "requires openssl, python3 and loopback TLS sockets"]
 fn native_engine_crawls_pinned_https_without_plaintext_fallback() {
     use std::{
         io::{BufRead, BufReader},

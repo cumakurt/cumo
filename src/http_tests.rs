@@ -108,3 +108,19 @@ fn http_rejects_foreign_hosts_and_oversized_bodies_without_starting_work() {
     drop(engine);
     fs::remove_dir_all(root).unwrap();
 }
+
+#[test]
+fn server_binding_accepts_only_loopback_addresses() {
+    for address in ["127.0.0.1", "127.0.0.2", "::1"] {
+        assert!(parse_loopback_address(address).is_ok());
+    }
+    for address in [
+        "0.0.0.0",
+        "::",
+        "192.168.52.104",
+        "example.com",
+        "127.0.0.1:8362",
+    ] {
+        assert!(parse_loopback_address(address).is_err());
+    }
+}

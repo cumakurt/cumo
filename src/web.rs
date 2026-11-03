@@ -1470,7 +1470,7 @@ fn hex_prefix(body: &[u8]) -> String {
 }
 
 /// Keep only the fixed detector markers; sensitive response values never enter the workspace.
-fn observe_http_exposure(
+pub(crate) fn observe_http_exposure(
     check: &crate::vulnerability::HttpExposureCheck,
     scheme: &str,
     status: u16,

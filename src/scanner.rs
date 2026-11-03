@@ -555,7 +555,9 @@ fn confirm_alive_hosts(
             let alive = &alive;
             let skipped = &skipped;
             let failure = &failure;
+            let pacing = crate::scan_runtime::live::current();
             scope.spawn(move || {
+                let _pacing = crate::scan_runtime::live::enter(pacing);
                 loop {
                     if !wait_until_runnable(store, id) || failure.lock().unwrap().is_some() {
                         return;
@@ -907,7 +909,11 @@ fn socket_discover(
         offsets.push(offsets.last().copied().unwrap() + plan.0.as_ref().map_or(ports.len(), |_| 1));
     }
     let total = *offsets.last().unwrap();
-    let cadence = Some(DiscoveryCadence::new(settings.scan_rate));
+    let cadence = if crate::scan_runtime::live::current().is_some() {
+        None
+    } else {
+        Some(DiscoveryCadence::new(settings.scan_rate))
+    };
     let timings = Mutex::new(vec![
         crate::scan_runtime::Timing::new(Duration::from_millis(
             settings.timeout_ms
@@ -917,146 +923,196 @@ fn socket_discover(
     let index = AtomicUsize::new(0);
     let open = Mutex::new(Vec::new());
     let failure = Mutex::new(None::<String>);
-    thread::scope(|scope| {
-        for _ in 0..settings.socket_concurrency.max(1).min(total) {
-            let timings = &timings;
-            let cadence = &cadence;
-            let plans = &plans;
-            let offsets = &offsets;
-            let index = &index;
-            let open = &open;
-            let failure = &failure;
-            scope.spawn(move || {
-                loop {
-                    if !wait_until_runnable(store, id) || failure.lock().unwrap().is_some() {
-                        return;
-                    }
-                    let current = index.fetch_add(1, Ordering::Relaxed);
-                    if current >= total {
-                        return;
-                    }
-                    let host_index = offsets.partition_point(|offset| *offset <= current) - 1;
-                    let (host, ip) = &hosts[host_index];
-                    let (override_port, order) = &plans[host_index];
-                    let selected = override_port.as_ref().map_or(ports, |p| p.as_slice());
-                    let port = selected[order.index(current - offsets[host_index])];
-                    if let Some(cadence) = cadence
-                        && !cadence.wait(|| wait_until_runnable(store, id))
-                    {
-                        return;
-                    }
-                    let address = SocketAddr::new(*ip, port);
-                    let mut attempt = 1;
-                    let timeout = timings.lock().unwrap()[host_index].timeout();
-                    let started = std::time::Instant::now();
-                    let mut result = crate::net_policy::tcp_connect(address, timeout, interface);
-                    let timed_out = |error: &str| {
-                        let lower = error.to_ascii_lowercase();
-                        lower.contains("timed out")
-                            || lower.contains("timeout")
-                            || lower.contains("temporarily unavailable")
-                    };
-                    if result.as_ref().is_err_and(|error| timed_out(error))
-                        && wait_until_runnable(store, id)
-                    {
-                        timings.lock().unwrap()[host_index].loss();
-                        if let Some(cadence) = cadence {
-                            cadence.feedback(false);
-                        }
-                        if let Some(cadence) = cadence
-                            && !cadence.wait(|| wait_until_runnable(store, id))
-                        {
-                            return;
-                        }
-                        attempt = 2;
-                        result = crate::net_policy::tcp_connect(
-                            address,
-                            Duration::from_millis(settings.timeout_ms),
-                            interface,
-                        );
-                    }
-                    let elapsed = started.elapsed();
-                    let reason = match &result {
-                        Ok(_) => "tcp_handshake_completed".to_string(),
-                        Err(error) if error.to_ascii_lowercase().contains("connection refused") => {
-                            "tcp_connection_refused".into()
-                        }
-                        Err(error) if timed_out(error) => "timeout_after_bounded_retry".into(),
-                        Err(error) => {
-                            format!("connect: {}", error.chars().take(130).collect::<String>())
-                        }
-                    };
-                    if result.is_ok() || reason == "tcp_connection_refused" {
-                        timings.lock().unwrap()[host_index].reply(elapsed, attempt > 1);
-                        if attempt == 1
-                            && let Some(cadence) = cadence
-                        {
-                            cadence.feedback(true);
-                        }
-                    }
-                    let outcome = match result {
-                        Ok(_) => {
-                            open.lock().unwrap().push(OpenPort {
-                                host: host.clone(),
-                                ip: *ip,
-                                port,
-                                tcp_stack: None,
-                            });
-                            "responded"
-                        }
-                        Err(error) if connect_is_fatal(&error) => {
-                            let lower = error.to_ascii_lowercase();
-                            *failure.lock().unwrap() = Some(
-                                if lower.contains("denied") || lower.contains("permission") {
-                                    format!("Network access denied: {error}")
-                                } else {
-                                    error
-                                },
-                            );
-                            "error"
-                        }
-                        Err(error) if connect_is_negative(&error) => {
-                            if error.to_ascii_lowercase().contains("connection refused") {
-                                "refused"
-                            } else {
-                                "no_response"
-                            }
-                        }
-                        Err(_) => "error",
-                    };
-                    match lock_store(store) {
-                        Ok(mut db) => crate::coverage::record_probe(
-                            &mut db.workspace,
-                            id,
-                            host,
-                            &ip.to_string(),
-                            port,
-                            crate::scan_runtime::Probe {
-                                state: match outcome {
-                                    "responded" => "open",
-                                    "refused" => "closed",
-                                    "no_response" => "no_response",
-                                    _ => "error",
-                                }
-                                .into(),
-                                reason,
-                                attempts: attempt,
-                                rtt_ms: (attempt == 1
-                                    && (outcome == "responded" || outcome == "refused"))
-                                    .then_some(elapsed.as_secs_f64() * 1000.0),
-                            },
-                        ),
-                        Err(error) => {
-                            *failure.lock().unwrap() = Some(error);
-                            return;
-                        }
-                    }
-                    if let Err(error) = add_checked(store, id) {
-                        *failure.lock().unwrap() = Some(error);
-                        return;
+    let pacing = crate::scan_runtime::live::current();
+    let workers = AtomicUsize::new(0);
+    struct WorkerGuard<'a>(&'a AtomicUsize);
+    impl Drop for WorkerGuard<'_> {
+        fn drop(&mut self) {
+            self.0.fetch_sub(1, Ordering::Release);
+        }
+    }
+    let worker = || {
+        let _worker = WorkerGuard(&workers);
+        let _pacing = crate::scan_runtime::live::enter(pacing.clone());
+        loop {
+            if pacing
+                .as_ref()
+                .is_some_and(|control| workers.load(Ordering::Acquire) > control.concurrency())
+            {
+                return;
+            }
+            if !wait_until_runnable(store, id) || failure.lock().unwrap().is_some() {
+                return;
+            }
+            let current = index.fetch_add(1, Ordering::Relaxed);
+            if current >= total {
+                return;
+            }
+            let host_index = offsets.partition_point(|offset| *offset <= current) - 1;
+            let (host, ip) = &hosts[host_index];
+            let (override_port, order) = &plans[host_index];
+            let selected = override_port.as_ref().map_or(ports, |p| p.as_slice());
+            let port = selected[order.index(current - offsets[host_index])];
+            if let Some(cadence) = &cadence
+                && !cadence.wait(|| wait_until_runnable(store, id))
+            {
+                return;
+            }
+            let address = SocketAddr::new(*ip, port);
+            let mut attempt = 1;
+            let timeout = timings.lock().unwrap()[host_index].timeout();
+            let started = std::time::Instant::now();
+            let mut result = crate::net_policy::tcp_connect(address, timeout, interface);
+            let timed_out = |error: &str| {
+                let lower = error.to_ascii_lowercase();
+                lower.contains("timed out")
+                    || lower.contains("timeout")
+                    || lower.contains("temporarily unavailable")
+            };
+            if result.as_ref().is_err_and(|error| timed_out(error))
+                && wait_until_runnable(store, id)
+            {
+                timings.lock().unwrap()[host_index].loss();
+                if let Some(cadence) = &cadence {
+                    cadence.feedback(false);
+                }
+                if let Some(cadence) = &cadence
+                    && !cadence.wait(|| wait_until_runnable(store, id))
+                {
+                    return;
+                }
+                attempt = 2;
+                result = crate::net_policy::tcp_connect(
+                    address,
+                    Duration::from_millis(settings.timeout_ms),
+                    interface,
+                );
+            }
+            let elapsed = started.elapsed();
+            let reason = match &result {
+                Ok(_) => "tcp_handshake_completed".to_string(),
+                Err(error) if error.to_ascii_lowercase().contains("connection refused") => {
+                    "tcp_connection_refused".into()
+                }
+                Err(error) if timed_out(error) => "timeout_after_bounded_retry".into(),
+                Err(error) => {
+                    format!("connect: {}", error.chars().take(130).collect::<String>())
+                }
+            };
+            if result.is_ok() || reason == "tcp_connection_refused" {
+                timings.lock().unwrap()[host_index].reply(elapsed, attempt > 1);
+                if attempt == 1
+                    && let Some(cadence) = &cadence
+                {
+                    cadence.feedback(true);
+                }
+            }
+            let outcome = match result {
+                Ok(_) => {
+                    open.lock().unwrap().push(OpenPort {
+                        host: host.clone(),
+                        ip: *ip,
+                        port,
+                        tcp_stack: None,
+                    });
+                    "responded"
+                }
+                Err(error) if connect_is_fatal(&error) => {
+                    let lower = error.to_ascii_lowercase();
+                    *failure.lock().unwrap() = Some(
+                        if lower.contains("denied") || lower.contains("permission") {
+                            format!("Network access denied: {error}")
+                        } else {
+                            error
+                        },
+                    );
+                    "error"
+                }
+                Err(error) if connect_is_negative(&error) => {
+                    if error.to_ascii_lowercase().contains("connection refused") {
+                        "refused"
+                    } else {
+                        "no_response"
                     }
                 }
-            });
+                Err(_) => "error",
+            };
+            match lock_store(store) {
+                Ok(mut db) => crate::coverage::record_probe(
+                    &mut db.workspace,
+                    id,
+                    host,
+                    &ip.to_string(),
+                    port,
+                    crate::scan_runtime::Probe {
+                        state: match outcome {
+                            "responded" => "open",
+                            "refused" => "closed",
+                            "no_response" => "no_response",
+                            _ => "error",
+                        }
+                        .into(),
+                        reason,
+                        attempts: attempt,
+                        rtt_ms: (attempt == 1 && (outcome == "responded" || outcome == "refused"))
+                            .then_some(elapsed.as_secs_f64() * 1000.0),
+                    },
+                ),
+                Err(error) => {
+                    *failure.lock().unwrap() = Some(error);
+                    return;
+                }
+            }
+            if let Err(error) = add_checked(store, id) {
+                *failure.lock().unwrap() = Some(error);
+                return;
+            }
+        }
+    };
+    thread::scope(|scope| {
+        let mut handles = Vec::new();
+        while index.load(Ordering::Relaxed) < total || workers.load(Ordering::Acquire) > 0 {
+            if failure.lock().unwrap().is_some() || !wait_until_runnable(store, id) {
+                break;
+            }
+            let desired = pacing
+                .as_ref()
+                .map_or(settings.socket_concurrency, |control| control.concurrency())
+                .clamp(1, 1024)
+                .min(total);
+            while workers.load(Ordering::Acquire) < desired && index.load(Ordering::Relaxed) < total
+            {
+                workers.fetch_add(1, Ordering::Release);
+                match thread::Builder::new()
+                    .name("scan-socket".into())
+                    .spawn_scoped(scope, worker)
+                {
+                    Ok(handle) => handles.push(handle),
+                    Err(error) => {
+                        workers.fetch_sub(1, Ordering::Release);
+                        *failure.lock().unwrap() = Some(format!("Start socket worker: {error}"));
+                        if let Some(control) = &pacing {
+                            control.signal("failed");
+                        }
+                        break;
+                    }
+                }
+            }
+            let mut slot = 0;
+            while slot < handles.len() {
+                if handles[slot].is_finished() {
+                    if handles.swap_remove(slot).join().is_err() {
+                        *failure.lock().unwrap() =
+                            Some("A socket worker exited unexpectedly".into());
+                        if let Some(control) = &pacing {
+                            control.signal("failed");
+                        }
+                    }
+                } else {
+                    slot += 1;
+                }
+            }
+            thread::sleep(Duration::from_millis(20));
         }
     });
     if let Some(error) = failure.into_inner().unwrap() {
@@ -1105,7 +1161,9 @@ fn analyze_open(
             let index = &index;
             let done = &done;
             let failure = &failure;
+            let pacing = crate::scan_runtime::live::current();
             scope.spawn(move || {
+                let _pacing = crate::scan_runtime::live::enter(pacing);
                 loop {
                     if !wait_until_runnable(store, id) || failure.lock().unwrap().is_some() {
                         return;
@@ -1990,15 +2048,10 @@ fn analyze_open(
                                 ));
                         if assessments && !printer_skip {
                             let regenerated = {
-                                let mut next = crate::vulnerability::analyze_mandatory(
-                                    &endpoint.host,
-                                    &service,
+                                let (mut next, evaluated) = crate::vulnerability::analyze_mandatory_recorded(
+                                    &endpoint.host, &service, custom_rules,
                                 );
-                                next.extend(crate::vulnerability::analyze_custom_mandatory(
-                                    &endpoint.host,
-                                    &service,
-                                    custom_rules,
-                                ));
+                                service.fingerprint.rule_evaluations = evaluated;
                                 next.extend(vulnerability_intel.analyze(&endpoint.host, &service));
                                 next.extend(osv_findings);
                                 next.extend(crate::safe_scan::findings(&endpoint.host, &service));
@@ -2520,6 +2573,38 @@ fn audit_discovered_services(
     Ok(())
 }
 
+// Failed neighbor/path attempts describe coverage, not discovered hosts.
+fn record_network_observations(
+    task: &mut Task,
+    host: &str,
+    ip: IpAddr,
+    neighbor: Option<crate::neighbor_discovery::Observation>,
+    path: Option<crate::network_path::Report>,
+) {
+    let existing = task.assets.iter().position(|asset| asset.host == host);
+    let responded = neighbor
+        .as_ref()
+        .is_some_and(|row| row.status == "confirmed")
+        || path.as_ref().is_some_and(|row| row.status == "complete");
+    if existing.is_none() && !responded {
+        return;
+    }
+    let position = existing.unwrap_or_else(|| {
+        task.assets.push(Asset {
+            host: host.into(),
+            services: vec![],
+            notes: String::new(),
+            tags: String::new(),
+            discovery: Default::default(),
+        });
+        task.assets.len() - 1
+    });
+    let report = &mut task.assets[position].discovery;
+    report.address = Some(ip.to_string());
+    report.neighbor = neighbor;
+    report.network_path = path;
+}
+
 fn discover_network(
     store: &SharedStore,
     id: &str,
@@ -2536,7 +2621,9 @@ fn discover_network(
         for _ in 0..settings.workers.clamp(1, 4).min(hosts.len()) {
             let index = &index;
             let failure = &failure;
+            let pacing = crate::scan_runtime::live::current();
             scope.spawn(move || {
+                let _pacing = crate::scan_runtime::live::enter(pacing);
                 while wait_until_runnable(store, id) && failure.lock().unwrap().is_none() {
                     let Some((host, ip)) = hosts.get(index.fetch_add(1, Ordering::Relaxed)) else {
                         break;
@@ -2572,24 +2659,7 @@ fn discover_network(
                         else {
                             return Ok(());
                         };
-                        let position = task
-                            .assets
-                            .iter()
-                            .position(|asset| asset.host == *host)
-                            .unwrap_or_else(|| {
-                                task.assets.push(Asset {
-                                    host: host.clone(),
-                                    services: vec![],
-                                    notes: String::new(),
-                                    tags: String::new(),
-                                    discovery: Default::default(),
-                                });
-                                task.assets.len() - 1
-                            });
-                        let report = &mut task.assets[position].discovery;
-                        report.address = Some(ip.to_string());
-                        report.neighbor = neighbor;
-                        report.network_path = path;
+                        record_network_observations(task, host, *ip, neighbor, path);
                         task.checked = (task.checked
                             + usize::from(options.local_neighbor)
                             + if options.trace_route {
@@ -2739,7 +2809,9 @@ fn discover_advanced(
             let index = &index;
             let failure = &failure;
             let ports = &ports;
+            let pacing = crate::scan_runtime::live::current();
             scope.spawn(move || {
+                let _pacing = crate::scan_runtime::live::enter(pacing);
                 loop {
                     if !wait_until_runnable(store, id) || failure.lock().unwrap().is_some() {
                         return;
@@ -2795,6 +2867,7 @@ fn discover_advanced(
                         }
                         if let Some(cadence)=cadence && !cadence.wait(||wait_until_runnable(store,id)){break;}
                         let address = SocketAddr::new(*ip, *port);
+                        let _operation = match crate::scan_runtime::live::operation() { Ok(operation)=>operation,Err(_)=>return };
                         let observation = crate::native_udp::probe_on(
                             crate::native_wire::Endpoint { address, host, interface: &settings.network_interface, tls: false },
                             options, timeout, &mut || wait_until_runnable(store, id),
@@ -2899,7 +2972,7 @@ fn discover_advanced(
                         asset.discovery = report;
                         asset.discovery.host_checks.extend(unicast_rows);
                         crate::protocol_checks::bound(&mut asset.discovery.host_checks);
-                    } else if report_has_host_response(&report) || unicast_rows.iter().any(|row| row.status == "observed") {
+                    } else if report_has_host_response(&report) || unicast_rows.iter().any(crate::native_unicast_safe::confirms_target) {
                         report.host_checks.extend(unicast_rows);
                         crate::protocol_checks::bound(&mut report.host_checks);
                         task.assets.push(Asset {
@@ -3060,6 +3133,9 @@ impl Drop for ActiveTaskGuard {
             return;
         };
         db.active_tasks.remove(&self.id);
+        if let Some(control) = db.scan_controls.get(&self.id) {
+            control.signal("finished");
+        }
         let needs_fail = db.workspace.tasks.iter().any(|task| {
             task.id == self.id && ["running", "paused"].contains(&task.status.as_str())
         });
@@ -3256,10 +3332,45 @@ fn run_task(store: SharedStore, id: String, resolver: &Resolver) {
             }
             crate::coverage::begin(&mut db.workspace, &id);
         }
+        let control = {
+            let mut db = lock_store(&store)?;
+            let default = crate::scan_runtime::live::Tuning {
+                operations_per_second: if task.web_scan {
+                    10
+                } else {
+                    settings.scan_rate
+                },
+                concurrency: if task.web_scan {
+                    4
+                } else {
+                    settings.socket_concurrency
+                },
+            };
+            let latest = db
+                .workspace
+                .tasks
+                .iter()
+                .find(|candidate| candidate.id == id)
+                .ok_or("Task not found")?;
+            let mut tuning = latest.scan_tuning.unwrap_or(default);
+            let status = latest.status.clone();
+            let ceiling = crate::scan_runtime::live::limits(&task, &db.workspace.assurance.policy);
+            tuning.operations_per_second = tuning
+                .operations_per_second
+                .min(ceiling.operations_per_second);
+            tuning.concurrency = tuning.concurrency.min(ceiling.concurrency);
+            tuning.validate()?;
+            let control = crate::scan_runtime::live::Controller::new(tuning);
+            control.signal(&status);
+            db.scan_controls.insert(id.clone(), control.clone());
+            control
+        };
+        let _pacing = crate::scan_runtime::live::enter(Some(control));
         if task.assessments {
             lock_store(&store)?.event(format!("Task {id}: NVD catalog snapshot: {} source CVEs; complete: {}; last successful update: {}. Version-based matches remain candidates.", vulnerability_intel.source_cves, vulnerability_intel.catalog_complete, vulnerability_intel.last_success.map(|t|t.to_string()).unwrap_or_else(|| "never".into())));
         }
         let request = NewTask {
+            web_scan: task.web_scan,
             ad_discovery: false,
             safe_discovery: None,
             nuclei: Some(false),
@@ -4620,3 +4731,73 @@ mod tests {
 #[cfg(test)]
 #[path = "scan_selection_tests.rs"]
 mod scan_selection_tests;
+
+#[cfg(test)]
+mod network_observation_tests {
+    use super::*;
+    #[test]
+    fn unavailable_and_router_only_evidence_do_not_invent_assets() {
+        let fixture: serde_json::Value =
+            serde_json::from_str(include_str!("../examples/sample-tasks.json")).unwrap();
+        let mut task: Task = serde_json::from_value(fixture["tasks"][0].clone()).unwrap();
+        task.assets.clear();
+        let host = "192.168.112.1";
+        let ip = host.parse().unwrap();
+        for status in ["unavailable", "unknown", "cached"] {
+            record_network_observations(
+                &mut task,
+                host,
+                ip,
+                Some(crate::neighbor_discovery::Observation {
+                    status: status.into(),
+                    ..Default::default()
+                }),
+                Some(crate::network_path::Report {
+                    status: "partial".into(),
+                    ..Default::default()
+                }),
+            );
+            assert!(
+                task.assets.is_empty(),
+                "{status} is not proof of a responding target"
+            );
+        }
+        record_network_observations(
+            &mut task,
+            host,
+            ip,
+            Some(crate::neighbor_discovery::Observation {
+                status: "confirmed".into(),
+                ..Default::default()
+            }),
+            None,
+        );
+        assert_eq!(task.assets.len(), 1);
+        record_network_observations(
+            &mut task,
+            host,
+            ip,
+            Some(crate::neighbor_discovery::Observation {
+                status: "unavailable".into(),
+                ..Default::default()
+            }),
+            None,
+        );
+        assert_eq!(task.assets.len(), 1);
+        assert_eq!(
+            task.assets[0].discovery.neighbor.as_ref().unwrap().status,
+            "unavailable"
+        );
+        record_network_observations(
+            &mut task,
+            "192.168.112.2",
+            "192.168.112.2".parse().unwrap(),
+            None,
+            Some(crate::network_path::Report {
+                status: "complete".into(),
+                ..Default::default()
+            }),
+        );
+        assert_eq!(task.assets.len(), 2);
+    }
+}

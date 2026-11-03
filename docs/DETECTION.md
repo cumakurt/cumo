@@ -269,10 +269,11 @@ label only.
   `win.ini`-style INI section headers) and the same body hash. A 200/404 difference, a path
   echo or a single matching test stays `file_signature` (unconfirmed) or inconclusive. The
   finding is a file-exposure indicator (CWE-22), never proof of file access.
-- **Template evaluation** (`template_checks`): probes are `{{7*'7'}}` and `${7*'7'}`.
-  Confirmation requires both tests to contain the evaluated token `49` as a distinct
-  alphanumeric-boundary token, with no raw probe payload in either test, and one shared
-  body hash on the baseline status. A reflected raw probe is `expression_observed`
+- **Template evaluation** (`template_checks`): probes are `{{1235*'7919'}}` and
+  `${1235*'7919'}`. Confirmation requires both tests to contain the evaluated token
+  `9779965` as a distinct alphanumeric-boundary token, with no raw probe payload in
+  either test, and one shared body hash on the baseline status. The multi-digit result
+  keeps a short status code or error number from being mistaken for an evaluation. A reflected raw probe is `expression_observed`
   (unconfirmed). The finding is a template-evaluation indicator (CWE-1336), never proof of
   injection or code execution.
 - **NoSQL/XML** (`nosql_checks`): probes are a MongoDB-style `[$ne]=1` value and
@@ -387,16 +388,20 @@ byte-identical to the previous release.
   when all four observations are complete, baseline and control match and carry no probe
   or directory error, both probes share the baseline status and one body, and they carry
   the same bounded directory-error class (`java_ldap`, `open_ldap`, `dotnet_directory`,
-  `python_ldap`, `protocol_error`, `invalid_syntax`) or one shared body different from the
-  stable controls (a result differential). Confirmation requires the same signature on
-  **both** rounds; one round, a differing probe response, an echoed probe, a signature in
-  controls, instability or encoding never confirms. Finding: CWE-90.
+  `python_ldap`, `protocol_error`, `invalid_syntax`). Confirmation requires the same
+  directory-error class on **both** rounds; one round, a differing probe response, an
+  echoed probe, a signature in controls, instability or encoding never confirms.
+  A stable body shared by both probes and different from the controls (a result
+  differential) is recorded as an observation but never confirms: a generic
+  input-validation or WAF rejection page produces exactly that shape, so treating it as
+  evidence would create systematic false positives. Finding: CWE-90.
 - **XPath injection** (`xpath_checks`, 1..4): the same two-round interleaved shape with
   predicate-shaped probes (`cumo-xpath-<hex>' or '1'='1` and
   `cumo-xpath-<hex>') or ('1'='1`). A round passes only on one bounded XPath class
   (`java_xpath`, `dotnet_xpath`, `libxml_xpath`, `syntax`, `evaluation`) shared by both
-  probes or a stable result differential; confirmation requires the same signature on both
-  rounds. Finding: CWE-643.
+  probes. Confirmation requires the same error class on both rounds; a stable result
+  differential is recorded but never confirms, because a generic rejection page can
+  produce it without any XPath evaluation. Finding: CWE-643.
 - **XXE (XML endpoint fixture)** (`xxe_checks`, 1..4 fixtures, `max_xxe_checks`): requires
   at least one operator-declared `xxe_fixtures` entry with a canonical query-free `path`, a
   multipart `part` name and an `.xml` filename; declaring fixtures without the flag is

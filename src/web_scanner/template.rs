@@ -1,10 +1,12 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 //! Conservative template/expression evaluation ledger for non-mutating GET query inputs.
 //!
-//! Two independent expression probes (`{{7*'7'}}` and `${7*'7'}`) are compared against a
-//! matched baseline/control pair. A row is confirmed only when both independent probes
-//! reflect the evaluated result `49` as a distinct token while baseline/control contain
-//! neither the raw probe nor the evaluated token. A reflected raw probe is unconfirmed.
+//! Two independent expression probes (`{{1235*'7919'}}` and `${1235*'7919'}`) are compared
+//! against a matched baseline/control pair. A row is confirmed only when both probes reflect
+//! the same evaluated result `9779965` as a distinct token while baseline/control contain
+//! neither the raw probe nor the evaluated token. The multi-digit, non-round result keeps a
+//! generic error page or status code from masquerading as an evaluation. A reflected raw
+//! probe is unconfirmed.
 //! This is a template-injection indicator only. It never establishes server-side template
 //! injection, exploitation, code execution or any other vulnerability. No payload or
 //! response body is retained.
@@ -16,13 +18,13 @@ use std::collections::BTreeSet;
 /// Per-run candidate ceiling; the configuration ceiling is and must remain this low.
 const MAX_ROWS: usize = 4;
 const MAX_CANDIDATES: usize = 128;
-const MAX_BODY_BYTES: usize = 32768;
+const MAX_BODY_BYTES: usize = 1048576;
 
 pub const DEFAULT_MAX_TEMPLATE_CHECKS: usize = 2;
 
-/// The evaluated result of both `7*'7'` and `7*7` style expressions in common template
-/// engines. Matched as a distinct token so `149` or `490` can never fire.
-const EVALUATED_TOKEN: &[u8] = b"49";
+/// Evaluated result of both probes in common template/expression engines: 1235 * 7919.
+/// Matched as a whole token so `19779965` or `97799650` can never fire.
+const EVALUATED_RESULT: &str = "9779965";
 
 /// Where a probe value was echoed, and whether the evaluated expression result was observed.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -93,11 +95,26 @@ pub enum Confidence {
 /// Two distinct expression-syntax probes. The payloads are the well-known inert arithmetic
 /// expressions themselves; they are never serialized.
 ///
-/// * `{{7*'7'}}` — common double-brace template syntax. Engines that coerce the string
-///   `'7'` to a number evaluate this to `49`.
-/// * `${7*'7'}` — common dollar-brace expression syntax with the same evaluated result.
-pub fn payloads(_nonce: &str, _index: usize) -> (String, String) {
-    ("{{7*'7'}}".into(), "${7*'7'}".into())
+/// * `{{1235*'7919'}}` — common double-brace template syntax. Engines that coerce the
+///   string `'7919'` to a number evaluate this to `9779965`.
+/// * `${1235*'7919'}` — common dollar-brace expression syntax with the same result.
+pub struct Payload {
+    pub value: String,
+    /// Decimal result this probe evaluates to when the engine coerces `'7919'`.
+    pub evaluated: &'static str,
+}
+
+pub fn payloads(_nonce: &str, _index: usize) -> (Payload, Payload) {
+    (
+        Payload {
+            value: "{{1235*'7919'}}".into(),
+            evaluated: EVALUATED_RESULT,
+        },
+        Payload {
+            value: "${1235*'7919'}".into(),
+            evaluated: EVALUATED_RESULT,
+        },
+    )
 }
 
 /// Build the probe path for one observed query input. The route must stay canonical and
@@ -106,10 +123,10 @@ pub fn probe_path(route: &str, name: &str, payload: &str) -> Option<String> {
     verification::probe_path(route, name, payload)
 }
 
-/// True when `49` appears as a distinct alphanumeric-boundary token. `149`, `490` and
-/// `49x` never match. The matched text is never retained.
-pub fn evaluated_token(body: &[u8]) -> bool {
-    contains_token(body, EVALUATED_TOKEN)
+/// True when the probe's own evaluated result appears as a distinct alphanumeric-boundary
+/// token. `149`, `490` and `49x` never match. The matched text is never retained.
+pub fn evaluated_token(body: &[u8], token: &str) -> bool {
+    contains_token(body, token.as_bytes())
 }
 
 fn contains_token(body: &[u8], token: &[u8]) -> bool {
@@ -133,10 +150,10 @@ fn contains_token(body: &[u8], token: &[u8]) -> bool {
 ///
 /// Confirmation requires every one of:
 /// 1. Baseline and control complete and identical in status and body hash.
-/// 2. Neither control contains a raw probe or the evaluated token.
+/// 2. Neither control contains a raw probe or an evaluated token.
 /// 3. Both tests complete with the baseline status and one shared body hash.
 /// 4. Neither test reflects a raw probe.
-/// 5. Both tests reflect the evaluated token.
+/// 5. Both tests reflect the evaluated token `9779965`.
 ///
 /// A raw reflection, one of two evaluations, an evaluated token already present in
 /// controls, a status change, unstable tests, encoding or truncation can never confirm.
@@ -299,9 +316,21 @@ impl Template {
     where
         F: Fn(&str) -> bool,
     {
-        if self.rows.len() > MAX_ROWS
-            || self.candidates > MAX_CANDIDATES
-            || self.omitted > MAX_CANDIDATES
+        self.validate_for_coverage(in_scope, false)
+    }
+
+    pub(super) fn validate_for_coverage<F>(
+        &self,
+        in_scope: F,
+        full_site: bool,
+    ) -> Result<(), String>
+    where
+        F: Fn(&str) -> bool,
+    {
+        if (!full_site
+            && (self.rows.len() > MAX_ROWS
+                || self.candidates > MAX_CANDIDATES
+                || self.omitted > MAX_CANDIDATES))
             || self.rows.len() + self.omitted != self.candidates
             || self.evaluated > self.rows.len()
             || self.confirmed > self.rows.len()
@@ -314,7 +343,8 @@ impl Template {
         for row in &self.rows {
             if !in_scope(&row.path)
                 || row.path.contains('?')
-                || scope::normalize(&row.path).as_deref() != Some(row.path.as_str())
+                || scope::normalize_for_coverage(&row.path, full_site).as_deref()
+                    != Some(row.path.as_str())
                 || !scope::valid_name(&row.name)
                 || row.placement != Placement::Query
                 || !digest(&row.evidence_hash)
@@ -435,23 +465,26 @@ mod tests {
     #[test]
     fn payloads_are_distinct_expression_forms() {
         let (first, second) = payloads("nonce", 1);
-        assert_eq!(first, "{{7*'7'}}");
-        assert_eq!(second, "${7*'7'}");
-        assert_ne!(first, second);
-        let path = probe_path("/view", "name", &first).unwrap();
+        assert_eq!(first.value, "{{1235*'7919'}}");
+        assert_eq!(first.evaluated, "9779965");
+        assert_eq!(second.value, "${1235*'7919'}");
+        assert_eq!(second.evaluated, "9779965");
+        assert_ne!(first.value, second.value);
+        let path = probe_path("/view", "name", &first.value).unwrap();
         assert!(path.starts_with("/view?name="));
         assert!(!path.contains("{{"));
     }
 
     #[test]
     fn evaluated_token_is_a_distinct_numeric_token() {
-        assert!(evaluated_token(b"result=49"));
-        assert!(evaluated_token(b"(49)"));
-        assert!(evaluated_token(b" 49 "));
-        assert!(!evaluated_token(b"149"));
-        assert!(!evaluated_token(b"490"));
-        assert!(!evaluated_token(b"49x"));
-        assert!(!evaluated_token(b""));
+        assert!(evaluated_token(b"result=9779965", "9779965"));
+        assert!(evaluated_token(b"(9779965)", "9779965"));
+        assert!(evaluated_token(b" 9779965 ", "9779965"));
+        assert!(!evaluated_token(b"19779965", "9779965"));
+        assert!(!evaluated_token(b"97799650", "9779965"));
+        assert!(!evaluated_token(b"9779965x", "9779965"));
+        assert!(!evaluated_token(b"", "9779965"));
+        assert!(!evaluated_token(b"result=49", "9779965"));
     }
 
     #[test]

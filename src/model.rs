@@ -222,6 +222,11 @@ impl Finding {
 
 #[derive(Clone, Serialize, Deserialize, Debug)]
 pub struct Task {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scan_tuning: Option<crate::scan_runtime::live::Tuning>,
+    /// Durable launcher identity, independent of task names and browser storage.
+    #[serde(default)]
+    pub web_scan: bool,
     #[serde(default)]
     pub safe_discovery: Option<crate::safe_scan::Config>,
     /// Local configuration snapshot; absent on historical/imported tasks.
@@ -506,6 +511,8 @@ pub struct Workspace {
 
 #[derive(Deserialize)]
 pub struct NewTask {
+    #[serde(default)]
+    pub web_scan: bool,
     #[serde(default)]
     pub safe_discovery: Option<crate::safe_scan::Config>,
     #[serde(default)]
@@ -813,6 +820,7 @@ mod tests {
     #[test]
     fn exclusions_and_attempt_limits() {
         let request = NewTask {
+            web_scan: false,
             ad_discovery: false,
             safe_discovery: None,
             nuclei: Some(false),

@@ -77,3 +77,63 @@ pub fn probe_on(
     ));
     rows
 }
+
+/// Routing/socket observations alone do not establish that the selected host replied.
+pub(crate) fn confirms_target(row: &ResultRow) -> bool {
+    if !matches!(row.status.as_str(), "observed" | "risk_indicator") {
+        return false;
+    }
+    if row.id == "native-firewalk" {
+        return row
+            .details
+            .get("Path status")
+            .is_some_and(|values| values.iter().any(|value| value == "complete"));
+    }
+    matches!(
+        row.id.as_str(),
+        "native-db2-das-info"
+            | "native-eppc-enum-processes"
+            | "native-ipidseq"
+            | "native-ipv6-node-info"
+            | "native-nat-pmp-mapport"
+            | "native-p2p-conficker"
+            | "native-smb-mbenum"
+            | "native-sniffer-detect"
+    )
+}
+
+#[cfg(test)]
+mod target_evidence_tests {
+    use super::*;
+    #[test]
+    fn only_target_correlated_observations_establish_an_asset() {
+        for id in [
+            "native-path-mtu",
+            "native-ip-forwarding",
+            "native-qscan",
+            "external-provider",
+        ] {
+            let row = ResultRow {
+                id: id.into(),
+                status: "observed".into(),
+                ..Default::default()
+            };
+            assert!(!confirms_target(&row), "{id}");
+        }
+        let mut row = ResultRow {
+            id: "native-firewalk".into(),
+            status: "observed".into(),
+            ..Default::default()
+        };
+        row.details
+            .insert("Path status".into(), vec!["partial".into()]);
+        assert!(!confirms_target(&row));
+        row.details
+            .insert("Path status".into(), vec!["complete".into()]);
+        assert!(confirms_target(&row));
+        row.id = "native-db2-das-info".into();
+        assert!(confirms_target(&row));
+        row.status = "not_assessed".into();
+        assert!(!confirms_target(&row));
+    }
+}

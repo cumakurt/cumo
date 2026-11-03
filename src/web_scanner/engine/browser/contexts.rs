@@ -4,19 +4,41 @@ use super::*;
 use crate::web_scanner::browser::Config as BrowserConfig;
 
 pub(super) fn run(bridge: &mut Bridge<'_, '_>, config: &BrowserConfig, deadline: Instant) {
+    let full_site = bridge.state.config.full_site && bridge.state.transport.is_none();
     loop {
         let before = bridge.report.states.len();
+        let frontier_before = (
+            bridge.state.frontier.queue.len(),
+            bridge.state.report.coverage.admitted,
+            bridge
+                .state
+                .frontier
+                .queue
+                .front()
+                .map(|job| job.path.clone()),
+        );
         bridge.sequence_offset = before;
         let generation = bridge.generation();
         let limits = Limits {
-            states: config.max_states - before,
-            interactions: config
-                .max_interactions
-                .saturating_sub(bridge.report.interactions),
+            states: if full_site {
+                usize::MAX
+            } else {
+                config.max_states - before
+            },
+            interactions: if full_site {
+                usize::MAX
+            } else {
+                config
+                    .max_interactions
+                    .saturating_sub(bridge.report.interactions)
+            },
             settle_ms: config.settle_ms,
             memory_mib: config.max_memory_mib,
-            cpu_seconds: (config.max_cpu_seconds * 1000).saturating_sub(bridge.report.cpu_ms)
-                / 1000,
+            cpu_seconds: if full_site {
+                config.max_cpu_seconds
+            } else {
+                (config.max_cpu_seconds * 1000).saturating_sub(bridge.report.cpu_ms) / 1000
+            },
         };
         let outcome = Driver::run(bridge, limits, deadline);
         bridge.report.peak_memory_mib = bridge.report.peak_memory_mib.max(outcome.peak_memory_mib);
@@ -100,6 +122,48 @@ pub(super) fn run(bridge: &mut Bridge<'_, '_>, config: &BrowserConfig, deadline:
             }
             continue;
         }
+        if full_site
+            && !bridge.cancelled
+            && !bridge.halted
+            && !bridge.state.frontier.queue.is_empty()
+            && (bridge.active)()
+            && Instant::now() < deadline
+            && matches!(
+                outcome.stop,
+                Stop::Complete | Stop::Cpu | Stop::Memory | Stop::Profile
+            )
+        {
+            let frontier_after = (
+                bridge.state.frontier.queue.len(),
+                bridge.state.report.coverage.admitted,
+                bridge
+                    .state
+                    .frontier
+                    .queue
+                    .front()
+                    .map(|job| job.path.clone()),
+            );
+            if frontier_after == frontier_before {
+                bridge.note("Renderer made no frontier progress; remaining states are unassessed rather than retried indefinitely");
+                bridge.report.status = if bridge.report.states.is_empty() {
+                    "unassessed"
+                } else {
+                    "limited"
+                }
+                .into();
+                break;
+            }
+            // Renderer allowances protect one process, not the whole site. The
+            // durable frontier and evidence survive rotation to a fresh renderer.
+            if outcome.stop != Stop::Complete {
+                bridge
+                    .note("One renderer required recycling; affected DOM states remain unassessed");
+            }
+            bridge.cache.clear();
+            bridge.renderer_generation = None;
+            bridge.journey = None;
+            continue;
+        }
         if let Stop::Unsupported(method) = outcome.stop {
             bridge.note(&format!("CDP command {method} is unavailable for an attached target; affected execution remains unassessed"));
         }
@@ -126,8 +190,10 @@ pub(super) fn run(bridge: &mut Bridge<'_, '_>, config: &BrowserConfig, deadline:
         }
         break;
     }
-    if bridge.report.states.len() >= config.max_states
-        || (bridge.report.interactions >= config.max_interactions && config.max_interactions > 0)
+    if !full_site
+        && (bridge.report.states.len() >= config.max_states
+            || (bridge.report.interactions >= config.max_interactions
+                && config.max_interactions > 0))
     {
         bridge.note("Configured browser state/interaction boundary reached; further application states remain unassessed");
     }

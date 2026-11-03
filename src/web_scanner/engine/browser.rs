@@ -28,6 +28,7 @@ struct Bridge<'a, 'b> {
     renderer_generation: Option<u64>,
     restart_requested: bool,
     dom_seen: BTreeSet<String>,
+    advertisements: BTreeSet<Vec<u8>>,
     cancelled: bool,
     halted: bool,
     throttled: bool,
@@ -95,7 +96,10 @@ impl Bridge<'_, '_> {
         } else {
             url.into()
         };
-        let path = self.state.scope.resolve(&self.base, &url);
+        let path =
+            self.state
+                .scope
+                .resolve_for_coverage(&self.base, &url, self.state.config.full_site);
         let generation = self.generation();
         let request_hash = path
             .as_ref()
@@ -143,7 +147,22 @@ impl Bridge<'_, '_> {
         }
     }
     fn push(&mut self, event: Event) {
-        if self.report.events.len() >= self.state.config.browser.max_events {
+        if self.state.config.full_site
+            && event.outcome == "advertised"
+            && !event.requested
+            && event.bytes == 0
+        {
+            let mut identity = event.clone();
+            identity.state = 0;
+            if let Ok(bytes) = serde_json::to_vec(&identity)
+                && !self.advertisements.insert(bytes)
+            {
+                return;
+            }
+        }
+        if !self.state.config.full_site
+            && self.report.events.len() >= self.state.config.browser.max_events
+        {
             self.report.omitted_events += 1;
             self.halted = true;
             self.note("Browser event budget reached; remaining work was not executed");
@@ -162,6 +181,9 @@ impl Bridge<'_, '_> {
                     && policy::query_allowed(path, self.state.config)))
     }
     fn quota(&self) -> bool {
+        if self.state.config.full_site {
+            return true;
+        }
         self.state.report.requests < self.state.config.max_requests
             && self.state.report.pages.len() < self.state.config.max_pages
             && self.state.report.bytes
@@ -175,13 +197,19 @@ impl Bridge<'_, '_> {
                 <= self.state.config.max_bytes
     }
     fn accept(&mut self, path: &str, kind: Kind) -> bool {
+        if self.state.config.full_site
+            && self.state.frontier.seen.contains(&frontier::hash(path))
+            && !self.state.frontier.queue.iter().any(|job| job.path == path)
+        {
+            return true;
+        }
         if self.state.frontier.queue.iter().any(|job| job.path == path) {
             self.state.frontier.queue.retain(|job| job.path != path);
             return true;
         }
         self.state.frontier.offer(
             path.into(),
-            self.depth + u8::from(kind == Kind::Asset),
+            self.depth.saturating_add(u8::from(kind == Kind::Asset)),
             "browser",
             kind,
             self.state.config,
@@ -199,7 +227,9 @@ impl Bridge<'_, '_> {
         mut event: Event,
     ) -> Option<Fulfillment> {
         for attempt in 0..=self.state.config.max_retries {
-            if self.report.events.len() >= self.state.config.browser.max_events {
+            if !self.state.config.full_site
+                && self.report.events.len() >= self.state.config.browser.max_events
+            {
                 self.halted = true;
                 self.report.omitted_events += 1;
                 self.note("Browser event budget reached before another HTTP attempt");
@@ -221,9 +251,15 @@ impl Bridge<'_, '_> {
                 }
                 std::thread::sleep(Duration::from_millis(5));
             }
-            let bytes_left = self.state.config.max_bytes
-                - self.state.report.bytes
-                - self.state.report.coverage.unknown_body_reserve;
+            let bytes_left = if self.state.config.full_site {
+                usize::MAX
+            } else {
+                self.state
+                    .config
+                    .max_bytes
+                    .saturating_sub(self.state.report.bytes)
+                    .saturating_sub(self.state.report.coverage.unknown_body_reserve)
+            };
             let authenticated = self.state.transport.is_some();
             let bound = bytes_left
                 .saturating_sub(if authenticated { 32768 } else { 0 })
@@ -254,7 +290,12 @@ impl Bridge<'_, '_> {
             };
             event.requested = self.state.report.requests - before.0
                 > self.state.report.coverage.maintenance_requests - before.1;
-            self.cadence = Instant::now() + Duration::from_millis(100);
+            self.cadence = Instant::now()
+                + if crate::scan_runtime::live::current().is_some() {
+                    Duration::ZERO
+                } else {
+                    Duration::from_millis(100)
+                };
             let response = match response {
                 Ok(response) => response,
                 Err(_) => {
@@ -371,8 +412,20 @@ impl Bridge<'_, '_> {
                 body: response.body.clone(),
                 usable: !encoded && !ambiguous,
             };
-            self.state
-                .consume(&Job::new(path.into(), self.depth, source, kind), response);
+            let identity = self.state.identity(path, kind);
+            let duplicate = self.state.config.full_site
+                && self.state.report.pages.iter().any(|page| {
+                    page.path == policy::display(path, self.state.config, false)
+                        && page.identity_hash == identity
+                });
+            if duplicate {
+                self.state.report.coverage.discarded_bytes += response.collected_bytes;
+            } else {
+                self.state
+                    .consume(&Job::new(path.into(), self.depth, source, kind), response);
+            }
+
+            self.state.publish_live();
             self.push(event);
             let result = cached.usable.then(|| Fulfillment {
                 status: cached.status,
@@ -380,6 +433,21 @@ impl Bridge<'_, '_> {
                 body: cached.body.clone(),
             });
             self.cache.insert(self.cache_key(path), cached);
+            if self.state.config.full_site {
+                while self.cache.len() > 1
+                    && self
+                        .cache
+                        .values()
+                        .map(|entry| entry.body.len())
+                        .sum::<usize>()
+                        > 67108864
+                {
+                    let Some(key) = self.cache.keys().next().cloned() else {
+                        break;
+                    };
+                    self.cache.remove(&key);
+                }
+            }
             return result;
         }
         None
@@ -405,6 +473,9 @@ impl Handler for Bridge<'_, '_> {
                 .map_err(|_| Stop::Initialization),
             None => Ok(Vec::new()),
         }
+    }
+    fn full_site(&self) -> bool {
+        self.state.config.full_site
     }
     fn initialization(&mut self, marker: &str) -> Result<Option<String>, Stop> {
         let Some(transport) = &self.state.transport else {
@@ -521,11 +592,17 @@ impl Handler for Bridge<'_, '_> {
             }
         };
         let mut event = self.event_row(source, url, method, resource);
-        if self.report.events.len() >= self.state.config.browser.max_events {
+        if !self.state.config.full_site
+            && self.report.events.len() >= self.state.config.browser.max_events
+        {
             self.push(event);
             return None;
         }
-        let Some(path) = self.state.scope.resolve(&self.base, url) else {
+        let Some(path) =
+            self.state
+                .scope
+                .resolve_for_coverage(&self.base, url, self.state.config.full_site)
+        else {
             self.push(event);
             return None;
         };
@@ -566,7 +643,7 @@ impl Handler for Bridge<'_, '_> {
             self.push(event);
             return None;
         }
-        if self.depth > self.state.config.max_depth {
+        if !self.state.config.full_site && self.depth > self.state.config.max_depth {
             event.reason = "depth_limit".into();
             self.push(event);
             return None;
@@ -659,7 +736,11 @@ impl Handler for Bridge<'_, '_> {
         if !self.check_identity() {
             return;
         }
-        let Some(path) = self.state.scope.resolve(&self.base, url) else {
+        let Some(path) =
+            self.state
+                .scope
+                .resolve_for_coverage(&self.base, url, self.state.config.full_site)
+        else {
             if let Some(state) = self
                 .report
                 .states
@@ -735,8 +816,13 @@ impl Handler for Bridge<'_, '_> {
                 "dom_link"
             };
             self.event(source, &link.url);
-            self.state
-                .offer(&self.base, &link.url, self.depth + 1, "browser", Kind::Page);
+            self.state.offer(
+                &self.base,
+                &link.url,
+                self.depth.saturating_add(1),
+                "browser",
+                Kind::Page,
+            );
         }
         for form in &snapshot.forms {
             let mut event = self.event_row(
@@ -754,14 +840,18 @@ impl Handler for Bridge<'_, '_> {
             event.outcome = "advertised".into();
             event.reason = "advertisement_only".into();
             self.push(event);
-            if let Some(path) = self.state.scope.resolve(&self.base, &form.action)
-                && policy::allows(self.state.config, &path)
+            if let Some(path) = self.state.scope.resolve_for_coverage(
+                &self.base,
+                &form.action,
+                self.state.config.full_site,
+            ) && policy::allows(self.state.config, &path)
             {
-                let (inputs, insertions) = crate::web_scanner::checks::inventory(
+                let (inputs, insertions) = crate::web_scanner::checks::inventory_for_coverage(
                     form.inputs
                         .iter()
                         .filter(|input| scope::valid_name(&input.name))
                         .map(|input| (input.name.clone(), crate::web_scanner::Placement::Form)),
+                    self.state.config.full_site,
                 );
                 record(
                     &mut self.state.report,
@@ -785,7 +875,7 @@ impl Handler for Bridge<'_, '_> {
         if self.halted {
             return false;
         }
-        if self.depth >= self.state.config.max_depth {
+        if !self.state.config.full_site && self.depth >= self.state.config.max_depth {
             return false;
         }
         let label = label.to_ascii_lowercase();
@@ -817,7 +907,7 @@ impl Handler for Bridge<'_, '_> {
         }
         self.state
             .scope
-            .resolve(&self.base, href)
+            .resolve_for_coverage(&self.base, href, self.state.config.full_site)
             .is_some_and(|path| {
                 self.allows(&path)
                     && self
@@ -853,6 +943,7 @@ pub(super) fn run(
         renderer_generation: None,
         restart_requested: false,
         dom_seen: BTreeSet::new(),
+        advertisements: BTreeSet::new(),
         cancelled: false,
         halted: false,
         throttled: false,

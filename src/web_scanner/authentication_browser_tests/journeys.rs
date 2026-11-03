@@ -64,7 +64,6 @@ fn private_journey_inputs_reject_unbounded_ambiguous_grammars_and_unbound_values
     }
 }
 #[test]
-#[ignore = "requires isolated Chromium, loopback peers and isolated workspace files"]
 fn explicit_shadow_frame_fill_click_navigation_and_public_evidence_survive_import() {
     let site = Fixture::with_timeout(Duration::from_secs(45), |request| {
         let (media, body) = match request.path.as_str() {
@@ -252,7 +251,6 @@ fn journey_runtime_variable_resolution_and_aggregate_limits_fail_without_public_
 }
 
 #[test]
-#[ignore = "requires Chromium isolation and controlled loopback HTTP peers"]
 fn typed_journey_checkpoints_stop_ambiguous_failed_and_over_budget_actions() {
     for failure in [
         "ambiguous",
@@ -325,7 +323,6 @@ fn typed_journey_checkpoints_stop_ambiguous_failed_and_over_budget_actions() {
 }
 
 #[test]
-#[ignore = "requires Chromium isolation and controlled loopback HTTP peers"]
 fn refresh_replays_private_journeys_from_the_initial_checkpoint_with_current_variables() {
     let mut valid = true;
     let mut refreshed = false;
@@ -431,12 +428,8 @@ fn refresh_replays_private_journeys_from_the_initial_checkpoint_with_current_var
 }
 
 #[test]
-#[ignore = "requires real React/Vue/Angular fixtures, Chromium isolation and loopback peers"]
 fn real_framework_journeys_verify_explicit_clicks_and_client_route_checkpoints() {
-    let fixtures =
-        std::path::PathBuf::from(std::env::var_os("CUMO_WEB_FRAMEWORK_FIXTURES").expect(
-            "Build tools/build-web-browser-fixtures.cjs and set CUMO_WEB_FRAMEWORK_FIXTURES",
-        ));
+    let fixtures = crate::web_scanner::test_support::framework_fixtures();
     for framework in ["react", "vue", "angular"] {
         let bundle = std::fs::read_to_string(fixtures.join(format!("{framework}.js"))).unwrap();
         let canary = std::net::TcpListener::bind("127.0.0.1:0").unwrap();

@@ -339,6 +339,7 @@ pub fn tcp_connect(
     timeout: Duration,
     interface: &str,
 ) -> Result<TcpStream, String> {
+    let _operation = crate::scan_runtime::live::operation()?;
     let address = if matches!(address,SocketAddr::V6(value) if value.ip().is_unicast_link_local() && value.scope_id()==0)
     {
         scoped_address(address.ip(), address.port(), interface)?

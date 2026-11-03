@@ -177,6 +177,18 @@ pub fn contexts(task: &Task) -> Vec<Context<'_>> {
         .collect()
 }
 
+/// Finding identifiers the web views own, with their provenance source.
+///
+/// Reports use this to include only web-scoped findings instead of every finding a
+/// web-scan task recorded (mandatory service discovery also produces TLS/service
+/// observations that are not web-engine results).
+pub fn web_scope(task: &Task) -> BTreeMap<&str, &'static str> {
+    contexts(task)
+        .into_iter()
+        .map(|context| (context.finding_id, context.source))
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

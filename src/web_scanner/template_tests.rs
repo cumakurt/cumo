@@ -80,12 +80,12 @@ impl Server {
                     .and_then(|part| part.split_once('='))
                     .map(|(_, value)| decode(value))
                     .unwrap_or_default();
-                let payload = value.contains("{{7") || value.contains("${7");
+                let payload = value.contains("{{1235") || value.contains("${1235");
                 let body = match mode {
                     Mode::Stable => stable(),
                     Mode::Evaluated => {
                         if payload {
-                            "<html>result=49</html>".into()
+                            "<html>result=9779965</html>".into()
                         } else {
                             stable()
                         }
@@ -94,7 +94,7 @@ impl Server {
                         if payload {
                             payload_seen += 1;
                             if payload_seen == 1 {
-                                "<html>result=49</html>".into()
+                                "<html>result=9779965</html>".into()
                             } else {
                                 stable()
                             }
@@ -111,7 +111,7 @@ impl Server {
                     }
                     Mode::RawWithEvaluated => {
                         if payload {
-                            format!("<html>{value} => 49</html>")
+                            format!("<html>{value} => 9779965</html>")
                         } else {
                             stable()
                         }
@@ -119,15 +119,15 @@ impl Server {
                     Mode::Unstable => format!("<html>seen:{value}</html>"),
                     Mode::Encoded => {
                         if payload {
-                            "<html>result=49</html>".into()
+                            "<html>result=9779965</html>".into()
                         } else {
                             stable()
                         }
                     }
-                    Mode::EvaluatedInBaseline => "<html>result=49</html>".into(),
+                    Mode::EvaluatedInBaseline => "<html>result=9779965</html>".into(),
                     Mode::StatusChange => {
                         if payload {
-                            "<html>result=49</html>".into()
+                            "<html>result=9779965</html>".into()
                         } else {
                             stable()
                         }
@@ -253,8 +253,8 @@ fn two_evaluated_probes_confirm() {
         row.tests[1].body_hash.as_ref().unwrap()
     );
     let encoded = serde_json::to_string(&report).unwrap();
-    assert!(!encoded.contains("{{7"));
-    assert!(!encoded.contains("${7"));
+    assert!(!encoded.contains("1235"));
+    assert!(!encoded.contains("9779965"));
 }
 
 #[test]

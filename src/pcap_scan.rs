@@ -412,6 +412,9 @@ fn should_leave_pcap(consecutive_full_buffers: u32) -> bool {
 }
 
 fn spacing_for(rate: u32) -> Duration {
+    if crate::scan_runtime::live::current().is_some() {
+        return Duration::ZERO;
+    }
     Duration::from_nanos(1_000_000_000 / u64::from(rate.max(1)))
 }
 
@@ -787,6 +790,47 @@ mod linux {
         }
     }
 
+    // Keep raw SYN permits until a reply or response timeout, so concurrency
+    // describes outstanding probes rather than the duration of sendto().
+    struct ProbeWindow<'a> {
+        outcomes: &'a Mutex<PortOutcomes>,
+        pending: BTreeMap<(Ipv4Addr, u16), (Instant, crate::scan_runtime::live::Permit)>,
+        timeout: Duration,
+    }
+    impl ProbeWindow<'_> {
+        fn reap(&mut self) {
+            let outcomes = self.outcomes.lock().unwrap();
+            let now = Instant::now();
+            self.pending.retain(|key, (at, _)| {
+                now.duration_since(*at) < self.timeout && !outcomes.contains_key(key)
+            });
+        }
+        fn send(
+            &mut self,
+            fd: i32,
+            packet: &[u8],
+            target: Ipv4Addr,
+            port: u16,
+            active: &mut impl FnMut() -> bool,
+        ) -> Result<PacketSend, SynScanError> {
+            let Some(control) = crate::scan_runtime::live::current() else {
+                return send_packet(fd, packet, target, port);
+            };
+            let permit = control
+                .acquire_while(&mut || {
+                    self.reap();
+                    active()
+                })
+                .map_err(SynScanError::Failed)?;
+            let result = send_packet(fd, packet, target, port)?;
+            if matches!(result, PacketSend::Delivered { .. }) {
+                self.pending
+                    .insert((target, port), (Instant::now(), permit));
+            }
+            Ok(result)
+        }
+    }
+
     fn transmit(
         fd: i32,
         plans: &[(Ipv4Addr, Ipv4Addr, &[u16], PortOrder)],
@@ -797,6 +841,11 @@ mod linux {
         capture: (&Mutex<PortOutcomes>, u16),
     ) -> Result<(), SynScanError> {
         let (outcomes, local_port) = capture;
+        let mut window = ProbeWindow {
+            outcomes,
+            pending: BTreeMap::new(),
+            timeout: response_timeout,
+        };
         let longest = plans
             .iter()
             .map(|(_, _, ports, _)| ports.len())
@@ -828,7 +877,7 @@ mod linux {
                         return Ok(());
                     }
                     pace(started, spacing, sent);
-                    match send_packet(fd, &packet, *target, port)? {
+                    match window.send(fd, &packet, *target, port, active)? {
                         PacketSend::Delivered { waited } => {
                             if waited > Duration::from_millis(5) {
                                 // Catching up the original schedule would burst
@@ -865,6 +914,7 @@ mod linux {
         progress(sent).map_err(SynScanError::Failed)?;
         let deadline = Instant::now() + response_timeout;
         while Instant::now() < deadline {
+            window.reap();
             if !active() {
                 break;
             }
@@ -892,7 +942,7 @@ mod linux {
                         syn_cookie(*source, *target, *port),
                     );
                     if matches!(
-                        send_packet(fd, &packet, *target, *port)?,
+                        window.send(fd, &packet, *target, *port, active)?,
                         PacketSend::StillFull
                     ) {
                         remember(
@@ -910,6 +960,7 @@ mod linux {
             }
             let deadline = Instant::now() + response_timeout;
             while retried > 0 && Instant::now() < deadline && active() {
+                window.reap();
                 thread::sleep(Duration::from_millis(20));
             }
             let mut outcomes = outcomes.lock().unwrap();

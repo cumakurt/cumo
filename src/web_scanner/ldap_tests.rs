@@ -246,7 +246,9 @@ fn stable_directory_error_on_two_rounds_is_confirmed() {
 }
 
 #[test]
-fn stable_result_differential_on_two_rounds_is_confirmed() {
+fn stable_result_differential_alone_never_confirms() {
+    // A generic input-validation or WAF rejection page returns one identical body for
+    // both filter-shaped probes. That is a differential but no directory evidence.
     let report = run_fixture(
         Mode::ResultDifferential,
         "/directory?uid=seed",
@@ -254,8 +256,9 @@ fn stable_result_differential_on_two_rounds_is_confirmed() {
     );
     report.validate().unwrap();
     let ldap = report.ldap.as_ref().unwrap();
-    assert_eq!(ldap.confirmed, 1);
+    assert_eq!(ldap.confirmed, 0);
     assert_eq!(ldap.rows[0].signature, Some(Signature::ResultDifferential));
+    assert_eq!(ldap.rows[0].confidence, Confidence::Unconfirmed);
 }
 
 #[test]

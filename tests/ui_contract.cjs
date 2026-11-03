@@ -10,7 +10,7 @@ const listeners = new Map();
 (async()=>{
 function node(id) {
   if (!nodes.has(id)) nodes.set(id, {
-    attributes:{},setAttribute(key,value){this.attributes[key]=String(value);},getAttribute(key){return this.attributes[key];},
+    attributes:{},removeAttribute(key){delete this.attributes[key];},setAttribute(key,value){this.attributes[key]=String(value);},getAttribute(key){return this.attributes[key];},
     content: 'test-session', innerHTML: '', textContent: '', value: '',
     classList: {toggle(){},add(){},remove(){}},
     contains(){return false;}, querySelector(){return null;}, querySelectorAll(){return [];},
@@ -687,6 +687,8 @@ assert.ok(webScanHtml.includes('Full automated scan'));
 assert.ok(webScanHtml.includes('Crawl and path discovery only'));
 assert.ok(!webScanHtml.includes('<img src=x'));assert.ok(!webScanHtml.includes('<script>'));assert.ok(!webScanHtml.includes('undefined'));
 assert.equal(run("webScanFindingSource({finding_type:'nuclei_template_match'})"),'nuclei');
+assert.deepEqual(JSON.parse(JSON.stringify(run("parseWebScanTargetText('https://example.test/search?q=a,b\\napp.test, other.test')"))),['https://example.test/search?q=a,b','app.test','other.test']);
+assert.deepEqual(JSON.parse(JSON.stringify(run("parseWebScanTargetText('https://example.test/path;jsessionid=abc')"))),['https://example.test/path;jsessionid=abc']);
 assert.equal(run("webScanFindingSource({finding_type:'web_policy_indicator'})"),'cumo');
 assert.equal(run("webScanFindingSource({finding_type:'exposure_observation'})"),'');
 assert.equal(run("webScanFindingsFor(webScanFixture).length"),2);
@@ -698,13 +700,24 @@ assert.equal(run("webScanPhaseIndex({status:'running',phase:'crawling'})"),1);
 assert.equal(run("webScanPhaseIndex({status:'running',phase:'detection'})"),2);
 assert.equal(run("webScanPhaseIndex({status:'running',phase:'unrecognised-phase'})"),1);
 assert.equal(run("webScanPhaseIndex({status:'completed'})"),3);
-assert.equal(run("webScanPhaseIndex({status:'failed',phase:'crawling'})"),3);
+assert.equal(run("webScanPhaseIndex({status:'failed',phase:'crawling'})"),1);
 assert.ok(run("webScanTimeline({status:'running',phase:'detection'})").includes('web-scan-phase active" data-phase="detection" aria-current="step"'));
 assert.ok(run("webScanTimeline({status:'queued'})").includes('web-scan-phase active" data-phase="queued"'));
 assert.ok(run("webScanTimeline({status:'completed'})").includes('web-scan-phase terminal success" data-phase="completed"'));
-assert.ok(run("webScanTimeline({status:'failed',phase:'crawling'})").includes('web-scan-phase terminal error" data-phase="completed"'));
-assert.ok(run("webScanTimeline({status:'limited'})").includes('web-scan-phase terminal warning" data-phase="completed"'));
+assert.ok(run("webScanTimeline({status:'failed',phase:'crawling'})").includes('web-scan-phase terminal error" data-phase="crawling"'));
+assert.ok(run("webScanTimeline({status:'limited'})").includes('web-scan-phase terminal warning" data-phase="queued"'));
 assert.ok(run("webScanStateNotice({status:'partial'})").includes('Scan partial'));
+
+assert.equal(run("webScanPageCount({assets:[{host:'fixture.test',services:[{fingerprint:{web_scans:[{origin:'https://fixture.test',pages:[{path:'/a'},{path:'/a'},{path:'/b'}]}]}}]}]})"),2);
+assert.equal(run("webScanEffectiveState({request:{targets:'a.test\\nb.test'},effective:{crawl:{enabled:true}}}).crawl"),true);
+assert.equal(run("webScanEffectiveState({effective:{crawl:{enabled:false}}}).crawl"),false);
+assert.ok(!run("webScanTimeline({status:'failed',phase:'crawling'})").includes('web-scan-phase done\" data-phase=\"detection'));
+
+assert.equal(run("webScanEffectiveState({effective:{crawl:{paths:true}}}).crawl"),true);
+assert.deepEqual(JSON.parse(JSON.stringify(run("webScanEffectiveState({request:{targets:'a.test\\nb.test'}}).targets"))),['a.test','b.test']);
+for(const route of ['overview','tasks','assets','findings','web-scan','analysis','network','screenshots','web-security','operations','assurance','web','accounts','reports','activity','rules','nvd','icons','capabilities','services']){
+ assert.equal((run('renderNavigation()').match(new RegExp('href="#'+route+'"','g'))||[]).length,1,route);
+}
 // Profile policy derives all non-fixture families for `full` and crawl-only for `discovery`.
 run("webScanPreview=null;webScanDraft.profile='full'");
 assert.equal(run('webScanPolicyState().families.length'),14);
@@ -755,8 +768,11 @@ sandbox.calls=[];
 sandbox.fetch=async(url,request)=>{const body=JSON.parse(request.body);sandbox.calls.push({url,body});return url==='/api/web-scan/prepare'?{ok:true,json:async()=>({request:{name:'Prepared web scan',targets:['example.test'],web_scan:true},effective:{targets:['example.test'],ports:[443],scheme:'https',profile:'full',families:['headers','xss'],crawl:true,nuclei:false},warnings:[]})}:{ok:true,json:async()=>({id:'created-web-task'})};};
 await listeners.get('click')({target:{closest:()=>({dataset:{action:'web-scan-start'},disabled:false,isConnected:true})}});
 assert.equal(sandbox.calls[0].url,'/api/web-scan/prepare');
-assert.equal(sandbox.calls[1].url,'/api/tasks');
+// Enqueue-time policy/limit checks run before anything is created.
+assert.equal(sandbox.calls[1].url,'/api/scan/preview');
 assert.deepEqual(sandbox.calls[1].body,{name:'Prepared web scan',targets:['example.test'],web_scan:true});
+assert.equal(sandbox.calls[2].url,'/api/tasks');
+assert.deepEqual(sandbox.calls[2].body,{name:'Prepared web scan',targets:['example.test'],web_scan:true});
 assert.equal(run('webScanTaskId'),'created-web-task');
 assert.equal(run('webScanRememberedTaskIds()')[0],'created-web-task');
 run('webScanTaskId="web-scan-fixture"');
@@ -773,6 +789,38 @@ run("localStorage.setItem('cumo.workspaceId','ws-b');rememberWebScanTaskId('ws-b
 assert.deepEqual(JSON.parse(JSON.stringify(run("webScanRememberedTaskIds('ws-b')"))),['ws-b-task']);
 assert.equal(run("webScanRememberedTaskIds('ws-a').length"),50);
 run("localStorage.values.delete('cumo.workspaceId')");
+// Task identity, request races and task-specific freshness are pure VM tests.
+assert.equal(run("webScanEventBelongs({message:'Task task-1: complete'},'task-1')"),true);
+for(const message of ['Task task-10: complete','Task other-task-1: complete','Task task-1_suffix: complete','Task task-1é: complete','Task task-1\u0345: complete']){
+ sandbox.taskEventMessage=message;
+ assert.equal(run("webScanEventBelongs({message:taskEventMessage},'task-1')"),false);
+}
+run("state.settings.language='en';state.tasks=[{...webScanFixture,id:'poll-a'},{...webScanFixture,id:'poll-b'}];webScanTaskId='poll-a';disconnected=false;webScanTaskUpdatedAt.clear();globalThis.originalTaskApi=api;api=()=>new Promise((resolve,reject)=>{globalThis.finishTaskPoll=resolve;globalThis.failTaskPoll=reject;});");
+const lateFailure=run('refreshWebScanTask()');
+run("webScanTaskId='poll-b'");sandbox.failTaskPoll(new Error('Old request failed'));
+await lateFailure;
+assert.equal(run('disconnected'),false,'A previous task failure must not disconnect the new selection');
+assert.equal(run('refreshInFlight'),0);
+run("webScanTaskId='poll-a'");
+const lateSuccess=run('refreshWebScanTask()');
+run("webScanTaskId='poll-b'");sandbox.finishTaskPoll({task:{id:'poll-a',status:'failed'},events:[]});await lateSuccess;
+assert.equal(run("state.tasks[0].status"),'running','A previous selection response must not replace its retained state');
+run("webScanUpdatedAt=Date.now()-20000;webScanTaskUpdatedAt.set('poll-a',Date.now());");
+assert.ok(!run('webScanStatusBanner(state.tasks[0])').includes('Live updates delayed'));
+assert.ok(run('webScanStatusBanner(state.tasks[1])').includes('Live updates delayed'),'Refreshing task A must not make task B appear fresh');
+run("webScanTaskId='poll-a';api=async()=>({task:{id:'wrong-task'},events:[]});");
+await run('refreshWebScanTask()');
+assert.equal(run('disconnected'),true,'Malformed selected-task responses must surface a refresh failure');
+run('api=originalTaskApi;disconnected=false;webScanTaskUpdatedAt.clear();');
+const pendingRisk=run("webScanRiskPanel({...webScanFixture,status:'paused',findings:[]})");
+assert.ok(!pendingRisk.includes('Scan is running.'));
+checks+=12;
+const execution=run(`webScanExecutionPanel({...webScanFixture,live_scan:{web:[{origin:'https://fixture.test',phase:'detection',active_check:'sql',rule_checks:[{title:'Header observation',evaluated:3,indicators:0,observed:3,unassessed:0}],families:[{id:'sql',state:'running',evaluated:null,candidates:null},{id:'xxe',state:'disabled'}]}]}})`);
+assert.ok(execution.includes('Crawler discovery') && execution.includes('Cumo security checks'));
+assert.ok(execution.includes('SQL errors') && execution.includes('Running') && execution.includes('Disabled'));
+assert.ok(execution.includes('Observations are not vulnerabilities'));
+assert.ok(run('webScanExecutionPanel({...webScanFixture,assets:[],live_scan:null})').includes('No execution evidence recorded yet.'));
+checks+=4;
 const postcss=require('postcss');postcss.parse(fs.readFileSync(path.join(root,'ui/style.css'),'utf8'));
 checks+=45;
 console.log(`UI contracts passed: ${checks} empty/populated views, reference wrapper/paging/filters, custom editor/offline validation, XSS escaping, CSV/report flow and CSS syntax.`);

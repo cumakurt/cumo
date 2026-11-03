@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+mod compact;
 use crate::model::*;
 use std::{
     collections::BTreeSet,
@@ -17,6 +18,9 @@ pub fn now() -> u64 {
 }
 
 pub struct Store {
+    pub restart_pending: BTreeSet<String>,
+    pub scan_controls:
+        std::collections::BTreeMap<String, std::sync::Arc<crate::scan_runtime::live::Controller>>,
     /// Workspace-scoped runtime values are never part of serialized Workspace data.
     pub web_sessions: std::sync::Arc<crate::web_sessions::Registry>,
     pub detection_busy: bool,
@@ -84,10 +88,24 @@ impl Store {
         crate::backup::recover_interrupted(directory)?;
         let path = directory.join("workspace.json");
         let mut workspace: Workspace = if path.exists() {
-            let bytes = fs::read(&path).map_err(|e| format!("Read workspace: {e}"))?;
-            let mut document: serde_json::Value = serde_json::from_slice(&bytes).map_err(|e| {
-                format!("Invalid workspace; preserve the file before recovery: {e}")
-            })?;
+            let (mut document, compacted) = compact::load(&path)?;
+            if compacted.surfaces > 0
+                || compacted.advertisements > 0
+                || compacted.pending_checkpoints > 0
+            {
+                let backup = directory.join("workspace.before-observation-compaction.json");
+                if !backup.exists() && fs::hard_link(&path, &backup).is_err() {
+                    fs::copy(&path, &backup).map_err(|error| {
+                        format!("Back up workspace before coalescing passive observations: {error}")
+                    })?;
+                }
+                eprintln!(
+                    "Workspace: coalesced {} repeated surfaces and {} passive advertisements; original snapshot preserved at {}",
+                    compacted.surfaces,
+                    compacted.advertisements,
+                    backup.display()
+                );
+            }
             crate::auth::migrate_legacy_audit_profiles(&mut document);
             crate::import_migrate::migrate_host_observations(&mut document);
             serde_json::from_value(document)
@@ -165,6 +183,9 @@ impl Store {
             }
         }
         for task in &workspace.tasks {
+            if let Some(tuning) = task.scan_tuning {
+                tuning.validate()?;
+            }
             workspace
                 .task_logs
                 .entry(task.id.clone())
@@ -205,6 +226,8 @@ impl Store {
             detection_busy: false,
             path,
             active_tasks: BTreeSet::new(),
+            restart_pending: Default::default(),
+            scan_controls: Default::default(),
             shutting_down: AtomicBool::new(false),
             nuclei: nuclei.unwrap_or_default(),
             nvd_mirror: nvd_mirror.unwrap_or_else(|| crate::nvd_mirror::Mirror::new(directory)),
@@ -213,6 +236,9 @@ impl Store {
     }
 
     pub fn request_shutdown(&self) {
+        for control in self.scan_controls.values() {
+            control.signal("stopped");
+        }
         self.web_sessions.revoke_all();
         self.shutting_down.store(true, Ordering::SeqCst);
     }
@@ -238,8 +264,6 @@ impl Store {
         if self.is_shutting_down() {
             return Err("Workspace is shutting down".into());
         }
-        let bytes = serde_json::to_vec_pretty(&self.workspace)
-            .map_err(|e| format!("Serialize workspace: {e}"))?;
         let temporary = self.path.with_extension("json.tmp");
         let mut options = fs::OpenOptions::new();
         options.write(true).create(true).truncate(true);
@@ -251,9 +275,16 @@ impl Store {
         let mut file = options
             .open(&temporary)
             .map_err(|e| format!("Open workspace snapshot: {e}"))?;
-        file.write_all(&bytes)
-            .and_then(|_| file.sync_all())
-            .map_err(|e| format!("Write workspace: {e}"))?;
+        {
+            let mut writer = std::io::BufWriter::with_capacity(262144, &mut file);
+            serde_json::to_writer(&mut writer, &self.workspace)
+                .map_err(|error| format!("Serialize workspace: {error}"))?;
+            writer
+                .flush()
+                .map_err(|error| format!("Write workspace: {error}"))?;
+        }
+        file.sync_all()
+            .map_err(|error| format!("Sync workspace: {error}"))?;
         fs::rename(&temporary, &self.path)
             .map_err(|e| format!("Commit workspace snapshot: {e}"))?;
         if let Some(parent) = self.path.parent() {

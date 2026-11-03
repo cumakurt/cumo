@@ -3,7 +3,6 @@
 use super::*;
 
 #[test]
-#[ignore = "requires Chromium isolation, loopback peers and a bounded expiry pause"]
 fn pause_after_refresh_does_not_renew_the_session_or_accept_a_new_generation_dom() {
     let pause = Arc::new(AtomicBool::new(false));
     let peer = pause.clone();

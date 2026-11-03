@@ -8,6 +8,7 @@ pub mod contracts;
 pub use crate::web_sessions::model::Reference as SessionReference;
 pub use authentication::{RunRequest, SessionEvidence};
 mod checks;
+mod exposure;
 mod paths;
 pub use paths::MAX_DISCOVERY_PATHS;
 mod command;
@@ -34,10 +35,12 @@ pub use checks::{Insertion, Placement};
 pub use frontier::Kind;
 pub use frontier::{Checkpoint, Coverage};
 use frontier::{Frontier, Job};
+mod suggestions;
 mod surface;
 use crate::{native_wire::Endpoint, protocol_checks::ResultRow};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
+pub use suggestions::Suggestion;
 /// Same canonical request grammar used by discovery; direct role routes stay query-free.
 pub(crate) fn valid_session_request(path: &str) -> bool {
     scope::normalize(path).as_deref() == Some(path)
@@ -61,6 +64,9 @@ pub const MAX_SURFACES_CEILING: usize = 65_536;
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Config {
+    /// Traverse the entire origin without operator quotas or sampling candidates.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub full_site: bool,
     pub enabled: bool,
     pub max_pages: usize,
     pub max_requests: usize,
@@ -228,6 +234,7 @@ pub struct Config {
 impl Default for Config {
     fn default() -> Self {
         Self {
+            full_site: false,
             enabled: false,
             max_pages: 8,
             max_requests: 12,
@@ -411,7 +418,33 @@ fn is_default_crlf_checks(value: &usize) -> bool {
     *value == crlf::DEFAULT_MAX_CRLF_CHECKS
 }
 impl Config {
+    pub(super) fn candidate_limit(&self, bounded: usize) -> usize {
+        if self.full_site { usize::MAX } else { bounded }
+    }
+    pub(super) fn deadline(&self) -> std::time::Instant {
+        // A distant sentinel satisfies the transport APIs; each network operation
+        // has its own timeout and cancellation remains authoritative.
+        std::time::Instant::now()
+            + std::time::Duration::from_secs(if self.full_site {
+                u32::MAX as u64
+            } else {
+                self.max_seconds
+            })
+    }
     pub fn validate(&self) -> Result<(), String> {
+        if self.full_site {
+            if self.resume.is_some() {
+                return Err("Whole-site scans cannot resume a bounded legacy checkpoint".into());
+            }
+            let mut syntax = self.clone();
+            syntax.full_site = false;
+            syntax.max_pages = MAX_PAGES_CEILING;
+            syntax.max_requests = MAX_REQUESTS_CEILING;
+            syntax.max_depth = MAX_DEPTH_CEILING;
+            syntax.max_bytes = MAX_BYTES_CEILING;
+            syntax.max_seconds = MAX_SECONDS_CEILING;
+            return syntax.validate();
+        }
         if !(1..=MAX_PAGES_CEILING).contains(&self.max_pages)
             || !(1..=MAX_REQUESTS_CEILING).contains(&self.max_requests)
             || self.max_requests < self.max_pages
@@ -697,6 +730,28 @@ impl Config {
         for fixture in &self.stored_xss_fixtures {
             fixture.validate()?;
         }
+        // Findings are keyed by origin, read-back path, write path and payload field. Two
+        // fixtures with the same key would produce duplicate finding identities, so the
+        // configuration must not allow it.
+        if self
+            .stored_xss_fixtures
+            .iter()
+            .map(|fixture| {
+                (
+                    fixture.read_path.as_str(),
+                    fixture.permit.path.as_str(),
+                    fixture.payload_field.as_str(),
+                )
+            })
+            .collect::<BTreeSet<_>>()
+            .len()
+            != self.stored_xss_fixtures.len()
+        {
+            return Err(
+                "Stored-XSS fixtures must use unique read-back path, write path and payload field"
+                    .into(),
+            );
+        }
         if !(1..=4).contains(&self.max_xxe_checks) || self.xxe_fixtures.len() > self.max_xxe_checks
         {
             return Err(
@@ -727,6 +782,18 @@ impl Config {
         }
         for fixture in &self.xxe_fixtures {
             fixture.validate()?;
+        }
+        // XML rows are keyed by origin, path and multipart part. Duplicate keys would
+        // collapse distinct fixtures into one finding identity.
+        if self
+            .xxe_fixtures
+            .iter()
+            .map(|fixture| (fixture.path.as_str(), fixture.part.as_str()))
+            .collect::<BTreeSet<_>>()
+            .len()
+            != self.xxe_fixtures.len()
+        {
+            return Err("XML endpoint fixtures must use a unique path and part pair".into());
         }
         for (enabled, limit, label, probes) in [
             (
@@ -870,7 +937,7 @@ pub struct Page {
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub request_hash: String,
 }
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Surface {
     pub path: String,
@@ -884,6 +951,10 @@ pub struct Surface {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Report {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub suggestions: Vec<Suggestion>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub full_site: bool,
     pub version: u8,
     pub assessed_at: u64,
     pub origin: String,
@@ -947,10 +1018,13 @@ fn is_zero(value: &u64) -> bool {
 }
 impl Report {
     pub fn validate(&self) -> Result<(), String> {
+        suggestions::validate(&self.suggestions, self.full_site)?;
         let origin =
             crate::targets::Target::parse(&self.origin).map_err(|_| "Invalid native web origin")?;
-        let valid_path =
-            |path: &str| scope::normalize(path).as_deref() == Some(path) && !path.contains('?');
+        let valid_path = |path: &str| {
+            scope::normalize_for_coverage(path, self.full_site).as_deref() == Some(path)
+                && !path.contains('?')
+        };
         self.api.validate()?;
         if let Some(session) = &self.session {
             session.validate()?;
@@ -964,7 +1038,11 @@ impl Report {
                     || path == self.root
                     || path.starts_with(&format!("{}/", self.root))
             };
-            verification.validate(in_scope)?;
+            if self.full_site {
+                verification.validate_for_coverage(in_scope, true)?;
+            } else {
+                verification.validate(in_scope)?;
+            }
         }
         if let Some(markup) = &self.markup {
             if self.version < 3 {
@@ -977,7 +1055,11 @@ impl Report {
                     || path == self.root
                     || path.starts_with(&format!("{}/", self.root))
             };
-            markup.validate(in_scope)?;
+            if self.full_site {
+                markup.validate_for_coverage(in_scope, true)?;
+            } else {
+                markup.validate(in_scope)?;
+            }
         }
         if let Some(sql) = &self.sql {
             if self.version < 3 {
@@ -990,7 +1072,11 @@ impl Report {
                     || path == self.root
                     || path.starts_with(&format!("{}/", self.root))
             };
-            sql.validate(in_scope)?;
+            if self.full_site {
+                sql.validate_for_coverage(in_scope, true)?;
+            } else {
+                sql.validate(in_scope)?;
+            }
         }
         if let Some(sql_diff) = &self.sql_diff {
             if self.version < 3 {
@@ -1003,7 +1089,11 @@ impl Report {
                     || path == self.root
                     || path.starts_with(&format!("{}/", self.root))
             };
-            sql_diff.validate(in_scope)?;
+            if self.full_site {
+                sql_diff.validate_for_coverage(in_scope, true)?;
+            } else {
+                sql_diff.validate(in_scope)?;
+            }
         }
         if let Some(traversal) = &self.traversal {
             if self.version < 3 {
@@ -1016,7 +1106,11 @@ impl Report {
                     || path == self.root
                     || path.starts_with(&format!("{}/", self.root))
             };
-            traversal.validate(in_scope)?;
+            if self.full_site {
+                traversal.validate_for_coverage(in_scope, true)?;
+            } else {
+                traversal.validate(in_scope)?;
+            }
         }
         if let Some(template) = &self.template {
             if self.version < 3 {
@@ -1029,7 +1123,11 @@ impl Report {
                     || path == self.root
                     || path.starts_with(&format!("{}/", self.root))
             };
-            template.validate(in_scope)?;
+            if self.full_site {
+                template.validate_for_coverage(in_scope, true)?;
+            } else {
+                template.validate(in_scope)?;
+            }
         }
         if let Some(nosql) = &self.nosql {
             if self.version < 3 {
@@ -1043,7 +1141,11 @@ impl Report {
                     || path == self.root
                     || path.starts_with(&format!("{}/", self.root))
             };
-            nosql.validate(in_scope)?;
+            if self.full_site {
+                nosql.validate_for_coverage(in_scope, true)?;
+            } else {
+                nosql.validate(in_scope)?;
+            }
         }
         if let Some(ssrf) = &self.ssrf {
             if self.version < 3 {
@@ -1057,7 +1159,11 @@ impl Report {
                     || path == self.root
                     || path.starts_with(&format!("{}/", self.root))
             };
-            ssrf.validate(in_scope)?;
+            if self.full_site {
+                ssrf.validate_for_coverage(in_scope, true)?;
+            } else {
+                ssrf.validate(in_scope)?;
+            }
         }
         if let Some(xss) = &self.xss {
             if self.version < 3 {
@@ -1068,7 +1174,11 @@ impl Report {
                     || path == self.root
                     || path.starts_with(&format!("{}/", self.root))
             };
-            xss.validate(in_scope)?;
+            if self.full_site {
+                xss.validate_for_coverage(in_scope, true)?;
+            } else {
+                xss.validate(in_scope)?;
+            }
         }
         if let Some(bfla) = &self.bfla {
             bfla.validate(|path| {
@@ -1108,7 +1218,11 @@ impl Report {
                     || path == self.root
                     || path.starts_with(&format!("{}/", self.root))
             };
-            command.validate(in_scope)?;
+            if self.full_site {
+                command.validate_for_coverage(in_scope, true)?;
+            } else {
+                command.validate(in_scope)?;
+            }
         }
         if let Some(ldap) = &self.ldap {
             if self.version < 3 {
@@ -1119,7 +1233,11 @@ impl Report {
                     || path == self.root
                     || path.starts_with(&format!("{}/", self.root))
             };
-            ldap.validate(in_scope)?;
+            if self.full_site {
+                ldap.validate_for_coverage(in_scope, true)?;
+            } else {
+                ldap.validate(in_scope)?;
+            }
         }
         if let Some(xpath) = &self.xpath {
             if self.version < 3 {
@@ -1130,7 +1248,11 @@ impl Report {
                     || path == self.root
                     || path.starts_with(&format!("{}/", self.root))
             };
-            xpath.validate(in_scope)?;
+            if self.full_site {
+                xpath.validate_for_coverage(in_scope, true)?;
+            } else {
+                xpath.validate(in_scope)?;
+            }
         }
         if let Some(xxe) = &self.xxe {
             if self.version < 3 {
@@ -1152,7 +1274,11 @@ impl Report {
                     || path == self.root
                     || path.starts_with(&format!("{}/", self.root))
             };
-            crlf.validate(in_scope)?;
+            if self.full_site {
+                crlf.validate_for_coverage(in_scope, true)?;
+            } else {
+                crlf.validate(in_scope)?;
+            }
         }
         if ![1, 2, 3, 4, 5].contains(&self.version)
             || (self.session.is_some() && (self.version != 5 || self.checkpoint.is_some()))
@@ -1167,10 +1293,10 @@ impl Report {
             })
             || !["complete", "limited", "cancelled", "unassessed", "failed"]
                 .contains(&self.status.as_str())
-            || self.requests > MAX_REQUESTS_CEILING
-            || self.bytes > MAX_BYTES_CEILING
-            || self.pages.len() > MAX_PAGES_CEILING
-            || self.surfaces.len() > MAX_SURFACES_CEILING
+            || (!self.full_site && self.requests > MAX_REQUESTS_CEILING)
+            || (!self.full_site && self.bytes > MAX_BYTES_CEILING)
+            || (!self.full_site && self.pages.len() > MAX_PAGES_CEILING)
+            || (!self.full_site && self.surfaces.len() > MAX_SURFACES_CEILING)
             || self.limitations.len() > 16
             || self
                 .limitations
@@ -1183,12 +1309,14 @@ impl Report {
         let counts =
             serde_json::to_value(&self.coverage).map_err(|_| "Invalid coverage counters")?;
         if counts.as_object().is_none_or(|object| {
-            object
-                .values()
-                .any(|value| value.as_u64().is_none_or(|n| n > MAX_BYTES_CEILING as u64))
+            object.values().any(|value| {
+                value
+                    .as_u64()
+                    .is_none_or(|n| !self.full_site && n > MAX_BYTES_CEILING as u64)
+            })
         }) || self.pages.iter().any(|page| {
             page.bytes
-                > if self.version >= 4 && self.browser.is_some() {
+                > if self.full_site || (self.version >= 4 && self.browser.is_some()) {
                     2097152
                 } else {
                     32768
@@ -1260,13 +1388,13 @@ impl Report {
                     && (page.identity_hash.len() != 64
                         || !page.identity_hash.bytes().all(|b| b.is_ascii_hexdigit())))
                 || (!page.template.is_empty() && !valid_path(&page.template))
-                || page.query_names.len() > 64
+                || (!self.full_site && page.query_names.len() > 64)
                 || page.query_names.iter().any(|name| !scope::valid_name(name))
                 || !(200..=599).contains(&page.status)
                 || page.media_type.len() > 100
-                || page.depth > MAX_DEPTH_CEILING
+                || (!self.full_site && page.depth > MAX_DEPTH_CEILING)
                 || page.bytes
-                    > if self.version >= 4 && self.browser.is_some() {
+                    > if self.full_site || (self.version >= 4 && self.browser.is_some()) {
                         2097152
                     } else {
                         32768
@@ -1280,7 +1408,6 @@ impl Report {
                 })
                 || ((page.kind != Kind::Page || page.catch_all) && !page.checks.is_empty())
                 || (page.catch_all && page.kind != Kind::Page)
-                || page.checks.len() > 4
                 || !crate::protocol_checks::validate(&page.checks)
             {
                 return Err("Invalid native web page evidence".into());
@@ -1338,15 +1465,16 @@ impl Report {
                     "api",
                     "browser",
                     "shadow_dom",
+                    "cumo-rule",
                 ]
                 .contains(&entry.source.as_str())
                 || !["GET", "POST", "OTHER"].contains(&entry.method.as_str())
-                || entry.insertions.len() > 64
+                || (!self.full_site && entry.insertions.len() > 64)
                 || entry.insertions.windows(2).any(|pair| pair[0] >= pair[1])
                 || entry.insertions.iter().any(|insertion| {
                     !scope::valid_name(&insertion.name) || !entry.inputs.contains(&insertion.name)
                 })
-                || entry.inputs.len() > 64
+                || (!self.full_site && entry.inputs.len() > 64)
                 || entry.inputs.iter().any(|s| !scope::valid_name(s))
             {
                 return Err("Invalid native web surface evidence".into());
@@ -1355,12 +1483,15 @@ impl Report {
         if self.coverage.retries > self.requests
             || self.coverage.failures > self.requests
             || self.coverage.soft404_candidates > self.pages.len()
-            || self.bytes + self.coverage.unknown_body_reserve > MAX_BYTES_CEILING
-            || self.templates.len() > MAX_PAGES_CEILING
-            || self
-                .templates
-                .iter()
-                .any(|(path, count)| !valid_path(path) || *count == 0 || *count > MAX_PAGES_CEILING)
+            || (!self.full_site
+                && self
+                    .bytes
+                    .saturating_add(self.coverage.unknown_body_reserve)
+                    > MAX_BYTES_CEILING)
+            || (!self.full_site && self.templates.len() > MAX_PAGES_CEILING)
+            || self.templates.iter().any(|(path, count)| {
+                !valid_path(path) || *count == 0 || (!self.full_site && *count > MAX_PAGES_CEILING)
+            })
         {
             return Err("Invalid discovery coverage accounting".into());
         }
@@ -1419,7 +1550,10 @@ fn limit(report: &mut Report, reason: &str) {
     }
 }
 fn record(report: &mut Report, surface: Surface) {
-    if report.surfaces.len() < MAX_SURFACES_CEILING {
+    if report.full_site && report.surfaces.contains(&surface) {
+        return;
+    }
+    if report.full_site || report.surfaces.len() < MAX_SURFACES_CEILING {
         report.surfaces.push(surface);
     } else {
         report.coverage.omitted_surfaces += 1;
@@ -1659,8 +1793,19 @@ pub fn findings(host: &str, service: &crate::model::Service) -> Vec<crate::model
                         check.id,
                         &crate::operations::hash(key.as_bytes())[..16]
                     );
-                    finding.finding_type = "web_policy_indicator".into();
-                    finding.confidence = "observed_response_policy".into();
+                    let catalog_exposure = check.id.starts_with("cumo-rule-");
+                    finding.finding_type = if catalog_exposure {
+                        "web_exposure_indicator"
+                    } else {
+                        "web_policy_indicator"
+                    }
+                    .into();
+                    finding.confidence = if catalog_exposure {
+                        "observed_response_markers"
+                    } else {
+                        "observed_response_policy"
+                    }
+                    .into();
                     finding.evidence = format!(
                         "{}{}{}: {}",
                         report.origin,
@@ -2029,7 +2174,10 @@ pub fn findings(host: &str, service: &crate::model::Service) -> Vec<crate::model
                 {
                     continue;
                 }
-                let key = format!("{}|{}|{}", report.origin, row.path, row.field);
+                let key = format!(
+                    "{}|{}|{}|{}",
+                    report.origin, row.path, row.write_path, row.field
+                );
                 let digest = crate::operations::hash(key.as_bytes());
                 findings.push(crate::model::Finding {
                     id: format!("{host}:{}:web-stored-xss-{digest}", service.port),
@@ -2423,3 +2571,6 @@ mod xpath_tests;
 mod xss_tests;
 #[cfg(test)]
 mod xxe_tests;
+
+#[cfg(test)]
+mod test_support;

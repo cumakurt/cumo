@@ -155,8 +155,8 @@ rejection, low-severity finding with a "not exploitation proof" caveat.
   only on one stable directory-error or result-differential signature absent
   from controls, reproduced twice.
 - **W4.4 XPath injection (`xpath_checks`).** Two predicate-shaped probes;
-  confirm only on one stable parser/result differential absent from controls,
-  reproduced twice.
+  confirm only on one stable parser/evaluation error class absent from controls,
+  reproduced twice; a bare result differential never confirms.
 - **W4.5 XXE (`xxe_checks`).** XML body only, behind an explicit XML endpoint
   fixture and one-use permit; two entity payloads that reference a local
   non-network entity; confirm only on one stable entity-expansion signature in
@@ -225,7 +225,7 @@ rejection, low-severity finding with a "not exploitation proof" caveat.
 | W3.4 | Authorization depth findings | [x] | W3.1 | confirmed BFLA row → medium `web_bfla_expectation` (CWE-285/639) with marker/body never retained |
 | W4.1 | Stored XSS | [x] | W1.1 | `stored_xss_checks` 1..4 fixtures; write/read fixtures, one-use permit, two markers + oracle, restoration gate; loopback + Chromium gates pass |
 | W4.2 | Command injection | [x] | W2.1 | `command_checks`: two inert probes, shared body hash + one stable engine signature; 21 tests |
-| W4.3 | LDAP injection | [x] | W2.1 | `ldap_checks`: two-round interleaved probes, directory-error/result-differential gate; 22 tests |
+| W4.3 | LDAP injection | [x] | W2.1 | `ldap_checks`: two-round interleaved probes; confirmation requires a stable directory-error class, a result differential is recorded but never confirms; 22 tests |
 | W4.4 | XPath injection | [x] | W2.1 | `xpath_checks`: two-round interleaved probes, parser/result-differential gate; 22 tests |
 | W4.5 | XXE (XML fixture) | [x] | W2.1 | `xxe_checks` 1..4 fixtures: local-entity expansion only, explicit multipart XML fixture; 19 tests |
 | W4.6 | CRLF/header injection | [x] | W2.1 | `crlf_checks`: two encoded CRLF probes, one bounded injected header; 19 tests |

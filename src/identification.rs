@@ -978,6 +978,15 @@ pub(crate) fn valid_product_record(record: &ProductRecord) -> bool {
 }
 
 pub fn validate_fingerprint(result: &Fingerprint) -> Result<(), String> {
+    if result.rule_evaluations.len() > 10000
+        || result
+            .rule_evaluations
+            .iter()
+            .any(|row| row.rule_id.len() > 256 || row.title.len() > 2048 || row.rule_id.is_empty())
+    {
+        return Err("Invalid rule evaluation ledger".into());
+    }
+
     if result.web_scans.len() > 8 {
         return Err("Too many native web origin reports".into());
     }

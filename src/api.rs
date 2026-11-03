@@ -718,12 +718,22 @@ pub(crate) mod web_scan {
     struct ResolvedTarget {
         text: String,
         host: String,
-        path: String,
         scheme: &'static str,
         port: u16,
     }
 
+    #[cfg(test)]
     pub(crate) fn prepare(body: &[u8]) -> Result<Value, String> {
+        prepare_with_policy(body, None)
+    }
+
+    /// Build and validate the task body. When the caller supplies the workspace
+    /// assurance policy, the enqueue-time policy gate runs here too, so the preview
+    /// cannot be accepted while `POST /api/tasks` would reject it.
+    pub(crate) fn prepare_with_policy(
+        body: &[u8],
+        policy: Option<&crate::scan_policy::Policy>,
+    ) -> Result<Value, String> {
         if body.len() > MAX_REQUEST_BYTES {
             return Err(format!(
                 "Web scan preparation request exceeds {} KiB",
@@ -758,7 +768,14 @@ pub(crate) mod web_scan {
                 .map_err(|error| format!("{error} for target {raw}"))?;
             let port = resolve_port(scheme, requested_port, target.port)
                 .map_err(|error| format!("{error} for target {raw}"))?;
-            let text = if target.explicit_url || target.path != "/" {
+            // A bare host makes discovery probe both HTTP and HTTPS. Keep that only
+            // when the operator left both scheme and port on `auto`; an explicit
+            // scheme or port must be the only protocol the task probes.
+            let text = if target.explicit_url
+                || target.path != "/"
+                || requested_scheme != "auto"
+                || requested_port.is_some()
+            {
                 format!(
                     "{scheme}://{}:{port}{path}",
                     crate::targets::authority(&target.host),
@@ -770,13 +787,13 @@ pub(crate) mod web_scan {
             // Re-parse the canonical target so this module and the scan pipeline
             // cannot disagree about what the task will actually scan.
             crate::targets::Target::parse(&text)?;
-            if !normalised.insert(text.clone()) {
+            let identity = format!("{scheme}|{}|{port}|{}", target.host, target.path);
+            if !normalised.insert(identity) {
                 return Err(format!("Duplicate target after normalisation: {text}"));
             }
             resolved.push(ResolvedTarget {
                 text,
                 host: target.host,
-                path: target.path,
                 scheme,
                 port,
             });
@@ -787,6 +804,7 @@ pub(crate) mod web_scan {
 
         // No operator limits: the launcher always sets the internal ceilings.
         let mut config = Config {
+            full_site: true,
             enabled: true,
             max_pages: MAX_PAGES_CEILING,
             max_requests: MAX_REQUESTS_CEILING,
@@ -798,6 +816,12 @@ pub(crate) mod web_scan {
         for family in profile.families {
             apply_family(&mut config, family)?;
         }
+        config.browser.enabled = true;
+        config.browser.profile = crate::web_scanner::browser::Profile::Workflow;
+        config.browser.max_states = 8;
+        config.browser.max_interactions = 8;
+        config.browser.max_resource_bytes = 2097152;
+        config.browser.max_cpu_seconds = 20;
         // Crawling always runs with bounded directory/path discovery in the launcher.
         config.discover_paths = true;
         config.max_path_probes = crate::web_scanner::MAX_DISCOVERY_PATHS;
@@ -830,6 +854,7 @@ pub(crate) mod web_scan {
         };
 
         let new_task = crate::model::NewTask {
+            web_scan: true,
             safe_discovery: None,
             ad_discovery: false,
             nuclei: Some(nuclei),
@@ -844,7 +869,18 @@ pub(crate) mod web_scan {
             audit: Default::default(),
         };
         // Same scope/limit validation the enqueue path applies, without enqueueing.
-        crate::model::task_endpoints(&new_task)?;
+        let (hosts, resolved_ports) = crate::model::task_endpoints(&new_task)?;
+        if let Some(policy) = policy {
+            crate::scan_policy::check(
+                policy,
+                &hosts,
+                &resolved_ports,
+                &new_task.advanced,
+                new_task.audit.enabled,
+                new_task.nuclei.unwrap_or(false),
+                None,
+            )?;
+        }
 
         let mut warnings = vec![
             "Only the native Cumo web engine is enabled; every other advanced option keeps its default value.".to_string(),
@@ -852,21 +888,14 @@ pub(crate) mod web_scan {
                 "Port discovery covers the union of the per-target HTTP(S) ports ({ports_text}); a bare host is probed on every listed port."
             ),
             format!("Profile {} enables {}.", profile.name, describe_profile(profile)),
-            "Crawling and bounded path discovery always run first; detection families start only after the crawl frontier is exhausted and consume the crawl inventory.".to_string(),
+            "Whole-site discovery runs first without aggregate page, request, depth or duration quotas; detection families then consume the discovered inventory.".to_string(),
         ];
         if scheme == "mixed" {
             warnings.push(
                 "Targets resolve to different schemes; each target keeps its own scheme and the task port list is their union.".into(),
             );
         }
-        let rooted = resolved.iter().filter(|target| target.path != "/").count();
-        warnings.push(match rooted {
-            0 => "No URL path was supplied; web discovery starts at each host root.".to_string(),
-            count if count == resolved.len() => {
-                "The URL paths restrict web discovery to those subtrees.".to_string()
-            }
-            _ => "URL paths restrict web discovery to those subtrees; targets without a path start at the host root.".to_string(),
-        });
+        warnings.push("Whole-site discovery starts at the origin root and supplied paths; URL paths do not restrict it to a subtree. Cross-origin addresses are suggestions, never automatically scanned.".to_string());
         if nuclei {
             warnings.push(
                 "Nuclei findings are template observations from the installed templates, not confirmed exploitability.".into(),
@@ -882,6 +911,7 @@ pub(crate) mod web_scan {
         advanced_value["web_scanner"]["sessions"] = json!([]);
         let request_body = json!({
             "name": name,
+            "web_scan": true,
             "targets": targets_text,
             "ports": ports_text,
             "exclusions": "",
@@ -1113,6 +1143,11 @@ pub(crate) mod web_scan {
                 return Err("Only http and https URLs are supported".into());
             }
             let parsed = crate::targets::Target::parse(raw)?;
+            if let Some((first, _)) = parsed.host.split_once('-')
+                && first.parse::<std::net::IpAddr>().is_ok()
+            {
+                return Err("IP ranges are not supported; enter one explicit host".into());
+            }
             let split = rest.find(['/', '?']).unwrap_or(rest.len());
             let origin = &rest[..split];
             let url_port = explicit_url_port(origin)?;
@@ -1134,6 +1169,14 @@ pub(crate) mod web_scan {
             None => (raw, "/".to_string()),
         };
         let host = crate::targets::valid_host(host_part)?;
+        // `valid_host` accepts range-shaped text as a DNS label; the task target
+        // expansion would then turn one entry into thousands of hosts, bypassing
+        // the documented "one explicit host / 1000 targets" contract.
+        if let Some((first, _)) = host.split_once('-')
+            && first.parse::<std::net::IpAddr>().is_ok()
+        {
+            return Err("IP ranges are not supported; enter one explicit host".into());
+        }
         let path = normalise_path(&path)?;
         if host.parse::<std::net::IpAddr>().is_ok() && path != "/" {
             return Err("Enter an http(s) URL to combine an IP address with a path".into());
@@ -1187,19 +1230,22 @@ pub(crate) mod web_scan {
         } else {
             format!("/{path}")
         };
-        let bytes = path.as_bytes();
-        for (index, byte) in bytes.iter().enumerate() {
-            if *byte == b'%'
-                && (index + 2 >= bytes.len()
-                    || !bytes[index + 1..index + 3]
-                        .iter()
-                        .all(u8::is_ascii_hexdigit))
-            {
-                return Err("Invalid URL percent encoding".into());
-            }
+        // The native crawler rejects percent-encoded and empty-segment paths. Rejecting
+        // them here prevents a task that would silently return an `unassessed` report.
+        if path.contains('%') {
+            return Err(
+                "Percent-encoded target paths are not supported; use literal ASCII paths".into(),
+            );
+        }
+        if path
+            .split_once('?')
+            .map_or(path.as_str(), |(route, _)| route)
+            .contains("//")
+        {
+            return Err("Target path must not contain empty segments ('//')".into());
         }
         for segment in path.split('/') {
-            if segment == ".." || segment.eq_ignore_ascii_case("%2e%2e") {
+            if segment == ".." {
                 return Err("Target path must not contain '..' segments".into());
             }
         }
@@ -1268,7 +1314,16 @@ pub fn dispatch(
     // Pure payload builder: handled before the workspace lock so a preview can
     // never create a task or modify the workspace.
     if method == "POST" && path == "/api/web-scan/prepare" {
-        return web_scan::prepare(body);
+        // A short read of the assurance policy lets the preview apply the same
+        // enqueue-time gate. No workspace mutation or scan is started.
+        let policy = store
+            .lock()
+            .map_err(|_| "Workspace lock failed")?
+            .workspace
+            .assurance
+            .policy
+            .clone();
+        return web_scan::prepare_with_policy(body, Some(&policy));
     }
     if method == "POST" && path == "/api/native/web-api/preview" {
         if body.len() > 262144 {
@@ -1278,6 +1333,20 @@ pub fn dispatch(
             .map_err(|_| "Invalid API contract preview request")?;
         let catalog = crate::web_scanner::contracts::preview(request)?;
         return Ok(json!({"catalog":catalog,"network_requests":0,"task_created":false}));
+    }
+    if method == "POST"
+        && let Some(id) = path
+            .strip_prefix("/api/tasks/")
+            .and_then(|tail| tail.strip_suffix("/restart"))
+    {
+        return crate::scan_runtime::live::restart(store, id);
+    }
+    if method == "POST"
+        && let Some(id) = path
+            .strip_prefix("/api/tasks/")
+            .and_then(|tail| tail.strip_suffix("/speed"))
+    {
+        return crate::scan_runtime::live::update(store, id, body);
     }
     let mut db = store.lock().map_err(|_| "Workspace lock failed")?;
     if method == "POST" && path == "/api/native/saved-analysis" {
@@ -1381,6 +1450,18 @@ pub fn dispatch(
     if method == "GET" {
         if let Some(tail) = path.strip_prefix("/api/tasks/") {
             let (route, query) = tail.split_once('?').unwrap_or((tail, ""));
+            if let Some(id) = route.strip_suffix("/workspace") {
+                let task = db
+                    .workspace
+                    .tasks
+                    .iter()
+                    .find(|task| task.id == id)
+                    .ok_or("Task not found")?;
+                return Ok(json!({
+                    "task": workspace_task_value(task, &db, true)?,
+                    "events": db.workspace.events.iter().filter(|event| crate::task_log::belongs(&event.message, &task.id)).collect::<Vec<_>>()
+                }));
+            }
             if let Some(id) = route.strip_suffix("/logs") {
                 let task = db
                     .workspace
@@ -1492,7 +1573,7 @@ pub fn dispatch(
                         "planned_scan_requests":crate::poc::plan(rule, crate::poc::Phase::Scan).map(|steps| steps.len()).ok()})
                 }).collect::<Vec<_>>()
             })),
-            "/api/state" => {
+            "/api/state" | "/api/state?view=workspace" => {
                 let mut settings =
                     serde_json::to_value(&db.workspace.settings).map_err(|e| e.to_string())?;
                 if let Some(proxy) = settings.get("http_proxy").and_then(|v| v.as_str()) {
@@ -1503,13 +1584,7 @@ pub fn dispatch(
                     .tasks
                     .iter()
                     .map(|task| {
-                        let mut value = serde_json::to_value(task).map_err(|e| e.to_string())?;
-                        value["web_finding_contexts"] = json!(crate::web_findings::contexts(task));
-                        if let Some(proxy) = value.get("http_proxy").and_then(|v| v.as_str()) {
-                            value["http_proxy"] =
-                                json!(crate::net_policy::redact_http_proxy(proxy));
-                        }
-                        Ok(value)
+                        workspace_task_value(task, &db, path == "/api/state?view=workspace")
                     })
                     .collect::<Result<Vec<_>, String>>()?;
                 let mut value = json!({
@@ -1860,7 +1935,7 @@ pub fn dispatch(
             crate::net_policy::validate_interface_name(&network_interface)?;
             crate::net_policy::validate_http_proxy(&http_proxy)?;
             let nuclei=if request.nuclei.unwrap_or(db.workspace.settings.nuclei.enabled) {Some(db.workspace.settings.nuclei.clone())} else {None};
-            db.workspace.tasks.insert(0,Task{safe_discovery:request.safe_discovery.clone(),nuclei,nuclei_report:Default::default(),id:id.clone(),name:request.name.trim().into(),targets:request.targets,ports:request.ports,exclusions:request.exclusions,status:"queued".into(),created_at:now(),scheduled_at:request.scheduled_at,finished_at:None,checked:0,total,assets:vec![],findings:vec![],error:None,phase:"discovery".into(),discovery_mode:String::new(),random_scan_ip,deep_analysis,advanced:request.advanced,audit:request.audit,rule_ids:None,custom_rule_snapshot:db.workspace.custom_rules.clone(),assessments,append_mode:false,network_interface,http_proxy});
+            db.workspace.tasks.insert(0,Task{scan_tuning:None,web_scan:request.web_scan,safe_discovery:request.safe_discovery.clone(),nuclei,nuclei_report:Default::default(),id:id.clone(),name:request.name.trim().into(),targets:request.targets,ports:request.ports,exclusions:request.exclusions,status:"queued".into(),created_at:now(),scheduled_at:request.scheduled_at,finished_at:None,checked:0,total,assets:vec![],findings:vec![],error:None,phase:"discovery".into(),discovery_mode:String::new(),random_scan_ip,deep_analysis,advanced:request.advanced,audit:request.audit,rule_ids:None,custom_rule_snapshot:db.workspace.custom_rules.clone(),assessments,append_mode:false,network_interface,http_proxy});
             if let Some(config)=request.safe_discovery {db.workspace.safe_scans.insert(id.clone(),config);}
             if request.ad_discovery {let task=&db.workspace.tasks[0];db.workspace.ad_discoveries.insert(id.clone(),crate::ad_discovery::Job{task_id:id.clone(),status:"waiting_scan".into(),scope:task.targets.clone(),exclusions:task.exclusions.clone(),..Default::default()});}
             db.event(format!("Task created: {id}"));Ok(json!({"id":id}))
@@ -1975,7 +2050,7 @@ pub fn dispatch(
                 }
                 crate::rules::validate_selection(task.rule_ids.as_deref(), &task.custom_rule_snapshot)?;
                 if task.name.is_empty() || task.name.len()>120 || task.assets.len()>crate::targets::MAX_TARGETS || task.findings.len()>10000 {return Err("Imported task exceeds workspace limits".into());}
-                let (hosts,ports)=task_endpoints(&NewTask{safe_discovery:None,ad_discovery:false,nuclei:Some(false),name:task.name.clone(),targets:task.targets.clone(),ports:task.ports.clone(),exclusions:task.exclusions.clone(),scheduled_at:0,assessments:true,rule_ids:None,advanced:task.advanced.clone(),audit:Default::default()})?;
+                let (hosts,ports)=task_endpoints(&NewTask{web_scan:task.web_scan,safe_discovery:None,ad_discovery:false,nuclei:Some(false),name:task.name.clone(),targets:task.targets.clone(),ports:task.ports.clone(),exclusions:task.exclusions.clone(),scheduled_at:0,assessments:true,rule_ids:None,advanced:task.advanced.clone(),audit:Default::default()})?;
                 task.total=hosts.iter().map(|host| if task.advanced.tcp {crate::targets::port_count(host,&ports)}else{0}).sum::<usize>()+hosts.len()*crate::advanced::probe_count(&task.advanced)+hosts.len()*crate::advanced::liveness_probe_budget(&task.advanced,&ports);
                 if task.checked>task.total {return Err("Imported progress exceeds task size".into());}
                 for asset in &mut task.assets {
@@ -2057,11 +2132,26 @@ pub fn dispatch(
             }
             if action=="delete" {db.workspace.task_logs.remove(id);}
             if ["delete","rerun","stop"].contains(&action) {db.web_sessions.revoke_task(id);}
+
             db.event(format!("Task {action}: {id}"));Ok(json!({"ok":true}))
         }
         }
     });
     if result.is_ok() {
+        if let Some(id) = path
+            .strip_prefix("/api/tasks/")
+            .and_then(|tail| tail.split_once('/').map(|(id, _)| id))
+            && let Some(control) = db.scan_controls.get(id)
+        {
+            let status = db
+                .workspace
+                .tasks
+                .iter()
+                .find(|t| t.id == id)
+                .map(|t| t.status.as_str())
+                .unwrap_or("stopped");
+            control.signal(status);
+        }
         db.remove_unreferenced_screenshots(&stale_screenshots);
     }
     result
@@ -2102,6 +2192,58 @@ fn update_dictionary(db: &mut Store, rest: &str, body: &[u8]) -> Result<Value, S
     }
 }
 
+fn workspace_task_value(
+    task: &crate::model::Task,
+    db: &crate::store::Store,
+    preview: bool,
+) -> Result<Value, String> {
+    let mut value =
+        crate::web_scanner::browser::with_event_preview(preview, || serde_json::to_value(task))
+            .map_err(|e| e.to_string())?;
+    if preview {
+        let mut previews = Vec::new();
+        for (asset_index, asset) in task.assets.iter().enumerate() {
+            for (service_index, service) in asset.services.iter().enumerate() {
+                for (report_index, report) in service.fingerprint.web_scans.iter().enumerate() {
+                    if let Some(browser) = &report.browser
+                        && browser.events.len() > 256
+                    {
+                        previews.push(json!({"asset_index":asset_index,"service_index":service_index,"report_index":report_index,"event_count":browser.events.len()}));
+                    }
+                }
+            }
+        }
+        value["web_event_previews"] = json!(previews);
+    }
+    value["web_execution"] = json!(task.assets.iter().flat_map(|asset| asset.services.iter()).flat_map(|service| service.fingerprint.web_scans.iter()).map(|report| json!({
+        "origin":report.origin,
+        "rule_checks":crate::scan_runtime::web_progress::recorded_checks(report),
+        "families":crate::scan_runtime::web_progress::families(report, &task.advanced.web_scanner, None, true)
+    })).collect::<Vec<_>>());
+    value["web_finding_contexts"] = json!(crate::web_findings::contexts(task));
+    value["speed_limits"] = json!(crate::scan_runtime::live::limits(
+        task,
+        &db.workspace.assurance.policy
+    ));
+    if let Some(control) = db.scan_controls.get(&task.id) {
+        value["live_scan"] = json!(control.snapshot());
+    }
+    if task.status == "queued"
+        && task.assessments
+        && task.safe_discovery.is_none()
+        && !db.nvd_mirror.scan_ready()
+    {
+        value["waiting_reason"] = json!("Loading vulnerability catalog");
+    }
+    if db.restart_pending.contains(&task.id) {
+        value["restart_pending"] = json!(true);
+    }
+    if let Some(proxy) = value.get("http_proxy").and_then(|v| v.as_str()) {
+        value["http_proxy"] = json!(crate::net_policy::redact_http_proxy(proxy));
+    }
+    Ok(value)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2113,6 +2255,157 @@ mod tests {
         let directory = std::env::temp_dir().join(format!("cumo-rule-api-{}", identifier()));
         let store = Arc::new(Mutex::new(Store::open(&directory).unwrap()));
         (directory, store)
+    }
+
+    #[test]
+    fn workspace_poll_is_scoped_to_the_selected_task() {
+        let (directory, store) = rule_test_store();
+        let created = dispatch(&store, "POST", "/api/tasks", br#"{"name":"Selected","targets":"192.0.2.1","ports":"80","nuclei":false,"assessments":false}"#).unwrap();
+        dispatch(&store, "POST", "/api/tasks", br#"{"name":"Other","targets":"192.0.2.2","ports":"80","nuclei":false,"assessments":false}"#).unwrap();
+        let id = created["id"].as_str().unwrap();
+        store
+            .lock()
+            .unwrap()
+            .workspace
+            .events
+            .push(crate::model::Event {
+                timestamp: 0,
+                message: format!("Task {id}-other: unrelated event"),
+            });
+        let reply = dispatch(&store, "GET", &format!("/api/tasks/{id}/workspace"), b"").unwrap();
+        assert_eq!(reply["task"]["id"], id);
+        assert_eq!(reply["task"]["name"], "Selected");
+        assert!(!reply["events"].to_string().contains("unrelated event"));
+        assert!(reply.get("tasks").is_none());
+        assert!(
+            reply["events"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|event| event["message"].as_str().unwrap().contains(id))
+        );
+        assert!(dispatch(&store, "GET", "/api/tasks/missing/workspace", b"").is_err());
+        drop(store);
+        fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn live_speed_api_preserves_results_status_and_worker_and_rolls_back_failed_save() {
+        let (directory, store) = rule_test_store();
+        let created=dispatch(&store,"POST","/api/tasks",br#"{"name":"Live tuning","targets":"192.0.2.1","ports":"80","nuclei":false,"assessments":false}"#).unwrap();
+        let id = created["id"].as_str().unwrap();
+        let control =
+            crate::scan_runtime::live::Controller::new(crate::scan_runtime::live::Tuning {
+                operations_per_second: 10,
+                concurrency: 1,
+            });
+        {
+            let mut db = store.lock().unwrap();
+            db.workspace.tasks[0].status = "running".into();
+            db.workspace.tasks[0].checked = 7;
+            db.scan_controls.insert(id.into(), control.clone());
+            db.save().unwrap();
+        }
+        let route = format!("/api/tasks/{id}/speed");
+        dispatch(
+            &store,
+            "POST",
+            &route,
+            br#"{"operations_per_second":20,"concurrency":4}"#,
+        )
+        .unwrap();
+        {
+            let db = store.lock().unwrap();
+            let task = &db.workspace.tasks[0];
+            assert_eq!(task.status, "running");
+            assert_eq!(task.checked, 7);
+            assert!(std::sync::Arc::ptr_eq(
+                db.scan_controls.get(id).unwrap(),
+                &control
+            ));
+            assert_eq!(task.scan_tuning.unwrap(), control.snapshot().tuning);
+        }
+        fs::create_dir(directory.join("workspace.json.tmp")).unwrap();
+        assert!(
+            dispatch(
+                &store,
+                "POST",
+                &route,
+                br#"{"operations_per_second":5,"concurrency":2}"#
+            )
+            .is_err()
+        );
+        assert_eq!(control.snapshot().tuning.operations_per_second, 20);
+        assert_eq!(
+            store.lock().unwrap().workspace.tasks[0]
+                .scan_tuning
+                .unwrap()
+                .concurrency,
+            4
+        );
+        fs::remove_dir(directory.join("workspace.json.tmp")).unwrap();
+        store.lock().unwrap().workspace.tasks[0].phase = "nuclei".into();
+        assert!(
+            dispatch(
+                &store,
+                "POST",
+                &route,
+                br#"{"operations_per_second":5,"concurrency":2}"#
+            )
+            .unwrap_err()
+            .contains("startup request-rate")
+        );
+        let concurrency = dispatch(
+            &store,
+            "POST",
+            &route,
+            br#"{"operations_per_second":20,"concurrency":2}"#,
+        )
+        .unwrap();
+        assert_eq!(concurrency["live_scan"]["tuning"]["concurrency"], 2);
+        assert_eq!(control.snapshot().tuning.operations_per_second, 20);
+        store.lock().unwrap().workspace.tasks[0].phase = "service analysis".into();
+        {
+            let mut db = store.lock().unwrap();
+            db.workspace.assurance.policy.enabled = true;
+            db.workspace.assurance.policy.max_rate = 10;
+            db.workspace.assurance.policy.max_concurrency = 2;
+        }
+        assert!(
+            dispatch(
+                &store,
+                "POST",
+                &route,
+                br#"{"operations_per_second":20,"concurrency":4}"#
+            )
+            .is_err()
+        );
+        assert!(
+            dispatch(
+                &store,
+                "POST",
+                &route,
+                br#"{"operations_per_second":0,"concurrency":1}"#
+            )
+            .is_err()
+        );
+        let state = dispatch(&store, "GET", "/api/state", b"").unwrap();
+        assert_eq!(
+            state["tasks"][0]["speed_limits"]["operations_per_second"],
+            10
+        );
+        store.lock().unwrap().workspace.tasks[0].status = "completed".into();
+        assert!(
+            dispatch(
+                &store,
+                "POST",
+                &route,
+                br#"{"operations_per_second":1,"concurrency":1}"#
+            )
+            .is_err()
+        );
+        drop(store);
+        fs::remove_dir_all(directory).unwrap();
     }
 
     #[test]
@@ -3994,13 +4287,15 @@ mod tests {
             "high"
         );
         assert_eq!(store.lock().unwrap().workspace.settings.scan_rate, 5000);
-        let persisted = fs::read_to_string(directory.join("workspace.json")).unwrap();
-        assert!(persisted.contains("\"scan_mode\": \"socket\""));
-        assert!(persisted.contains("\"socket_concurrency\": 512"));
-        assert!(persisted.contains("\"scan_rate\": 5000"));
-        assert!(persisted.contains("\"scan_rate_preset\": \"high\""));
-        assert!(persisted.contains("\"random_scan_ip\": true"));
-        assert!(persisted.contains("\"deep_analysis\": true"));
+        let persisted: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(directory.join("workspace.json")).unwrap())
+                .unwrap();
+        assert_eq!(persisted["settings"]["scan_mode"], "socket");
+        assert_eq!(persisted["settings"]["socket_concurrency"], 512);
+        assert_eq!(persisted["settings"]["scan_rate"], 5000);
+        assert_eq!(persisted["settings"]["scan_rate_preset"], "high");
+        assert_eq!(persisted["settings"]["random_scan_ip"], true);
+        assert_eq!(persisted["settings"]["deep_analysis"], true);
         dispatch(
             &store,
             "POST",
@@ -4008,10 +4303,12 @@ mod tests {
             br#"{"workers":16,"timeout_ms":600,"theme":"dark","language":"tr","scan_mode":"socket","scan_rate_preset":"high","scan_rate":5000,"socket_concurrency":512,"random_scan_ip":false,"deep_analysis":false}"#,
         )
         .unwrap();
-        let persisted = fs::read_to_string(directory.join("workspace.json")).unwrap();
-        assert!(persisted.contains("\"random_scan_ip\": false"));
-        assert!(persisted.contains("\"deep_analysis\": false"));
-        assert!(persisted.contains("\"language\": \"tr\""));
+        let persisted: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(directory.join("workspace.json")).unwrap())
+                .unwrap();
+        assert_eq!(persisted["settings"]["random_scan_ip"], false);
+        assert_eq!(persisted["settings"]["deep_analysis"], false);
+        assert_eq!(persisted["settings"]["language"], "tr");
         drop(store);
         fs::remove_dir_all(directory).unwrap();
     }
@@ -4255,6 +4552,29 @@ mod tests {
         fs::remove_dir_all(directory).unwrap();
     }
 
+    #[test]
+    fn web_scan_identity_survives_custom_names_and_workspace_reload() {
+        let (directory, store) = rule_test_store();
+        let prepared = web_scan::prepare(&serde_json::to_vec(&json!({
+            "name": "Custom legal target", "targets": ["https://example.test/"], "profile": "full"
+        })).unwrap()).unwrap();
+        assert_eq!(prepared["request"]["web_scan"], true);
+        dispatch(
+            &store,
+            "POST",
+            "/api/tasks",
+            &serde_json::to_vec(&prepared["request"]).unwrap(),
+        )
+        .unwrap();
+        assert!(store.lock().unwrap().workspace.tasks[0].web_scan);
+        drop(store);
+        let reopened = Store::open(&directory).unwrap();
+        assert!(reopened.workspace.tasks[0].web_scan);
+        assert_eq!(reopened.workspace.tasks[0].name, "Custom legal target");
+        drop(reopened);
+        fs::remove_dir_all(directory).unwrap();
+    }
+
     fn web_prepare(value: Value) -> Result<Value, String> {
         web_scan::prepare(&serde_json::to_vec(&value).unwrap())
     }
@@ -4390,6 +4710,11 @@ mod tests {
         let duplicate =
             web_prepare(json!({"targets": ["example.com", "EXAMPLE.COM"]})).unwrap_err();
         assert!(duplicate.contains("Duplicate target"));
+
+        // A bare host and an equivalent explicit URL are the same scan identity.
+        let semantic_duplicate =
+            web_prepare(json!({"targets": ["example.com", "http://example.com"]})).unwrap_err();
+        assert!(semantic_duplicate.contains("Duplicate target"));
     }
 
     #[test]
@@ -4397,6 +4722,20 @@ mod tests {
         let https = web_prepare(json!({"target": "example.com", "scheme": "https"})).unwrap();
         assert_eq!(https["effective"]["scheme"], "https");
         assert_eq!(https["effective"]["ports"], "443");
+        // An explicit scheme must be the only protocol the task probes.
+        assert_eq!(https["request"]["targets"], "https://example.com:443/");
+
+        let explicit_http =
+            web_prepare(json!({"target": "example.com", "scheme": "http", "port": 8443})).unwrap();
+        assert_eq!(
+            explicit_http["request"]["targets"],
+            "http://example.com:8443/"
+        );
+
+        let auto_443 =
+            web_prepare(json!({"target": "example.com", "scheme": "auto", "port": 443})).unwrap();
+        assert_eq!(auto_443["effective"]["scheme"], "https");
+        assert_eq!(auto_443["request"]["targets"], "https://example.com:443/");
 
         let explicit_port_wins =
             web_prepare(json!({"target": "https://example.com/app", "port": 8443})).unwrap();
@@ -4454,6 +4793,11 @@ mod tests {
             json!({"target": "example.com?x=1"}),
             json!({"target": "example.com/../etc"}),
             json!({"target": "192.0.2.10/app"}),
+            json!({"target": "192.0.2.1-192.0.2.250"}),
+            json!({"target": "192.0.2.1-3"}),
+            json!({"target": "http://192.0.2.1-192.0.2.250/"}),
+            json!({"target": "https://example.com/a%20b"}),
+            json!({"target": "https://example.com/a//b"}),
             json!({"target": "a".repeat(2049)}),
             json!({"targets": ["a".repeat(2049)]}),
         ];
@@ -4674,6 +5018,64 @@ mod tests {
             .collect();
         let error = web_prepare(json!({ "targets": too_many })).unwrap_err();
         assert!(error.contains("at most 1000 targets"));
+    }
+
+    #[test]
+    fn web_scan_prepare_applies_the_enforced_scope_policy() {
+        let (directory, store) = rule_test_store();
+        {
+            let mut db = store.lock().unwrap();
+            db.workspace.assurance.policy.enabled = true;
+            db.workspace.assurance.policy.allowed = "192.0.2.0/24".into();
+            db.workspace.assurance.policy.denied = String::new();
+            db.workspace.assurance.policy.ports = "80,443".into();
+        }
+        let body = |target: &str, nuclei: bool| {
+            serde_json::to_vec(&json!({
+                "targets": [target], "nuclei": nuclei, "profile": "discovery"
+            }))
+            .unwrap()
+        };
+        // A hostname and a Nuclei request are both rejected by enqueue; the preview
+        // must reject them too instead of presenting a start that can never succeed.
+        let hostname = dispatch(
+            &store,
+            "POST",
+            "/api/web-scan/prepare",
+            &body("https://example.test/", false),
+        )
+        .unwrap_err();
+        assert!(hostname.contains("literal IP"), "{hostname}");
+        let nuclei = dispatch(
+            &store,
+            "POST",
+            "/api/web-scan/prepare",
+            &body("192.0.2.10", true),
+        )
+        .unwrap_err();
+        assert!(nuclei.contains("Nuclei"), "{nuclei}");
+        let outside = dispatch(
+            &store,
+            "POST",
+            "/api/web-scan/prepare",
+            &body("https://198.51.100.10/", false),
+        )
+        .unwrap_err();
+        assert!(
+            outside.contains("approved scope")
+                || outside.contains("permitted scope")
+                || outside.contains("denied"),
+            "{outside}"
+        );
+        dispatch(
+            &store,
+            "POST",
+            "/api/web-scan/prepare",
+            &body("192.0.2.10", false),
+        )
+        .unwrap();
+        drop(store);
+        fs::remove_dir_all(directory).unwrap();
     }
 
     #[test]

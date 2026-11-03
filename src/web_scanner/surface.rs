@@ -15,8 +15,12 @@ pub struct Form {
     pub password: bool,
 }
 /// Conservative bounded HTML extraction. Ambiguous containers suppress traversal.
+#[cfg(test)]
 pub fn parse(body: &[u8]) -> Option<Document> {
-    if body.len() > 32768 {
+    parse_for_coverage(body, false)
+}
+pub fn parse_for_coverage(body: &[u8], full_site: bool) -> Option<Document> {
+    if !full_site && body.len() > 32768 {
         return None;
     }
     let body = std::str::from_utf8(body).ok()?;
@@ -28,7 +32,7 @@ pub fn parse(body: &[u8]) -> Option<Document> {
     while let Some(offset) = lower[at..].find('<') {
         at += offset;
         count += 1;
-        if count > 2048 {
+        if !full_site && count > 2048 {
             return None;
         }
         if lower[at..].starts_with("<!--") {
@@ -36,7 +40,7 @@ pub fn parse(body: &[u8]) -> Option<Document> {
             continue;
         }
         let end = at + 1 + crate::native_html::end_tag(&body[at + 1..])?;
-        if end - at > 8192 {
+        if !full_site && end - at > 8192 {
             return None;
         }
         let raw = body[at + 1..end].trim();
@@ -58,11 +62,13 @@ pub fn parse(body: &[u8]) -> Option<Document> {
             return None;
         }
         let tag = raw[..size].to_ascii_lowercase();
-        let attributes = crate::native_html::attributes(&raw[size..])?;
-        if matches!(
-            tag.as_str(),
-            "base" | "template" | "svg" | "math" | "plaintext" | "xmp" | "iframe"
-        ) {
+        let attributes = crate::native_html::attributes_for_coverage(&raw[size..], full_site)?;
+        if !full_site
+            && matches!(
+                tag.as_str(),
+                "base" | "template" | "svg" | "math" | "plaintext" | "xmp" | "iframe"
+            )
+        {
             return None;
         }
         if matches!(tag.as_str(), "a" | "link")
@@ -73,7 +79,7 @@ pub fn parse(body: &[u8]) -> Option<Document> {
                     token.eq_ignore_ascii_case("next") || token.eq_ignore_ascii_case("prev")
                 })
             });
-            if document.links.len() + document.pagination.len() >= 128 {
+            if !full_site && document.links.len() + document.pagination.len() >= 128 {
                 return None;
             }
             if pagination {
@@ -82,8 +88,14 @@ pub fn parse(body: &[u8]) -> Option<Document> {
                 document.links.push(href.clone());
             }
         }
+        if full_site
+            && tag == "iframe"
+            && let Some(source) = attributes.get("src")
+        {
+            document.links.push(source.clone());
+        }
         if tag == "form" {
-            if current.is_some() || document.forms.len() >= 16 {
+            if current.is_some() || (!full_site && document.forms.len() >= 16) {
                 return None;
             }
             current = Some(Form {
@@ -103,7 +115,7 @@ pub fn parse(body: &[u8]) -> Option<Document> {
                 && super::scope::valid_name(name)
                 && !form.fields.contains(name)
             {
-                if form.fields.len() >= 64 {
+                if !full_site && form.fields.len() >= 64 {
                     return None;
                 }
                 form.fields.push(name.clone());
@@ -145,4 +157,28 @@ pub fn parse(body: &[u8]) -> Option<Document> {
     let mut seen = BTreeSet::new();
     document.links.retain(|link| seen.insert(link.clone()));
     Some(document)
+}
+
+#[cfg(test)]
+mod coverage_tests {
+    #[test]
+    fn whole_site_html_keeps_links_after_large_svg_and_many_elements() {
+        let vector = "M 1 2 ".repeat(2500);
+        let links = (0..200)
+            .map(|index| format!("<a href='/catalog/item-{index}'>Item</a>"))
+            .collect::<String>();
+        let html = format!(
+            "<!doctype html><html><body><svg><path d='{vector}'/></svg>{links}</body></html>"
+        );
+        assert!(super::parse_for_coverage(html.as_bytes(), false).is_none());
+        let document = super::parse_for_coverage(html.as_bytes(), true)
+            .expect("Inline vector graphics must not hide the site's links");
+        assert_eq!(document.links.len(), 200);
+        assert!(
+            document
+                .links
+                .iter()
+                .any(|path| path == "/catalog/item-199")
+        );
+    }
 }

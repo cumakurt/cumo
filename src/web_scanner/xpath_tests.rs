@@ -246,7 +246,9 @@ fn stable_xpath_error_on_two_rounds_is_confirmed() {
 }
 
 #[test]
-fn stable_result_differential_on_two_rounds_is_confirmed() {
+fn stable_result_differential_alone_never_confirms() {
+    // A generic input-validation or WAF rejection page returns one identical body for
+    // both predicate-shaped probes. That is a differential but no XPath evidence.
     let report = run_fixture(
         Mode::ResultDifferential,
         "/catalog?uid=seed",
@@ -254,8 +256,9 @@ fn stable_result_differential_on_two_rounds_is_confirmed() {
     );
     report.validate().unwrap();
     let xpath = report.xpath.as_ref().unwrap();
-    assert_eq!(xpath.confirmed, 1);
+    assert_eq!(xpath.confirmed, 0);
     assert_eq!(xpath.rows[0].signature, Some(Signature::ResultDifferential));
+    assert_eq!(xpath.rows[0].confidence, Confidence::Unconfirmed);
 }
 
 #[test]

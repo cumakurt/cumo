@@ -648,6 +648,48 @@ const WEB_ENDPOINT_LIMIT: usize = 200;
 const WEB_FAMILY_LIMIT: usize = 400;
 const WEB_FINDING_LIMIT: usize = 500;
 
+/// Operator-declared comparison markers and fixture values are transient inputs.
+/// They must never be rendered into a report, even inside the engine configuration
+/// block, so only entry counts survive.
+fn sanitize_web_scanner_value(value: &mut serde_json::Value) {
+    let Some(object) = value.as_object_mut() else {
+        return;
+    };
+    for key in [
+        "authorization_expectations",
+        "bfla_expectations",
+        "stored_xss_fixtures",
+        "xxe_fixtures",
+    ] {
+        if let Some(items) = object.remove(key) {
+            object.insert(
+                format!("{key}_entries"),
+                serde_json::json!(items.as_array().map_or(0, Vec::len)),
+            );
+        }
+    }
+    if let Some(sessions) = object.remove("sessions") {
+        object.insert(
+            "session_references".into(),
+            serde_json::json!(sessions.as_array().map_or(0, Vec::len)),
+        );
+    }
+}
+
+fn web_scanner_report_config(config: &crate::web_scanner::Config) -> String {
+    let mut value = serde_json::to_value(config).unwrap_or_default();
+    sanitize_web_scanner_value(&mut value);
+    serde_json::to_string_pretty(&value).unwrap_or_default()
+}
+
+fn advanced_report_config(options: &crate::advanced::Options) -> String {
+    let mut value = serde_json::to_value(options).unwrap_or_default();
+    if let Some(web_scanner) = value.get_mut("web_scanner") {
+        sanitize_web_scanner_value(web_scanner);
+    }
+    serde_json::to_string_pretty(&value).unwrap_or_default()
+}
+
 /// Deterministic web scan cover. It never reads a clock, so the web template
 /// renders byte-identically for an unchanged workspace.
 fn web_cover(db: &Store, tasks: &[&Task]) -> String {
@@ -674,10 +716,7 @@ fn web_scope_and_engine(tasks: &[&Task]) -> String {
     let mut rows = String::new();
     for task in tasks {
         let engine = &task.advanced.web_scanner;
-        let config = bounded(
-            &serde_json::to_string_pretty(engine).unwrap_or_default(),
-            4000,
-        );
+        let config = bounded(&web_scanner_report_config(engine), 4000);
         rows.push_str(&format!(
             "<tr><td>{}</td><td>{}</td><td><pre>{}</pre></td><td><pre>{}</pre></td><td>{}</td><td>{}</td><td>{}</td><td><pre>{}</pre></td></tr>",
             esc(&task.name),
@@ -715,6 +754,60 @@ fn observed_web_service(service: &crate::model::Service) -> bool {
             .any(|report| !report.pages.is_empty())
 }
 
+/// One retained page from discovery or from any web-engine context. Engine pages
+/// include role/session contexts, so the report must not read only `web_pages`.
+struct WebReportPage {
+    url: String,
+    status: u16,
+    content_type: String,
+    title: String,
+    authenticated: bool,
+}
+
+fn web_report_page_url(report: &crate::web_scanner::Report, path: &str) -> String {
+    if path.starts_with("http://") || path.starts_with("https://") {
+        path.to_string()
+    } else if path.starts_with('/') {
+        format!("{}{path}", report.origin)
+    } else {
+        format!("{}/{path}", report.origin)
+    }
+}
+
+fn web_report_pages(service: &crate::model::Service) -> Vec<WebReportPage> {
+    let mut rows = BTreeMap::new();
+    for page in &service.web_pages {
+        rows.insert(
+            page.url.clone(),
+            WebReportPage {
+                url: page.url.clone(),
+                status: page.status_code,
+                content_type: page.content_type.clone(),
+                title: page.title.clone(),
+                authenticated: page.authenticated,
+            },
+        );
+    }
+    for report in &service.fingerprint.web_scans {
+        for page in &report.pages {
+            let url = web_report_page_url(report, &page.path);
+            let authenticated = report.session.is_some() || page.session_generation > 0;
+            rows.entry(url.clone())
+                .and_modify(|row: &mut WebReportPage| {
+                    row.authenticated |= authenticated;
+                })
+                .or_insert(WebReportPage {
+                    url,
+                    status: page.status,
+                    content_type: page.media_type.clone(),
+                    title: String::new(),
+                    authenticated,
+                });
+        }
+    }
+    rows.into_values().collect()
+}
+
 fn web_discovery_coverage(tasks: &[&Task]) -> String {
     let mut items = String::new();
     for task in tasks {
@@ -729,24 +822,20 @@ fn web_discovery_coverage(tasks: &[&Task]) -> String {
             {
                 if observed_web_service(service) {
                     endpoints += 1;
-                    pages += service.web_pages.len();
-                    authenticated += service
-                        .web_pages
-                        .iter()
-                        .filter(|page| page.authenticated)
-                        .count();
+                    let retained = web_report_pages(service);
+                    pages += retained.len();
+                    authenticated += retained.iter().filter(|page| page.authenticated).count();
                 }
             }
         }
-        let nuclei = task
-            .findings
+        let web_findings = web_report_findings(task);
+        let nuclei = web_findings
             .iter()
-            .filter(|finding| web_source(finding) == "Nuclei")
+            .filter(|(_, source)| *source == "Nuclei")
             .count();
-        let cumo = task
-            .findings
+        let cumo = web_findings
             .iter()
-            .filter(|finding| web_source(finding) == "Cumo")
+            .filter(|(_, source)| *source == "Cumo")
             .count();
         items.push_str(&format!(
             "<li><strong>{name}</strong> · status {status} · {checked}/{total} discovery units · phase {phase}<br>Observed HTTP endpoints {endpoints}; retained responses {pages} ({authenticated} authenticated); Cumo findings {cumo}; Nuclei template observations {nuclei}.</li>",
@@ -790,12 +879,28 @@ fn web_discovery_coverage(tasks: &[&Task]) -> String {
     )
 }
 
-fn web_source(finding: &Finding) -> &'static str {
-    if finding.finding_type == "nuclei_template_match" || finding.rule_id.starts_with("nuclei-") {
-        "Nuclei"
-    } else {
-        "Cumo"
-    }
+/// Web-scoped findings from one task, with the report source label.
+///
+/// Only findings the web views classify as web-scoped are included. Mandatory
+/// service discovery also records TLS/version observations on a web-scan task;
+/// listing those as web-engine results would misstate what the scan checked.
+fn web_report_findings(task: &Task) -> Vec<(&Finding, &'static str)> {
+    let scope = crate::web_findings::web_scope(task);
+    task.findings
+        .iter()
+        .filter_map(|finding| {
+            scope.get(finding.id.as_str()).map(|source| {
+                (
+                    finding,
+                    if *source == "nuclei" {
+                        "Nuclei"
+                    } else {
+                        "Cumo"
+                    },
+                )
+            })
+        })
+        .collect()
 }
 
 fn severity_label(index: usize) -> &'static str {
@@ -830,35 +935,40 @@ fn web_surfaces(tasks: &[&Task]) -> String {
                 }
                 endpoints_shown += 1;
                 let endpoint = format!("{}:{}", asset.host, service.port);
-                if service.web_pages.is_empty() {
+                let retained = web_report_pages(service);
+                if retained.is_empty() {
                     page_rows.push_str(&format!(
                         "<tr><td>{}</td><td class=\"mono\">{}</td><td>—</td><td>—</td><td>—</td><td>No retained page response</td></tr>",
                         esc(&task.name),
                         esc(&endpoint)
                     ));
                 }
-                let mut ordered_pages: Vec<_> = service.web_pages.iter().collect();
-                ordered_pages.sort_by(|left, right| left.url.cmp(&right.url));
-                for page in ordered_pages {
+                for page in &retained {
                     page_rows.push_str(&format!(
                         "<tr><td>{}</td><td class=\"mono\">{}</td><td class=\"mono\">{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td></tr>",
                         esc(&task.name),
                         esc(&endpoint),
                         esc(&page.url),
-                        page.status_code,
+                        page.status,
                         esc(&page.content_type),
-                        esc(if page.title.is_empty() { "Untitled" } else { &page.title }),
+                        esc(if page.title.is_empty() {
+                            "—"
+                        } else {
+                            &page.title
+                        }),
                         if page.authenticated { "yes" } else { "no" },
                     ));
                 }
                 let mut families: BTreeMap<(&str, &str), (usize, usize)> = BTreeMap::new();
-                for finding in task
-                    .findings
-                    .iter()
-                    .filter(|finding| finding.host == asset.host && finding.port == service.port)
+                for (finding, source) in
+                    web_report_findings(task)
+                        .into_iter()
+                        .filter(|(finding, _)| {
+                            finding.host == asset.host && finding.port == service.port
+                        })
                 {
                     let entry = families
-                        .entry((finding_family(finding), web_source(finding)))
+                        .entry((finding_family(finding), source))
                         .or_insert((0, 4));
                     entry.0 += 1;
                     entry.1 = entry.1.min(severity_index(&finding.severity));
@@ -920,7 +1030,7 @@ fn web_findings_table(tasks: &[&Task]) -> String {
     let mut rows = String::new();
     let mut total = 0usize;
     for task in tasks {
-        for finding in &task.findings {
+        for (finding, source) in web_report_findings(task) {
             total += 1;
             if total > WEB_FINDING_LIMIT {
                 continue;
@@ -928,7 +1038,7 @@ fn web_findings_table(tasks: &[&Task]) -> String {
             let recheck = finding.latest_recheck_summary().unwrap_or("Not rechecked");
             rows.push_str(&format!(
                 "<tr><td>{}</td><td><span class=\"severity {}\">{}</span></td><td class=\"mono\">{}:{}</td><td>{}</td><td>{} · {}</td><td class=\"mono\">{}</td><td>{}</td><td>{}</td></tr>",
-                esc(web_source(finding)),
+                esc(source),
                 severity_class(&finding.severity),
                 esc(&finding.severity),
                 esc(&finding.host),
@@ -1357,7 +1467,7 @@ fn task_section(db: &Store, task: &Task) -> String {
         } else {
             "TCP discovery disabled"
         }),
-        advanced = esc(&serde_json::to_string_pretty(&task.advanced).unwrap_or_default()),
+        advanced = esc(&advanced_report_config(&task.advanced)),
         mode = esc(if task.discovery_mode.is_empty() {
             "Not started"
         } else {
@@ -1968,6 +2078,33 @@ mod tests {
             }]
         }))
         .unwrap();
+        let mut service = service;
+        service.fingerprint.web_scans.push(
+            serde_json::from_value(serde_json::json!({
+                "version": 5,
+                "assessed_at": 0,
+                "origin": "https://203.0.113.10:443",
+                "root": "/",
+                "status": "complete",
+                "requests": 2,
+                "bytes": 128,
+                "blocked": 0,
+                "pages": [{
+                    "path": "/role",
+                    "status": 200,
+                    "media_type": "text/html",
+                    "depth": 1,
+                    "bytes": 64,
+                    "body_hash": "fixture-hash",
+                    "body_complete": true,
+                    "checks": [],
+                    "session_generation": 1
+                }],
+                "surfaces": [],
+                "limitations": []
+            }))
+            .unwrap(),
+        );
         task.assets.push(Asset {
             host: "203.0.113.10".into(),
             services: vec![service],
@@ -1990,7 +2127,68 @@ mod tests {
             "Template <match>",
             "matched body marker only",
         ));
+        // Mandatory discovery also records non-web observations on a web-scan task.
+        // The web report must not present them as web-engine findings.
+        task.findings.push(web_finding(
+            "service-web",
+            "exposure_observation",
+            "exposure-https",
+            "Service banner observation",
+            "tls banner",
+        ));
         task
+    }
+
+    #[test]
+    fn report_engine_configuration_redacts_markers_and_fixture_values() {
+        let config = crate::web_scanner::Config {
+            authorization_expectations: serde_json::from_value(serde_json::json!([{
+                "path": "/app/object",
+                "denied_roles": ["user"],
+                "contains": "synthetic-contained-marker",
+                "objects": [{
+                    "object_id": "invoice-42",
+                    "owner_role": "admin",
+                    "markers": {"admin": "synthetic-owner-marker", "user": "synthetic-role-marker"}
+                }]
+            }]))
+            .unwrap(),
+            bfla_expectations: serde_json::from_value(serde_json::json!([{
+                "path": "/app/admin",
+                "allowed_roles": ["admin"],
+                "denied_role": "user",
+                "method": {"method": "get"},
+                "markers": {"admin": "synthetic-bfla-owner", "user": "synthetic-bfla-role"}
+            }]))
+            .unwrap(),
+            stored_xss_fixtures: serde_json::from_value(serde_json::json!([{
+                "read_path": "/comments",
+                "permit": {
+                    "path": "/comments",
+                    "encoding": "form",
+                    "fields": {"body": null, "csrf": "synthetic-csrf-value"}
+                },
+                "payload_field": "body",
+                "disposable": true
+            }]))
+            .unwrap(),
+            ..Default::default()
+        };
+
+        let text = web_scanner_report_config(&config);
+        for marker in [
+            "synthetic-contained-marker",
+            "synthetic-owner-marker",
+            "synthetic-role-marker",
+            "synthetic-bfla-owner",
+            "synthetic-bfla-role",
+            "synthetic-csrf-value",
+        ] {
+            assert!(!text.contains(marker), "{marker} leaked into the report");
+        }
+        assert!(text.contains("authorization_expectations_entries"));
+        assert!(text.contains("bfla_expectations_entries"));
+        assert!(text.contains("stored_xss_fixtures_entries"));
     }
 
     #[test]
@@ -2008,8 +2206,11 @@ mod tests {
         assert!(html.contains("<td>Cumo</td>"));
         assert!(html.contains("<td>Nuclei</td>"));
         assert!(html.contains("203.0.113.10:443"));
+        assert!(html.contains("https://203.0.113.10:443/role"));
+        assert!(html.contains("2 (1 authenticated)"));
         assert!(html.contains("web_reflected_markup"));
         assert!(html.contains("nuclei_template_match"));
+        assert!(!html.contains("Service banner observation"));
         assert!(html.contains("&lt;script&gt;alert(1)&lt;/script&gt;"));
         assert!(html.contains("Template &lt;match&gt;"));
         assert!(html.contains("&lt;b&gt;Hostile page&lt;/b&gt;"));
@@ -2075,6 +2276,8 @@ mod tests {
 
     fn empty_task() -> Task {
         Task {
+            scan_tuning: None,
+            web_scan: false,
             safe_discovery: None,
             nuclei: None,
             nuclei_report: Default::default(),
