@@ -78,7 +78,7 @@ impl Engine {
             catalog
         };
 
-        let nvd = Mirror::new(root);
+        let nvd = Mirror::application(root);
         let nuclei = nuclei::Runtime::default();
         let mut stores = HashMap::new();
         for entry in &catalog.entries {

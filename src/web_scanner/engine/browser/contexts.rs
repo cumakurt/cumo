@@ -44,6 +44,23 @@ pub(super) fn run(bridge: &mut Bridge<'_, '_>, config: &BrowserConfig, deadline:
         bridge.report.peak_memory_mib = bridge.report.peak_memory_mib.max(outcome.peak_memory_mib);
         bridge.report.cpu_ms += outcome.cpu_ms;
         bridge.report.interactions += outcome.interactions;
+        // Full-site rendering discovers forms and query inputs only after the static
+        // crawl has finished. Verify each new batch before the renderer rotates, so
+        // findings do not wait for the entire browser frontier to drain.
+        if full_site
+            && !bridge.cancelled
+            && (bridge.active)()
+            && Instant::now() < deadline
+            && bridge.state.report.surfaces.len() > bridge.state.verified_surface_count
+        {
+            bridge
+                .state
+                .verify_discovered(bridge.endpoint, deadline, &mut *bridge.active);
+            bridge
+                .state
+                .verify_declared(bridge.endpoint, deadline, &mut *bridge.active);
+            bridge.state.live_phase("browser");
+        }
         let refreshed = bridge.restart_requested
             && !bridge.cancelled
             && matches!(outcome.stop, Stop::Complete | Stop::Cancelled);

@@ -9,6 +9,7 @@ pub use crate::web_sessions::model::Reference as SessionReference;
 pub use authentication::{RunRequest, SessionEvidence};
 mod checks;
 mod exposure;
+mod modern;
 mod paths;
 pub use paths::MAX_DISCOVERY_PATHS;
 mod command;

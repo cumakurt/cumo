@@ -1090,7 +1090,16 @@ pub fn check_host_on(
     let mut checked = 0usize;
     let icmp = if allow_icmp {
         checked += 1;
-        let result = ping_on(ip, timeout, interface);
+        let mut result = ping_on(ip, timeout, interface);
+        if !method_alive(&result) {
+            // The first echo request may be lost while the neighbor cache resolves
+            // a cold entry or a wireless device is in power save. Space a bounded
+            // retry so the target has a chance to wake instead of reporting a live
+            // host as unconfirmed.
+            checked += 1;
+            std::thread::sleep(Duration::from_millis(150));
+            result = ping_on(ip, timeout, interface);
+        }
         if method_alive(&result) {
             return (
                 LivenessReport {
@@ -1164,10 +1173,35 @@ fn tcp_open_liveness_on(
     let mut checked = 0usize;
     let mut refused = Vec::new();
     let mut last_error = String::new();
-    for port in ports {
-        checked += 1;
-        let address = SocketAddr::new(ip, *port);
-        match crate::net_policy::tcp_connect(address, timeout, interface) {
+    // One silent port must not delay the remaining liveness candidates. Keep
+    // the task controller in each worker so policy and live pacing still apply.
+    let pacing = crate::scan_runtime::live::current();
+    let results = std::thread::scope(|scope| {
+        let handles: Vec<_> = ports
+            .iter()
+            .map(|port| {
+                let pacing = pacing.clone();
+                scope.spawn(move || {
+                    let _pacing = crate::scan_runtime::live::enter(pacing);
+                    (
+                        *port,
+                        crate::net_policy::tcp_connect(
+                            SocketAddr::new(ip, *port),
+                            timeout,
+                            interface,
+                        ),
+                    )
+                })
+            })
+            .collect();
+        handles
+            .into_iter()
+            .map(|handle| handle.join().expect("liveness worker"))
+            .collect::<Vec<_>>()
+    });
+    checked += results.len();
+    for (port, result) in results {
+        match result {
             Ok(_) => {
                 return (
                     PingResult {
@@ -1181,7 +1215,7 @@ fn tcp_open_liveness_on(
                 );
             }
             Err(error) if error.to_ascii_lowercase().contains("connection refused") => {
-                refused.push(*port);
+                refused.push(port);
             }
             Err(error) => {
                 last_error = format!("port {port}: {error}");
@@ -1860,6 +1894,20 @@ mod tests {
         );
         assert_eq!(liveness_tcp_ports(&[9, 10, 11]), vec![9, 10, 11]);
         assert!(liveness_tcp_ports(&[]).is_empty());
+    }
+
+    #[test]
+    fn parallel_liveness_counts_all_probes_and_finds_a_later_open_port() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let (result, checked) = tcp_open_liveness(
+            IpAddr::V4(Ipv4Addr::LOCALHOST),
+            &[9, port],
+            Duration::from_millis(200),
+        );
+        assert!(method_alive(&result));
+        assert_eq!(checked, 2);
+        assert!(result.evidence.contains(&format!("port {port} succeeded")));
     }
 
     #[test]

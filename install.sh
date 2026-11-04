@@ -532,6 +532,11 @@ step "Workspace directory $DATA_DIR"
 if [[ ! -d "$DATA_DIR" ]]; then as_root install -d -m 0750 -o "$OWNER" -g "$OWNER_GROUP" "$DATA_DIR"; fi
 ok "Data dir: $DATA_DIR (existing data and ownership preserved)"
 
+step "Shared NVD cache $DATA_DIR/nvd"
+as_root install -d -m 0750 -o "$OWNER" -g "$OWNER_GROUP" "$DATA_DIR/nvd"
+as_root chown -R "$OWNER:$OWNER_GROUP" "$DATA_DIR/nvd"
+ok "Shared NVD cache ready; existing feed archives preserved"
+
 step "Checking Nuclei and official templates; installing only missing components or updates"
 if [[ ! -d "$DATA_DIR/nuclei" ]]; then as_root install -d -m 0750 -o "$OWNER" -g "$OWNER_GROUP" "$DATA_DIR/nuclei"; fi
 as_root bash "$PROJECT_DIR/tools/install-nuclei.sh" "$DATA_DIR/nuclei" "$OWNER"

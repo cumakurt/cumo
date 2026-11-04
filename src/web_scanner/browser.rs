@@ -876,11 +876,11 @@ impl Report {
         if self.requests > parent.requests || self.bytes > parent.bytes {
             return Err("Browser counters exceed the native run".into());
         }
-        self.validate_client_observations()
+        self.validate_client_observations(parent.full_site)
     }
     /// Reject forged or out-of-bounds postMessage/storage rows the same way
     /// markup/sql ledgers reject fabricated observations.
-    fn validate_client_observations(&self) -> Result<(), String> {
+    fn validate_client_observations(&self, full_site: bool) -> Result<(), String> {
         if self.postmessage.len() > MAX_POSTMESSAGE || self.storage.len() > MAX_STORAGE {
             return Err("Invalid browser client-observation envelope".into());
         }
@@ -903,7 +903,7 @@ impl Report {
                 _ => false,
             };
             if row.state == 0
-                || row.state > self.profile.states()
+                || (!full_site && row.state > self.profile.states())
                 || !known_state
                 || !["page", "frame", "worker"].contains(&row.context.as_str())
                 || !shape_ok
@@ -948,7 +948,7 @@ impl Report {
                 _ => false,
             };
             if row.state == 0
-                || row.state > self.profile.states()
+                || (!full_site && row.state > self.profile.states())
                 || !known_state
                 || !["local_storage", "session_storage"].contains(&row.area.as_str())
                 || !shape_ok
@@ -1108,6 +1108,60 @@ mod tests {
         assert_eq!(row.key_names, vec![MASKED_STORAGE_KEY.to_string(), theme]);
         assert!(!row.key_names.iter().any(|name| name.contains("value")));
         assert!(contracts::digest(&row.evidence_hash));
+    }
+
+    #[test]
+    fn full_site_client_evidence_reloads_beyond_bounded_profile_states() {
+        for profile in [Profile::default(), Profile::Workflow] {
+            let sequence = profile.states() + 1;
+            let mut parent = parent();
+            parent.version = 4;
+            parent.full_site = true;
+            let mut report = report_with(
+                vec![PostMessage::observe(
+                    sequence, "page", "opaque", "string", false,
+                )],
+                vec![Storage::observe(
+                    sequence,
+                    "local_storage",
+                    vec!["theme".into()],
+                    0,
+                )],
+            );
+            report.profile = profile;
+            report.states = (1..=sequence).map(state).collect();
+            let saved = serde_json::to_vec(&report).unwrap();
+            let mut loaded: Report = serde_json::from_slice(&saved).unwrap();
+            assert!(
+                loaded.validate(&parent).is_ok(),
+                "{:?}",
+                loaded.validate(&parent)
+            );
+            parent.full_site = false;
+            assert!(
+                loaded.validate(&parent).is_err(),
+                "Bounded profiles must retain their limits"
+            );
+            parent.full_site = true;
+            loaded.states.pop();
+            assert!(
+                loaded.validate(&parent).is_err(),
+                "Unknown state references must remain invalid"
+            );
+            loaded.states.push(state(sequence));
+            loaded.storage[0].evidence_hash = crate::operations::hash(b"forged");
+            assert_eq!(
+                loaded.validate(&parent).unwrap_err(),
+                "Invalid browser storage evidence"
+            );
+            loaded.storage[0] =
+                Storage::observe(sequence, "local_storage", vec!["theme".into()], 0);
+            loaded.postmessage[0].evidence_hash = crate::operations::hash(b"forged");
+            assert_eq!(
+                loaded.validate(&parent).unwrap_err(),
+                "Invalid browser postMessage evidence"
+            );
+        }
     }
 
     #[test]

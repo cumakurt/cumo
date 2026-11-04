@@ -821,6 +821,10 @@ assert.ok(execution.includes('SQL errors') && execution.includes('Running') && e
 assert.ok(execution.includes('Observations are not vulnerabilities'));
 assert.ok(run('webScanExecutionPanel({...webScanFixture,assets:[],live_scan:null})').includes('No execution evidence recorded yet.'));
 checks+=4;
+const alternating=run("webScanTimeline({status:'running',live_scan:{web:[{phase:'detection',pending:40}]}})");
+assert.ok(alternating.includes('Discovery continues after checks'));
+assert.ok(!alternating.includes('web-scan-phase done" data-phase="crawling"'));
+checks+=2;
 const postcss=require('postcss');postcss.parse(fs.readFileSync(path.join(root,'ui/style.css'),'utf8'));
 checks+=45;
 console.log(`UI contracts passed: ${checks} empty/populated views, reference wrapper/paging/filters, custom editor/offline validation, XSS escaping, CSV/report flow and CSS syntax.`);

@@ -403,6 +403,9 @@ impl Browser {
         self.send(&message)?;
         let deadline = Instant::now() + Duration::from_secs(20);
         loop {
+            if Instant::now() >= deadline {
+                return Err(format!("{method} timed out"));
+            }
             if let Some(incoming) = self.try_recv()? {
                 if incoming.get("id").and_then(|value| value.as_u64()) == Some(id) {
                     if let Some(error) = incoming.get("error") {
@@ -443,7 +446,7 @@ impl Browser {
             self.dom_ready = true;
         }
         if method == "Page.javascriptDialogOpening" {
-            let _ = self.call(
+            let _ = self.dispatch(
                 session.as_deref(),
                 "Page.handleJavaScriptDialog",
                 json!({"accept": false}),
@@ -475,7 +478,7 @@ impl Browser {
                 && matches!(scheme.as_str(), "http" | "https")
                 && network_origin(url) != self.capture_origin;
             if !allowed || cross_host || cross_origin {
-                let _ = self.call(
+                let _ = self.dispatch(
                     session.as_deref(),
                     "Fetch.failRequest",
                     json!({"requestId": request_id, "errorReason": "BlockedByClient"}),
@@ -503,10 +506,27 @@ impl Browser {
                     headers.push(json!({"name": "Authorization", "value": authorization}));
                     params["headers"] = Value::Array(headers);
                 }
-                let _ = self.call(session.as_deref(), "Fetch.continueRequest", params);
+                let _ = self.dispatch(session.as_deref(), "Fetch.continueRequest", params);
             }
         }
         Ok(())
+    }
+
+    // Event replies must not recursively read the command pipe: a nested call
+    // can consume and discard the response awaited by the outer command.
+    fn dispatch(
+        &mut self,
+        session: Option<&str>,
+        method: &str,
+        params: Value,
+    ) -> Result<(), String> {
+        let id = self.next_id;
+        self.next_id += 1;
+        let mut message = json!({"id": id, "method": method, "params": params});
+        if let Some(session) = session {
+            message["sessionId"] = json!(session);
+        }
+        self.send(&message)
     }
 
     fn send(&mut self, message: &Value) -> Result<(), String> {

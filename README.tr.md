@@ -152,6 +152,8 @@ printf '%s\n' '{"method":"GET","path":"/api/state"}' | cumo --stdio --data-dir .
 
 Arayüzü kullanırken ve kuyruklu/zamanlanmış görevleri beklerken motor sürecini çalışır durumda tutun.
 
+NVD arşivleri ve doğrulanmış indeksleri, `--data-dir` seçiminden bağımsız olarak `/usr/local/cumo/nvd` altında paylaşılır. Başlangıçta yerel önbellek yüklenir; resmi metadata SHA-256 değeri değişmeyen yılların arşivi yeniden indirilmez. Besleme indirmeleri taramayı bekletmez; tarama mevcut katalog anlık görüntüsünü kullanır ve eksik katalog kapsamını olay günlüğüne yazar.
+
 ---
 
 <a id="tipik-is-akisi"></a>
@@ -188,6 +190,8 @@ Arayüz dili: **Ayarlar → Görünüm** (İngilizce / Türkçe). Tema: açık /
 - Sürüm/platform eşleşmeleri platform/dağıtım çakışmasında düşürülmüş **adaylardır** — sömürü kanıtı değildir
 - Nuclei: kurulumla `/usr/local/cumo/nuclei` altında sağlama toplamı doğrulanmış motor/şablonlar; Dengeli/Hızlı önayarlar; güvenli varsayılanlar (OAST/imzasız/DAST/headless açıkça etkinleştirilmedikçe kapalı). [NUCLEI.md](docs/NUCLEI.md)
 - Kural tezgâhı: özel pasif kurallar, birleşik katalog (**1.522** envanter kaydı / **1.096** yapılandırılmış PoC), yalnızca açık loopback fikstürleri için **571** taşınabilir tarama + **56** sömürü aşaması — keşifte otomatik sömürü çalıştırılmaz. [RULE-WORKBENCH.md](docs/RULE-WORKBENCH.md)
+
+Yerel web motoru ayrıca tamamlanmış yanıtlarda anonim JSON API kimlik/kimlik bilgisi alanlarını, veritabanı istisnası sızıntılarını ve HTML bağlantılarında gözlenen OAuth implicit flow / S256 PKCE eksikliği işaretlerini değerlendirir. Hassas alan değerleri rapora yazılmaz. OAuth işaretleri sunucuda doğrulanmış açık anlamına gelmez; rol/nesne erişim kontrolü ve iş mantığı değerlendirmesi için test oturumları ve beklenen yetkilerin tanımlanması gerekir.
 
 ### Kimlik bilgisi denetimi (yalnızca yetkili kullanım)
 

@@ -24,6 +24,8 @@ fn lock_store(store: &SharedStore) -> Result<MutexGuard<'_, Store>, String> {
         .map_err(|_| "Workspace lock was poisoned by an internal panic; restart Cumo".into())
 }
 
+type ResolvedHosts = Vec<(String, IpAddr)>;
+
 type DnsRequest = (String, u16, std::sync::mpsc::Sender<Result<IpAddr, String>>);
 #[derive(Clone)]
 struct Resolver(std::sync::mpsc::SyncSender<DnsRequest>);
@@ -303,7 +305,6 @@ pub fn start_scheduler(store: SharedStore) {
                                     .any(|v| v.status == "running")
                                 && t.scheduled_at <= now()
                                 && (t.nuclei.is_none() || !db.nuclei.running())
-                                && (!needs_nvd_catalog(t) || db.nvd_mirror.scan_ready())
                         })
                         .map(|t| t.id.clone());
                     if let Some(id) = &next {
@@ -444,8 +445,14 @@ fn set_checked(store: &SharedStore, id: &str, checked: usize) -> Result<(), Stri
     let previous = task.checked;
     task.checked = checked;
     db.task_progress(id);
-    if previous / 1024 != checked / 1024 {
-        db.save()?;
+    let snapshot = if previous / 1024 != checked / 1024 {
+        db.prepare_progress()?
+    } else {
+        None
+    };
+    drop(db);
+    if let Some(snapshot) = snapshot {
+        snapshot.commit()?;
     }
     Ok(())
 }
@@ -458,8 +465,14 @@ fn add_checked(store: &SharedStore, id: &str) -> Result<(), String> {
     task.checked += 1;
     let persist = task.checked % 1024 == 0;
     db.task_progress(id);
-    if persist {
-        db.save()?;
+    let snapshot = if persist {
+        db.prepare_progress()?
+    } else {
+        None
+    };
+    drop(db);
+    if let Some(snapshot) = snapshot {
+        snapshot.commit()?;
     }
     Ok(())
 }
@@ -540,20 +553,101 @@ fn confirm_alive_hosts(
         ));
     }
     let allow_icmp = !lock_store(store)?.workspace.assurance.policy.enabled;
-    // Keep probes short so empty addresses fail fast without inventing hosts.
-    let timeout = Duration::from_millis(settings.timeout_ms.clamp(120, 350));
-    let workers = settings.socket_concurrency.max(1).min(hosts.len()).min(256);
-    let index = AtomicUsize::new(0);
+    // Liveness pays for a cold neighbor-cache resolution in addition to the echo
+    // round trip, so allow more than one connection timeout per attempt.
+    let timeout = Duration::from_millis(settings.timeout_ms.saturating_mul(2).clamp(500, 2000));
+    let total = hosts.len();
     let done = AtomicUsize::new(0);
+    // A single wide burst can lose ICMP replies and handshakes on wireless links.
+    // Probe every host once with bounded concurrency, then retry only the hosts that
+    // were not confirmed with a smaller worker pool and echo-only probes. Empty
+    // addresses cost one short read timeout per pass; live hosts are not skipped.
+    let (mut alive, on_link) = liveness_pass(
+        store, id, hosts, ports, settings, allow_icmp, timeout, 32, total, &done,
+    )?;
+    let confirmed: std::collections::BTreeSet<String> =
+        alive.iter().map(|(host, _)| host.clone()).collect();
+    // IPv4 neighbors that already resolved in the kernel ARP table are very likely
+    // live, even when their echo reply was lost. Retry only those on-link hosts a few
+    // times; a routed scope without ARP evidence keeps the previous single retry.
+    let retry_from_arp = !on_link.is_empty();
+    let mut pending: Vec<(String, IpAddr)> = if retry_from_arp {
+        on_link
+            .into_iter()
+            .filter(|(host, _)| !confirmed.contains(host))
+            .collect()
+    } else {
+        hosts
+            .iter()
+            .filter(|(host, _)| !confirmed.contains(host))
+            .cloned()
+            .collect()
+    };
+    let rounds = if retry_from_arp { 3 } else { 1 };
+    let retry_timeout = timeout.min(Duration::from_millis(1000));
+    for _ in 0..rounds {
+        if pending.is_empty() {
+            break;
+        }
+        lock_store(store)?.event(format!(
+            "Task {id}: retrying {} unconfirmed hosts with reduced concurrency",
+            pending.len()
+        ));
+        let (found, _) = liveness_pass(
+            store,
+            id,
+            &pending,
+            ports,
+            settings,
+            allow_icmp,
+            retry_timeout,
+            16,
+            total,
+            &done,
+        )?;
+        if found.is_empty() {
+            break;
+        }
+        let confirmed: std::collections::BTreeSet<String> =
+            found.iter().map(|(host, _)| host.clone()).collect();
+        alive.extend(found);
+        pending.retain(|(host, _)| !confirmed.contains(host));
+    }
+    alive.sort_by(|left, right| left.0.cmp(&right.0));
+    let skipped = total.saturating_sub(alive.len());
+    lock_store(store)?.event(format!(
+        "Task {id}: host liveness confirmed {} hosts · skipped {skipped} unconfirmed",
+        alive.len()
+    ));
+    lock_store(store)?.save()?;
+    Ok(alive)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn liveness_pass(
+    store: &SharedStore,
+    id: &str,
+    hosts: &[(String, IpAddr)],
+    probe_ports: &[u16],
+    settings: &Settings,
+    allow_icmp: bool,
+    timeout: Duration,
+    workers: usize,
+    total: usize,
+    done: &AtomicUsize,
+) -> Result<(ResolvedHosts, ResolvedHosts), String> {
+    if hosts.is_empty() {
+        return Ok((Vec::new(), Vec::new()));
+    }
+    let index = AtomicUsize::new(0);
     let alive = Mutex::new(Vec::new());
-    let skipped = AtomicUsize::new(0);
+    let on_link = Mutex::new(Vec::new());
     let failure = Mutex::new(None::<String>);
     thread::scope(|scope| {
-        for _ in 0..workers {
+        for _ in 0..workers.max(1).min(hosts.len()) {
             let index = &index;
-            let done = &done;
             let alive = &alive;
-            let skipped = &skipped;
+            let on_link = &on_link;
             let failure = &failure;
             let pacing = crate::scan_runtime::live::current();
             scope.spawn(move || {
@@ -570,7 +664,7 @@ fn confirm_alive_hosts(
                     // for a correlated ICMP echo or a completed TCP handshake.
                     let (report, probed) = crate::advanced::check_host_on(
                         *ip,
-                        ports,
+                        probe_ports,
                         timeout,
                         allow_icmp,
                         &settings.network_interface,
@@ -582,6 +676,13 @@ fn confirm_alive_hosts(
                         }
                     }
                     let confirmed = report.outcome == "alive";
+                    // A resolved kernel neighbor row means the address answered ARP
+                    // on-link even if both echo requests were lost. It remains
+                    // evidence only; the host is retried rather than admitted.
+                    let has_neighbor = report
+                        .arp
+                        .as_ref()
+                        .is_some_and(|arp| arp.status == "unknown");
                     let outcome = report.outcome.clone();
                     // Stop can land between the probe and the commit. Persist an alive
                     // asset only when this host will actually be scanned.
@@ -633,11 +734,18 @@ fn confirm_alive_hosts(
                                 db.workspace.tasks.iter_mut().find(|task| task.id == id)
                                 && task.status == "running"
                             {
-                                task.phase = format!("host liveness · {finished}/{}", hosts.len());
+                                task.phase =
+                                    format!("host liveness · {}/{total}", finished.min(total));
                             }
-                            if finished.is_multiple_of(32)
-                                && let Err(error) = db.save()
-                            {
+                            let snapshot = if finished.is_multiple_of(32) {
+                                db.prepare_progress()
+                            } else {
+                                Ok(None)
+                            };
+                            drop(db);
+                            if let Err(error) = snapshot.and_then(|snapshot| {
+                                snapshot.map_or(Ok(()), |snapshot| snapshot.commit())
+                            }) {
                                 *failure.lock().unwrap() = Some(error);
                                 return;
                             }
@@ -649,8 +757,8 @@ fn confirm_alive_hosts(
                     }
                     if included {
                         alive.lock().unwrap().push((host.clone(), *ip));
-                    } else {
-                        skipped.fetch_add(1, Ordering::Relaxed);
+                    } else if has_neighbor {
+                        on_link.lock().unwrap().push((host.clone(), *ip));
                     }
                 }
             });
@@ -659,15 +767,7 @@ fn confirm_alive_hosts(
     if let Some(error) = failure.into_inner().unwrap() {
         return Err(error);
     }
-    let mut alive = alive.into_inner().unwrap();
-    alive.sort_by(|left, right| left.0.cmp(&right.0));
-    lock_store(store)?.event(format!(
-        "Task {id}: host liveness confirmed {} hosts · skipped {} unconfirmed",
-        alive.len(),
-        skipped.load(Ordering::Relaxed)
-    ));
-    lock_store(store)?.save()?;
-    Ok(alive)
+    Ok((alive.into_inner().unwrap(), on_link.into_inner().unwrap()))
 }
 
 fn discover_open(
@@ -1315,6 +1415,10 @@ fn analyze_open(
                             );
                         }
                         if assessments && !printer_skip && task.advanced.web_scanner.enabled {
+                            if let Ok(mut db) = lock_store(store)
+                                && let Some(running) = db.workspace.tasks.iter_mut().find(|candidate| candidate.id == id) {
+                                running.phase = format!("web scan · {}:{}", endpoint.host, address.port());
+                            }
                             service.fingerprint.web_scans.clear();
                             let mut schemes = std::collections::BTreeSet::new();
                             for page in &service.web_pages {
@@ -2110,9 +2214,11 @@ fn analyze_open(
                         }
                     }
                     db.task_progress(id);
-                    if finished.is_multiple_of(32)
-                        && let Err(error) = db.save()
-                    {
+                    let snapshot = if finished.is_multiple_of(32) {
+                        db.prepare_progress()
+                    } else { Ok(None) };
+                    drop(db);
+                    if let Err(error) = snapshot.and_then(|snapshot| snapshot.map_or(Ok(()), |snapshot| snapshot.commit())) {
                         *failure.lock().unwrap() = Some(error);
                         return;
                     }
@@ -3335,13 +3441,16 @@ fn run_task(store: SharedStore, id: String, resolver: &Resolver) {
         let control = {
             let mut db = lock_store(&store)?;
             let default = crate::scan_runtime::live::Tuning {
+                // A full-site Web scan spends most of its wall time on renderer
+                // discovery and probe families. Ten starts per second made a local
+                // full-profile scan take hours; keep a polite but usable default.
                 operations_per_second: if task.web_scan {
-                    10
+                    100
                 } else {
                     settings.scan_rate
                 },
                 concurrency: if task.web_scan {
-                    4
+                    8
                 } else {
                     settings.socket_concurrency
                 },
@@ -3366,6 +3475,9 @@ fn run_task(store: SharedStore, id: String, resolver: &Resolver) {
             control
         };
         let _pacing = crate::scan_runtime::live::enter(Some(control));
+        if needs_nvd_catalog(&task) && !lock_store(&store)?.nvd_mirror.scan_ready() {
+            lock_store(&store)?.event(format!("Task {id}: NVD cache is loading in the background; available catalog snapshot used, CVE coverage may be incomplete"));
+        }
         if task.assessments {
             lock_store(&store)?.event(format!("Task {id}: NVD catalog snapshot: {} source CVEs; complete: {}; last successful update: {}. Version-based matches remain candidates.", vulnerability_intel.source_cves, vulnerability_intel.catalog_complete, vulnerability_intel.last_success.map(|t|t.to_string()).unwrap_or_else(|| "never".into())));
         }
@@ -3576,6 +3688,12 @@ fn run_task(store: SharedStore, id: String, resolver: &Resolver) {
                 "failed"
             }
             .into();
+        }
+        // The enqueue-time total is an estimate: it includes probes for hosts later
+        // skipped by the liveness gate, while retry probes can exceed it. A finished
+        // task must report its performed probe count rather than a stale bar.
+        if task.status == "completed" {
+            task.total = task.checked;
         }
         task.audit.passwords.clear();
         task.append_mode = false;

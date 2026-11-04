@@ -96,7 +96,9 @@ pub fn families(
             rows.push(FamilyProgress {
                 id: $id,
                 enabled: $enabled || section.is_some(),
-                state: if let Some(section) = section {
+                state: if active == Some($id) && $enabled {
+                    "running"
+                } else if let Some(section) = section {
                     if section.candidates == 0 {
                         "no_candidates"
                     } else if section.evaluated == 0 {
@@ -291,6 +293,7 @@ mod tests {
                 .state,
             "pending"
         );
+        report.sql = Some(serde_json::from_value(serde_json::json!({"candidates":0,"evaluated":0,"omitted":0,"confirmed":0,"rows":[]})).unwrap());
         observer.active_check(Some("sql"));
         observer.publish(&report, 0);
         assert_eq!(

@@ -6,7 +6,7 @@ const root=path.resolve(__dirname,'..'),out=path.join(root,'target/code-validati
 const base=JSON.parse(fs.readFileSync(root+'/examples/sample-tasks.json','utf8')).tasks[0];
 const web={...structuredClone(base),id:'visual-web',name:'Website security review',targets:'https://fixture.test/',web_scan:true,status:'running',finished_at:null,checked:3,total:20,phase:'Web crawl',live_scan:{tuning:{operations_per_second:20,concurrency:4},operations_per_second:8.4,in_flight:3,history:[2,4,6,5,9,8,12,8],web:[]},speed_limits:{operations_per_second:500,concurrency:50}};
 web.assets=[{host:'fixture.test',services:[{port:443,name:'https',fingerprint:{web_scans:[{origin:'https://fixture.test',status:'limited',requests:48,pages:Array.from({length:12},(_,i)=>({path:'/catalog/product-'+i,identity_hash:'page-'+i,status:i===11?403:200,kind:'page',media_type:'text/html'})),coverage:{pending:9,failures:0}}]}}]}];
-web.live_scan.web=[{origin:'https://fixture.test',phase:'detection',active_check:'sql',pages:12,requests:48,preview:[],rule_checks:[{id:'policy',title:'HTTP policy',evaluated:12,indicators:2,observed:10,unassessed:0}],families:[{id:'sql',state:'running',evaluated:null,candidates:null},{id:'reflection',state:'evaluated',evaluated:4,candidates:4},{id:'xxe',state:'disabled',evaluated:null,candidates:null}]}];
+web.live_scan.web=[{origin:'https://fixture.test',phase:'detection',active_check:'sql',pending:40,pages:12,requests:48,preview:[],rule_checks:[{id:'policy',title:'HTTP policy',evaluated:12,indicators:2,observed:10,unassessed:0}],families:[{id:'sql',state:'running',evaluated:null,candidates:null},{id:'reflection',state:'evaluated',evaluated:4,candidates:4},{id:'xxe',state:'disabled',evaluated:null,candidates:null}]}];
 const network={...structuredClone(base),id:'visual-network',name:'Office network inventory',targets:'192.0.2.0/24',web_scan:false,status:'paused',finished_at:null,checked:8,total:20,phase:'service analysis',live_scan:{...web.live_scan,tuning:{operations_per_second:100,concurrency:8}},speed_limits:{operations_per_second:10000,concurrency:1024}};
 const state={tasks:[web,network,{...structuredClone(network),id:'visual-complete',name:'Previous assessment',status:'completed',live_scan:undefined}],events:[],settings:{theme:'light',language:'en',scan_rate:100,socket_concurrency:16}};
 (async()=>{const browser=await chromium.launch({executablePath:process.env.CUMO_CHROMIUM||'/usr/bin/chromium',headless:true,chromiumSandbox:true});try{
@@ -31,6 +31,7 @@ const state={tasks:[web,network,{...structuredClone(network),id:'visual-complete
    assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),`${view}/${theme}/${width} overflows`);
    if(view==='web-scan'){
     assert.equal(await page.locator('.web-execution-stages .is-active h3').textContent(),'SQL errors');
+    assert.equal(await page.locator('.web-scan-phase.pending[data-phase=crawling]').count(),1);
     await page.locator('.web-execution details').evaluate(e=>e.open=true);
     assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),`Execution details/${theme}/${width} overflows`);
     assert.equal(await page.locator('.web-check-families [data-state=disabled]').count(),1);

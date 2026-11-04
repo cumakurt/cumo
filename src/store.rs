@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 mod compact;
+mod persistence;
 use crate::model::*;
 use std::{
     collections::BTreeSet,
@@ -18,6 +19,8 @@ pub fn now() -> u64 {
 }
 
 pub struct Store {
+    snapshot_writer: std::sync::Arc<persistence::Writer>,
+    last_progress_snapshot: Option<std::time::Instant>,
     pub restart_pending: BTreeSet<String>,
     pub scan_controls:
         std::collections::BTreeMap<String, std::sync::Arc<crate::scan_runtime::live::Controller>>,
@@ -37,6 +40,7 @@ pub struct Store {
 }
 impl Drop for Store {
     fn drop(&mut self) {
+        self.snapshot_writer.stop();
         self.web_sessions.revoke_all();
     }
 }
@@ -221,6 +225,8 @@ impl Store {
         crate::assurance::validate(&workspace.assurance)?;
         crate::operations::bootstrap(&mut workspace);
         Ok(Self {
+            snapshot_writer: Default::default(),
+            last_progress_snapshot: None,
             web_sessions: Default::default(),
             workspace,
             detection_busy: false,
@@ -230,7 +236,8 @@ impl Store {
             scan_controls: Default::default(),
             shutting_down: AtomicBool::new(false),
             nuclei: nuclei.unwrap_or_default(),
-            nvd_mirror: nvd_mirror.unwrap_or_else(|| crate::nvd_mirror::Mirror::new(directory)),
+            nvd_mirror: nvd_mirror
+                .unwrap_or_else(|| crate::nvd_mirror::Mirror::application(directory)),
             _lock: lock,
         })
     }
@@ -241,6 +248,7 @@ impl Store {
         }
         self.web_sessions.revoke_all();
         self.shutting_down.store(true, Ordering::SeqCst);
+        self.snapshot_writer.stop();
     }
 
     pub fn is_shutting_down(&self) -> bool {
@@ -264,35 +272,31 @@ impl Store {
         if self.is_shutting_down() {
             return Err("Workspace is shutting down".into());
         }
-        let temporary = self.path.with_extension("json.tmp");
-        let mut options = fs::OpenOptions::new();
-        options.write(true).create(true).truncate(true);
-        #[cfg(unix)]
+        self.snapshot_writer
+            .write(&self.path, &self.workspace, self.snapshot_writer.revision())
+    }
+    pub(crate) fn prepare_progress(
+        &mut self,
+    ) -> Result<Option<persistence::ProgressSnapshot>, String> {
+        if self.is_shutting_down() {
+            return Err("Workspace is shutting down".into());
+        }
+        if self
+            .last_progress_snapshot
+            .is_some_and(|last| last.elapsed() < std::time::Duration::from_secs(30))
         {
-            use std::os::unix::fs::OpenOptionsExt;
-            options.mode(0o600);
+            return Ok(None);
         }
-        let mut file = options
-            .open(&temporary)
-            .map_err(|e| format!("Open workspace snapshot: {e}"))?;
-        {
-            let mut writer = std::io::BufWriter::with_capacity(262144, &mut file);
-            serde_json::to_writer(&mut writer, &self.workspace)
-                .map_err(|error| format!("Serialize workspace: {error}"))?;
-            writer
-                .flush()
-                .map_err(|error| format!("Write workspace: {error}"))?;
+        if !self.snapshot_writer.reserve_progress() {
+            return Ok(None);
         }
-        file.sync_all()
-            .map_err(|error| format!("Sync workspace: {error}"))?;
-        fs::rename(&temporary, &self.path)
-            .map_err(|e| format!("Commit workspace snapshot: {e}"))?;
-        if let Some(parent) = self.path.parent() {
-            File::open(parent)
-                .and_then(|f| f.sync_all())
-                .map_err(|e| format!("Sync workspace directory: {e}"))?;
-        }
-        Ok(())
+        self.last_progress_snapshot = Some(std::time::Instant::now());
+        Ok(Some(persistence::ProgressSnapshot {
+            writer: self.snapshot_writer.clone(),
+            path: self.path.clone(),
+            workspace: self.workspace.clone(),
+            revision: self.snapshot_writer.revision(),
+        }))
     }
     pub fn event(&mut self, message: String) {
         let event = Event {

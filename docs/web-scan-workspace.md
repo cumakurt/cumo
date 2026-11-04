@@ -101,3 +101,69 @@ does not imply that every anonymous active verification family ran. The separate
 potential problem involving redacted numeric routes as active-check candidates
 has not been resolved or validated by this change. No whole-suite pass or complete
 coverage of a real website is claimed.
+
+## Crawler parallelism correction (2026-11-04)
+
+The full-site prefetch batch used to run before robots/API eligibility checks.
+A response prefetched for a subsequently skipped route stayed in the batch cache.
+Because a nonempty cache suppresses the next batch, the remaining crawl could
+fall back to sequential requests. Prefetch now runs after the current job passes
+eligibility, cancellation, deadline and retry-delay gates. Queued robots exclusions
+and deferred API routes are excluded from speculative batches; API routes retain
+their normal sequential eligibility check. No page/depth limit was introduced.
+An offline regression checks selection of allowed, excluded, API and retry jobs.
+No production performance measurement has been made. Whole-site discovery still
+precedes verification, so a continuously expanding frontier can delay verification.
+Normal-scan workspace persistence under the shared lock remains an unmeasured
+contention candidate, not a confirmed cause addressed by this correction.
+
+## Progressive checks and progress persistence (2026-11-04)
+
+This supersedes the preceding crawl-before-verification limitation for full-site
+scans. The engine checks newly discovered GET insertion points after the first
+page and in subsequent discovery batches (32 retained responses between batches).
+This is a scheduling interval, not a page, depth or coverage ceiling. Browser
+completion receives a final pass for newly rendered inputs. Each family keeps a
+separate set of attempted route/input pairs; SQL boolean and timing checks have
+separate identities. Evidence rows and evaluated/omitted/confirmed counts are
+appended rather than replaced. Declared XML and stored-XSS fixtures retain their
+existing authorization gates and execute once, without waiting for the entire
+static frontier. Bounded scans retain their previous crawl-first ordering.
+
+The live phase may alternate between discovery and detection. A nonempty discovery
+queue is shown as pending during checks, not as completed. A later batch reports
+its active family as running even if an earlier batch already recorded results.
+An infinite or continuously changing website cannot be guaranteed to finish;
+newly observed inputs no longer wait for that completion to receive checks.
+
+Normal scan discovery, host-liveness and service-analysis progress snapshots now
+copy state under the workspace mutex, then serialize, fsync and rename after
+releasing it. Progress snapshots are coalesced at 30-second intervals and only
+one can be outstanding; terminal/transactional saves remain immediate. A shared
+ordered writer prevents a delayed snapshot from overwriting a newer final save.
+Shutdown drains the current writer and invalidates queued snapshots before data
+deletion. Write failures still propagate to the scanner. Atomic rename, private
+file permissions and file/directory fsync are preserved.
+
+Offline regression tests cover successive input batches with a nonempty frontier,
+no repeated candidates, preserved evidence and counters, no network requests when
+cancelled, out-of-order persistence, shutdown, final-save ordering, and committing
+progress while another thread holds the workspace mutex. UI contracts cover the
+alternating phase display. This verifies the scheduling and locking changes, not
+a measured production speedup. Snapshot cloning still briefly holds the workspace
+mutex; transactional/final writes remain synchronous. Abnormal process termination
+can lose progress since the last successful snapshot, while completed saves retain
+the existing durability guarantees.
+
+## Startup validation of full-site browser evidence (2026-11-04)
+
+A full-site report accepts browser states beyond the bounded profile's 8-state
+(or workflow 32-state) ceiling. Client storage and postMessage validation still
+applied that ceiling unconditionally, so valid evidence referencing later states
+could cause workspace startup to fail with `Invalid browser storage evidence`
+or `Invalid browser postMessage evidence`. Both checks now use the enclosing
+report's full-site policy, matching the main state validator. Known-state checks,
+evidence hashes, row shapes and bounded-profile limits remain enforced. No saved
+rows need to be deleted or rewritten. Regression coverage serializes and reloads
+both profiles beyond their bounded ceilings and rejects unknown states and forged
+storage/postMessage hashes.

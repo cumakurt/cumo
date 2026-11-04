@@ -1399,15 +1399,17 @@ function webScanReported(value,render){
 }
 const WEB_SCAN_PHASES=[['queued','Queued'],['crawling','Crawler discovery'],['detection','Cumo security checks'],['completed','Completed']];
 const WEB_SCAN_TERMINAL_STATUSES=['completed','failed','stopped','cancelled','canceled','interrupted','limited','partial'];
-// The crawl stage always finishes before detection starts, so a running task with an
-// unrecognised phase is shown as crawling rather than claiming detection coverage.
+// Full-site discovery and verification alternate. Unknown phases do not establish coverage.
+function webScanChecksStarted(task){
+  return (task?.live_scan?.web||[]).some(row=>row.phase==='detection'||(row.families||[]).some(family=>['running','partial','evaluated'].includes(family.state)||Number(family.evaluated)>0));
+}
 function webScanPhaseIndex(task){
   const status=String(task?.status||'').toLowerCase();
   if(status==='completed')return 3;
   if(status==='queued')return 0;
   const live=task?.live_scan?.web||[];
+  if(webScanChecksStarted(task)||live.some(row=>row.phase==='detection'))return 2;
   if(live.some(row=>['crawl','browser'].includes(row.phase)))return 1;
-  if(live.some(row=>row.phase==='detection'))return 2;
   const phase=String(task?.phase||'').toLowerCase();
   if(/detect|nuclei|assess|injection|crawl_done|scan/.test(phase))return 2;
   if(/crawl|discover|resolve|service|fingerprint|capture|screenshot|target/.test(phase))return 1;
@@ -1427,6 +1429,7 @@ function webScanTimeline(task){
     let stateName='pending';
     if(position<index)stateName='done';
     else if(position===index)stateName=terminal?`terminal ${webScanTerminalTone(status)}`:'active';
+    if(key==='crawling'&&!terminal&&webScanChecksStarted(task)&&(task.live_scan?.web||[]).some(row=>Number(row.pending)>0)){stateName='pending';label='Discovery continues after checks';}
     const current=position===index?' aria-current="step"':'';
     if(position===index&&terminal&&status!=='completed')label=status;
     return `<li class="web-scan-phase ${stateName}" data-phase="${attr(key)}"${current}><span class="web-scan-phase-dot" aria-hidden="true"></span><span>${esc(tr(label))}</span></li>`;
@@ -1596,7 +1599,7 @@ Object.assign(trText,{
  "Discovering pages and inputs":"Sayfalar ve girdiler keşfediliyor",
  "Page and input inventory":"Sayfa ve girdi envanteri",
  "Links, forms and response checks are collected during discovery.":"Keşif sırasında bağlantılar, formlar ve yanıt kontrolleri toplanır.",
- "Active checks follow discovery. Final findings are saved after service analysis.":"Aktif kontroller keşiften sonra çalışır. Nihai bulgular servis analizi sonunda kaydedilir.",
+ "Full-site checks run as inputs are discovered. Discovery continues between check batches.":"Tam site kontrolleri girdiler keşfedildikçe çalışır. Kontrol grupları arasında keşif sürer.",
  "Rule execution evidence":"Kural çalışma kayıtları",
  "Evaluating rules":"Kurallar değerlendiriliyor",
  "Response checks":"Yanıt kontrolü",
@@ -1609,6 +1612,7 @@ Object.assign(trText,{
  "No eligible inputs":"Uygun girdi yok",
  "eligible inputs":"uygun girdi",
  "No match in recorded evidence":"Kayıtlı kanıtta eşleşme yok",
+ 'Discovery continues after checks':'Kontrollerden sonra keşif sürecek',
  'Scan controls':'Tarama kontrolleri','Review findings':'Bulguları incele','Report':'Rapor'
 });
 let webScanUpdatedAt=0;
@@ -1686,7 +1690,7 @@ function webScanExecutionPanel(task){
  const labels={pending:'Pending',running:'Running',disabled:'Disabled',no_candidates:'No eligible inputs',not_assessed:'Not assessed',partial:'Partial',evaluated:'Evaluated'};
  const titles={reflection:'Reflection',markup:'HTML injection',sql:'SQL errors',sql_diff:'SQL differential',traversal:'Path traversal',template:'Template injection',nosql:'NoSQL',ssrf:'SSRF',xss_execution:'Browser XSS',command:'Command injection',crlf:'HTTP header injection',ldap:'LDAP',xpath:'XPath',xxe:'XML external entities',stored_xss:'Stored XSS'};
  const active=live.filter(row=>row.phase!=='complete'),crawling=active.some(row=>['crawl','browser'].includes(row.phase)),detecting=active.some(row=>row.phase==='detection');
- return `<section class="panel web-execution"><div class="web-execution-stages"><div class="${crawling?'is-active':''}"><span class="section-index">01 · ${tr('Crawler discovery')}</span><h3>${tr(crawling?'Discovering pages and inputs':'Page and input inventory')}</h3><p>${tr('Links, forms and response checks are collected during discovery.')}</p></div><div class="${detecting?'is-active':''}"><span class="section-index">02 · ${tr('Cumo security checks')}</span><h3>${detecting?esc(active.filter(row=>row.active_check).map(row=>titles[row.active_check]||row.active_check).join(' · ')||tr('Evaluating rules')):tr('Rule execution evidence')}</h3><p>${tr('Active checks follow discovery. Final findings are saved after service analysis.')}</p></div></div><div class="web-execution-counts">${[['Response checks',total('evaluated')],['Risk indicators',total('indicators')],['Observations',total('observed')],['Not assessed',total('unassessed')],['Catalog evaluations',ledger.length]].map(([label,count])=>`<div><strong>${count.toLocaleString()}</strong><span>${tr(label)}</span></div>`).join('')}</div><p class="web-execution-note">${tr('Observations are not vulnerabilities. No match does not prove safety; unavailable evidence is not a passed check.')}</p>${!contexts.length&&!ledger.length?`<p class="web-execution-note">${tr('No execution evidence recorded yet.')}</p>`:''}<details><summary>${tr('Check execution details')}</summary>${contexts.map(context=>`<h4 class="mono">${esc(context.origin)}</h4><div class="web-check-families">${(context.families||[]).map(row=>`<div data-state="${attr(row.state)}"><strong>${esc(titles[row.id]||row.id)}</strong><span>${tr(labels[row.state]||'Not assessed')}</span><small>${row.evaluated==null?'—':Number(row.evaluated)} / ${row.candidates==null?'—':Number(row.candidates)} ${tr('eligible inputs')}</small></div>`).join('')}</div>${(context.rule_checks||[]).length?table([tr('Rule'),tr('Response checks'),tr('Risk indicators'),tr('Observations'),tr('Not assessed')],context.rule_checks.map(row=>`<tr><td>${esc(row.title)}</td><td>${Number(row.evaluated)}</td><td>${Number(row.indicators)}</td><td>${Number(row.observed)}</td><td>${Number(row.unassessed)}</td></tr>`)):''}`).join('')}${ledger.length?table([tr('Rule'),tr('Result')],ledger.map(row=>`<tr><td>${esc(row.title)}</td><td>${tr(row.matched?'Matched':'No match in recorded evidence')}</td></tr>`)):''}</details></section>`;
+ return `<section class="panel web-execution"><div class="web-execution-stages"><div class="${crawling?'is-active':''}"><span class="section-index">01 · ${tr('Crawler discovery')}</span><h3>${tr(crawling?'Discovering pages and inputs':'Page and input inventory')}</h3><p>${tr('Links, forms and response checks are collected during discovery.')}</p></div><div class="${detecting?'is-active':''}"><span class="section-index">02 · ${tr('Cumo security checks')}</span><h3>${detecting?esc(active.filter(row=>row.active_check).map(row=>titles[row.active_check]||row.active_check).join(' · ')||tr('Evaluating rules')):tr('Rule execution evidence')}</h3><p>${tr('Full-site checks run as inputs are discovered. Discovery continues between check batches.')}</p></div></div><div class="web-execution-counts">${[['Response checks',total('evaluated')],['Risk indicators',total('indicators')],['Observations',total('observed')],['Not assessed',total('unassessed')],['Catalog evaluations',ledger.length]].map(([label,count])=>`<div><strong>${count.toLocaleString()}</strong><span>${tr(label)}</span></div>`).join('')}</div><p class="web-execution-note">${tr('Observations are not vulnerabilities. No match does not prove safety; unavailable evidence is not a passed check.')}</p>${!contexts.length&&!ledger.length?`<p class="web-execution-note">${tr('No execution evidence recorded yet.')}</p>`:''}<details><summary>${tr('Check execution details')}</summary>${contexts.map(context=>`<h4 class="mono">${esc(context.origin)}</h4><div class="web-check-families">${(context.families||[]).map(row=>`<div data-state="${attr(row.state)}"><strong>${esc(titles[row.id]||row.id)}</strong><span>${tr(labels[row.state]||'Not assessed')}</span><small>${row.evaluated==null?'—':Number(row.evaluated)} / ${row.candidates==null?'—':Number(row.candidates)} ${tr('eligible inputs')}</small></div>`).join('')}</div>${(context.rule_checks||[]).length?table([tr('Rule'),tr('Response checks'),tr('Risk indicators'),tr('Observations'),tr('Not assessed')],context.rule_checks.map(row=>`<tr><td>${esc(row.title)}</td><td>${Number(row.evaluated)}</td><td>${Number(row.indicators)}</td><td>${Number(row.observed)}</td><td>${Number(row.unassessed)}</td></tr>`)):''}`).join('')}${ledger.length?table([tr('Rule'),tr('Result')],ledger.map(row=>`<tr><td>${esc(row.title)}</td><td>${tr(row.matched?'Matched':'No match in recorded evidence')}</td></tr>`)):''}</details></section>`;
 }
 function webScanOverview(task){
  return `${webScanSummaryMetrics(task)}${webScanExecutionPanel(task)}<div class="web-scan-main-grid"><div class="web-scan-discovery-column">${webScanDiscoveryDesk(task)}${webScanSuggestionsPanel(task)}</div><aside class="web-scan-evidence-column">${webScanRiskPanel(task)}<section class="panel web-scan-recent-findings"><div class="panel-body">${webScanLiveFeed(task)}</div></section></aside></div>${['running','paused','queued'].includes(task.status)?liveSpeedPanel(task):''}<details class="web-scan-target-details"><summary>${tr('Target information')}</summary>${webScanTargetPanel(task)}</details>`;

@@ -47,7 +47,70 @@ pub(super) struct Runtime<'a> {
     pub account_collected_bytes: bool,
 }
 
+// Deferred API routes and robots exclusions must not leave unused responses in
+// the batch cache, which would suppress every subsequent parallel batch.
+fn prefetch_candidate(job: &Job, robots: Option<&Robots>) -> bool {
+    job.kind == Kind::Page
+        && job.attempt == 0
+        && job.source != "api"
+        && robots.is_none_or(|policy| policy.allows(&job.path))
+}
+
+#[cfg(test)]
+mod prefetch_selection_tests {
+    use super::*;
+    #[test]
+    fn excluded_routes_cannot_poison_the_parallel_batch_cache() {
+        let robots = Robots::parse(b"User-agent: *\nDisallow: /private\n").unwrap();
+        assert!(!prefetch_candidate(
+            &Job::new("/private".into(), 1, "link", Kind::Page),
+            Some(&robots)
+        ));
+        assert!(!prefetch_candidate(
+            &Job::new("/api/items".into(), 1, "api", Kind::Page),
+            None
+        ));
+        assert!(prefetch_candidate(
+            &Job::new("/public".into(), 1, "link", Kind::Page),
+            Some(&robots)
+        ));
+        let mut retry = Job::new("/public".into(), 1, "link", Kind::Page);
+        retry.attempt = 1;
+        assert!(!prefetch_candidate(&retry, None));
+    }
+}
+
+// A full-site crawl may discover an unbounded sequence of new routes. Schedule
+// checks on newly observed insertion points without waiting for frontier exhaustion.
+fn fresh_candidates(
+    eligible: BTreeSet<(String, String)>,
+    seen: &mut BTreeSet<(String, String)>,
+) -> BTreeSet<(String, String)> {
+    eligible
+        .into_iter()
+        .filter(|candidate| seen.insert(candidate.clone()))
+        .collect()
+}
+
+macro_rules! append_section {
+    ($slot:expr, $next:expr $(, $confirmed:ident)?) => {{
+        let next = $next;
+        if let Some(previous) = &mut $slot {
+            previous.candidates += next.candidates;
+            previous.evaluated += next.evaluated;
+            previous.omitted += next.omitted;
+            $(previous.$confirmed += next.$confirmed;)?
+            previous.rows.extend(next.rows);
+        } else {
+            $slot = Some(next);
+        }
+    }};
+}
+
 struct State<'a> {
+    declared_checks_done: bool,
+    verified_surface_count: usize,
+    checked_inputs: std::collections::BTreeMap<&'static str, BTreeSet<(String, String)>>,
     live: Option<crate::scan_runtime::web_progress::Observer>,
     config: &'a Config,
     scope: scope::Scope,
@@ -67,6 +130,120 @@ struct State<'a> {
     transport: Option<&'a mut dyn Transport>,
 }
 impl State<'_> {
+    fn verify_discovered(
+        &mut self,
+        endpoint: Endpoint<'_>,
+        deadline: Instant,
+        active: &mut dyn FnMut() -> bool,
+    ) {
+        let inventory = if self.config.full_site {
+            let inventory = std::mem::take(&mut self.report.surfaces);
+            let start = self.verified_surface_count.min(inventory.len());
+            self.report.surfaces = inventory[start..].to_vec();
+            self.verified_surface_count = inventory.len();
+            Some(inventory)
+        } else {
+            None
+        };
+        self.live_phase("detection");
+        if self.config.reflection_checks && self.transport.is_none() {
+            self.live_check(Some("reflection"));
+            self.verify(endpoint, deadline, active);
+        }
+        self.publish_live();
+        if self.config.markup_checks && self.transport.is_none() {
+            self.live_check(Some("markup"));
+            self.verify_markup(endpoint, deadline, active);
+        }
+        self.publish_live();
+        if self.config.sql_checks && self.transport.is_none() {
+            self.live_check(Some("sql"));
+            self.verify_sql(endpoint, deadline, active);
+        }
+        self.publish_live();
+        if self.config.sql_diff_checks && self.transport.is_none() {
+            self.live_check(Some("sql_diff"));
+            self.verify_sql_diff_family(endpoint, SqlDiffFamily::Boolean, deadline, active);
+        }
+        self.publish_live();
+        if self.config.sql_timing_checks && self.transport.is_none() {
+            self.live_check(Some("sql_diff"));
+            self.verify_sql_diff_family(endpoint, SqlDiffFamily::Timing, deadline, active);
+        }
+        self.publish_live();
+        if self.config.traversal_checks && self.transport.is_none() {
+            self.live_check(Some("traversal"));
+            self.verify_traversal(endpoint, deadline, active);
+        }
+        self.publish_live();
+        if self.config.template_checks && self.transport.is_none() {
+            self.live_check(Some("template"));
+            self.verify_template(endpoint, deadline, active);
+        }
+        self.publish_live();
+        if self.config.nosql_checks && self.transport.is_none() {
+            self.live_check(Some("nosql"));
+            self.verify_nosql(endpoint, deadline, active);
+        }
+        self.publish_live();
+        if self.config.ssrf_checks && self.transport.is_none() {
+            self.live_check(Some("ssrf"));
+            self.verify_ssrf(endpoint, deadline, active);
+        }
+        self.publish_live();
+        if self.config.xss_execution_checks && self.transport.is_none() {
+            self.live_check(Some("xss_execution"));
+            self.verify_xss(endpoint, deadline, active);
+        }
+        self.publish_live();
+        if self.config.command_checks && self.transport.is_none() {
+            self.live_check(Some("command"));
+            self.verify_command(endpoint, deadline, active);
+        }
+        self.publish_live();
+        if self.config.crlf_checks && self.transport.is_none() {
+            self.live_check(Some("crlf"));
+            self.verify_crlf(endpoint, deadline, active);
+        }
+        self.publish_live();
+        if self.config.ldap_checks && self.transport.is_none() {
+            self.live_check(Some("ldap"));
+            self.verify_ldap(endpoint, deadline, active);
+        }
+        self.publish_live();
+        if self.config.xpath_checks && self.transport.is_none() {
+            self.live_check(Some("xpath"));
+            self.verify_xpath(endpoint, deadline, active);
+        }
+        self.publish_live();
+        if let Some(inventory) = inventory {
+            self.report.surfaces = inventory;
+        }
+        self.live_check(None);
+    }
+
+    fn verify_declared(
+        &mut self,
+        endpoint: Endpoint<'_>,
+        deadline: Instant,
+        active: &mut dyn FnMut() -> bool,
+    ) {
+        if self.declared_checks_done {
+            return;
+        }
+        self.declared_checks_done = true;
+        if self.config.xxe_checks && self.transport.is_none() {
+            self.live_check(Some("xxe"));
+            self.verify_xxe(endpoint, deadline, active);
+        }
+        self.publish_live();
+        if self.config.stored_xss_checks && self.transport.is_none() {
+            self.live_check(Some("stored_xss"));
+            self.verify_stored_xss(endpoint, deadline, active);
+        }
+        self.live_check(None);
+    }
+
     fn publish_live(&self) {
         if let Some(live) = &self.live {
             live.publish(&self.report, self.frontier.queue.len());
@@ -132,7 +309,7 @@ impl State<'_> {
             self.frontier
                 .queue
                 .iter()
-                .filter(|job| job.kind == Kind::Page && job.attempt == 0)
+                .filter(|job| prefetch_candidate(job, self.robots.as_ref()))
                 .take(parallel - 1)
                 .map(|job| job.path.clone()),
         );
@@ -419,6 +596,11 @@ impl State<'_> {
             vec![]
         };
         if job.kind == Kind::Page && !catch_all {
+            checks.extend(super::modern::evaluate(
+                &response,
+                body_complete,
+                self.report.session.is_none(),
+            ));
             checks.extend(super::exposure::evaluate(
                 &job.path,
                 &response,
@@ -774,6 +956,11 @@ impl State<'_> {
                 eligible.insert((surface.path.clone(), name.clone()));
             }
         }
+        let eligible = if self.config.full_site {
+            fresh_candidates(eligible, self.checked_inputs.entry("verify").or_default())
+        } else {
+            eligible
+        };
         let total = eligible.len();
         let selected = eligible
             .into_iter()
@@ -925,12 +1112,15 @@ impl State<'_> {
                 break;
             }
         }
-        self.report.verification = Some(Verification {
-            candidates: rows.len() + omitted,
-            evaluated,
-            omitted,
-            rows,
-        });
+        append_section!(
+            self.report.verification,
+            Verification {
+                candidates: rows.len() + omitted,
+                evaluated,
+                omitted,
+                rows,
+            }
+        );
         let note = "Query marker reflection uses benign baseline/control/test values; reflections and response differences are unconfirmed and never establish XSS, SQL injection or any vulnerability";
         if !self.report.limitations.iter().any(|text| text == note)
             && self.report.limitations.len() < 16
@@ -986,6 +1176,14 @@ impl State<'_> {
                 eligible.insert((surface.path.clone(), name.clone()));
             }
         }
+        let eligible = if self.config.full_site {
+            fresh_candidates(
+                eligible,
+                self.checked_inputs.entry("verify_markup").or_default(),
+            )
+        } else {
+            eligible
+        };
         let total = eligible.len();
         let selected = eligible
             .into_iter()
@@ -1151,13 +1349,17 @@ impl State<'_> {
                 break;
             }
         }
-        self.report.markup = Some(Markup {
-            candidates: rows.len() + omitted,
-            evaluated,
-            omitted,
-            confirmed,
-            rows,
-        });
+        append_section!(
+            self.report.markup,
+            Markup {
+                candidates: rows.len() + omitted,
+                evaluated,
+                omitted,
+                confirmed,
+                rows,
+            },
+            confirmed
+        );
         let note = "Reflected-markup probes use benign balanced elements; a confirmed row means query input bytes were reflected as HTML element markup and does not establish script execution, XSS, SQL injection or any other vulnerability";
         if !self.report.limitations.iter().any(|text| text == note)
             && self.report.limitations.len() < 16
@@ -1197,6 +1399,14 @@ impl State<'_> {
                 eligible.insert((surface.path.clone(), name.clone()));
             }
         }
+        let eligible = if self.config.full_site {
+            fresh_candidates(
+                eligible,
+                self.checked_inputs.entry("verify_sql").or_default(),
+            )
+        } else {
+            eligible
+        };
         let total = eligible.len();
         let selected = eligible
             .into_iter()
@@ -1354,13 +1564,17 @@ impl State<'_> {
                 break;
             }
         }
-        self.report.sql = Some(Sql {
-            candidates: rows.len() + omitted,
-            evaluated,
-            omitted,
-            confirmed,
-            rows,
-        });
+        append_section!(
+            self.report.sql,
+            Sql {
+                candidates: rows.len() + omitted,
+                evaluated,
+                omitted,
+                confirmed,
+                rows,
+            },
+            confirmed
+        );
         let note = "SQL probes use benign syntactically inert metacharacter values; a confirmed row means a stable database error-signature reflection for a query input and does not establish SQL injection, exploitation, data access or any other vulnerability";
         if !self.report.limitations.iter().any(|text| text == note)
             && self.report.limitations.len() < 16
@@ -1405,6 +1619,19 @@ impl State<'_> {
                 eligible.insert((surface.path.clone(), name.clone()));
             }
         }
+        let eligible = if self.config.full_site {
+            fresh_candidates(
+                eligible,
+                self.checked_inputs
+                    .entry(match family {
+                        SqlDiffFamily::Boolean => "sql_boolean",
+                        SqlDiffFamily::Timing => "sql_timing",
+                    })
+                    .or_default(),
+            )
+        } else {
+            eligible
+        };
         let total = eligible.len();
         let selected = eligible
             .into_iter()
@@ -1667,6 +1894,14 @@ impl State<'_> {
         active: &mut dyn FnMut() -> bool,
     ) {
         let eligible = self.indicator_eligible(traversal::probe_path);
+        let eligible = if self.config.full_site {
+            fresh_candidates(
+                eligible,
+                self.checked_inputs.entry("verify_traversal").or_default(),
+            )
+        } else {
+            eligible
+        };
         let total = eligible.len();
         let selected = eligible
             .into_iter()
@@ -1837,13 +2072,17 @@ impl State<'_> {
                 break;
             }
         }
-        self.report.traversal = Some(Traversal {
-            candidates: rows.len() + omitted,
-            evaluated,
-            omitted,
-            confirmed,
-            rows,
-        });
+        append_section!(
+            self.report.traversal,
+            Traversal {
+                candidates: rows.len() + omitted,
+                evaluated,
+                omitted,
+                confirmed,
+                rows,
+            },
+            confirmed
+        );
         let note = "Traversal probes use benign path-shaped query values; a confirmed row means a stable known sensitive-file signature was returned for a query input and does not establish path traversal, exploitation, file access or any other vulnerability";
         if !self.report.limitations.iter().any(|text| text == note)
             && self.report.limitations.len() < 16
@@ -1860,6 +2099,14 @@ impl State<'_> {
         active: &mut dyn FnMut() -> bool,
     ) {
         let eligible = self.indicator_eligible(template::probe_path);
+        let eligible = if self.config.full_site {
+            fresh_candidates(
+                eligible,
+                self.checked_inputs.entry("verify_template").or_default(),
+            )
+        } else {
+            eligible
+        };
         let total = eligible.len();
         let selected = eligible
             .into_iter()
@@ -2033,13 +2280,17 @@ impl State<'_> {
                 break;
             }
         }
-        self.report.template = Some(Template {
-            candidates: rows.len() + omitted,
-            evaluated,
-            omitted,
-            confirmed,
-            rows,
-        });
+        append_section!(
+            self.report.template,
+            Template {
+                candidates: rows.len() + omitted,
+                evaluated,
+                omitted,
+                confirmed,
+                rows,
+            },
+            confirmed
+        );
         let note = "Template probes use inert arithmetic expressions; a confirmed row means the evaluated result was reflected for a query input and does not establish template injection, exploitation, code execution or any other vulnerability";
         if !self.report.limitations.iter().any(|text| text == note)
             && self.report.limitations.len() < 16
@@ -2056,6 +2307,14 @@ impl State<'_> {
         active: &mut dyn FnMut() -> bool,
     ) {
         let eligible = self.indicator_eligible(nosql::probe_path);
+        let eligible = if self.config.full_site {
+            fresh_candidates(
+                eligible,
+                self.checked_inputs.entry("verify_nosql").or_default(),
+            )
+        } else {
+            eligible
+        };
         let total = eligible.len();
         let selected = eligible
             .into_iter()
@@ -2221,13 +2480,17 @@ impl State<'_> {
                 break;
             }
         }
-        self.report.nosql = Some(NoSql {
-            candidates: rows.len() + omitted,
-            evaluated,
-            omitted,
-            confirmed,
-            rows,
-        });
+        append_section!(
+            self.report.nosql,
+            NoSql {
+                candidates: rows.len() + omitted,
+                evaluated,
+                omitted,
+                confirmed,
+                rows,
+            },
+            confirmed
+        );
         let note = "NoSQL/XML probes use inert metacharacter values; a confirmed row means a stable database/driver error-signature reflection for a query input and does not establish NoSQL injection, XML external entity processing, exploitation or data access";
         if !self.report.limitations.iter().any(|text| text == note)
             && self.report.limitations.len() < 16
@@ -2245,6 +2508,14 @@ impl State<'_> {
         active: &mut dyn FnMut() -> bool,
     ) {
         let eligible = self.indicator_eligible(ssrf::probe_path);
+        let eligible = if self.config.full_site {
+            fresh_candidates(
+                eligible,
+                self.checked_inputs.entry("verify_ssrf").or_default(),
+            )
+        } else {
+            eligible
+        };
         let total = eligible.len();
         let selected = eligible
             .into_iter()
@@ -2410,13 +2681,17 @@ impl State<'_> {
                 break;
             }
         }
-        self.report.ssrf = Some(Ssrf {
-            candidates: rows.len() + omitted,
-            evaluated,
-            omitted,
-            confirmed,
-            rows,
-        });
+        append_section!(
+            self.report.ssrf,
+            Ssrf {
+                candidates: rows.len() + omitted,
+                evaluated,
+                omitted,
+                confirmed,
+                rows,
+            },
+            confirmed
+        );
         let note = "SSRF probes place host-shaped values in GET query parameters only; no request to any external host is ever sent. A confirmed row means a stable metadata-endpoint fingerprint was returned for a query input and does not establish SSRF, exploitation or cloud credential access";
         if !self.report.limitations.iter().any(|text| text == note)
             && self.report.limitations.len() < 16
@@ -2456,6 +2731,14 @@ impl State<'_> {
                 eligible.insert((surface.path.clone(), name.clone()));
             }
         }
+        let eligible = if self.config.full_site {
+            fresh_candidates(
+                eligible,
+                self.checked_inputs.entry("verify_xss").or_default(),
+            )
+        } else {
+            eligible
+        };
         let total = eligible.len();
         let selected = eligible
             .into_iter()
@@ -2659,13 +2942,17 @@ impl State<'_> {
                 break;
             }
         }
-        self.report.xss = Some(Xss {
-            candidates: rows.len() + omitted,
-            evaluated,
-            omitted,
-            confirmed,
-            rows,
-        });
+        append_section!(
+            self.report.xss,
+            Xss {
+                candidates: rows.len() + omitted,
+                evaluated,
+                omitted,
+                confirmed,
+                rows,
+            },
+            confirmed
+        );
         let note = "XSS execution runs only in isolated Chromium with the egress restriction and an inert marker oracle; payloads extract no data, read no cookies/storage/DOM text and send no external request. Confirmation means both markers executed with stable controls, not data access";
         if !self.report.limitations.iter().any(|text| text == note)
             && self.report.limitations.len() < 16
@@ -2682,6 +2969,14 @@ impl State<'_> {
         active: &mut dyn FnMut() -> bool,
     ) {
         let eligible = self.indicator_eligible(super::command::probe_path);
+        let eligible = if self.config.full_site {
+            fresh_candidates(
+                eligible,
+                self.checked_inputs.entry("verify_command").or_default(),
+            )
+        } else {
+            eligible
+        };
         let total = eligible.len();
         let selected = eligible
             .into_iter()
@@ -2792,13 +3087,17 @@ impl State<'_> {
                 break;
             }
         }
-        self.report.command = Some(Command {
-            candidates: rows.len() + omitted,
-            evaluated,
-            omitted,
-            confirmed,
-            rows,
-        });
+        append_section!(
+            self.report.command,
+            Command {
+                candidates: rows.len() + omitted,
+                evaluated,
+                omitted,
+                confirmed,
+                rows,
+            },
+            confirmed
+        );
         let note = "Command-engine probes use inert shell-metacharacter GET query values; confirmation means both independent probes produced one stable command-engine signature with a shared body hash and controls did not. Injection, execution and data access are not established";
         if !self.report.limitations.iter().any(|text| text == note)
             && self.report.limitations.len() < 16
@@ -2815,6 +3114,14 @@ impl State<'_> {
         active: &mut dyn FnMut() -> bool,
     ) {
         let eligible = self.indicator_eligible(super::crlf::probe_path);
+        let eligible = if self.config.full_site {
+            fresh_candidates(
+                eligible,
+                self.checked_inputs.entry("verify_crlf").or_default(),
+            )
+        } else {
+            eligible
+        };
         let total = eligible.len();
         let selected = eligible
             .into_iter()
@@ -2925,13 +3232,17 @@ impl State<'_> {
                 break;
             }
         }
-        self.report.crlf = Some(Crlf {
-            candidates: rows.len() + omitted,
-            evaluated,
-            omitted,
-            confirmed,
-            rows,
-        });
+        append_section!(
+            self.report.crlf,
+            Crlf {
+                candidates: rows.len() + omitted,
+                evaluated,
+                omitted,
+                confirmed,
+                rows,
+            },
+            confirmed
+        );
         let note = "CRLF probes place percent-encoded CR/LF GET query values and inspect response header names; confirmation means both probes injected the same bounded response header and controls did not. Response splitting, cache poisoning and exploitation are not established";
         if !self.report.limitations.iter().any(|text| text == note)
             && self.report.limitations.len() < 16
@@ -2948,6 +3259,14 @@ impl State<'_> {
         active: &mut dyn FnMut() -> bool,
     ) {
         let eligible = self.indicator_eligible(super::ldap::probe_path);
+        let eligible = if self.config.full_site {
+            fresh_candidates(
+                eligible,
+                self.checked_inputs.entry("verify_ldap").or_default(),
+            )
+        } else {
+            eligible
+        };
         let total = eligible.len();
         let selected = eligible
             .into_iter()
@@ -3070,13 +3389,17 @@ impl State<'_> {
                 break;
             }
         }
-        self.report.ldap = Some(Ldap {
-            candidates: rows.len() + omitted,
-            evaluated,
-            omitted,
-            confirmed,
-            rows,
-        });
+        append_section!(
+            self.report.ldap,
+            Ldap {
+                candidates: rows.len() + omitted,
+                evaluated,
+                omitted,
+                confirmed,
+                rows,
+            },
+            confirmed
+        );
         let note = "LDAP probes use inert filter-shaped GET query values; confirmation means the same stable directory-error or result-differential signature reproduced on two rounds and controls did not. Injection, bypass, enumeration and data access are not established";
         if !self.report.limitations.iter().any(|text| text == note)
             && self.report.limitations.len() < 16
@@ -3093,6 +3416,14 @@ impl State<'_> {
         active: &mut dyn FnMut() -> bool,
     ) {
         let eligible = self.indicator_eligible(super::xpath::probe_path);
+        let eligible = if self.config.full_site {
+            fresh_candidates(
+                eligible,
+                self.checked_inputs.entry("verify_xpath").or_default(),
+            )
+        } else {
+            eligible
+        };
         let total = eligible.len();
         let selected = eligible
             .into_iter()
@@ -3215,13 +3546,17 @@ impl State<'_> {
                 break;
             }
         }
-        self.report.xpath = Some(Xpath {
-            candidates: rows.len() + omitted,
-            evaluated,
-            omitted,
-            confirmed,
-            rows,
-        });
+        append_section!(
+            self.report.xpath,
+            Xpath {
+                candidates: rows.len() + omitted,
+                evaluated,
+                omitted,
+                confirmed,
+                rows,
+            },
+            confirmed
+        );
         let note = "XPath probes use inert predicate-shaped GET query values; confirmation means the same stable parser/evaluation signature or result differential reproduced on two rounds and controls did not. Injection, disclosure and data access are not established";
         if !self.report.limitations.iter().any(|text| text == note)
             && self.report.limitations.len() < 16
@@ -4056,6 +4391,9 @@ pub(super) fn run_with_runtime<'a>(
     )
     .unwrap();
     let mut state = State {
+        declared_checks_done: false,
+        verified_surface_count: 0,
+        checked_inputs: Default::default(),
         live: crate::scan_runtime::live::current()
             .map(|control| control.web.observer().configured(config)),
         config,
@@ -4174,12 +4512,12 @@ pub(super) fn run_with_runtime<'a>(
     state.frontier.queue = prefix;
     let deadline = runtime.deadline;
     let mut cadence = Instant::now();
+    let mut next_verification = 1;
     while let Some(mut job) = state.frontier.queue.pop_front() {
         if config.browser.enabled && !config.full_site && job.kind == Kind::Page {
             state.frontier.queue.push_front(job);
             break;
         }
-        state.prefetch(&job, endpoint, deadline, active);
         let reason = if state.robots_blocked {
             Some("Robots policy blocked the remaining frontier")
         } else if Instant::now() >= deadline {
@@ -4254,6 +4592,7 @@ pub(super) fn run_with_runtime<'a>(
         if state.frontier.seen.len() < 128 {
             state.frontier.seen.insert(frontier::hash(&job.path));
         }
+        state.prefetch(&job, endpoint, deadline, active);
         let attempted = state.report.requests;
         let response = state.collect(endpoint, &job, deadline, active);
         cadence = Instant::now()
@@ -4322,6 +4661,18 @@ pub(super) fn run_with_runtime<'a>(
         let throttled = matches!(response.status, 429 | 503);
         state.consume(&job, response);
         state.publish_live();
+        if config.full_site
+            && job.kind == Kind::Page
+            && state.transport.is_none()
+            && !throttled
+            && state.report.pages.len() >= next_verification
+            && active()
+        {
+            state.verify_discovered(endpoint, deadline, active);
+            state.verify_declared(endpoint, deadline, active);
+            next_verification = state.report.pages.len().saturating_add(32);
+            state.live_phase("crawl");
+        }
         if throttled {
             state.frontier.queue.push_front(job);
             limit(
@@ -4331,11 +4682,8 @@ pub(super) fn run_with_runtime<'a>(
             break;
         }
     }
-    // Detection runs only after the crawl loop above is exhausted. Every
-    // verify_* family reads the report inventory produced by discovery, so a
-    // detection probe started while the frontier still holds pages would act on
-    // an incomplete inventory; do not move this block into the loop or reorder
-    // it before the crawl completes.
+    // Drain cached transport responses before rendering. Full-site verification
+    // already runs in discovery batches; the final pass covers remaining inputs.
     state.collecting_static = false;
     for (_, response) in std::mem::take(&mut state.prefetched) {
         if let Ok(response) = response {
@@ -4355,86 +4703,8 @@ pub(super) fn run_with_runtime<'a>(
         state.live_phase("browser");
         browser::run(&mut state, endpoint, deadline, active);
     }
-    state.live_phase("detection");
-    if config.reflection_checks && state.transport.is_none() {
-        state.live_check(Some("reflection"));
-        state.verify(endpoint, deadline, active);
-    }
-    state.publish_live();
-    if config.markup_checks && state.transport.is_none() {
-        state.live_check(Some("markup"));
-        state.verify_markup(endpoint, deadline, active);
-    }
-    state.publish_live();
-    if config.sql_checks && state.transport.is_none() {
-        state.live_check(Some("sql"));
-        state.verify_sql(endpoint, deadline, active);
-    }
-    state.publish_live();
-    if config.sql_diff_checks && state.transport.is_none() {
-        state.live_check(Some("sql_diff"));
-        state.verify_sql_diff_family(endpoint, SqlDiffFamily::Boolean, deadline, active);
-    }
-    state.publish_live();
-    if config.sql_timing_checks && state.transport.is_none() {
-        state.live_check(Some("sql_diff"));
-        state.verify_sql_diff_family(endpoint, SqlDiffFamily::Timing, deadline, active);
-    }
-    state.publish_live();
-    if config.traversal_checks && state.transport.is_none() {
-        state.live_check(Some("traversal"));
-        state.verify_traversal(endpoint, deadline, active);
-    }
-    state.publish_live();
-    if config.template_checks && state.transport.is_none() {
-        state.live_check(Some("template"));
-        state.verify_template(endpoint, deadline, active);
-    }
-    state.publish_live();
-    if config.nosql_checks && state.transport.is_none() {
-        state.live_check(Some("nosql"));
-        state.verify_nosql(endpoint, deadline, active);
-    }
-    state.publish_live();
-    if config.ssrf_checks && state.transport.is_none() {
-        state.live_check(Some("ssrf"));
-        state.verify_ssrf(endpoint, deadline, active);
-    }
-    state.publish_live();
-    if config.xss_execution_checks && state.transport.is_none() {
-        state.live_check(Some("xss_execution"));
-        state.verify_xss(endpoint, deadline, active);
-    }
-    state.publish_live();
-    if config.command_checks && state.transport.is_none() {
-        state.live_check(Some("command"));
-        state.verify_command(endpoint, deadline, active);
-    }
-    state.publish_live();
-    if config.crlf_checks && state.transport.is_none() {
-        state.live_check(Some("crlf"));
-        state.verify_crlf(endpoint, deadline, active);
-    }
-    state.publish_live();
-    if config.ldap_checks && state.transport.is_none() {
-        state.live_check(Some("ldap"));
-        state.verify_ldap(endpoint, deadline, active);
-    }
-    state.publish_live();
-    if config.xpath_checks && state.transport.is_none() {
-        state.live_check(Some("xpath"));
-        state.verify_xpath(endpoint, deadline, active);
-    }
-    state.publish_live();
-    if config.xxe_checks && state.transport.is_none() {
-        state.live_check(Some("xxe"));
-        state.verify_xxe(endpoint, deadline, active);
-    }
-    state.publish_live();
-    if config.stored_xss_checks && state.transport.is_none() {
-        state.live_check(Some("stored_xss"));
-        state.verify_stored_xss(endpoint, deadline, active);
-    }
+    state.verify_discovered(endpoint, deadline, active);
+    state.verify_declared(endpoint, deadline, active);
     state.live_check(None);
     let c = &state.report.coverage;
     state.report.blocked = c.rejected_scope
@@ -4599,5 +4869,127 @@ mod discovery_order_tests {
                 .iter()
                 .any(|surface| surface.insertions.iter().any(|i| i.name == "id"))
         );
+    }
+}
+
+#[cfg(test)]
+mod progressive_tests {
+    use super::*;
+    #[test]
+    fn new_inputs_are_checked_before_frontier_exhaustion_without_rechecking_old_inputs() {
+        let config = Config {
+            full_site: true,
+            reflection_checks: true,
+            sql_checks: true,
+            ..Default::default()
+        };
+        let endpoint = Endpoint {
+            address: "127.0.0.1:80".parse().unwrap(),
+            host: "example.test",
+            interface: "",
+            tls: false,
+        };
+        let scope = scope::Scope::new(endpoint.host, 80, false, "/", false).unwrap();
+        let mut state = State {
+            declared_checks_done: false,
+            verified_surface_count: 0,
+            checked_inputs: Default::default(),
+            live: None,
+            config: &config,
+            scope: scope.clone(),
+            origin_scope: scope,
+            seed: "/".into(),
+            frontier: Frontier::new(&config),
+            report: initial_report(endpoint, "/", false, &config),
+            robots: None,
+            robots_blocked: false,
+            controls: vec![],
+            control_generation: 0,
+            sitemap_jobs: 0,
+            prefetched: Default::default(),
+            render_queue: Default::default(),
+            collecting_static: true,
+            api: Default::default(),
+            transport: None,
+        };
+        state.frontier.queue.push_back(Job::new(
+            "/still-discovering".into(),
+            1,
+            "link",
+            Kind::Page,
+        ));
+        let surface = |name: &str| Surface {
+            path: "/search".into(),
+            source: "link".into(),
+            method: "GET".into(),
+            inputs: vec![name.into()],
+            insertions: vec![Insertion {
+                name: name.into(),
+                placement: Placement::Query,
+            }],
+            password: false,
+        };
+        state.report.surfaces.push(surface("q"));
+        // Cancellation at the transport boundary guarantees this test sends no traffic.
+        state.verify_discovered(
+            endpoint,
+            Instant::now() + Duration::from_secs(1),
+            &mut || false,
+        );
+        assert_eq!(state.frontier.queue.len(), 1);
+        assert_eq!(state.report.verification.as_ref().unwrap().candidates, 1);
+        assert_eq!(state.report.sql.as_ref().unwrap().candidates, 1);
+        state.report.surfaces.push(surface("q"));
+        state.report.surfaces.push(surface("page"));
+        state.verify_discovered(
+            endpoint,
+            Instant::now() + Duration::from_secs(1),
+            &mut || false,
+        );
+        assert_eq!(state.report.verification.as_ref().unwrap().candidates, 2);
+        assert_eq!(state.report.sql.as_ref().unwrap().candidates, 2);
+        assert_eq!(state.report.surfaces.len(), 3);
+        assert_eq!(state.report.requests, 0);
+        state.verify_discovered(
+            endpoint,
+            Instant::now() + Duration::from_secs(1),
+            &mut || false,
+        );
+        assert_eq!(state.report.verification.as_ref().unwrap().candidates, 2);
+        assert_eq!(state.report.sql.as_ref().unwrap().omitted, 2);
+        assert!(
+            state.report.validate().is_ok(),
+            "{:?}",
+            state.report.validate()
+        );
+    }
+    #[test]
+    fn merging_batches_retains_rows_and_counters() {
+        let row = |name: &str| sql::Row::assess("/search", name, &SqlCandidate::default());
+        let mut section = Some(Sql {
+            candidates: 1,
+            evaluated: 0,
+            omitted: 0,
+            confirmed: 0,
+            rows: vec![row("q")],
+        });
+        append_section!(
+            section,
+            Sql {
+                candidates: 2,
+                evaluated: 0,
+                omitted: 1,
+                confirmed: 0,
+                rows: vec![row("page")]
+            },
+            confirmed
+        );
+        let section = section.unwrap();
+        assert_eq!(section.candidates, 3);
+        assert_eq!(section.omitted, 1);
+        assert_eq!(section.rows.len(), 2);
+        assert_eq!(section.rows[0].name, "q");
+        assert_eq!(section.rows[1].name, "page");
+        section.validate_for_coverage(|_| true, true).unwrap();
     }
 }

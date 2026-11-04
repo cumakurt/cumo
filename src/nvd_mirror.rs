@@ -106,6 +106,18 @@ impl Snapshot {
 }
 
 impl Mirror {
+    /// Production engines share one verified cache across all data directories.
+    pub fn application(data_directory: &Path) -> Self {
+        #[cfg(test)]
+        let root = data_directory;
+        #[cfg(not(test))]
+        let root = {
+            let _ = data_directory;
+            Path::new("/usr/local/cumo")
+        };
+        Self::new(root)
+    }
+
     pub fn new(workspace: &Path) -> Self {
         Self {
             directory: workspace.join("nvd"),
@@ -194,12 +206,11 @@ impl Mirror {
         Ok(status)
     }
 
-    // The first vulnerability scan waits for the initial mirror attempt. Cached full
-    // catalogs remain usable during updates. A failed attempt permits evidence-only
-    // scanning with an explicit incomplete-catalog event rather than hanging forever.
+    // Wait only for local cache validation. Remote feed downloads run in the
+    // background; scans use the available snapshot and report incomplete coverage.
     pub fn scan_ready(&self) -> bool {
         self.status()
-            .is_ok_and(|s| !s.running || (s.phase != "loading" && s.catalog_complete))
+            .is_ok_and(|s| !s.running || s.phase != "loading")
     }
 
     fn begin(&self, total_years: usize) -> Result<bool, String> {
@@ -282,6 +293,47 @@ impl Mirror {
                 Ok(Some((manifest, catalog))) => self.publish(year, manifest, catalog),
                 Ok(None) => {}
                 Err(e) => self.phase("cache_invalid", Some(year), e),
+            }
+        }
+        // Serialize writers across application processes as well as workspaces.
+        // Cached snapshots are already available while another updater owns it.
+        self.phase(
+            "waiting",
+            None,
+            "Waiting for shared NVD cache writer".into(),
+        );
+        let lock = match OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(self.directory.join("update.lock"))
+        {
+            Ok(file) => file,
+            Err(error) => {
+                self.fail(format!("Open shared NVD update lock: {error}"));
+                return;
+            }
+        };
+        if let Err(error) = lock.lock() {
+            self.fail(format!("Lock shared NVD cache: {error}"));
+            return;
+        }
+        // Reload only generations changed by another process while we waited.
+        // Revalidating every large archive twice would delay every startup.
+        for &year in years {
+            let disk = fs::read(self.directory.join(year.to_string()).join("current.json"))
+                .ok()
+                .and_then(|bytes| serde_json::from_slice::<Manifest>(&bytes).ok());
+            let unchanged = self.runtime.lock().ok().is_some_and(|runtime| {
+                runtime.shards.get(&year).is_some_and(|(loaded, _)| {
+                    disk.as_ref().is_some_and(|current| {
+                        current.meta.sha256 == loaded.meta.sha256
+                            && current.index_sha256 == loaded.index_sha256
+                    })
+                })
+            });
+            if !unchanged && let Ok(Some((manifest, catalog))) = self.load_year(year) {
+                self.publish(year, manifest, catalog);
             }
         }
         for &year in years {
@@ -1185,6 +1237,15 @@ mod tests {
         assert!(mirror.begin(1).unwrap());
         assert!(!mirror.begin(1).unwrap());
         assert!(!mirror.scan_ready());
+        {
+            let mut runtime = mirror.runtime.lock().unwrap();
+            runtime.status.phase = "downloading".into();
+            runtime.status.catalog_complete = false;
+        }
+        assert!(
+            mirror.scan_ready(),
+            "remote downloads must not block native or web scans"
+        );
         mirror.update(&[2002], &Fixture::new(&feed()));
         assert!(mirror.scan_ready());
         assert!(mirror.begin(1).unwrap());
