@@ -117,7 +117,9 @@ mod tests {
     fn filter_denies_internet_sockets_and_preserves_local_ipc_in_a_child() {
         const KEY: &str = "CUMO_BROWSER_EGRESS_TEST_CHILD";
         if std::env::var_os(KEY).is_some() {
-            install().unwrap();
+            if std::env::var_os("CUMO_BROWSER_EGRESS_EXEC_CHILD").is_none() {
+                install().unwrap();
+            }
             assert_eq!(
                 std::net::TcpListener::bind("127.0.0.1:0")
                     .unwrap_err()
@@ -135,12 +137,17 @@ mod tests {
             read.read_exact(&mut value).unwrap();
             assert_eq!(&value, b"ipc");
             // A descendant must not regain socket creation after exec.
-            let output=std::process::Command::new("python3").args(["-c","import socket; s=socket.socket(socket.AF_UNIX);\ntry: socket.socket(socket.AF_INET)\nexcept PermissionError: pass\nelse: raise AssertionError('egress escaped')"]).output().unwrap();
-            assert!(
-                output.status.success(),
-                "{}",
-                String::from_utf8_lossy(&output.stderr)
-            );
+            if std::env::var_os("CUMO_BROWSER_EGRESS_EXEC_CHILD").is_none() {
+                let output = std::process::Command::new(std::env::current_exe().unwrap())
+                    .args(["--exact", "chromium::egress::tests::filter_denies_internet_sockets_and_preserves_local_ipc_in_a_child", "--nocapture"])
+                    .env(KEY, "1").env("CUMO_BROWSER_EGRESS_EXEC_CHILD", "1")
+                    .output().unwrap();
+                assert!(
+                    output.status.success(),
+                    "{}",
+                    String::from_utf8_lossy(&output.stderr)
+                );
+            }
             return;
         }
         let output=std::process::Command::new(std::env::current_exe().unwrap()).args(["--exact","chromium::egress::tests::filter_denies_internet_sockets_and_preserves_local_ipc_in_a_child","--nocapture"]).env(KEY,"1").output().unwrap();

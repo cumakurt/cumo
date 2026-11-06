@@ -62,6 +62,8 @@ const ERROR_TOKENS: &[(ErrorClass, &[&str])] = &[
             "sqlite3::SQLException",
             "sqlite3::",
             "sqlite error",
+            "SQLITE_ERROR",
+            "SQLITE_NOTADB",
         ],
     ),
     (
@@ -176,12 +178,19 @@ pub enum Confidence {
 /// Two distinct syntactically inert SQL-metacharacter probes. Only the derived hex
 /// identifiers stay in memory; the payload bytes are never serialized.
 ///
-/// * `cumo-sql-<hex>'"` — a single-quote and double-quote pair after a distinctive hex
-///   token. Inert as a query value; surfaces unclosed-quotation / SQL-syntax text when a
+/// Two distinct quote-breakout probes are used so that a backend which only
+/// surfaces a syntax error for an unbalanced quote is still confirmed by both
+/// tests. Both carry the same distinctive hex token, so an echoed value is
+/// distinguishable from the surrounding page.
+///
+/// * `cumo-sql-<hex>'"` — a single-quote and double-quote pair after the token.
+///   Inert as a query value; surfaces unclosed-quotation / SQL-syntax text when a
 ///   backend interpolates the value into a statement.
-/// * `cumo-sql-<hex> and 1=1` — a distinctive hex token followed by an inert tautology
-///   fragment. Never used for boolean true/false inference, never time-based, never
-///   stacked, never DDL/DML.
+/// * `cumo-sql-<hex>'` — a single unbalanced quote after the token. A second,
+///   independently shaped breakout that does not rely on double-quote handling.
+///
+/// Neither probe is time-based, stacked, boolean-inferential, DDL or DML. Boolean
+/// inference is owned by the separate differential family.
 pub fn payloads(nonce: &str, index: usize) -> (String, String) {
     let make = |variant: &str| {
         let digest = crate::operations::hash(format!("{nonce}|{index}|sql|{variant}").as_bytes());
@@ -189,7 +198,7 @@ pub fn payloads(nonce: &str, index: usize) -> (String, String) {
         if variant == "a" {
             format!("cumo-sql-{hex}'\"")
         } else {
-            format!("cumo-sql-{hex} and 1=1")
+            format!("cumo-sql-{hex}'")
         }
     };
     (make("a"), make("b"))
@@ -247,12 +256,18 @@ fn starts_with_ci(body: &[u8], token: &[u8]) -> bool {
 /// 1. Baseline and control complete and identical in status and body hash.
 /// 2. Neither control contains a probe payload.
 /// 3. Neither control contains a database error-class signature.
-/// 4. Both tests complete with the baseline status.
-/// 5. Both tests byte-identical to each other.
-/// 6. Both tests carry the same database error-class signature.
+/// 4. Both tests complete with the same HTTP status as each other.
+/// 5. Both tests carry the same database error-class signature.
 ///
-/// Echo alone, one of two signatures, a signature already present in controls, a status
-/// change, unstable tests, encoding or truncation can never confirm.
+/// The baseline status is deliberately not required to equal the test status: many
+/// frameworks render an error-signature page with HTTP 500 while the benign control
+/// returns 200. Requiring equal statuses across the two tests keeps a single drifting
+/// response from confirming, and requiring the same error class keeps unrelated error
+/// pages apart. Byte equality between the two test bodies is not required because the
+/// payload itself is commonly echoed inside the error text.
+///
+/// Echo alone, one of two signatures, a signature already present in controls,
+/// mismatched test statuses, unstable tests, encoding or truncation can never confirm.
 pub fn evaluate(candidate: &CandidateObservation) -> Assessment {
     let (Some(baseline), Some(control)) = (&candidate.baseline, &candidate.control) else {
         return assessment(Outcome::Unassessed, Confidence::Unassessed);
@@ -292,10 +307,9 @@ pub fn evaluate(candidate: &CandidateObservation) -> Assessment {
         };
     }
     let (first, second) = (&candidate.tests[0], &candidate.tests[1]);
-    let same_status = first.status == baseline.status && second.status == baseline.status;
-    let same_body = first.body_hash == second.body_hash;
+    let same_test_status = first.status == second.status;
     match (first.error_class, second.error_class) {
-        (Some(left), Some(right)) if left == right && same_status && same_body => {
+        (Some(left), Some(right)) if left == right && same_test_status => {
             assessment(Outcome::SqlErrorSignature, Confidence::Confirmed)
         }
         (Some(_), Some(_)) => assessment(Outcome::ErrorSignature, Confidence::Unconfirmed),
@@ -303,6 +317,7 @@ pub fn evaluate(candidate: &CandidateObservation) -> Assessment {
             assessment(Outcome::ErrorSignature, Confidence::Unconfirmed)
         }
         (None, None) => {
+            let same_body = first.body_hash == second.body_hash;
             if same_body && first.body_hash == baseline.body_hash {
                 assessment(Outcome::NoErrorSignature, Confidence::Unconfirmed)
             } else {
@@ -572,9 +587,10 @@ mod tests {
         assert_ne!(first, second);
         assert!(first.starts_with("cumo-sql-"));
         assert!(first.ends_with("'\""));
-        assert!(second.ends_with(" and 1=1"));
+        assert!(second.ends_with("'"));
+        assert!(!second.ends_with("1=1"));
         assert!(first.contains("'"));
-        assert!(second.contains(" and 1=1"));
+        assert!(second.contains("'"));
         assert!(!first.contains(';'));
         assert!(!second.contains(';'));
         assert!(!first.to_ascii_lowercase().contains("insert"));
@@ -605,6 +621,10 @@ mod tests {
         );
         assert_eq!(
             error_class(b"sqlite3.OperationalError: unrecognized token"),
+            Some(ErrorClass::Sqlite)
+        );
+        assert_eq!(
+            error_class(b"Error: SQLITE_ERROR: near \")\""),
             Some(ErrorClass::Sqlite)
         );
         assert_eq!(error_class(b"mysql_fetch_array()"), Some(ErrorClass::Mysql));
@@ -722,17 +742,44 @@ mod tests {
     }
 
     #[test]
-    fn status_change_on_tests_blocks_confirmation() {
+    fn matching_error_statuses_confirm_but_drifting_test_statuses_do_not() {
         let plain = observation(200, true);
-        let mut errored = test_observation(ErrorClass::Mysql);
+        let mut errored = test_observation(ErrorClass::Sqlite);
         errored.status = 500;
-        let assessment = evaluate(&candidate(
+        // Both tests return the same error page shape, which is the common
+        // framework behaviour for a syntax-error disclosure.
+        let confirmed = evaluate(&candidate(
+            plain.clone(),
+            plain.clone(),
+            vec![errored.clone(), errored.clone()],
+        ));
+        assert_eq!(confirmed.outcome, Outcome::SqlErrorSignature);
+        assert_eq!(confirmed.confidence, Confidence::Confirmed);
+        // A second test that completes with a different status is not stable.
+        let mut drifting = errored;
+        drifting.status = 502;
+        let blocked = evaluate(&candidate(
             plain.clone(),
             plain,
-            vec![errored.clone(), errored],
+            vec![test_observation(ErrorClass::Sqlite), drifting],
         ));
-        assert_eq!(assessment.outcome, Outcome::ErrorSignature);
-        assert_ne!(assessment.confidence, Confidence::Confirmed);
+        assert_eq!(blocked.outcome, Outcome::ErrorSignature);
+        assert_ne!(blocked.confidence, Confidence::Confirmed);
+    }
+
+    #[test]
+    fn error_bodies_that_echo_different_payloads_still_confirm_by_class() {
+        let plain = observation(200, true);
+        let mut first = test_observation(ErrorClass::Sqlite);
+        first.status = 500;
+        let mut second = test_observation(ErrorClass::Sqlite);
+        second.status = 500;
+        second.body_hash = Some(crate::operations::hash(
+            b"Error: SQLITE_ERROR: near different-payload",
+        ));
+        let assessment = evaluate(&candidate(plain.clone(), plain, vec![first, second]));
+        assert_eq!(assessment.outcome, Outcome::SqlErrorSignature);
+        assert_eq!(assessment.confidence, Confidence::Confirmed);
     }
 
     #[test]

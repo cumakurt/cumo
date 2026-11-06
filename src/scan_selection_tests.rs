@@ -189,7 +189,7 @@ fn cancelled_required_detection_never_opens_a_connection_or_changes_evidence() {
 }
 
 #[test]
-#[ignore = "requires openssl, python3 and loopback TLS sockets"]
+#[ignore = "requires openssl, cumo-dev and loopback TLS sockets"]
 fn mandatory_https_identification_uses_pinned_tls_and_preserves_explicit_url_scope() {
     use std::{
         io::{BufRead, BufReader},
@@ -235,33 +235,8 @@ fn mandatory_https_identification_uses_pinned_tls_and_preserves_explicit_url_sco
         .output()
         .unwrap();
     assert!(generated.status.success());
-    let program = r#"
-import socket,ssl
-context=ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
-context.load_cert_chain('cert.pem','key.pem')
-with socket.socket() as listener:
- listener.bind(('127.0.0.1',0));listener.listen(4);listener.settimeout(5)
- print(listener.getsockname()[1],flush=True)
- paths=[]
- while len(paths)<2:
-  raw,_=listener.accept()
-  raw.settimeout(3)
-  try: peer=context.wrap_socket(raw,server_side=True)
-  except ssl.SSLError: raw.close();continue
-  with peer:
-   request=b''
-   while b'\r\n\r\n' not in request:
-    chunk=peer.recv(4096)
-    assert chunk
-    request+=chunk
-   line=request.split(b'\r\n',1)[0]
-   assert line in [b'HEAD / HTTP/1.1',b'HEAD /selected?fixture=1 HTTP/1.1']
-   paths.append(line)
-   peer.sendall(b'HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: 0\r\nConnection: close\r\n\r\n')
- assert paths==[b'HEAD / HTTP/1.1',b'HEAD /selected?fixture=1 HTTP/1.1']
-"#;
-    let mut child = Command::new("python3")
-        .args(["-u", "-c", program])
+    let cumo_fixture_mode = "selection";
+    let mut child = crate::test_peer::command(cumo_fixture_mode)
         .current_dir(&fixture.directory)
         .stdout(Stdio::piped())
         .spawn()

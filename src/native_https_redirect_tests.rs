@@ -57,7 +57,7 @@ fn https_redirect_requires_same_selected_endpoint_and_reports_cancelled_tls_sepa
     );
 }
 #[test]
-#[ignore = "requires openssl, python3 and local TLS sockets"]
+#[ignore = "requires openssl, cumo-dev and local TLS sockets"]
 fn same_port_redirect_verifies_real_pinned_tls_without_following_location() {
     use std::{
         io::{BufRead, BufReader},
@@ -104,32 +104,9 @@ fn same_port_redirect_verifies_real_pinned_tls_without_following_location() {
             .unwrap()
             .success()
     );
-    let script = r#"
-import socket,ssl,sys
-context=ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER);context.num_tickets=0;context.load_cert_chain(sys.argv[1],sys.argv[2])
-listener=socket.socket();listener.bind(('127.0.0.1',0));listener.listen(3);listener.settimeout(5)
-port=listener.getsockname()[1];print(port,flush=True)
-def request(sock,method):
-    sock.settimeout(3);wire=b''
-    while not wire.endswith(b'\r\n\r\n'):
-        part=sock.recv(1);assert part;wire+=part
-        assert len(wire)<4096
-    assert wire.startswith(method+b' /selected HTTP/1.1\r\n')
-    assert b'PRIVATE' not in wire
-    assert b'Authorization:' not in wire and b'Cookie:' not in wire
-plain,_=listener.accept();request(plain,b'HEAD')
-plain.sendall(('HTTP/1.1 302 Found\r\nLocation: https://selected.invalid:%d/PRIVATE?token=PRIVATE\r\nContent-Length: 0\r\nConnection: close\r\n\r\n'%port).encode());plain.close()
-raw,_=listener.accept();raw.settimeout(3);secure=context.wrap_socket(raw,server_side=True)
-try:
-    assert secure.recv(1)==b''
-except (BrokenPipeError,ConnectionResetError):
-    pass # A client that sends no application data can close before TLS shutdown.
-secure.close()
-plain,_=listener.accept();request(plain,b'OPTIONS');plain.sendall(b'HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n');plain.close();listener.close()
-"#;
+    let cumo_fixture_mode = "https-redirect";
     let mut running = Running(
-        Command::new("python3")
-            .args(["-u", "-c", script])
+        crate::test_peer::command(cumo_fixture_mode)
             .arg(&cert)
             .arg(&key)
             .stdout(Stdio::piped())

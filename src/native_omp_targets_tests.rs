@@ -165,7 +165,7 @@ fn explicit_account_tls_scope_and_cancellation_gate_before_credentials() {
     assert!(!selected(443, "HTTPS"));
 }
 #[test]
-#[ignore = "requires openssl, python3 and loopback TLS sockets"]
+#[ignore = "requires openssl, cumo-dev and loopback TLS sockets"]
 fn real_tls_same_session_authentication_gate_inventory_and_secret_redaction() {
     use std::{
         fs,
@@ -210,35 +210,9 @@ fn real_tls_same_session_authentication_gate_inventory_and_secret_redaction() {
             .status
             .success()
     );
-    let script = r#"
-import socket,ssl
-ctx=ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
-ctx.load_cert_chain('cert.pem','key.pem')
-s=socket.socket();s.bind(('127.0.0.1',0));s.listen(1)
-print(s.getsockname()[1],flush=True)
-try:
- with ctx.wrap_socket(s.accept()[0],server_side=True) as c:
-  c.settimeout(3)
-  assert c.recv(1)==b'', 'credentials sent before TLS trust'
-except ssl.SSLError:
- pass
-print('UNTRUSTED_REJECTED',flush=True)
-with ctx.wrap_socket(s.accept()[0],server_side=True) as c:
- c.settimeout(3)
- auth=b''
- while not auth.endswith(b'</authenticate>'): auth+=c.recv(1)
- assert auth==b'<authenticate><credentials><username>fixture&lt;&amp;user</username><password>fixture&lt;&amp;password</password></credentials></authenticate>'
- c.sendall(b'<authenticate_response status="200"/>')
- request=b''
- while not request.endswith(b'/>'): request+=c.recv(1)
- assert request==b'<get_targets/>'
- c.sendall(b'<get_targets_response status="200"><target><name>fixture&lt;&amp;password</name><hosts>203.0.113.254</hosts></target></get_targets_response>')
- assert c.recv(1)==b''
-print('FIXTURE_OK',flush=True)
-"#;
+    let cumo_fixture_mode = "omp";
     let mut server = Process(
-        Command::new("python3")
-            .args(["-u", "-c", script])
+        crate::test_peer::command(cumo_fixture_mode)
             .current_dir(&directory.0)
             .stdout(Stdio::piped())
             .stderr(Stdio::inherit())

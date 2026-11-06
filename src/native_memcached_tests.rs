@@ -301,34 +301,11 @@ fn tcp_block_reads_preserve_fragmented_terminators_and_reject_oversized_inventor
     }
 }
 #[test]
-#[ignore = "requires openssl, python3 and a loopback TLS socket"]
+#[ignore = "requires openssl, cumo-dev and a loopback TLS socket"]
 fn memcached_tls_block_reads_preserve_separate_record_boundaries_without_authentication() {
-    use std::{
-        io::BufRead,
-        process::{Command, Stdio},
-    };
-    let program = r#"
-import socket,ssl,subprocess,tempfile,os
-with tempfile.TemporaryDirectory(prefix='cumo-memcached-tls-') as d:
- subprocess.run(['openssl','req','-x509','-newkey','ec','-pkeyopt','ec_paramgen_curve:prime256v1','-nodes','-days','1','-subj','/CN=localhost','-keyout',os.path.join(d,'key.pem'),'-out',os.path.join(d,'cert.pem')],check=True,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
- c=ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER);c.load_cert_chain(os.path.join(d,'cert.pem'),os.path.join(d,'key.pem'))
- s=socket.socket();s.bind(('127.0.0.1',0));s.listen(1);s.settimeout(5);print(s.getsockname()[1],flush=True)
- x,_=s.accept();x.settimeout(3)
- with c.wrap_socket(x,server_side=True) as t:
-  def receive(n):
-   b=b''
-   while len(b)<n:
-    part=t.recv(n-len(b));assert part,'truncated command';b+=part
-   return b
-  assert receive(7)==b'stats\r\n'
-  t.sendall(b'STAT version 1.6.33\r\nEND\r');t.sendall(b'\n')
-  assert receive(16)==b'stats settings\r\n'
-  t.sendall(b'STAT auth_enabled_sasl yes\r\nEND\r\n')
-  try: assert t.recv(1)==b'', 'unexpected additional command'
-  except (ssl.SSLEOFError,BrokenPipeError,ConnectionResetError): pass
-"#;
-    let mut child = Command::new("python3")
-        .args(["-c", program])
+    use std::{io::BufRead, process::Stdio};
+    let cumo_fixture_mode = "memcached";
+    let mut child = crate::test_peer::command(cumo_fixture_mode)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()

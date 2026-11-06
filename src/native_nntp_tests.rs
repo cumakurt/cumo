@@ -102,7 +102,7 @@ fn nntp_starttls_attempt_uses_the_original_connection_and_never_sends_plaintext_
     assert!(rows[0].details.is_empty());
 }
 #[test]
-#[ignore = "requires openssl, python3 and local TLS sockets"]
+#[ignore = "requires openssl, cumo-dev and local TLS sockets"]
 fn nntp_real_starttls_refreshes_capabilities_and_stops_before_authentication() {
     use std::process::{Command, Stdio};
     struct Directory(std::path::PathBuf);
@@ -152,42 +152,9 @@ fn nntp_real_starttls_refreshes_capabilities_and_stops_before_authentication() {
             .unwrap()
             .success()
     );
-    let script = r#"
-import socket,ssl,sys
-context=ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
-context.load_cert_chain(sys.argv[1],sys.argv[2])
-listener=socket.socket();listener.bind(('127.0.0.1',0));listener.listen(4);listener.settimeout(5)
-print(listener.getsockname()[1],flush=True)
-def line(sock):
-    result=b''
-    while not result.endswith(b'\r\n'):
-        value=sock.recv(1)
-        assert value and len(result)<12000
-        result+=value
-    return result
-for mode in ['starttls','restricted','snews','nntps']:
-    restricted=(mode=='restricted')
-    plain,_=listener.accept();plain.settimeout(3)
-    if mode in ['snews','nntps']:
-        secure=context.wrap_socket(plain,server_side=True)
-        secure.sendall(b'200 Ready\r\n');assert line(secure)==b'CAPABILITIES\r\n'
-    else:
-        plain.sendall(b'200 Ready\r\n');assert line(plain)==b'CAPABILITIES\r\n'
-        plain.sendall(b'101 Capabilities\r\nSTARTTLS\r\nAUTHINFO SASL\r\nSASL NTLM\r\n.\r\n')
-        assert line(plain)==b'STARTTLS\r\n';plain.sendall(b'382 Begin TLS\r\n')
-        secure=context.wrap_socket(plain,server_side=True)
-        assert line(secure)==b'CAPABILITIES\r\n'
-    secure.sendall(b'101 Capabilities\r\nAUTHINFO'+(b'' if restricted else b' SASL')+b'\r\nSASL NTLM\r\n.\r\n')
-    if not restricted:
-        assert line(secure)==b'AUTHINFO SASL NTLM '+sys.argv[3].encode()+b'\r\n'
-        secure.sendall(b'383 '+sys.argv[4].encode()+b'\r\n')
-    assert secure.recv(1)==b''
-    secure.close()
-listener.close()
-"#;
+    let cumo_fixture_mode = "nntp";
     let mut running = Running(
-        Command::new("python3")
-            .args(["-u", "-c", script])
+        crate::test_peer::command(cumo_fixture_mode)
             .arg(&cert)
             .arg(&key)
             .arg(crate::digest::base64_encode(

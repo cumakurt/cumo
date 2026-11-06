@@ -2822,12 +2822,12 @@ mod tests {
     fn unified_catalog_has_one_common_shape_for_all_mandatory_and_recovered_records() {
         let (directory, store) = rule_test_store();
         let catalog = dispatch(&store, "GET", "/api/unified-rules", b"").unwrap();
-        assert_eq!(catalog["mandatory_evidence_rules"], 62);
+        assert_eq!(catalog["mandatory_evidence_rules"], 68);
         assert_eq!(catalog["reference_source_records"], 1522);
-        assert_eq!(catalog["common_entry_count"], 1584);
+        assert_eq!(catalog["common_entry_count"], 1590);
         assert_eq!(catalog["portable_scan_phases"], 571);
         let entries = catalog["entries"].as_array().unwrap();
-        assert_eq!(entries.len(), 1584);
+        assert_eq!(entries.len(), 1590);
         assert!(
             entries
                 .iter()
@@ -5251,16 +5251,28 @@ mod tests {
     fn web_scan_rule_catalog_is_read_only_and_separates_execution_prerequisites() {
         let (directory, store) = rule_test_store();
         let before = store.lock().unwrap().workspace.tasks.len();
-        let catalog=dispatch(&store,"GET","/api/web-scan/rules",b"").unwrap();
-        assert_eq!(catalog["version"],1);
-        let rules=catalog["rules"].as_array().unwrap();
-        assert_eq!(catalog["active_detector_order"].as_array().unwrap().len(),17);
-        let stored=rules.iter().find(|rule|rule["id"]=="stored_xss").unwrap();
-        assert_eq!(stored["prerequisites"]["declared_fixture"],true);
-        let authorization=rules.iter().find(|rule|rule["id"]=="authorization").unwrap();
-        assert_eq!(authorization["executor"],"session_orchestrator");
-        assert_eq!(authorization["prerequisites"]["minimum_session_references"],2);
-        assert_eq!(store.lock().unwrap().workspace.tasks.len(),before);
+        let catalog = dispatch(&store, "GET", "/api/web-scan/rules", b"").unwrap();
+        assert_eq!(catalog["version"], 1);
+        let rules = catalog["rules"].as_array().unwrap();
+        assert_eq!(
+            catalog["active_detector_order"].as_array().unwrap().len(),
+            17
+        );
+        let stored = rules
+            .iter()
+            .find(|rule| rule["id"] == "stored_xss")
+            .unwrap();
+        assert_eq!(stored["prerequisites"]["declared_fixture"], true);
+        let authorization = rules
+            .iter()
+            .find(|rule| rule["id"] == "authorization")
+            .unwrap();
+        assert_eq!(authorization["executor"], "session_orchestrator");
+        assert_eq!(
+            authorization["prerequisites"]["minimum_session_references"],
+            2
+        );
+        assert_eq!(store.lock().unwrap().workspace.tasks.len(), before);
         drop(store);
         fs::remove_dir_all(directory).unwrap();
     }

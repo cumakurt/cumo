@@ -223,7 +223,7 @@ mod linux {
 mod tests {
     use super::*;
     #[test]
-    #[ignore = "requires tests/auxiliary_arp_lab.py in a private user/network namespace"]
+    #[ignore = "requires cumo-dev fixture-arp in a private user/network namespace"]
     fn isolated_link_fixture() {
         assert_eq!(
             std::env::var("CUMO_ARP_LAB_INTERFACE").as_deref(),

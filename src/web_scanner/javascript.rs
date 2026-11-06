@@ -2,9 +2,12 @@
 //! Conservative static GET-call candidates. No JavaScript is evaluated.
 use std::collections::BTreeSet;
 pub(super) const MAX_SCRIPT_ASSETS: usize = 32;
-const MAX_SOURCE_BYTES: usize = 1_048_576;
-const MAX_TOKENS: usize = 65_536;
+/// Large minified SPA bundles are common; the token budget below is the real bound.
+const MAX_SOURCE_BYTES: usize = 8 * 1_048_576;
+const MAX_TOKENS: usize = 1_048_576;
 const MAX_ROUTES: usize = 64;
+/// Maximum query parameter names retained from one static GET call.
+const MAX_PARAMS: usize = 8;
 #[derive(Debug, PartialEq)]
 enum Token<'a> {
     Identifier(&'a str),
@@ -268,52 +271,66 @@ pub(super) fn extract(source: &[u8]) -> Extraction {
                 .and_then(|previous| tokens.get(previous)),
             Some(Token::Punctuation(b'.')) | Some(Token::Identifier("new"))
         );
-        let candidate = match tail {
-            // Default fetch is GET only when no options argument is supplied.
-            [
-                Token::Identifier(name),
-                Token::Punctuation(b'('),
-                Token::Literal(path),
-                Token::Punctuation(b')'),
-                ..,
-            ] if *name == "fetch" && direct_fetch => Some(*path),
-            // A single literal method field cannot hide a later method override,
-            // spread, getter, or body. All other option shapes stay unassessed.
-            [
-                Token::Identifier(name),
-                Token::Punctuation(b'('),
-                Token::Literal(path),
-                Token::Punctuation(b','),
-                Token::Punctuation(b'{'),
-                Token::Identifier("method"),
-                Token::Punctuation(b':'),
-                Token::Literal(verb),
-                Token::Punctuation(b'}'),
-                Token::Punctuation(b')'),
-                ..,
-            ] if *name == "fetch" && direct_fetch && verb.eq_ignore_ascii_case("GET") => {
-                Some(*path)
+        // Common HTTP-client wrappers (`http.get`, `client.get`, `this.http.get`)
+        // pass the URL as the first argument and often concatenate a host prefix,
+        // so the literal is not adjacent to the opening parenthesis. Only an
+        // explicit allowlist of client names is considered, and only the GET verb.
+        let member_get = index >= 2
+            && matches!(&tokens[index], Token::Identifier(method) if *method == "get")
+            && matches!(tokens[index - 1], Token::Punctuation(b'.'))
+            && matches!(&tokens[index - 2], Token::Identifier(client) if matches!(*client, "axios" | "http" | "client" | "api" | "request" | "service"));
+        let candidate: Option<String> = if member_get {
+            member_get_route(&tokens[index..])
+        } else {
+            match tail {
+                // Default fetch is GET only when no options argument is supplied.
+                [
+                    Token::Identifier(name),
+                    Token::Punctuation(b'('),
+                    Token::Literal(path),
+                    Token::Punctuation(b')'),
+                    ..,
+                ] if *name == "fetch" && direct_fetch => Some(path.to_string()),
+                // A single literal method field cannot hide a later method override,
+                // spread, getter, or body. All other option shapes stay unassessed.
+                [
+                    Token::Identifier(name),
+                    Token::Punctuation(b'('),
+                    Token::Literal(path),
+                    Token::Punctuation(b','),
+                    Token::Punctuation(b'{'),
+                    Token::Identifier("method"),
+                    Token::Punctuation(b':'),
+                    Token::Literal(verb),
+                    Token::Punctuation(b'}'),
+                    Token::Punctuation(b')'),
+                    ..,
+                ] if *name == "fetch" && direct_fetch && verb.eq_ignore_ascii_case("GET") => {
+                    Some(path.to_string())
+                }
+                [
+                    Token::Identifier(client),
+                    Token::Punctuation(b'.'),
+                    Token::Identifier(method),
+                    Token::Punctuation(b'('),
+                    Token::Literal(path),
+                    Token::Punctuation(b')' | b','),
+                    ..,
+                ] if *client == "axios" && *method == "get" => Some(path.to_string()),
+                [
+                    Token::Punctuation(b'.'),
+                    Token::Identifier(method),
+                    Token::Punctuation(b'('),
+                    Token::Literal(verb),
+                    Token::Punctuation(b','),
+                    Token::Literal(path),
+                    Token::Punctuation(b')' | b','),
+                    ..,
+                ] if *method == "open" && verb.eq_ignore_ascii_case("GET") => {
+                    Some(path.to_string())
+                }
+                _ => None,
             }
-            [
-                Token::Identifier(client),
-                Token::Punctuation(b'.'),
-                Token::Identifier(method),
-                Token::Punctuation(b'('),
-                Token::Literal(path),
-                Token::Punctuation(b')' | b','),
-                ..,
-            ] if *client == "axios" && *method == "get" => Some(*path),
-            [
-                Token::Punctuation(b'.'),
-                Token::Identifier(method),
-                Token::Punctuation(b'('),
-                Token::Literal(verb),
-                Token::Punctuation(b','),
-                Token::Literal(path),
-                Token::Punctuation(b')' | b','),
-                ..,
-            ] if *method == "open" && verb.eq_ignore_ascii_case("GET") => Some(*path),
-            _ => None,
         };
         let Some(path) = candidate else {
             continue;
@@ -323,20 +340,312 @@ pub(super) fn extract(source: &[u8]) -> Extraction {
         if !(path.starts_with('/') || path.starts_with("http://") || path.starts_with("https://")) {
             continue;
         }
-        if routes.len() == MAX_ROUTES && !routes.contains(path) {
+        if routes.len() == MAX_ROUTES && !routes.contains(&path) {
+            limited = true;
+            continue;
+        }
+        routes.insert(path);
+    }
+    for path in template_get_routes(source) {
+        if routes.len() == MAX_ROUTES && !routes.contains(&path) {
             limited = true;
             continue;
         }
         routes.insert(path);
     }
     Extraction {
-        routes: routes.into_iter().map(str::to_owned).collect(),
+        routes: routes.into_iter().collect(),
         limited,
     }
 }
+
+/// Extract a GET route from one member call whose verb token starts the slice.
+///
+/// The first argument is scanned up to its matching parenthesis, and the last
+/// root-relative or absolute literal is taken as the route, so host prefixes and
+/// concatenation are ignored. Parameter names declared in an options object
+/// (`{ params: { q: value } }`) are appended as empty-valued query names, which
+/// lets the crawler inventory the input without sending a bundled value.
+fn member_get_route(tokens: &[Token<'_>]) -> Option<String> {
+    let open = tokens
+        .iter()
+        .position(|token| matches!(token, Token::Punctuation(b'(')))?;
+    let mut close = None;
+    let mut depth = 0usize;
+    for (offset, token) in tokens.iter().enumerate().skip(open) {
+        match token {
+            Token::Punctuation(b'(' | b'[' | b'{') => depth += 1,
+            Token::Punctuation(b')' | b']' | b'}') => {
+                depth = depth.saturating_sub(1);
+                if depth == 0 {
+                    close = Some(offset);
+                    break;
+                }
+            }
+            _ => {}
+        }
+    }
+    let close = close?;
+    // Split the argument list at top-level commas.
+    let mut arguments: Vec<&[Token<'_>]> = Vec::new();
+    let mut depth = 0usize;
+    let mut start = open + 1;
+    for offset in open + 1..close {
+        match &tokens[offset] {
+            Token::Punctuation(b'(' | b'[' | b'{') => depth += 1,
+            Token::Punctuation(b')' | b']' | b'}') => depth = depth.saturating_sub(1),
+            Token::Punctuation(b',') if depth == 0 => {
+                arguments.push(&tokens[start..offset]);
+                start = offset + 1;
+            }
+            _ => {}
+        }
+    }
+    arguments.push(&tokens[start..close]);
+    // Only a literal that ends the first argument is a fixed route. Anything
+    // appended after it (`'/api/' + id`), or any other literal in the expression,
+    // makes the URL dynamic and therefore unassessed.
+    let path = arguments.first().and_then(|argument| {
+        let (last, prefix) = argument.split_last()?;
+        let literal = match last {
+            Token::Literal(value)
+                if value.starts_with('/')
+                    || value.starts_with("http://")
+                    || value.starts_with("https://") =>
+            {
+                *value
+            }
+            _ => return None,
+        };
+        // A host prefix may precede the route as an identifier chain joined by `+`.
+        let mut expect_identifier = true;
+        for token in prefix {
+            match token {
+                Token::Identifier(_) if expect_identifier => expect_identifier = false,
+                Token::Punctuation(b'.') => expect_identifier = true,
+                Token::Punctuation(b'+') => expect_identifier = true,
+                _ => return None,
+            }
+        }
+        Some(literal)
+    })?;
+    let mut params = Vec::new();
+    if let Some(options) = arguments.get(1) {
+        let mut index = 0usize;
+        while index + 2 < options.len() {
+            let is_params = matches!(&options[index], Token::Identifier(name) if *name == "params")
+                && matches!(options[index + 1], Token::Punctuation(b':'))
+                && matches!(options[index + 2], Token::Punctuation(b'{'));
+            if !is_params {
+                index += 1;
+                continue;
+            }
+            index += 3;
+            let mut depth = 0usize;
+            while index < options.len() && params.len() < MAX_PARAMS {
+                match &options[index] {
+                    Token::Punctuation(b'(' | b'[' | b'{') => depth += 1,
+                    Token::Punctuation(b'}' | b']' | b')') => {
+                        if depth == 0 {
+                            break;
+                        }
+                        depth -= 1;
+                    }
+                    Token::Identifier(name)
+                        if depth == 0
+                            && valid_param(name)
+                            && matches!(options.get(index + 1), Some(Token::Punctuation(b':'))) =>
+                    {
+                        if !params.contains(name) {
+                            params.push(*name);
+                        }
+                    }
+                    _ => {}
+                }
+                index += 1;
+            }
+            break;
+        }
+    }
+    if params.is_empty() {
+        Some(path.to_string())
+    } else {
+        let query = params
+            .iter()
+            .map(|name| format!("{name}="))
+            .collect::<Vec<_>>()
+            .join("&");
+        Some(format!("{path}?{query}"))
+    }
+}
+/// Backtick templates that interpolate a host or value are not tokenised as
+/// literals, yet SPA bundles routinely build API routes that way:
+/// `` `${this.hostServer}/rest/products/search?q=${t}` ``. This pass reads only
+/// the static fragments of a template that is the first argument of an
+/// allowlisted `.get(` call, keeps the first fragment that is a root-relative or
+/// absolute route, and retains static `?name=` query names. Interpolated values
+/// are never reconstructed and no code is executed.
+fn template_get_routes(source: &[u8]) -> Vec<String> {
+    let mut routes = Vec::new();
+    let mut at = 0usize;
+    while at + 5 < source.len() {
+        let window = &source[at..];
+        let Some(offset) = window.windows(5).position(|w| w == b".get(") else {
+            break;
+        };
+        let call = at + offset;
+        at = call + 5;
+        if !allowlisted_client_before(source, call) {
+            continue;
+        }
+        let mut cursor = at;
+        while cursor < source.len() && source[cursor].is_ascii_whitespace() {
+            cursor += 1;
+        }
+        if source.get(cursor) != Some(&b'`') {
+            continue;
+        }
+        let (segments, next) = template_segments(source, cursor);
+        at = next;
+        let Some(path) = segments.iter().find(|segment| {
+            segment.starts_with('/')
+                || segment.starts_with("http://")
+                || segment.starts_with("https://")
+        }) else {
+            continue;
+        };
+        let path = path.split(['#', ' ']).next().unwrap_or(path);
+        let (route, query) = path.split_once('?').unwrap_or((path, ""));
+        let mut names = Vec::new();
+        for pair in query.split('&') {
+            let name = pair.split('=').next().unwrap_or("");
+            if valid_param(name) && !names.contains(&name) && names.len() < MAX_PARAMS {
+                names.push(name);
+            }
+        }
+        let route = if names.is_empty() {
+            route.to_string()
+        } else {
+            format!(
+                "{route}?{}",
+                names
+                    .iter()
+                    .map(|name| format!("{name}="))
+                    .collect::<Vec<_>>()
+                    .join("&")
+            )
+        };
+        if !routes.contains(&route) && routes.len() < MAX_ROUTES {
+            routes.push(route);
+        }
+    }
+    routes
+}
+
+/// The identifier chain immediately before `.get(` must name a known HTTP client.
+fn allowlisted_client_before(source: &[u8], call: usize) -> bool {
+    let mut end = call;
+    while end > 0 && (source[end - 1].is_ascii_whitespace()) {
+        end -= 1;
+    }
+    let mut start = end;
+    while start > 0 && (identifier(source[start - 1]) || source[start - 1] == b'.') {
+        start -= 1;
+    }
+    let chain = std::str::from_utf8(&source[start..end]).unwrap_or("");
+    let last = chain.rsplit('.').next().unwrap_or("");
+    matches!(
+        last,
+        "axios" | "http" | "client" | "api" | "request" | "service"
+    )
+}
+
+/// Split a backtick template into static segments, skipping `${...}` bodies.
+/// Returns the segments and the byte offset just after the closing backtick.
+fn template_segments(source: &[u8], open: usize) -> (Vec<String>, usize) {
+    let mut segments = Vec::new();
+    let mut current = Vec::new();
+    let mut at = open + 1;
+    let mut budget = 4096usize;
+    while at < source.len() && budget > 0 {
+        match source[at] {
+            b'`' => {
+                segments.push(String::from_utf8_lossy(&current).into_owned());
+                return (segments, at + 1);
+            }
+            b'\\' => {
+                if let Some(byte) = source.get(at + 1) {
+                    current.push(*byte);
+                    at += 2;
+                    budget = budget.saturating_sub(2);
+                    continue;
+                }
+                break;
+            }
+            b'$' if source.get(at + 1) == Some(&b'{') => {
+                segments.push(String::from_utf8_lossy(&current).into_owned());
+                current.clear();
+                let mut depth = 1usize;
+                at += 2;
+                budget = budget.saturating_sub(2);
+                while at < source.len() && depth > 0 && budget > 0 {
+                    match source[at] {
+                        b'{' => depth += 1,
+                        b'}' => depth -= 1,
+                        _ => {}
+                    }
+                    at += 1;
+                    budget = budget.saturating_sub(1);
+                }
+                continue;
+            }
+            byte => {
+                current.push(byte);
+                at += 1;
+                budget = budget.saturating_sub(1);
+            }
+        }
+    }
+    (segments, at)
+}
+
+fn valid_param(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 64
+        && name
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-'))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn interpolated_backtick_templates_yield_static_routes_and_param_names() {
+        let source = br#"
+            search(t){return this.http.get(`${this.hostServer}/rest/products/search?q=${t}`)}
+            http.get(`${this.hostServer}/rest/languages`);
+            axios.get(`https://api.example.invalid/v1/items?token=${t}`);
+            http.get(`/relative/${id}/x`);
+            map.get(`${base}/not-http`);
+            http.get(`/plain`);
+        "#;
+        let result = extract(source);
+        assert!(!result.limited);
+        // Absolute URLs stay candidates; the crawler's same-origin scope gate
+        // decides whether they are ever requested.
+        assert_eq!(
+            result.routes,
+            vec![
+                "/plain",
+                "/relative/",
+                "/rest/languages",
+                "/rest/products/search?q=",
+                "https://api.example.invalid/v1/items?token=",
+            ]
+        );
+    }
+
     #[test]
     fn literal_get_calls_are_candidates_without_executing_code() {
         let result=extract(br#"fetch('/api/search?q=apple'); axios.get('/api/items'); xhr.open('GET','/api/users',true); fetch('/api/search?q=apple');"#);
@@ -346,6 +655,30 @@ mod tests {
         );
         assert!(!result.limited);
     }
+    #[test]
+    fn http_client_member_gets_with_host_prefix_and_params_are_inventory() {
+        let source = br#"
+            this.http.get(this.hostServer + `/rest/products/search`, { params: { q: query } });
+            http.get('/api/Feedbacks');
+            http.get('/api/Items', { params: { a: 1, b: 2, c: nested({ d: 3 }) } });
+            service.get('/api/svc/' + id);
+            map.get('/not-a-request');
+            http.post('/write');
+            http.get(`/dynamic/${id}`);
+        "#;
+        let result = extract(source);
+        assert!(!result.limited);
+        assert_eq!(
+            result.routes,
+            vec![
+                "/api/Feedbacks",
+                "/api/Items?a=&b=&c=",
+                "/dynamic/",
+                "/rest/products/search?q=",
+            ]
+        );
+    }
+
     #[test]
     fn explicit_literal_get_options_are_narrowly_recognized() {
         let source = br#"fetch('/api/explicit', { method: 'GET' });

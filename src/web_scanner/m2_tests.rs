@@ -724,3 +724,73 @@ fn malicious_imported_counter_sizes_return_errors_without_arithmetic_panics() {
     assert!(counters.validate().is_err());
     site.finish();
 }
+
+#[test]
+fn full_site_prefetch_retains_pages_shorter_than_their_declared_length() {
+    // Some directory servers (for example Express `serve-index`) advertise a
+    // Content-Length slightly larger than the body they actually write. The
+    // serial crawl accepts that shortfall, so the full-site parallel prefetch
+    // must use the same discovery fetch instead of the strict asset parser.
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let address = listener.local_addr().unwrap();
+    let done = Arc::new(AtomicBool::new(false));
+    let stop = done.clone();
+    let worker = thread::spawn(move || {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !stop.load(Ordering::Acquire) && Instant::now() < deadline {
+            let Ok((mut stream, _)) = listener.accept() else {
+                thread::sleep(Duration::from_millis(2));
+                continue;
+            };
+            stream
+                .set_read_timeout(Some(Duration::from_secs(1)))
+                .unwrap();
+            let mut bytes = Vec::new();
+            while bytes.len() < 4096 && !bytes.ends_with(b"\r\n\r\n") {
+                let mut byte = [0];
+                if stream.read(&mut byte).unwrap_or(0) == 0 {
+                    break;
+                }
+                bytes.push(byte[0]);
+            }
+            let body = "<html><body>directory listing</body></html>";
+            let response = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                body.len() + 32,
+                body
+            );
+            let _ = stream.write_all(response.as_bytes());
+        }
+    });
+    let report = run(
+        Endpoint {
+            address,
+            host: "localhost",
+            interface: "",
+            tls: false,
+        },
+        "/",
+        true,
+        "",
+        &Config {
+            enabled: true,
+            full_site: true,
+            discover_paths: true,
+            max_path_probes: 4,
+            discover_robots: false,
+            discover_sitemap: false,
+            soft404_checks: false,
+            ..config()
+        },
+        &mut || true,
+    );
+    done.store(true, Ordering::Release);
+    worker.join().unwrap();
+    assert_eq!(report.coverage.failures, 0, "{:?}", report.limitations);
+    assert!(
+        report.pages.iter().any(|page| page.path == "/admin"),
+        "short-body directory candidate was not retained: {:?}",
+        report.limitations
+    );
+}

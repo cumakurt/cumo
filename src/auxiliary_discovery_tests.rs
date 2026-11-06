@@ -31,7 +31,7 @@ fn read_http(stream: &mut TcpStream) -> (String, Vec<u8>) {
 }
 
 #[test]
-#[ignore = "requires openssl, python3 and a loopback TLS socket"]
+#[ignore = "requires openssl, cumo-dev and a loopback TLS socket"]
 fn https_metadata_uses_the_selected_tls_transport_without_plaintext_fallback() {
     use std::process::{Command, Stdio};
     struct Fixture {
@@ -74,23 +74,8 @@ fn https_metadata_uses_the_selected_tls_transport_without_plaintext_fallback() {
         .output()
         .unwrap();
     assert!(generated.status.success());
-    let program = r#"
-import socket,ssl
-context=ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
-context.load_cert_chain('cert.pem','key.pem')
-with socket.socket() as listener:
- listener.bind(('127.0.0.1',0));listener.listen(1);listener.settimeout(5)
- print(listener.getsockname()[1],flush=True)
- raw,_=listener.accept()
- with context.wrap_socket(raw,server_side=True) as peer:
-  peer.settimeout(5);request=b''
-  while b'\r\n\r\n' not in request: request+=peer.recv(4096)
-  assert request.startswith(b'GET /version HTTP/1.1\r\n')
-  body=b'{"etcdserver":"3.5.17","etcdcluster":"3.5.0"}'
-  peer.sendall(b'HTTP/1.1 200 OK\r\nContent-Length: '+str(len(body)).encode()+b'\r\nConnection: close\r\n\r\n'+body)
-"#;
-    let mut server = Command::new("python3")
-        .args(["-u", "-c", program])
+    let cumo_fixture_mode = "etcd";
+    let mut server = crate::test_peer::command(cumo_fixture_mode)
         .current_dir(&fixture.path)
         .stdout(Stdio::piped())
         .spawn()

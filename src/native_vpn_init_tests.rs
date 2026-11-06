@@ -136,7 +136,7 @@ fn plaintext_and_cancelled_http_batches_never_send_a_vpn_init() {
     assert!(listener.accept().is_err());
 }
 #[test]
-#[ignore = "requires OpenSSL, Python and local TLS sockets"]
+#[ignore = "requires OpenSSL, cumo-dev and local TLS sockets"]
 fn vpn_init_real_tls_keeps_selected_scope_and_stops_before_auth_reply_or_connect() {
     use std::{
         io::{BufRead, BufReader},
@@ -186,44 +186,9 @@ fn vpn_init_real_tls_keeps_selected_scope_and_stops_before_auth_reply_or_connect
             .unwrap()
             .success()
     );
-    let script = r#"
-import socket,ssl,sys
-context=ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER);context.num_tickets=0;context.load_cert_chain(sys.argv[1],sys.argv[2])
-listener=socket.socket();listener.bind(('127.0.0.1',0));listener.listen(4);listener.settimeout(5)
-port=listener.getsockname()[1];print(port,flush=True)
-expected=b'<config-auth client="vpn" type="init" aggregate-auth-version="2"><version who="vpn">0.1</version></config-auth>'
-positive=b'<!DOCTYPE config-auth SYSTEM "config-auth.dtd"><config-auth client="vpn" type="auth-request"><version who="sg">9.12(4)</version><auth id="main"><form action="https://192.0.2.44/PRIVATE" method="post"><input type="password" name="PRIVATE" value="PRIVATE"/></form></auth><session-token>PRIVATE</session-token></config-auth>'
-for mode in range(5):
-    methods=['HEAD','POST','OPTIONS'] if mode<2 or mode==4 else ['HEAD','OPTIONS']
-    for method in methods:
-        raw,_=listener.accept();raw.settimeout(3);secure=context.wrap_socket(raw,server_side=True);head=b''
-        while not head.endswith(b'\r\n\r\n'):
-            part=secure.recv(1);assert part;head+=part;assert len(head)<8192
-        lines=head.decode('ascii').split('\r\n');assert lines[0]==method+' /vpn?token=PRIVATE HTTP/1.1'
-        headers=dict(line.split(': ',1) for line in lines[1:] if line)
-        assert headers['Host']=='selected.invalid:%d'%port
-        assert 'Authorization' not in headers and 'Cookie' not in headers
-        length=int(headers.get('Content-Length','0'));assert length<4096;body=b''
-        while len(body)<length: part=secure.recv(length-len(body));assert part;body+=part
-        if method=='POST':
-            assert body==expected and headers['X-Aggregate-Auth']=='1' and headers['X-Transcend-Version']=='1'
-            assert 'X-AnyConnect-Platform' not in headers
-        else: assert body==b''
-        status=302 if (mode==1 and method=='POST') or (mode==3 and method=='HEAD') else 200
-        payload=positive if method=='POST' and status==200 else b''
-        marker=b'Server: Cisco ASA\r\nSet-Cookie: webvpncontext=PRIVATE; Secure; HttpOnly\r\n' if mode!=2 else b'Server: Fixture\r\n'
-        if mode==4: marker=b'Server: Fixture\r\nSet-Cookie: webvpncontext=PRIVATE; Secure; HttpOnly\r\n'
-        secure.sendall(b'HTTP/1.1 '+str(status).encode()+b' Fixture\r\n'+marker+b'Location: https://192.0.2.44/PRIVATE\r\nContent-Type: text/xml\r\nContent-Length: '+str(len(payload)).encode()+b'\r\nConnection: close\r\n\r\n'+payload)
-        try: assert secure.recv(1)==b'', 'unexpected auth reply, tunnel or pipelined request'
-        except (BrokenPipeError,ConnectionResetError,ssl.SSLEOFError): pass
-        secure.close()
-listener.settimeout(.1)
-try: listener.accept();raise AssertionError('unexpected redirect, form, token or fallback connection')
-except socket.timeout: pass
-"#;
+    let cumo_fixture_mode = "vpn-init";
     let mut running = Running(
-        Command::new("python3")
-            .args(["-u", "-c", script])
+        crate::test_peer::command(cumo_fixture_mode)
             .arg(&cert)
             .arg(&key)
             .stdout(Stdio::piped())

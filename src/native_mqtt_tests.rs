@@ -71,7 +71,7 @@ fn mqtt_connack_denial_and_wrong_topic_do_not_prove_version_or_general_access() 
     }
 }
 #[test]
-#[ignore = "requires openssl, python3 and loopback TLS sockets"]
+#[ignore = "requires openssl, cumo-dev and loopback TLS sockets"]
 fn real_mqtt_tls_preserves_secure_transport_and_closes_the_ephemeral_subscription() {
     use std::{
         io::BufRead,
@@ -112,33 +112,9 @@ fn real_mqtt_tls_preserves_secure_transport_and_closes_the_ephemeral_subscriptio
         .output()
         .unwrap();
     assert!(generated.status.success());
-    let program = r#"
-import socket,ssl
-s=socket.socket();s.bind(('127.0.0.1',0));s.listen(1);s.settimeout(5)
-print(s.getsockname()[1],flush=True)
-c=ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER);c.load_cert_chain('cert.pem','key.pem')
-x,_=s.accept();x.settimeout(3)
-def exact(t,n):
- b=b''
- while len(b)<n:
-  part=t.recv(n-len(b));assert part;b+=part
- return b
-def packet(t):
- h=exact(t,2);assert h[1]<128;return h[0],exact(t,h[1])
-with c.wrap_socket(x,server_side=True) as t:
- h,b=packet(t);assert h==16 and b[:10]==bytes([0,4,77,81,84,84,4,2,0,3])
- t.sendall(bytes([32,2,0,0]))
- h,b=packet(t);topic=b'$SYS/broker/version';field=len(topic).to_bytes(2,'big')+topic
- assert h==130 and b==bytes([0,17])+field+bytes([0])
- publish=field+b'Broker version 1.2.3';t.sendall(bytes([144,3,0,17,0,49,len(publish)])+publish)
- h,b=packet(t);assert h==162 and b==bytes([0,18])+field
- t.sendall(bytes([176,2,0,18]));assert packet(t)==(224,b'')
- try:assert t.recv(1)==b''
- except (ssl.SSLEOFError,ConnectionResetError):pass
-"#;
+    let cumo_fixture_mode = "mqtt";
     let mut server = Running(
-        Command::new("python3")
-            .args(["-c", program])
+        crate::test_peer::command(cumo_fixture_mode)
             .current_dir(&directory.0)
             .stdout(Stdio::piped())
             .stderr(Stdio::inherit())

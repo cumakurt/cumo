@@ -358,6 +358,38 @@ impl Frontier {
 mod full_site_checkpoint_tests {
     use super::*;
     #[test]
+    fn full_site_admits_the_configured_directory_corpus() {
+        let config = Config {
+            enabled: true,
+            full_site: true,
+            discover_paths: true,
+            max_path_probes: 512,
+            ..Default::default()
+        };
+        let mut frontier = Frontier::new(&config);
+        let mut coverage = Coverage::default();
+        for candidate in crate::web_scanner::paths::candidates() {
+            frontier.offer(
+                candidate.into(),
+                1,
+                "directory",
+                Kind::Page,
+                &config,
+                &mut coverage,
+            );
+        }
+        let corpus = crate::web_scanner::paths::candidates();
+        assert_eq!(coverage.candidates, corpus.len());
+        assert_eq!(coverage.admitted + coverage.rejected_policy, corpus.len());
+        assert!(
+            frontier
+                .queue
+                .iter()
+                .any(|job| job.path == "/ftp" && job.source == "directory"),
+            "full-site discovery must admit the built-in /ftp candidate"
+        );
+    }
+    #[test]
     fn pending_full_site_paths_are_explicitly_unrepresented_by_a_legacy_checkpoint() {
         let config = Config {
             full_site: true,

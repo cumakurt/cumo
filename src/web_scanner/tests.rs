@@ -741,27 +741,8 @@ fn native_engine_crawls_pinned_https_without_plaintext_fallback() {
         .output()
         .unwrap();
     assert!(generated.status.success());
-    let program = r#"
-import socket,ssl
-context=ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
-context.load_cert_chain('cert.pem','key.pem')
-with socket.socket() as listener:
- listener.bind(('127.0.0.1',0));listener.listen(4);listener.settimeout(5)
- print(listener.getsockname()[1],flush=True)
- for expected in [b'GET /app/ HTTP/1.1',b'GET /app/child HTTP/1.1']:
-  raw,_=listener.accept();raw.settimeout(3)
-  with context.wrap_socket(raw,server_side=True) as peer:
-   request=b''
-   while b'\r\n\r\n' not in request:
-    chunk=peer.recv(4096)
-    assert chunk
-    request+=chunk
-   assert request.split(b'\r\n',1)[0]==expected
-   body=b"<a href='child'>child</a><script src='http://outside.invalid/private.js'></script><link rel='stylesheet' href='http://outside.invalid/private.css'>" if b'/app/ HTTP' in expected else b'child'
-   peer.sendall(b'HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: '+str(len(body)).encode()+b'\r\nConnection: close\r\n\r\n'+body)
-"#;
-    let mut child = Command::new("python3")
-        .args(["-u", "-c", program])
+    let cumo_fixture_mode = "web";
+    let mut child = crate::test_peer::command(cumo_fixture_mode)
         .current_dir(&fixture.directory)
         .stdout(Stdio::piped())
         .spawn()
@@ -795,21 +776,48 @@ with socket.socket() as listener:
     assert_eq!(report.pages.len(), 2);
     assert!(report.origin.starts_with("https://localhost:"));
     assert_eq!(report.pages[1].path, "/app/child");
-    assert!(report.pages[0].checks.iter().any(|row| row.id == "native-web-mixed-content-script"));
-    assert!(report.pages[0].checks.iter().any(|row| row.id == "native-web-mixed-content-stylesheet"));
-    assert!(!serde_json::to_string(&report).unwrap().contains("outside.invalid"));
+    assert!(
+        report.pages[0]
+            .checks
+            .iter()
+            .any(|row| row.id == "native-web-mixed-content-script")
+    );
+    assert!(
+        report.pages[0]
+            .checks
+            .iter()
+            .any(|row| row.id == "native-web-mixed-content-stylesheet")
+    );
+    assert!(
+        !serde_json::to_string(&report)
+            .unwrap()
+            .contains("outside.invalid")
+    );
     assert!(fixture.child.as_mut().unwrap().wait().unwrap().success());
 }
 
 #[test]
 fn opted_in_wire_evidence_round_trips_with_separate_request_and_response() {
     let server = Server::new();
-    let config = Config { enabled: true, retain_http_evidence: true, max_pages: 1, max_requests: 1, discover_robots: false, discover_sitemap: false, soft404_checks: false, ..Default::default() };
+    let config = Config {
+        enabled: true,
+        retain_http_evidence: true,
+        max_pages: 1,
+        max_requests: 1,
+        discover_robots: false,
+        discover_sitemap: false,
+        soft404_checks: false,
+        ..Default::default()
+    };
     let report = run(server.endpoint(), "/json", true, "", &config, &mut || true);
     assert_eq!(report.exchanges.len(), 1);
     let exchange = &report.exchanges[0];
     assert!(exchange.request.starts_with("GET /json HTTP/1.1\r\n"));
-    assert!(exchange.response_headers.starts_with("HTTP/1.1 200 Fixture"));
+    assert!(
+        exchange
+            .response_headers
+            .starts_with("HTTP/1.1 200 Fixture")
+    );
     assert!(exchange.response_body.contains("openapi"));
     assert_eq!(exchange.request_sha256.len(), 64);
     report.validate().unwrap();

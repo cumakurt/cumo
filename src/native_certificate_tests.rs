@@ -105,7 +105,7 @@ fn certificate_metadata_never_turns_parse_failure_into_a_clean_result() {
     assert_eq!(parse(&vec![0; 65537]).unwrap_err(), Error::ByteLimit);
 }
 #[test]
-#[ignore = "requires openssl, python3 and a loopback TLS socket"]
+#[ignore = "requires openssl, cumo-dev and a loopback TLS socket"]
 fn observed_peer_certificate_populates_analysis_without_additional_handshake_or_application_data() {
     use std::{
         io::BufRead,
@@ -145,22 +145,8 @@ fn observed_peer_certificate_populates_analysis_without_additional_handshake_or_
         .output()
         .unwrap();
     assert!(generated.status.success());
-    let program = r#"
-import socket,ssl
-s=socket.socket();s.bind(('127.0.0.1',0));s.listen(1);s.settimeout(5)
-print(s.getsockname()[1],flush=True)
-c=ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER);c.load_cert_chain('cert.pem','key.pem')
-x,_=s.accept();x.settimeout(3)
-with c.wrap_socket(x,server_side=True) as t:
- try: assert t.recv(1)==b'', 'unexpected application data'
- except (ConnectionResetError,BrokenPipeError,ssl.SSLEOFError): pass
-s.settimeout(.1)
-try:
- x,_=s.accept();x.close();raise AssertionError('unexpected additional connection')
-except socket.timeout: pass
-"#;
-    let mut child = Command::new("python3")
-        .args(["-c", program])
+    let cumo_fixture_mode = "certificate";
+    let mut child = crate::test_peer::command(cumo_fixture_mode)
         .current_dir(&fixture.0)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())

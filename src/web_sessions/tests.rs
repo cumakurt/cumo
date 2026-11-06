@@ -1046,7 +1046,7 @@ fn redirect_and_ambiguous_token_responses_never_trigger_unconfigured_followups()
     assert_eq!(fixture.finish().len(), 1);
 }
 #[test]
-#[ignore = "requires openssl, python3 and controlled loopback TLS peers"]
+#[ignore = "requires openssl, cumo-dev and controlled loopback TLS peers"]
 fn credential_transport_verifies_chain_and_hostname_before_sending_session_values() {
     use std::io::{BufRead, BufReader};
     use std::process::{Command, Stdio};
@@ -1076,32 +1076,8 @@ fn credential_transport_verifies_chain_and_hostname_before_sending_session_value
         .output()
         .unwrap();
     assert!(output.status.success());
-    let script = r#"import socket, ssl, sys, json, time
-context=ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER); context.load_cert_chain('cert.pem','key.pem')
-listener=socket.socket(); listener.bind(('127.0.0.1',0)); listener.listen(); listener.settimeout(.2)
-print(listener.getsockname()[1],flush=True)
-end=time.monotonic()+30
-while time.monotonic()<end:
-    try: raw,_=listener.accept()
-    except socket.timeout: continue
-    raw.settimeout(2)
-    try:
-        with context.wrap_socket(raw,server_side=True) as peer:
-            data=b''
-            while b'\r\n\r\n' not in data and len(data)<16384:
-                block=peer.recv(1024)
-                if not block: break
-                data+=block
-            if data:
-                with open('requests.jsonl','a') as records: records.write(json.dumps(data.decode('ascii'))+'\n')
-                asset=data.startswith(b'GET /app/asset.js?')
-                body=b'X'*100000 if asset else b'identity:admin'
-                media=b'application/javascript' if asset else b'application/json'
-                peer.sendall(b'HTTP/1.1 200 OK\r\nContent-Type: '+media+b'\r\nConnection: close\r\nContent-Length: '+str(len(body)).encode()+b'\r\n\r\n'+body)
-    except (ssl.SSLError,OSError): raw.close()
-"#;
-    let mut child = Command::new("python3")
-        .args(["-u", "-c", script])
+    let cumo_fixture_mode = "sessions";
+    let mut child = crate::test_peer::command(cumo_fixture_mode)
         .current_dir(&directory)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())

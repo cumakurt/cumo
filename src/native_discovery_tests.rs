@@ -275,7 +275,7 @@ fn native_http_keeps_explicit_url_path_and_never_follows_redirects() {
     assert!(requests.iter().all(|r| !r.contains("198.51.100.99")));
 }
 #[test]
-#[ignore = "requires openssl, python3 and loopback sockets"]
+#[ignore = "requires openssl, cumo-dev and loopback sockets"]
 fn tls_profiles_negotiate_only_the_requested_version() {
     use std::{
         io::BufRead,
@@ -305,9 +305,8 @@ fn tls_profiles_negotiate_only_the_requested_version() {
         .output()
         .unwrap();
     assert!(generated.status.success());
-    let script = "import ssl,socket\nc=ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER);c.minimum_version=ssl.TLSVersion.TLSv1_2;c.maximum_version=ssl.TLSVersion.TLSv1_2;c.load_cert_chain('cert.pem','key.pem')\ns=socket.socket();s.bind(('127.0.0.1',0));s.listen(2);s.settimeout(5);print(s.getsockname()[1],flush=True)\nfor _ in range(2):\n x,_=s.accept()\n try:\n  with c.wrap_socket(x,server_side=True) as t: t.recv(1)\n except ssl.SSLError: x.close()\n";
-    let mut child = Command::new("python3")
-        .args(["-c", script])
+    let cumo_fixture_mode = "tls-profile";
+    let mut child = crate::test_peer::command(cumo_fixture_mode)
         .current_dir(&dir)
         .stdout(Stdio::piped())
         .spawn()
@@ -335,7 +334,7 @@ fn tls_profiles_negotiate_only_the_requested_version() {
 }
 
 #[test]
-#[ignore = "requires openssl, python3 and loopback sockets"]
+#[ignore = "requires openssl, cumo-dev and loopback sockets"]
 fn starttls_and_tls_service_identification_use_real_handshakes() {
     use std::{
         io::BufRead,
@@ -364,42 +363,8 @@ fn starttls_and_tls_service_identification_use_real_handshakes() {
         .output()
         .unwrap();
     assert!(generated.status.success());
-    let program = r#"
-import socket,ssl
-c=ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER);c.load_cert_chain('cert.pem','key.pem')
-s=socket.socket();s.bind(('127.0.0.1',0));s.listen(8);s.settimeout(8)
-print(s.getsockname()[1],flush=True)
-def line(x):
- b=b''
- while not b.endswith(b'\r\n'):
-  q=x.recv(1)
-  if not q: raise RuntimeError('truncated command')
-  b+=q
-  if len(b)>1024: raise RuntimeError('oversized command')
- return b
-cases=[
-(b'220 fixture ESMTP\r\n',b'EHLO cumo.invalid\r\n',b'250-fixture\r\n250 STARTTLS\r\n',b'STARTTLS\r\n',b'220 ready\r\n'),
-(b'* OK IMAP fixture\r\n',b'c001 CAPABILITY\r\n',b'* CAPABILITY IMAP4rev1 STARTTLS\r\nc001 OK done\r\n',b'c002 STARTTLS\r\n',b'c002 OK ready\r\n'),
-(b'+OK POP3 fixture\r\n',b'CAPA\r\n',b'+OK capabilities\r\nSTLS\r\n.\r\n',b'STLS\r\n',b'+OK ready\r\n'),
-(b'220 FTP fixture\r\n',b'FEAT\r\n',b'211-Features\r\n AUTH TLS\r\n211 End\r\n',b'AUTH TLS\r\n',b'234 ready\r\n')]
-for greeting,command,caps,upgrade,ack in cases:
- x,_=s.accept();x.settimeout(3);x.sendall(greeting)
- assert line(x)==command
- x.sendall(caps)
- assert line(x)==upgrade
- x.sendall(ack)
- with c.wrap_socket(x,server_side=True) as t:
-  try: t.recv(1)
-  except OSError: pass
-# First identification attempt receives a passive greeting inside TLS.
-x,_=s.accept();x.settimeout(3)
-with c.wrap_socket(x,server_side=True) as t:
- t.sendall(b'SSH-2.0-OpenSSH_9.9\r\n')
- try: t.recv(1)
- except OSError: pass
-"#;
-    let mut server = Command::new("python3")
-        .args(["-c", program])
+    let cumo_fixture_mode = "starttls";
+    let mut server = crate::test_peer::command(cumo_fixture_mode)
         .current_dir(&directory)
         .stdout(Stdio::piped())
         .spawn()

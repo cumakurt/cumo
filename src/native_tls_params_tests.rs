@@ -49,7 +49,7 @@ fn finite_field_size_indicator_is_separate_from_group_safety_and_other_exchanges
     assert!(!missing.details.contains_key("Provider key bit length"));
 }
 #[test]
-#[ignore = "requires openssl, python3 and loopback TLS sockets"]
+#[ignore = "requires openssl, cumo-dev and loopback TLS sockets"]
 fn real_tls_peer_parameters_distinguish_dhe_ecdhe_and_tls13_without_application_requests() {
     use std::{
         io::{BufRead, Read},
@@ -109,27 +109,9 @@ fn real_tls_peer_parameters_distinguish_dhe_ecdhe_and_tls13_without_application_
             String::from_utf8_lossy(&generated.stderr)
         );
     }
-    let program = r#"
-import socket,ssl
-s=socket.socket();s.bind(('127.0.0.1',0));s.listen(4);s.settimeout(5)
-print(s.getsockname()[1],flush=True)
-for index in range(3):
- c=ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER);c.load_cert_chain('cert.pem','key.pem')
- version=ssl.TLSVersion.TLSv1_3 if index==2 else ssl.TLSVersion.TLSv1_2
- c.minimum_version=version;c.maximum_version=version
- if index==0:
-  c.load_dh_params('dh.pem');c.set_ciphers('DHE-RSA-AES128-GCM-SHA256')
- elif index==1:c.set_ciphers('ECDHE-RSA-AES128-GCM-SHA256')
- if index>0:c.set_ecdh_curve('prime256v1' if index==1 else 'X25519')
- x,_=s.accept();x.settimeout(3)
- with c.wrap_socket(x,server_side=True) as t:
-  t.sendall(b'OK')
-  try:assert t.recv(1)==b'', 'unexpected application request'
-  except (BrokenPipeError,ConnectionResetError,ssl.SSLEOFError):pass
-"#;
+    let cumo_fixture_mode = "tls-params";
     let mut server = Running(
-        Command::new("python3")
-            .args(["-c", program])
+        crate::test_peer::command(cumo_fixture_mode)
             .current_dir(&directory.0)
             .stdout(Stdio::piped())
             .stderr(Stdio::inherit())

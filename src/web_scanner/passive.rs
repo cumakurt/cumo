@@ -513,6 +513,160 @@ fn dangerous_methods(response: &WorkflowResponse) -> Option<ResultRow> {
     ))
 }
 
+/// A browsable directory index. The marker set covers the common Apache, nginx and
+/// Express/serve-index renderings. Only the fact of indexing and a link count are
+/// retained; listed names and contents are not.
+fn directory_listing(response: &WorkflowResponse, anonymous: bool) -> Option<ResultRow> {
+    if !anonymous || response.status != 200 || response.body.len() > MAX_BODY {
+        return None;
+    }
+    if media_type(response) != "text/html" {
+        return None;
+    }
+    let body = std::str::from_utf8(&response.body).ok()?;
+    let folded = body.to_ascii_lowercase();
+    let marker = ["index of /", "listing directory /", "directory listing for"]
+        .into_iter()
+        .find(|marker| folded.contains(marker))?;
+    // A single link is a normal page; an index needs at least a parent and one entry.
+    let links = body.matches("href=").count();
+    if links < 2 {
+        return None;
+    }
+    Some(row(
+        "directory-listing",
+        "Web server exposes a browsable directory index",
+        "medium",
+        &format!(
+            "An anonymous GET returned HTTP 200 with the directory-index marker '{marker}' and {links} links. Listed names and contents are not retained. Directory indexing is the disclosed behaviour; whether any listed file is itself sensitive was not established here.",
+        ),
+        "Disable automatic directory indexing and keep only intended public assets in served directories.",
+    ))
+}
+
+/// Artifacts whose identity is proven by a file signature or a stable format marker rather
+/// than by a fixed path. The path suffix selects the expected format, so an application that
+/// answers every path with HTML cannot match.
+fn sensitive_binary(path: &str, response: &WorkflowResponse, anonymous: bool) -> Option<ResultRow> {
+    if !anonymous || !(200..300).contains(&response.status) || response.body.len() > MAX_BODY {
+        return None;
+    }
+    let route = path
+        .split(['?', '#'])
+        .next()
+        .unwrap_or(path)
+        .to_ascii_lowercase();
+    let body = response.body.as_slice();
+    if body.is_empty() || media_type(response) == "text/html" {
+        return None;
+    }
+    let text = std::str::from_utf8(body).ok();
+    let extension = |suffix: &str| route.ends_with(suffix);
+    let contains = |marker: &str| text.is_some_and(|text| text.contains(marker));
+
+    // KeePass 2 database signatures (pre-release and release).
+    if extension(".kdbx")
+        && (body.starts_with(&[0x03, 0xD9, 0xA2, 0x9A, 0x67, 0xFB, 0x4B, 0xB5])
+            || body.starts_with(&[0x9A, 0xA2, 0xD9, 0x03, 0xB5, 0x4B, 0xFB, 0x67]))
+    {
+        return Some(row(
+            "sensitive-kdbx-database",
+            "Password-vault database is served from the web root",
+            "high",
+            "An anonymous GET returned a KeePass database signature for a .kdbx artifact. The database bytes, entries and credentials are not retained or decrypted. Serving the file is a disclosure indicator; its contents and password strength were not assessed.",
+            "Remove the password-vault file from the web root, rotate every credential it protected and store vault backups offline.",
+        ));
+    }
+    // Rotated and current web-server access logs.
+    if (extension(".log") || route.contains(".log."))
+        && contains("HTTP/1.")
+        && (contains("GET /") || contains("POST /"))
+    {
+        return Some(row(
+            "sensitive-access-log",
+            "Web-server access log is readable without authentication",
+            "high",
+            "An anonymous GET returned a text artifact with a .log suffix containing HTTP request lines. Log entries, client addresses, paths and credentials are not retained. Readable logs disclose traffic metadata and may contain session material.",
+            "Deny public access to log directories, move logs outside the document root and rotate any credential that may appear in them.",
+        ));
+    }
+    if extension(".sql") && (contains("INSERT INTO") || contains("CREATE TABLE")) {
+        return Some(row(
+            "sensitive-sql-dump",
+            "Database dump is served from the web root",
+            "high",
+            "An anonymous GET returned a .sql artifact containing SQL DDL/DML statements. Statement text and data values are not retained. The dump format is confirmed; whether the data is current or privileged was not tested.",
+            "Remove database dumps from the web root, deny dump suffixes at the web server and rotate exposed credentials.",
+        ));
+    }
+    if (extension(".zip") && body.starts_with(b"PK\x03\x04"))
+        || ((extension(".tar.gz") || extension(".tgz")) && body.starts_with(&[0x1F, 0x8B]))
+    {
+        return Some(row(
+            "sensitive-archive",
+            "Archive file is served from the web root",
+            "medium",
+            "An anonymous GET returned an archive signature for a .zip/.tar.gz artifact. The archive and its members are not retained or opened. The file format is confirmed; its contents were not inspected.",
+            "Remove deployment and backup archives from the web root and deny archive suffixes at the web server.",
+        ));
+    }
+    if extension(".pem") || extension(".key") || extension(".crt") || extension(".pub") {
+        if contains("-----BEGIN") && contains("PRIVATE KEY") {
+            return Some(row(
+                "sensitive-private-key",
+                "Private key material is served from the web root",
+                "high",
+                "An anonymous GET returned a PEM private-key header. Key bytes are not retained. The key type is confirmed; whether it is trusted or still valid was not tested.",
+                "Remove private keys from the web root, rotate the key pair and store key material outside the document root.",
+            ));
+        }
+        if contains("-----BEGIN") && (contains("PUBLIC KEY") || contains("CERTIFICATE")) {
+            return Some(observed(
+                "served-public-key",
+                "Public key or certificate material is served from the web root",
+                "An anonymous GET returned PEM public-key or certificate text. Public keys are not secrets, but their presence can support token-forgery analysis. No token was forged or accepted.",
+                "Serve public keys only from the intended well-known location and keep private material outside the document root.",
+            ));
+        }
+        if extension(".key")
+            && text.is_some_and(|text| {
+                let text = text.trim();
+                text.len() >= 16
+                    && text
+                        .bytes()
+                        .all(|byte| byte.is_ascii_graphic() || byte == b'\n')
+            })
+        {
+            return Some(row(
+                "sensitive-key-artifact",
+                "Key-like artifact is served from the web root",
+                "medium",
+                "An anonymous GET returned a non-HTML .key artifact containing printable text. The value is not retained. The path and format indicate key material; its purpose and validity were not established.",
+                "Remove key artifacts from the web root and restrict access to the system that consumes them.",
+            ));
+        }
+    }
+    if (extension(".bak")
+        || extension(".old")
+        || extension(".save")
+        || extension(".backup")
+        || extension(".orig"))
+        && (contains("\"dependencies\"")
+            || contains("DB_PASSWORD")
+            || contains("password")
+            || contains("secret"))
+    {
+        return Some(row(
+            "sensitive-backup-artifact",
+            "Backup or editor copy of a configuration artifact is served",
+            "medium",
+            "An anonymous GET returned a .bak/.old/.save artifact containing configuration or credential-like field names. Values are not retained. The artifact format is confirmed; the validity of any value was not tested.",
+            "Remove backup and editor copies from the web root, deny backup suffixes and rotate exposed configuration secrets.",
+        ));
+    }
+    None
+}
+
 /// A response that serves the content of a file that should never be web-readable.
 ///
 /// Two conditions must hold: the request path names a known sensitive artifact, and the body
@@ -726,6 +880,12 @@ pub(super) fn evaluate(
         rows.push(row);
     }
     if let Some(row) = dangerous_methods(response) {
+        rows.push(row);
+    }
+    if let Some(row) = directory_listing(response, anonymous) {
+        rows.push(row);
+    }
+    if let Some(row) = sensitive_binary(path, response, anonymous) {
         rows.push(row);
     }
     if let Some(row) = sensitive_file(path, response, anonymous) {
@@ -1361,6 +1521,91 @@ mod tests {
             !serde_json::to_string(&rows)
                 .unwrap()
                 .contains("fixture-body")
+        );
+    }
+
+    #[test]
+    fn directory_indexes_require_a_listing_marker_and_entries() {
+        for body in [
+            "<html><head><title>Index of /files</title></head><body><a href=\"../\">..</a><a href=\"a.txt\">a</a></body></html>",
+            "<html><head><title>listing directory /ftp/</title></head><body><a href=\".\">~</a><a href=\"x.bin\">x</a><a href=\"y.bin\">y</a></body></html>",
+        ] {
+            let rows = evaluate("/ftp/", &response(200, "text/html", body), true, true);
+            let row = rows
+                .iter()
+                .find(|row| row.id == "native-web-directory-listing")
+                .expect("directory listing");
+            assert_eq!(row.severity, "medium");
+        }
+        let page = response(
+            200,
+            "text/html",
+            "<html><title>Shop</title><a href=\"/a\">a</a><a href=\"/b\">b</a></html>",
+        );
+        assert!(
+            evaluate("/", &page, true, true)
+                .iter()
+                .all(|row| row.id != "native-web-directory-listing")
+        );
+        assert!(
+            evaluate("/ftp/", &page, false, true)
+                .iter()
+                .all(|row| row.id != "native-web-directory-listing")
+        );
+    }
+
+    #[test]
+    fn binary_artifacts_need_a_matching_signature_or_format() {
+        let mut vault = response(200, "application/octet-stream", "");
+        vault.body = vec![0x03, 0xD9, 0xA2, 0x9A, 0x67, 0xFB, 0x4B, 0xB5, 0, 0];
+        assert!(
+            evaluate("/ftp/incident.kdbx", &vault, true, true)
+                .iter()
+                .any(|row| row.id == "native-web-sensitive-kdbx-database")
+        );
+        // The same bytes under an unrelated suffix are not claimed.
+        assert!(
+            evaluate("/ftp/incident.bin", &vault, true, true)
+                .iter()
+                .all(|row| row.id != "native-web-sensitive-kdbx-database")
+        );
+
+        let mut log = response(
+            200,
+            "text/plain",
+            "127.0.0.1 - - [06/Nov/2026] \"GET /rest/products HTTP/1.1\" 200 10\n",
+        );
+        log.headers
+            .insert("content-type".into(), "text/plain".into());
+        assert!(
+            evaluate("/support/logs/access.log", &log, true, true)
+                .iter()
+                .any(|row| row.id == "native-web-sensitive-access-log")
+        );
+        assert!(
+            evaluate("/support/logs/access.log", &log, false, true)
+                .iter()
+                .all(|row| row.id != "native-web-sensitive-access-log")
+        );
+
+        let sql = response(200, "text/plain", "CREATE TABLE users (id INT);\n");
+        assert!(
+            evaluate("/backup/db.sql", &sql, true, true)
+                .iter()
+                .any(|row| row.id == "native-web-sensitive-sql-dump")
+        );
+
+        let key = response(200, "text/plain", "PRIVATE_FIXTURE_KEY_TEXT_0123456789\n");
+        let rows = evaluate("/keys/premium.key", &key, true, true);
+        let row = rows
+            .iter()
+            .find(|row| row.id == "native-web-sensitive-key-artifact")
+            .expect("key artifact");
+        assert_eq!(row.severity, "medium");
+        assert!(
+            !serde_json::to_string(&rows)
+                .unwrap()
+                .contains("PRIVATE_FIXTURE")
         );
     }
 

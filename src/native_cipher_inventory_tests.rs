@@ -72,7 +72,7 @@ fn plaintext_fixture_cannot_establish_any_cipher_acceptance() {
     assert!(!row.details.keys().any(|key| key.starts_with("Accepted")));
 }
 #[test]
-#[ignore = "uses independent system Python TLS server and generated public certificate"]
+#[ignore = "uses independent Rust/OpenSSL TLS server and generated public certificate"]
 fn real_tls_fixture_enumerates_exact_ciphers_and_exhausts_selected_candidate_universe() {
     use std::{
         io::BufRead,
@@ -100,23 +100,8 @@ fn real_tls_fixture_enumerates_exact_ciphers_and_exhausts_selected_candidate_uni
         .output()
         .unwrap();
     assert!(output.status.success());
-    let script = r#"
-import socket,ssl
-ctx=ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER);ctx.load_cert_chain('cert.pem','key.pem')
-ctx.minimum_version=ssl.TLSVersion.TLSv1_2;ctx.maximum_version=ssl.TLSVersion.TLSv1_2
-ctx.set_ciphers('AES128-SHA:AES256-SHA:@SECLEVEL=0')
-s=socket.socket();s.bind(('127.0.0.1',0));s.listen();s.settimeout(5);print(s.getsockname()[1],flush=True)
-for i in range(3):
- c,_=s.accept();c.settimeout(3)
- try:
-  t=ctx.wrap_socket(c,server_side=True)
-  assert t.recv(1)==b''
-  t.close()
- except ssl.SSLError:c.close()
-s.close()
-"#;
-    let mut child = Command::new("python3")
-        .args(["-c", script])
+    let cumo_fixture_mode = "cipher";
+    let mut child = crate::test_peer::command(cumo_fixture_mode)
         .current_dir(&directory)
         .stdout(Stdio::piped())
         .spawn()

@@ -333,7 +333,7 @@ fn actual_mysql_session_collects_five_fixed_metadata_queries_after_fresh_authent
 }
 
 #[test]
-#[ignore = "requires openssl, python3 and loopback TDS-wrapped TLS sockets"]
+#[ignore = "requires openssl, cumo-dev and loopback TDS-wrapped TLS sockets"]
 fn tds_wrapped_real_tls_preserves_fresh_identity_metadata_and_certificate_verification() {
     use std::io::{BufRead, Write};
     let directory = Directory::new("cumo-tds-tls");
@@ -363,11 +363,8 @@ fn tds_wrapped_real_tls_preserves_fresh_identity_metadata_and_certificate_verifi
     assert!(generated.status.success());
     let ca = fs::read_to_string(directory.0.join("cert.pem")).unwrap();
     let username = crate::operations::id("reader");
-    let script = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/fixtures/native_mssql_peer.py");
     let mut server = Running(
-        Command::new("python3")
-            .arg(script)
+        crate::test_peer::command("tds")
             .current_dir(&directory.0)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())

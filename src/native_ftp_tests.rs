@@ -167,7 +167,7 @@ fn ftp_cancelled_or_nonunicast_never_connects() {
 }
 
 #[test]
-#[ignore = "requires OpenSSL, Python and local TLS sockets"]
+#[ignore = "requires OpenSSL, cumo-dev and local TLS sockets"]
 fn ftp_anonymous_system_fallback_uses_real_explicit_and_implicit_tls_without_data_operations() {
     use std::process::{Command, Stdio};
     struct Directory(std::path::PathBuf);
@@ -212,40 +212,9 @@ fn ftp_anonymous_system_fallback_uses_real_explicit_and_implicit_tls_without_dat
             .unwrap()
             .success()
     );
-    let script = r#"
-import socket,ssl,sys
-context=ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER);context.num_tickets=0;context.load_cert_chain(sys.argv[1],sys.argv[2])
-listener=socket.socket();listener.bind(('127.0.0.1',0));listener.listen(2);listener.settimeout(5)
-print(listener.getsockname()[1],flush=True)
-def command(sock,expected,response):
-    line=b''
-    while not line.endswith(b'\r\n'):
-        part=sock.recv(1);assert part;line+=part;assert len(line)<128
-    assert line==expected,(line,expected)
-    sock.sendall(response)
-for implicit in [False,True]:
-    raw,_=listener.accept();raw.settimeout(3)
-    secure=context.wrap_socket(raw,server_side=True) if implicit else raw
-    secure.sendall(b'220 Fixture FTP\r\n')
-    command(secure,b'SYST\r\n',b'530 Login required\r\n')
-    if not implicit:
-        command(secure,b'AUTH TLS\r\n',b'234 Continue TLS\r\n')
-        secure=context.wrap_socket(secure,server_side=True)
-    command(secure,b'USER anonymous\r\n',b'331 Public email required\r\n')
-    command(secure,b'PASS cumo@cumo.invalid\r\n',b'230 Anonymous accepted\r\n')
-    command(secure,b'SYST\r\n',b'215 UNIX Type: L8\r\n')
-    command(secure,b'STAT\r\n',b'211-Server status\r\n211 Anonymous control profile\r\n')
-    command(secure,b'QUIT\r\n',b'221 Goodbye\r\n')
-    try: assert secure.recv(1)==b'', 'unexpected data, file or additional control command'
-    except (ConnectionResetError,ssl.SSLEOFError): pass
-    secure.close()
-listener.settimeout(.1)
-try: listener.accept();raise AssertionError('unexpected data connection or control retry')
-except socket.timeout: pass
-"#;
+    let cumo_fixture_mode = "ftp";
     let mut running = Running(
-        Command::new("python3")
-            .args(["-u", "-c", script])
+        crate::test_peer::command(cumo_fixture_mode)
             .arg(&cert)
             .arg(&key)
             .stdout(Stdio::piped())

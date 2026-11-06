@@ -471,3 +471,36 @@ Independent **Web** menu is no longer a second screenshot gallery.
 - Attribution: product + technology + evidence → Nginx, IIS, Apache, OpenResty, Caddy, Tomcat, etc.; honest **Unclassified**.
 - Charts reuse analysis bar/ring patterns; bar/table focus filters the endpoint register.
 - Captures linked via **Open screenshots** → Screenshots tab.
+
+# Juice Shop detection validation (2026-11-06)
+
+Local OWASP Juice Shop 20.3.0 at `http://localhost/` was used to check the native web
+engine end to end. This is a validation record, not a claim that Cumo solves Juice Shop.
+
+## Checklist
+
+- [x] Replace all project-owned Python tooling and fixtures with `cumo-dev`; remove Python files
+- [x] Fix discovery so generated pages with a stale `Content-Length` are analysed, not dropped
+- [x] Seed the built-in directory corpus in full-site mode (prefetch used the strict asset parser)
+- [x] Avoid duplicate `robots.txt`/`sitemap.xml` page identities
+- [x] Extract allowlisted `.get()` client calls, interpolated route templates and `params` names
+- [x] Confirm SQL error-signature detection on `/rest/products/search?q=`
+- [x] Add directory-listing and binary-artifact passive checks
+- [x] Add metrics, application version/configuration, log-directory, JWT public-key and CSAF rules
+- [x] Record the challenge coverage matrix and the vendor rule audit
+
+## Review
+
+- **Launcher scan (full profile, browser on):** 38 findings, SQL signature confirmed,
+  every detector family evaluated except `xss_execution` (browser oracle needs isolation)
+  and `xxe`/`stored_xss` (declared fixtures).
+- **Full-site scan (browser off):** 29 findings; `/ftp`, `/ftp/`, `/keys`, `/support/logs`,
+  `/encryptionkeys/` are crawled, so the directory, keystore and log rules fire.
+- **Coverage matrix:** 8 direct, 20 indicator, 9 partial, 14 not detected and 65 out of
+  scope by design for the 116 challenges. See `tasks/juice-shop-coverage.md`.
+- **Vendor audit:** every Acunetix/Invicti-derived family that an HTTP read-only engine can
+  honestly run is reachable from the launcher; host-header, vhost and CORS-preflight checks
+  stay behind `extended_checks` and operator-provided hosts. See
+  `research/cumo-vendor-rule-audit.md`.
+- **Boundaries:** writes, RCE payloads, DoS, business logic, web3, OSINT and CTF trivia are
+  refused by design. DOM XSS through the SPA hash route is only an indicator today.

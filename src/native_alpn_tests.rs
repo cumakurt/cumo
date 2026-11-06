@@ -29,7 +29,7 @@ fn alpn_candidates_are_unique_bounded_and_exclude_datagram_only_and_cleartext_id
     assert!(row.details.is_empty());
 }
 #[test]
-#[ignore = "requires openssl, python3 and loopback TLS sockets"]
+#[ignore = "requires openssl, cumo-dev and loopback TLS sockets"]
 fn alpn_enumeration_decodes_real_tls12_and_tls13_without_sending_application_data() {
     use std::{
         io::BufRead,
@@ -57,22 +57,8 @@ fn alpn_enumeration_decodes_real_tls12_and_tls13_without_sending_application_dat
         .output()
         .unwrap();
     assert!(generated.status.success());
-    let program = r#"
-import socket,ssl
-s=socket.socket();s.bind(('127.0.0.1',0));s.listen(8);s.settimeout(5)
-print(s.getsockname()[1],flush=True)
-for version in [ssl.TLSVersion.TLSv1_2,ssl.TLSVersion.TLSv1_3]:
- c=ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER);c.minimum_version=version;c.maximum_version=version
- c.load_cert_chain('cert.pem','key.pem');c.set_alpn_protocols(['h2','http/1.1'])
- for expected in ['h2','http/1.1',None]:
-  x,_=s.accept();x.settimeout(3)
-  with c.wrap_socket(x,server_side=True) as t:
-   assert t.selected_alpn_protocol()==expected,(expected,t.selected_alpn_protocol())
-   try: assert t.recv(1)==b'', 'unexpected application data'
-   except (BrokenPipeError,ConnectionResetError,ssl.SSLEOFError): pass
-"#;
-    let mut child = Command::new("python3")
-        .args(["-c", program])
+    let cumo_fixture_mode = "alpn";
+    let mut child = crate::test_peer::command(cumo_fixture_mode)
         .current_dir(&directory)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())

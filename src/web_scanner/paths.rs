@@ -92,6 +92,7 @@ pub const BUILTIN_PATHS: &[&str] = &[
     "/sitemap.xml",
     "/security.txt",
     "/.well-known/security.txt",
+    "/.well-known/csaf/provider-metadata.json",
     "/manifest.json",
     "/service-worker.js",
     "/web.config",
@@ -101,6 +102,15 @@ pub const BUILTIN_PATHS: &[&str] = &[
     "/upload",
     "/uploads",
     "/files",
+    "/ftp",
+    "/ftp/",
+    "/keys",
+    "/keys/",
+    "/encryptionkeys",
+    "/encryptionkeys/",
+    "/support",
+    "/support/",
+    "/support/logs",
     "/static",
     "/assets",
     "/public",
@@ -215,6 +225,21 @@ mod tests {
         let rows = candidates();
         assert!(rows.len() >= 100);
         assert!(rows.len() <= MAX_DISCOVERY_PATHS);
+        for expected in [
+            "/ftp",
+            "/ftp/",
+            "/keys",
+            "/keys/",
+            "/encryptionkeys/",
+            "/support/logs",
+            "/metrics",
+            "/.well-known/csaf/provider-metadata.json",
+        ] {
+            assert!(
+                rows.contains(&expected),
+                "missing built-in path: {expected}"
+            );
+        }
         let unique = rows.iter().collect::<std::collections::BTreeSet<_>>();
         assert_eq!(unique.len(), rows.len());
         for path in rows {

@@ -49,7 +49,7 @@ fn sstp_never_falls_back_to_plaintext_and_cancelled_tls_never_connects() {
     );
 }
 #[test]
-#[ignore = "requires openssl, python3 and local TLS sockets"]
+#[ignore = "requires openssl, cumo-dev and local TLS sockets"]
 fn sstp_real_https_stage_uses_fresh_ids_and_never_sends_tunnel_or_authentication_data() {
     use std::{
         io::{BufRead, BufReader},
@@ -97,34 +97,9 @@ fn sstp_real_https_stage_uses_fresh_ids_and_never_sends_tunnel_or_authentication
             .unwrap()
             .success()
     );
-    let script = r#"
-import socket,ssl,sys,uuid
-context=ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER);context.num_tickets=0;context.load_cert_chain(sys.argv[1],sys.argv[2])
-listener=socket.socket();listener.bind(('127.0.0.1',0));listener.listen(4);listener.settimeout(5)
-port=listener.getsockname()[1];print(port,flush=True);seen=set()
-responses=[b'HTTP/1.1 200 OK\r\nContent-Length: 18446744073709551615\r\n\r\n',b'HTTP/1.1 200 OK\r\nContent-Length: 18446744073709551615\r\nTransfer-Encoding: chunked\r\nTransfer-Encoding: identity\r\n\r\n',b'HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n',b'HTTP/1.1 200 OK\r\nContent-Length: 18446744073709551615\r\nContent-Length: 0\r\n\r\n',b'HTTP/1.1 302 Found\r\nLocation: https://outside.invalid/PRIVATE\r\nContent-Length: 0\r\n\r\n']
-for response in responses:
-    raw,_=listener.accept();raw.settimeout(3);secure=context.wrap_socket(raw,server_side=True);request=b''
-    while not request.endswith(b'\r\n\r\n'):
-        byte=secure.recv(1);assert byte;request+=byte;assert len(request)<4096
-    lines=request.decode('ascii').split('\r\n');assert lines[0]=='SSTP_DUPLEX_POST /sra_{BA195980-CD49-458b-9E23-C84EE0ADCD75}/ HTTP/1.1'
-    headers=dict(line.split(': ',1) for line in lines[1:] if line)
-    assert headers['Host']=='selected.invalid:%d'%port and headers['Content-Length']=='18446744073709551615'
-    assert 'Authorization' not in headers and 'Cookie' not in headers
-    identifier=uuid.UUID(headers['SSTPCORRELATIONID']);assert identifier.version==4 and identifier not in seen;seen.add(identifier)
-    secure.sendall(response)
-    try: assert secure.recv(1)==b'', 'unexpected SSTP/PPP/entity/authentication data'
-    except (BrokenPipeError,ConnectionResetError,ssl.SSLEOFError): pass
-    secure.close()
-listener.settimeout(.1)
-try:
-    raw,_=listener.accept();raw.close();raise AssertionError('unexpected redirect/retry/fallback connection')
-except socket.timeout: pass
-listener.close()
-"#;
+    let cumo_fixture_mode = "sstp";
     let mut running = Running(
-        Command::new("python3")
-            .args(["-u", "-c", script])
+        crate::test_peer::command(cumo_fixture_mode)
             .arg(&cert)
             .arg(&key)
             .stdout(Stdio::piped())

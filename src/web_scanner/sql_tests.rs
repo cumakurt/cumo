@@ -394,15 +394,20 @@ fn signature_already_in_controls_is_not_a_differential() {
 }
 
 #[test]
-fn status_change_on_tests_blocks_confirmation() {
+fn a_consistent_error_status_on_both_tests_confirms_the_signature() {
+    // Frameworks commonly answer a syntax-error disclosure with HTTP 500 while
+    // the benign control returns 200. Both probes must agree with each other;
+    // their status does not have to equal the control status.
     let report = run_fixture(Mode::StatusChange, "/search?q=seed", &config(1, 12));
     report.validate().unwrap();
     let sql = report.sql.as_ref().unwrap();
-    assert_eq!(sql.confirmed, 0);
+    assert_eq!(sql.confirmed, 1);
     let row = &sql.rows[0];
-    assert_eq!(row.outcome, Outcome::ErrorSignature);
-    assert_eq!(row.confidence, Confidence::Unconfirmed);
+    assert_eq!(row.outcome, Outcome::SqlErrorSignature);
+    assert_eq!(row.confidence, Confidence::Confirmed);
+    assert_eq!(row.baseline.as_ref().unwrap().status, 200);
     assert_eq!(row.tests[0].status, 500);
+    assert_eq!(row.tests[1].status, 500);
 }
 
 #[test]

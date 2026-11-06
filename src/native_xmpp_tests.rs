@@ -186,7 +186,7 @@ fn invalid_hosts_and_cancelled_streams_never_connect() {
     assert!(listener.accept().is_err());
 }
 #[test]
-#[ignore = "requires openssl, python3 and local TLS sockets"]
+#[ignore = "requires openssl, cumo-dev and local TLS sockets"]
 fn xmpp_starttls_restarts_the_stream_on_the_original_socket_without_authentication() {
     use std::{
         io::{BufRead, BufReader},
@@ -241,44 +241,9 @@ fn xmpp_starttls_restarts_the_stream_on_the_original_socket_without_authenticati
             .unwrap()
             .success()
     );
-    let script = r#"
-import socket,ssl,sys
-context=ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER);context.load_cert_chain(sys.argv[1],sys.argv[2]);context.num_tickets=0
-listener=socket.socket();listener.bind(('127.0.0.1',0));listener.listen(2);listener.settimeout(5)
-print(listener.getsockname()[1],flush=True)
-def opening(sock):
-    value=b''
-    while b'<stream:stream' not in value or not value.endswith(b'>'):
-        byte=sock.recv(1);assert byte and len(value)<2048;value+=byte
-    assert b"to='localhost'" in value and b"xmlns='jabber:client'" in value and b"from=" not in value
-    return value
-def exact(sock,count):
-    value=b''
-    while len(value)<count:
-        byte=sock.recv(count-len(value));assert byte;value+=byte
-    return value
-header=b"<s:stream xmlns:s='http://etherx.jabber.org/streams' xmlns='jabber:client' version='1.0' id='PRIVATE-ID' from='PRIVATE.invalid'>"
-for implicit in [False,True]:
-    plain,_=listener.accept();plain.settimeout(3)
-    if implicit:
-        secure=context.wrap_socket(plain,server_side=True);opening(secure)
-    else:
-        before=opening(plain)
-        plain.sendall(header+b"<s:features><starttls xmlns='urn:ietf:params:xml:ns:xmpp-tls'><required/></starttls><mechanisms xmlns='urn:ietf:params:xml:ns:xmpp-sasl'><mechanism>PLAIN</mechanism></mechanisms></s:features>")
-        expected=b"<starttls xmlns='urn:ietf:params:xml:ns:xmpp-tls'/>"
-        assert exact(plain,len(expected))==expected
-        plain.sendall(b"<proceed xmlns='urn:ietf:params:xml:ns:xmpp-tls'/>")
-        secure=context.wrap_socket(plain,server_side=True);assert opening(secure)==before
-    secure.sendall(header+b"<s:features><mechanisms xmlns='urn:ietf:params:xml:ns:xmpp-sasl'><mechanism>SCRAM-SHA-256</mechanism></mechanisms><bind xmlns='urn:ietf:params:xml:ns:xmpp-bind'/></s:features>")
-    assert exact(secure,len(b'</stream:stream>'))==b'</stream:stream>'
-    try: assert secure.recv(1)==b''
-    except ConnectionResetError: pass
-    secure.close()
-listener.close()
-"#;
+    let cumo_fixture_mode = "xmpp";
     let mut running = Running(
-        Command::new("python3")
-            .args(["-u", "-c", script])
+        crate::test_peer::command(cumo_fixture_mode)
             .arg(&cert)
             .arg(&key)
             .stdout(Stdio::piped())

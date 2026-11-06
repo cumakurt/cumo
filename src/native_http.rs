@@ -6,6 +6,20 @@ use std::{
     net::SocketAddr,
     time::{Duration, Instant},
 };
+/// Upper bound for one discovery page fetch. Dynamic documents (for example a
+/// directory index that performs blocking file-system work) can take seconds,
+/// while injected probes keep their short clamp. The shared scan deadline still
+/// bounds the total.
+pub(crate) const CRAWL_TIMEOUT: Duration = Duration::from_secs(10);
+/// Largest single discovery body requested. Static bundles and generated pages
+/// can exceed the old 32 KiB protocol-probe limit.
+pub(crate) const CRAWL_BODY_LIMIT: usize = 2 * 1024 * 1024;
+/// Some servers emit a stale `Content-Length` for generated pages (notably static
+/// directory indexes) and then close the connection after sending the complete
+/// document. A bounded shortfall at EOF is therefore accepted so the received
+/// bytes can still be analysed; extra bytes are never ignored, and a large or
+/// unresolved shortfall still rejects the response.
+const MAX_CONTENT_LENGTH_SHORTFALL: usize = 4096;
 #[derive(Default)]
 struct Response {
     request_wire: Vec<u8>,
@@ -235,6 +249,17 @@ fn parse_message_bounded(
     eof: bool,
     body_limit: usize,
 ) -> Option<Response> {
+    parse_message_bounded_with(bytes, header_only, eof, body_limit, false)
+}
+/// `accept_short_body` allows a bounded `Content-Length` shortfall at EOF for
+/// discovery page fetches; probes and protocol sessions stay strict.
+fn parse_message_bounded_with(
+    bytes: &[u8],
+    header_only: bool,
+    eof: bool,
+    body_limit: usize,
+    accept_short_body: bool,
+) -> Option<Response> {
     let end = bytes.windows(4).position(|w| w == b"\r\n\r\n")?;
     if end > 16384 {
         return None;
@@ -390,7 +415,15 @@ fn parse_message_bounded(
             return None;
         }
         let length = length.parse::<usize>().ok()?;
-        if length > body_limit || body.len() != length {
+        if length > body_limit {
+            return None;
+        }
+        if body.len() != length
+            && !(accept_short_body
+                && eof
+                && body.len() < length
+                && length - body.len() <= MAX_CONTENT_LENGTH_SHORTFALL)
+        {
             return None;
         }
     } else if !eof || body.len() > body_limit {
@@ -420,6 +453,7 @@ fn parse_message_bounded(
         bitcoin_request_id: None,
     })
 }
+#[allow(clippy::too_many_arguments)]
 fn request(
     address: SocketAddr,
     target: &crate::targets::Target,
@@ -428,6 +462,7 @@ fn request(
     request_target: (Method, &str, bool, bool),
     timeout: Duration,
     active: &mut dyn FnMut() -> bool,
+    accept_short_body: bool,
 ) -> Result<Response, String> {
     let body_limit = if request_target.0 == Method::MetricsGet {
         1_048_576
@@ -444,6 +479,7 @@ fn request(
             timeout,
             connect_timeout: timeout,
             body_limit,
+            accept_short_body,
         },
         active,
     )
@@ -452,6 +488,9 @@ struct RequestBudget {
     timeout: Duration,
     connect_timeout: Duration,
     body_limit: usize,
+    /// Discovery pages tolerate a small `Content-Length` shortfall at EOF;
+    /// probes use the default strict parsing.
+    accept_short_body: bool,
 }
 fn request_with_budget(
     address: SocketAddr,
@@ -723,15 +762,23 @@ fn request_with_budget(
         if method.head() && bytes.windows(4).any(|w| w == b"\r\n\r\n") {
             break;
         }
-        if parse_message_bounded(&bytes, false, false, body_limit).is_some() {
+        if parse_message_bounded_with(&bytes, false, false, body_limit, budget.accept_short_body)
+            .is_some()
+        {
             break;
         }
     }
     if !active() {
         return Err("HTTP diagnostic cancelled".into());
     }
-    let mut response = parse_message_bounded(&bytes, method.head(), eof, body_limit)
-        .ok_or("HTTP response was incomplete or exceeded parser bounds")?;
+    let mut response = parse_message_bounded_with(
+        &bytes,
+        method.head(),
+        eof,
+        body_limit,
+        budget.accept_short_body,
+    )
+    .ok_or("HTTP response was incomplete or exceeded parser bounds")?;
     response.request_wire = wire;
     response.response_wire = bytes;
     response.request_time = request_time;
@@ -783,6 +830,7 @@ pub(crate) fn selected_resource(
         ),
         remaining.min(Duration::from_millis(350)),
         active,
+        false,
     )
     .map_err(|_| Error::InvalidResponse)?;
     Ok(SelectedResource {
@@ -830,6 +878,7 @@ pub(crate) fn selected_metrics(
         (Method::MetricsGet, "/metrics", false, false),
         budget,
         active,
+        false,
     )
     .map_err(|_| Error::InvalidResponse)?;
     Ok(SelectedResource {
@@ -1157,7 +1206,7 @@ pub(crate) fn browser_resource(
     let timeout = deadline
         .checked_duration_since(Instant::now())
         .ok_or(Error::Deadline)?
-        .min(Duration::from_secs(2));
+        .min(CRAWL_TIMEOUT);
     let target = crate::targets::Target {
         host: endpoint.host.into(),
         scheme: Some(if endpoint.tls { "https" } else { "http" }.into()),
@@ -1174,6 +1223,7 @@ pub(crate) fn browser_resource(
             timeout,
             connect_timeout: timeout.min(Duration::from_millis(250)),
             body_limit,
+            accept_short_body: false,
         },
         active,
     )
@@ -1223,6 +1273,89 @@ fn workflow_request(
     budget: Duration,
     active: &mut dyn FnMut() -> bool,
 ) -> Result<WorkflowResponse, crate::native_wire::Error> {
+    workflow_request_capped(
+        endpoint,
+        path,
+        method,
+        budget,
+        Duration::from_millis(350),
+        false,
+        active,
+    )
+}
+
+/// A discovery GET for a page the crawler intends to analyse. Page documents are
+/// generated dynamically and may be materially slower than a static asset; a
+/// directory index that performs blocking file-system work can take seconds.
+/// Probes keep the short 350 ms clamp, while discovery may use up to
+/// [`CRAWL_TIMEOUT`] or the remaining shared deadline, whichever is smaller.
+pub(crate) fn crawl_resource(
+    endpoint: crate::native_wire::Endpoint<'_>,
+    path: &str,
+    body_limit: usize,
+    deadline: Instant,
+    active: &mut dyn FnMut() -> bool,
+) -> Result<WorkflowResponse, crate::native_wire::Error> {
+    use crate::native_wire::Error;
+    if !endpoint.is_unicast()
+        || !(1024..=CRAWL_BODY_LIMIT).contains(&body_limit)
+        || !path.starts_with('/')
+        || path.starts_with("//")
+        || path.len() > 1024
+        || !path.bytes().all(|b| b.is_ascii_graphic())
+        || path.contains(['#', '\\'])
+    {
+        return Err(Error::InvalidResponse);
+    }
+    let timeout = deadline
+        .checked_duration_since(Instant::now())
+        .ok_or(Error::Deadline)?
+        .min(CRAWL_TIMEOUT);
+    let target = crate::targets::Target {
+        host: endpoint.host.into(),
+        scheme: Some(if endpoint.tls { "https" } else { "http" }.into()),
+        port: Some(endpoint.address.port()),
+        path: path.into(),
+    };
+    let response = request_with_budget(
+        endpoint.address,
+        &target,
+        if endpoint.tls { "https" } else { "http" },
+        endpoint.interface,
+        (Method::Get, path, false, false),
+        RequestBudget {
+            timeout,
+            connect_timeout: timeout.min(Duration::from_millis(250)),
+            body_limit,
+            accept_short_body: true,
+        },
+        active,
+    )
+    .map_err(|_| Error::InvalidResponse)?;
+    if !active() {
+        return Err(Error::Cancelled);
+    }
+    Ok(WorkflowResponse {
+        request_wire: response.request_wire,
+        response_wire: response.response_wire,
+        collected_bytes: response.collected_bytes,
+        status: response.status,
+        headers: response.headers,
+        ambiguous: response.ambiguous_headers,
+        cookies: response.cookies,
+        body: response.body,
+    })
+}
+
+fn workflow_request_capped(
+    endpoint: crate::native_wire::Endpoint<'_>,
+    path: &str,
+    method: Method,
+    budget: Duration,
+    cap: Duration,
+    accept_short_body: bool,
+    active: &mut dyn FnMut() -> bool,
+) -> Result<WorkflowResponse, crate::native_wire::Error> {
     use crate::native_wire::Error;
     let target = crate::targets::Target {
         host: endpoint.host.into(),
@@ -1236,8 +1369,9 @@ fn workflow_request(
         if endpoint.tls { "https" } else { "http" },
         endpoint.interface,
         (method, path, false, false),
-        budget.min(Duration::from_millis(350)),
+        budget.min(cap),
         active,
+        accept_short_body,
     )
     .map_err(|_| Error::InvalidResponse)?;
     if !active() {
@@ -1649,6 +1783,7 @@ pub fn run(
             (method, path, origin, false),
             budget,
             &mut active,
+            false,
         ) {
             Ok(value) => {
                 timings.observe(
@@ -2326,6 +2461,7 @@ pub fn run(
                 (Method::Get, target.path.as_str(), false, true),
                 budget,
                 &mut active,
+                false,
             )
             .ok()
             .and_then(|response| {

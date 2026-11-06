@@ -341,7 +341,7 @@ mod service_fixture {
     use std::{
         io::{BufRead, BufReader},
         os::unix::process::CommandExt,
-        process::{Child, Command, Stdio},
+        process::{Child, Stdio},
     };
     unsafe extern "C" {
         fn kill(pid: i32, signal: i32) -> i32;
@@ -376,11 +376,7 @@ mod service_fixture {
         let path = if let Ok(path) = std::env::var("CUMO_SMB_FIXTURE_CONFIG") {
             path
         } else {
-            let child = Command::new("python3")
-                .arg(concat!(
-                    env!("CARGO_MANIFEST_DIR"),
-                    "/tests/helpers/native_smb_private_fixture.py"
-                ))
+            let child = crate::test_peer::command("smb")
                 .arg("--serve")
                 .process_group(0)
                 .stdin(Stdio::piped())

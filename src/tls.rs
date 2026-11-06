@@ -1487,7 +1487,7 @@ mod inventory_tests {
 mod trust_tests {
     use super::*;
     #[test]
-    #[ignore = "requires openssl, python3 and loopback TLS sockets"]
+    #[ignore = "requires openssl, cumo-dev and loopback TLS sockets"]
     fn tls_unexpected_transport_eof_is_an_error_instead_of_a_clean_message_boundary() {
         use std::{
             io::BufRead,
@@ -1516,17 +1516,8 @@ mod trust_tests {
             .output()
             .unwrap();
         assert!(generated.status.success());
-        let program = r#"
-import os,socket,ssl
-c=ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER);c.load_cert_chain('cert.pem','key.pem')
-s=socket.socket();s.bind(('127.0.0.1',0));s.listen(1);s.settimeout(5)
-print(s.getsockname()[1],flush=True)
-x,_=s.accept();x.settimeout(3)
-t=c.wrap_socket(x,server_side=True);t.sendall(b'fixture')
-os.close(t.detach())
-"#;
-        let mut child = Command::new("python3")
-            .args(["-c", program])
+        let cumo_fixture_mode = "eof";
+        let mut child = crate::test_peer::command(cumo_fixture_mode)
             .current_dir(&directory)
             .stdout(Stdio::piped())
             .spawn()
@@ -1597,7 +1588,7 @@ os.close(t.detach())
         assert!(validate_ca_certificates("").is_ok());
     }
     #[test]
-    #[ignore = "requires openssl, python3 and loopback sockets"]
+    #[ignore = "requires openssl, cumo-dev and loopback sockets"]
     fn assessment_ca_verifies_dns_and_ip_without_changing_system_trust() {
         use std::io::BufRead;
         use std::process::{Command, Stdio};
@@ -1629,20 +1620,8 @@ os.close(t.detach())
         assert!(generated.status.success());
         let ca = std::fs::read_to_string(dir.join("cert.pem")).unwrap();
         validate_ca_certificates(&ca).unwrap();
-        let script = r#"
-import socket,ssl
-ctx=ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
-ctx.load_cert_chain('cert.pem','key.pem')
-s=socket.socket();s.bind(('127.0.0.1',0));s.listen(4);s.settimeout(10)
-print(s.getsockname()[1],flush=True)
-for _ in range(4):
- c,_=s.accept()
- try:
-  with ctx.wrap_socket(c,server_side=True) as t: t.recv(1)
- except ssl.SSLError: c.close()
-"#;
-        let mut child = Command::new("python3")
-            .args(["-c", script])
+        let cumo_fixture_mode = "trust";
+        let mut child = crate::test_peer::command(cumo_fixture_mode)
             .current_dir(&dir)
             .stdout(Stdio::piped())
             .spawn()

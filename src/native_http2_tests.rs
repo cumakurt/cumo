@@ -155,7 +155,7 @@ fn failed_handshake_is_unassessed_and_uses_one_connection() {
 }
 
 #[test]
-#[ignore = "requires openssl, python3 and loopback TLS sockets"]
+#[ignore = "requires openssl, cumo-dev and loopback TLS sockets"]
 fn alpn_fixture_classifies_h2_as_unassessed_without_sending_application_data() {
     use std::{
         io::BufRead,
@@ -183,20 +183,8 @@ fn alpn_fixture_classifies_h2_as_unassessed_without_sending_application_data() {
         .output()
         .unwrap();
     assert!(generated.status.success());
-    let program = r#"
-import socket,ssl
-s=socket.socket();s.bind(('127.0.0.1',0));s.listen(2);s.settimeout(5)
-print(s.getsockname()[1],flush=True)
-for protocols,expected in [(['h2'],'h2'),(['http/1.1'],'http/1.1')]:
- c=ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER);c.load_cert_chain('cert.pem','key.pem');c.set_alpn_protocols(protocols)
- x,_=s.accept();x.settimeout(3)
- with c.wrap_socket(x,server_side=True) as t:
-  assert t.selected_alpn_protocol()==expected,(expected,t.selected_alpn_protocol())
-  try: assert t.recv(1)==b'', 'unexpected application data'
-  except (BrokenPipeError,ConnectionResetError,ssl.SSLEOFError): pass
-"#;
-    let mut child = Command::new("python3")
-        .args(["-c", program])
+    let cumo_fixture_mode = "http2";
+    let mut child = crate::test_peer::command(cumo_fixture_mode)
         .current_dir(&directory)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())

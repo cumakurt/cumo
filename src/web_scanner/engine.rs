@@ -151,7 +151,12 @@ impl State<'_> {
             None
         };
         self.live_phase("detection");
-        self.verify_phase(super::rules::Phase::DiscoveredInput, endpoint, deadline, active);
+        self.verify_phase(
+            super::rules::Phase::DiscoveredInput,
+            endpoint,
+            deadline,
+            active,
+        );
         if let Some(inventory) = inventory {
             self.report.surfaces = inventory;
         }
@@ -168,7 +173,12 @@ impl State<'_> {
             return;
         }
         self.declared_checks_done = true;
-        self.verify_phase(super::rules::Phase::DeclaredFixture, endpoint, deadline, active);
+        self.verify_phase(
+            super::rules::Phase::DeclaredFixture,
+            endpoint,
+            deadline,
+            active,
+        );
         self.live_check(None);
     }
 
@@ -181,7 +191,9 @@ impl State<'_> {
     ) {
         use super::rules::Detector;
         for detector in Detector::ALL {
-            if detector.phase() != phase || !detector.runnable(self.config, self.transport.is_some()) {
+            if detector.phase() != phase
+                || !detector.runnable(self.config, self.transport.is_some())
+            {
                 continue;
             }
             self.live_check(Some(detector.live_id()));
@@ -189,8 +201,12 @@ impl State<'_> {
                 Detector::Reflection => self.verify(endpoint, deadline, active),
                 Detector::Markup => self.verify_markup(endpoint, deadline, active),
                 Detector::Sql => self.verify_sql(endpoint, deadline, active),
-                Detector::SqlBoolean => self.verify_sql_diff_family(endpoint, SqlDiffFamily::Boolean, deadline, active),
-                Detector::SqlTiming => self.verify_sql_diff_family(endpoint, SqlDiffFamily::Timing, deadline, active),
+                Detector::SqlBoolean => {
+                    self.verify_sql_diff_family(endpoint, SqlDiffFamily::Boolean, deadline, active)
+                }
+                Detector::SqlTiming => {
+                    self.verify_sql_diff_family(endpoint, SqlDiffFamily::Timing, deadline, active)
+                }
                 Detector::Traversal => self.verify_traversal(endpoint, deadline, active),
                 Detector::Template => self.verify_template(endpoint, deadline, active),
                 Detector::Nosql => self.verify_nosql(endpoint, deadline, active),
@@ -285,10 +301,14 @@ impl State<'_> {
                 let cancelled = &cancelled;
                 handles.push(scope.spawn(move || {
                     let _pacing = crate::scan_runtime::live::enter(pacing);
-                    let response = crate::native_http::browser_resource(
+                    // Prefetch is the discovery fetch for full-site crawls, so it must
+                    // share the serial crawl's tolerance for a response body that ends
+                    // before its declared Content-Length. Strict asset framing would
+                    // cache a transport error and permanently miss the page.
+                    let response = crate::native_http::crawl_resource(
                         endpoint,
                         &path,
-                        1048576,
+                        1024 * 1024,
                         deadline,
                         &mut || !cancelled.load(std::sync::atomic::Ordering::Acquire),
                     );
@@ -352,6 +372,7 @@ impl State<'_> {
                 self.config,
                 endpoint,
                 &job.path,
+                job.kind,
                 deadline,
                 active,
             )
@@ -500,6 +521,10 @@ impl State<'_> {
             return None;
         }
         self.report.coverage.admitted += 1;
+        // Metadata jobs are queued outside the frontier. Mark the path so the
+        // built-in directory corpus cannot re-admit `/robots.txt` or
+        // `/sitemap.xml` as an ordinary page and create a duplicate page identity.
+        self.frontier.seen.insert(frontier::hash(&path));
         Some(Job::new(path, 0, "seed", kind))
     }
     fn consume(&mut self, job: &Job, response: Response) {
@@ -1126,8 +1151,14 @@ impl State<'_> {
                 }
                 self.report.requests += 1;
                 self.report.coverage.maintenance_requests += 1;
-                let response =
-                    fetch_resource(&mut self.report, self.config, endpoint, &path, deadline, active);
+                let response = fetch_probe_resource(
+                    &mut self.report,
+                    self.config,
+                    endpoint,
+                    &path,
+                    deadline,
+                    active,
+                );
                 let response = match response {
                     Ok(response) => response,
                     Err(_) => {
@@ -1348,8 +1379,14 @@ impl State<'_> {
                 }
                 self.report.requests += 1;
                 self.report.coverage.maintenance_requests += 1;
-                let response =
-                    fetch_resource(&mut self.report, self.config, endpoint, &path, deadline, active);
+                let response = fetch_probe_resource(
+                    &mut self.report,
+                    self.config,
+                    endpoint,
+                    &path,
+                    deadline,
+                    active,
+                );
                 let response = match response {
                     Ok(response) => response,
                     Err(_) => {
@@ -1571,8 +1608,14 @@ impl State<'_> {
                 }
                 self.report.requests += 1;
                 self.report.coverage.maintenance_requests += 1;
-                let response =
-                    fetch_resource(&mut self.report, self.config, endpoint, &path, deadline, active);
+                let response = fetch_probe_resource(
+                    &mut self.report,
+                    self.config,
+                    endpoint,
+                    &path,
+                    deadline,
+                    active,
+                );
                 let response = match response {
                     Ok(response) => response,
                     Err(_) => {
@@ -1820,7 +1863,7 @@ impl State<'_> {
                     let started = Instant::now();
                     self.report.requests += 1;
                     self.report.coverage.maintenance_requests += 1;
-                    let response = fetch_resource(
+                    let response = fetch_probe_resource(
                         &mut self.report,
                         self.config,
                         endpoint,
@@ -2076,8 +2119,14 @@ impl State<'_> {
                     }
                     report.requests += 1;
                     report.coverage.maintenance_requests += 1;
-                    let response =
-                        fetch_resource(report, self.config, endpoint, &path, deadline, active);
+                    let response = fetch_probe_resource(
+                        report,
+                        self.config,
+                        endpoint,
+                        &path,
+                        deadline,
+                        active,
+                    );
                     let response = match response {
                         Ok(response) => response,
                         Err(_) => {
@@ -2276,8 +2325,14 @@ impl State<'_> {
                     }
                     report.requests += 1;
                     report.coverage.maintenance_requests += 1;
-                    let response =
-                        fetch_resource(report, self.config, endpoint, &path, deadline, active);
+                    let response = fetch_probe_resource(
+                        report,
+                        self.config,
+                        endpoint,
+                        &path,
+                        deadline,
+                        active,
+                    );
                     let response = match response {
                         Ok(response) => response,
                         Err(_) => {
@@ -2484,8 +2539,14 @@ impl State<'_> {
                     }
                     report.requests += 1;
                     report.coverage.maintenance_requests += 1;
-                    let response =
-                        fetch_resource(report, self.config, endpoint, &path, deadline, active);
+                    let response = fetch_probe_resource(
+                        report,
+                        self.config,
+                        endpoint,
+                        &path,
+                        deadline,
+                        active,
+                    );
                     let response = match response {
                         Ok(response) => response,
                         Err(_) => {
@@ -2685,8 +2746,14 @@ impl State<'_> {
                     }
                     report.requests += 1;
                     report.coverage.maintenance_requests += 1;
-                    let response =
-                        fetch_resource(report, self.config, endpoint, &path, deadline, active);
+                    let response = fetch_probe_resource(
+                        report,
+                        self.config,
+                        endpoint,
+                        &path,
+                        deadline,
+                        active,
+                    );
                     let response = match response {
                         Ok(response) => response,
                         Err(_) => {
@@ -2893,8 +2960,14 @@ impl State<'_> {
                 }
                 self.report.requests += 1;
                 self.report.coverage.maintenance_requests += 1;
-                let response =
-                    fetch_resource(&mut self.report, self.config, endpoint, &path, deadline, active);
+                let response = fetch_probe_resource(
+                    &mut self.report,
+                    self.config,
+                    endpoint,
+                    &path,
+                    deadline,
+                    active,
+                );
                 let response = match response {
                     Ok(response) => response,
                     Err(_) => {
@@ -4338,16 +4411,19 @@ enum ProbeFailure {
 // Reserve header space and charge failed reads conservatively against the same budget.
 fn response_allowance(report: &Report, config: &Config) -> usize {
     if config.full_site {
-        return 1048576;
+        return crate::native_http::CRAWL_BODY_LIMIT;
     }
     config
         .max_bytes
         .saturating_sub(report.bytes)
         .saturating_sub(report.coverage.unknown_body_reserve)
         .saturating_sub(16384)
-        .min(1048576)
+        .min(crate::native_http::CRAWL_BODY_LIMIT)
 }
-fn fetch_resource(
+/// Injected-probe fetch. Probes stay on the short workflow timeout and keep the
+/// strict parser: a probe response that is short of its declared length or
+/// otherwise framed differently is `not_assessed`, never analysed.
+fn fetch_probe_resource(
     report: &mut Report,
     config: &Config,
     endpoint: Endpoint<'_>,
@@ -4358,16 +4434,46 @@ fn fetch_resource(
     let response = if !config.full_site {
         crate::native_http::workflow_resource(endpoint, path, "GET", deadline, active)
     } else {
-        let allowance = response_allowance(report, config);
+        let allowance = response_allowance(report, config).min(1024 * 1024);
         if allowance < 1024 {
             return Err(crate::native_wire::Error::ByteLimit);
         }
         crate::native_http::browser_resource(endpoint, path, allowance, deadline, active)
     };
-    if let Ok(response) = &response {
-        if config.retain_http_evidence {
-            super::http_evidence::record(report, path, response);
-        }
+    if let Ok(response) = &response
+        && config.retain_http_evidence
+    {
+        super::http_evidence::record(report, path, response);
+    }
+    response
+}
+fn fetch_resource(
+    report: &mut Report,
+    config: &Config,
+    endpoint: Endpoint<'_>,
+    path: &str,
+    kind: Kind,
+    deadline: Instant,
+    active: &mut dyn FnMut() -> bool,
+) -> Result<Response, crate::native_wire::Error> {
+    // Discovery analyses the response itself, so it uses the remaining byte
+    // allowance (bounded by the crawl ceiling) rather than the short protocol
+    // probe limit. Assets get the larger ceiling because bundles are large.
+    let allowance = response_allowance(report, config);
+    let cap = if kind == Kind::Asset {
+        crate::native_http::CRAWL_BODY_LIMIT
+    } else {
+        1024 * 1024
+    };
+    let limit = allowance.min(cap);
+    if limit < 1024 {
+        return Err(crate::native_wire::Error::ByteLimit);
+    }
+    let response = crate::native_http::crawl_resource(endpoint, path, limit, deadline, active);
+    if let Ok(response) = &response
+        && config.retain_http_evidence
+    {
+        super::http_evidence::record(report, path, response);
     }
     response
 }
@@ -4398,7 +4504,7 @@ fn fetch_probe(
     }
     report.requests += 1;
     report.coverage.maintenance_requests += 1;
-    let response = fetch_resource(report, config, endpoint, path, deadline, active);
+    let response = fetch_probe_resource(report, config, endpoint, path, deadline, active);
     let response = match response {
         Ok(response) => response,
         Err(_) => {

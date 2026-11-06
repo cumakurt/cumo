@@ -3,7 +3,7 @@
 use std::{
     io::{BufRead, BufReader},
     os::unix::process::CommandExt,
-    process::{Child, Command, Stdio},
+    process::{Child, Stdio},
     time::{Duration, Instant},
 };
 unsafe extern "C" {
@@ -19,13 +19,8 @@ impl Fixture {
         let path = if let Ok(path) = std::env::var("CUMO_SMB_FIXTURE_CONFIG") {
             path
         } else {
-            let mut command = Command::new("python3");
-            command
-                .arg(concat!(
-                    env!("CARGO_MANIFEST_DIR"),
-                    "/tests/helpers/native_smb_private_fixture.py"
-                ))
-                .arg("--serve");
+            let mut command = crate::test_peer::command("smb");
+            command.arg("--serve");
             if server_admin {
                 command.arg("--server-admin");
             }

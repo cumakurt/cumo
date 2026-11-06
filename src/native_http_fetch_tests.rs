@@ -277,3 +277,85 @@ fn selected_https_keeps_tls_instead_of_sending_a_plaintext_get() {
     assert_eq!(rows[0].status, "not_assessed");
     assert!(crate::protocol_checks::validate(&rows));
 }
+
+/// Serve one raw HTTP response and close. Used to prove how a stale
+/// `Content-Length` is treated for discovery pages versus probes.
+fn serve_raw(listener: &TcpListener, expected_path: &str, raw: Vec<u8>) {
+    let mut socket = accept(listener);
+    let mut head = Vec::new();
+    while !head.ends_with(b"\r\n\r\n") {
+        let mut byte = [0];
+        socket.read_exact(&mut byte).unwrap();
+        head.push(byte[0]);
+        assert!(head.len() < 4096);
+    }
+    assert!(
+        String::from_utf8_lossy(&head).starts_with(&format!("GET {expected_path} HTTP/1.1\r\n"))
+    );
+    socket.write_all(&raw).unwrap();
+    let _ = socket.shutdown(std::net::Shutdown::Both);
+}
+
+#[test]
+fn discovery_pages_tolerate_a_bounded_content_length_shortfall_at_eof() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    let server = thread::spawn(move || {
+        serve_raw(
+            &listener,
+            "/listing/",
+            b"HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: 2048\r\nConnection: close\r\n\r\n<html><title>listing directory /listing/</title><a href=\"a\">a</a></html>".to_vec(),
+        );
+        serve_raw(
+            &listener,
+            "/huge-shortfall/",
+            b"HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: 900000\r\nConnection: close\r\n\r\n<html>short</html>".to_vec(),
+        );
+    });
+    let page = crate::native_http::crawl_resource(
+        endpoint(address),
+        "/listing/",
+        65536,
+        Instant::now() + Duration::from_secs(2),
+        &mut || true,
+    )
+    .expect("bounded shortfall is accepted for discovery");
+    assert_eq!(page.status, 200);
+    assert!(String::from_utf8_lossy(&page.body).contains("listing directory"));
+    // A large shortfall remains unassessed even for discovery.
+    assert!(
+        crate::native_http::crawl_resource(
+            endpoint(address),
+            "/huge-shortfall/",
+            1_048_576,
+            Instant::now() + Duration::from_secs(2),
+            &mut || true,
+        )
+        .is_err()
+    );
+    server.join().unwrap();
+}
+
+#[test]
+fn injected_probes_stay_strict_about_content_length() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    let server = thread::spawn(move || {
+        serve_raw(
+            &listener,
+            "/probe",
+            b"HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 2048\r\nConnection: close\r\n\r\nshort".to_vec(),
+        );
+    });
+    assert!(
+        crate::native_http::workflow_resource(
+            endpoint(address),
+            "/probe",
+            "GET",
+            Instant::now() + Duration::from_secs(2),
+            &mut || true,
+        )
+        .is_err()
+    );
+    server.join().unwrap();
+}

@@ -94,7 +94,7 @@ fn plaintext_non_unicast_invalid_scope_and_cancellation_never_open_a_stream() {
     assert!(listener.accept().is_err());
 }
 #[test]
-#[ignore = "requires OpenSSL, Python and local TLS sockets"]
+#[ignore = "requires OpenSSL, cumo-dev and local TLS sockets"]
 fn iphttps_real_tls_uses_fixed_fallback_or_exact_scope_and_sends_no_ipv6_or_proxy_data() {
     use std::{
         io::{BufRead, BufReader},
@@ -142,38 +142,9 @@ fn iphttps_real_tls_uses_fixed_fallback_or_exact_scope_and_sends_no_ipv6_or_prox
             .unwrap()
             .success()
     );
-    let script = r#"
-import socket,ssl,sys
-context=ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER);context.num_tickets=0;context.load_cert_chain(sys.argv[1],sys.argv[2])
-listener=socket.socket();listener.bind(('127.0.0.1',0));listener.listen(4);listener.settimeout(5)
-port=listener.getsockname()[1];print(port,flush=True)
-for mode in range(6):
-    paths=['/IPHTTPS','/IPTLS'] if mode==0 else ['/IPHTTPS?token=PRIVATE'] if mode==1 else ['/IPTLS'] if mode==2 else ['/IPHTTPS']
-    for path in paths:
-        raw,_=listener.accept();raw.settimeout(3);secure=context.wrap_socket(raw,server_side=True);request=b''
-        while not request.endswith(b'\r\n\r\n'):
-            byte=secure.recv(1);assert byte;request+=byte;assert len(request)<4096
-        lines=request.decode('ascii').split('\r\n');assert lines[0]=='POST '+path+' HTTP/1.1'
-        headers=dict(line.split(': ',1) for line in lines[1:] if line)
-        assert headers['Host']=='selected.invalid:%d'%port
-        assert headers['Content-Length']=='18446744073709551615' and headers['Content-Type']=='application/octet-stream'
-        assert 'Authorization' not in headers and 'Cookie' not in headers
-        status=404 if mode==0 and path=='/IPHTTPS' else 302 if mode==5 else 200
-        extra=b'Content-Length: 0\r\n' if mode==1 or mode==3 or status!=200 else b''
-        server=b'Microsoft-IIS/10.0' if mode==3 else b'Microsoft-HTTPAPI/2.0'
-        if mode==4: extra=b'Content-Length: 18446744073709551615\r\nContent-Length: 18446744073709551615\r\n'
-        if mode==5: extra+=b'Location: https://192.0.2.44/PRIVATE\r\n'
-        secure.sendall(b'HTTP/1.1 '+str(status).encode()+b' Fixture\r\nServer: '+server+b'\r\n'+extra+b'\r\n')
-        try: assert secure.recv(1)==b'', 'unexpected entity body, IPv6 or tunnel data'
-        except (BrokenPipeError,ConnectionResetError,ssl.SSLEOFError): pass
-        secure.close()
-listener.settimeout(.1)
-try: listener.accept();raise AssertionError('unexpected retry, redirect or fallback')
-except socket.timeout: pass
-"#;
+    let cumo_fixture_mode = "iphttps";
     let mut running = Running(
-        Command::new("python3")
-            .args(["-u", "-c", script])
+        crate::test_peer::command(cumo_fixture_mode)
             .arg(&cert)
             .arg(&key)
             .stdout(Stdio::piped())

@@ -251,53 +251,10 @@ fn rdp_cancellation_prevents_a_connection() {
     assert!(listener.accept().is_err());
 }
 #[test]
-#[ignore = "requires openssl, python3 and a loopback TLS socket"]
+#[ignore = "requires openssl, cumo-dev and a loopback TLS socket"]
 fn rdp_target_metadata_uses_real_tls_on_the_original_x224_connection_and_stops_before_type3() {
-    use std::{
-        io::BufRead,
-        process::{Command, Stdio},
-    };
-    let script = r#"
-import socket,ssl,subprocess,tempfile,os,sys
-with tempfile.TemporaryDirectory(prefix='cumo-rdp-tls-') as d:
- subprocess.run(['openssl','req','-x509','-newkey','ec','-pkeyopt','ec_paramgen_curve:prime256v1','-nodes','-days','1','-subj','/CN=localhost','-keyout',os.path.join(d,'key.pem'),'-out',os.path.join(d,'cert.pem')],check=True,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
- c=ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER);c.load_cert_chain(os.path.join(d,'cert.pem'),os.path.join(d,'key.pem'))
- s=socket.socket();s.bind(('127.0.0.1',0));s.listen(1);s.settimeout(5);print(s.getsockname()[1],flush=True)
- x,_=s.accept();x.settimeout(3)
- def receive(t,n):
-  b=b''
-  while len(b)<n:
-   part=t.recv(n-len(b));assert part,'truncated request';b+=part
-  return b
- assert receive(x,19)==bytes.fromhex('030000130ee00000000000010008000b000000')
- x.sendall(bytes.fromhex('030000130ed00000000100021b0800')+int(sys.argv[2]).to_bytes(4,'little'))
- with c.wrap_socket(x,server_side=True) as t:
-  prefix=receive(t,2);assert prefix[0]==0x30
-  size=prefix[1]
-  if size&128: size=int.from_bytes(receive(t,size&127),'big')
-  body=receive(t,size)
-  def one(b,tag):
-   assert b[0]==tag;length=b[1];at=2
-   if length&128:
-    count=length&127;length=int.from_bytes(b[at:at+count],'big');at+=count
-   assert len(b)>=at+length
-   return b[at:at+length],b[at+length:]
-  version,body=one(body,0xa0);assert version==bytes.fromhex('020106')
-  data,body=one(body,0xa1);assert not body, 'unexpected authInfo/pubKeyAuth/clientNonce'
-  data,tail=one(data,0x30);assert not tail
-  data,tail=one(data,0x30);assert not tail
-  data,tail=one(data,0xa0);assert not tail
-  token,tail=one(data,4);assert not tail
-  assert token[:12]==b'NTLMSSP\x00\x01\x00\x00\x00'
-  assert token[16:20]==b'\x00'*4 and token[24:28]==b'\x00'*4
-  response=bytes.fromhex(sys.argv[1]);t.sendall(response[:2]);t.sendall(response[2:])
-  try: assert t.recv(1)==b'', 'Type-3 or credentials unexpectedly sent'
-  except (ssl.SSLEOFError,ConnectionResetError,BrokenPipeError): pass
- s.settimeout(.05)
- try:
-  other,_=s.accept();other.close();raise AssertionError('unexpected second connection')
- except socket.timeout: pass
-"#;
+    use std::{io::BufRead, process::Stdio};
+    let cumo_fixture_mode = "rdp";
     for mode in 0..3 {
         let reply = response(
             &if mode == 1 {
@@ -309,8 +266,8 @@ with tempfile.TemporaryDirectory(prefix='cumo-rdp-tls-') as d:
         );
         let hex = reply.iter().map(|b| format!("{b:02x}")).collect::<String>();
         let protocol = if mode == 1 { "8" } else { "2" };
-        let mut child = Command::new("python3")
-            .args(["-c", script, &hex, protocol])
+        let mut child = crate::test_peer::command(cumo_fixture_mode)
+            .args([&hex, protocol])
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()
