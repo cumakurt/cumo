@@ -7,7 +7,7 @@ Production data used by Cumo:
 - `dictionaries/` — bundled credential dictionary profiles.
 - `cumo-reference-inventory.json` — embedded reference inventory for the unified rule catalog; runtime data is kept outside the optional documentation tree.
 - `cumo-reference-rules.json` — inert recovered rule catalog served by `/api/reference-rules` and used to regenerate typed PoC definitions.
-- `cumo-go-callback-overrides.json` — offline generation overlay for `tools/generate_poc_rules.py`.
+- `cumo-go-callback-overrides.json` — offline generation overlay for `cumo-dev generate-poc-rules`.
 - `vendor-vulnerability-catalog.json` — factual application/version/vulnerability metadata derived from an operator-supplied vendor database.
 - `vendor-version-fingerprints.json` — path/hash tables used only to corroborate a version for an already named application.
 
@@ -23,7 +23,17 @@ The embedded vendor data is third-party factual metadata. Cumo's AGPL-3.0-only l
 Typed rule behavior is Rust source under `src/poc.rs` / `src/poc_rules.rs`. Regenerate with:
 
 ```sh
-python3 tools/generate_poc_rules.py --check
+cargo run --offline --bin cumo-dev -- generate-poc-rules --check
 ```
 
 Original authorship and licensing remain with the recovered catalog authors. Cumo's AGPL-3.0-only license does not relicense imported third-party data.
+
+Developer metadata is also inert JSON:
+
+- `native-behavior-mappings.json` stores reviewed coverage bindings, not protocol code.
+- `native-brute-cohort.json` and generated `native-brute-bindings.json` describe credential adapters; unsupported backends remain explicit.
+- `native-work-plan-overrides.json` supplies reviewed implementation notes.
+- `native-validation-groups.json` selects exact ignored Rust tests for optional private fixture groups.
+- `tds-fixture-queries.json` contains a fixed read-only allowlist for the independent Rust TDS test peer.
+
+Generators, validation orchestration, installer regressions and protocol peers live in `tools/dev/` and compile as `cumo-dev`. No Python runtime is required. Run `cargo run --offline --bin cumo-dev -- help` for commands. The behavior inventory requires the exact reviewed 619-entry reference directory; a different system installation may lack identifiers and is rejected rather than silently changing coverage.
