@@ -131,6 +131,7 @@ impl Controller {
             external.pid.is_some() && external.applied != Some(metrics.tuning);
         metrics
     }
+    #[cfg(test)]
     pub(crate) fn acquire(self: &Arc<Self>) -> Result<Permit, String> {
         self.acquire_while(&mut || true)
     }
@@ -223,6 +224,13 @@ pub struct Operation {
     nested: bool,
 }
 pub fn operation() -> Result<Operation, String> {
+    operation_while(&mut || true)
+}
+/// Cancellable permit acquisition also stops probes waiting behind a live rate limit.
+pub fn operation_while(active: &mut dyn FnMut() -> bool) -> Result<Operation, String> {
+    if !active() {
+        return Err("Scan operation cancelled".into());
+    }
     let Some(control) = current() else {
         return Ok(Operation {
             permit: None,
@@ -236,7 +244,7 @@ pub fn operation() -> Result<Operation, String> {
             nested: true,
         });
     }
-    let permit = control.acquire()?;
+    let permit = control.acquire_while(active)?;
     DEPTH.with(|d| d.set(1));
     Ok(Operation {
         permit: Some(permit),
@@ -334,6 +342,31 @@ pub fn update(
 }
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn cancellable_operation_stops_while_waiting_for_a_pacing_permit() {
+        let control = super::Controller::new(super::Tuning {
+            operations_per_second: 1,
+            concurrency: 1,
+        });
+        control.signal("paused");
+        let copy = control.clone();
+        let (send, receive) = std::sync::mpsc::channel();
+        let worker = std::thread::spawn(move || {
+            let _context = super::enter(Some(copy));
+            let mut polls = 0;
+            let result = super::operation_while(&mut || {
+                polls += 1;
+                polls < 2
+            });
+            send.send(result.is_err()).unwrap();
+        });
+        let result = receive.recv_timeout(std::time::Duration::from_secs(2));
+        control.signal("stopped");
+        worker.join().unwrap();
+        assert!(result.unwrap());
+        assert_eq!(control.snapshot().started, 0);
+    }
+
     use super::*;
     #[test]
     fn waiting_for_lower_limit_keeps_polling_to_release_raw_probe_permits() {

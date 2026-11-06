@@ -757,7 +757,7 @@ with socket.socket() as listener:
     assert chunk
     request+=chunk
    assert request.split(b'\r\n',1)[0]==expected
-   body=b"<a href='child'>child</a>" if b'/app/ HTTP' in expected else b'child'
+   body=b"<a href='child'>child</a><script src='http://outside.invalid/private.js'></script><link rel='stylesheet' href='http://outside.invalid/private.css'>" if b'/app/ HTTP' in expected else b'child'
    peer.sendall(b'HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: '+str(len(body)).encode()+b'\r\nConnection: close\r\n\r\n'+body)
 "#;
     let mut child = Command::new("python3")
@@ -790,9 +790,30 @@ with socket.socket() as listener:
         &mut || true,
     );
     report.validate().unwrap();
-    assert_eq!(report.status, "complete");
+    assert_eq!(report.status, "limited");
+    assert!(report.coverage.rejected_scope > 0);
     assert_eq!(report.pages.len(), 2);
     assert!(report.origin.starts_with("https://localhost:"));
     assert_eq!(report.pages[1].path, "/app/child");
+    assert!(report.pages[0].checks.iter().any(|row| row.id == "native-web-mixed-content-script"));
+    assert!(report.pages[0].checks.iter().any(|row| row.id == "native-web-mixed-content-stylesheet"));
+    assert!(!serde_json::to_string(&report).unwrap().contains("outside.invalid"));
     assert!(fixture.child.as_mut().unwrap().wait().unwrap().success());
+}
+
+#[test]
+fn opted_in_wire_evidence_round_trips_with_separate_request_and_response() {
+    let server = Server::new();
+    let config = Config { enabled: true, retain_http_evidence: true, max_pages: 1, max_requests: 1, discover_robots: false, discover_sitemap: false, soft404_checks: false, ..Default::default() };
+    let report = run(server.endpoint(), "/json", true, "", &config, &mut || true);
+    assert_eq!(report.exchanges.len(), 1);
+    let exchange = &report.exchanges[0];
+    assert!(exchange.request.starts_with("GET /json HTTP/1.1\r\n"));
+    assert!(exchange.response_headers.starts_with("HTTP/1.1 200 Fixture"));
+    assert!(exchange.response_body.contains("openapi"));
+    assert_eq!(exchange.request_sha256.len(), 64);
+    report.validate().unwrap();
+    let restored: Report = serde_json::from_slice(&serde_json::to_vec(&report).unwrap()).unwrap();
+    assert_eq!(restored.exchanges[0].response_body, exchange.response_body);
+    assert_eq!(server.finish(), ["/json"]);
 }

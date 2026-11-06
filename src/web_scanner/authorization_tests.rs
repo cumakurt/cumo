@@ -461,6 +461,7 @@ fn forged_violation_import_is_rejected() {
     );
     assert_eq!(row.outcome, authorization::Outcome::UnexpectedlyAllowed);
     let mut report = Report {
+            exchanges: vec![],
         suggestions: vec![],
         full_site: false,
         version: 5,
@@ -507,6 +508,7 @@ fn forged_violation_import_is_rejected() {
         xpath: None,
         xxe: None,
         crlf: None,
+        redirect: None,
     };
     // A forged row whose observations do not support the violation is rejected.
     let mut forged = row.clone();
@@ -553,6 +555,7 @@ fn finding_identity_and_triage_are_stable() {
         true,
     );
     let report = Report {
+            exchanges: vec![],
         suggestions: vec![],
         full_site: false,
         version: 5,
@@ -604,6 +607,7 @@ fn finding_identity_and_triage_are_stable() {
         xpath: None,
         xxe: None,
         crlf: None,
+        redirect: None,
         bfla: None,
     };
     report.validate().unwrap();
@@ -1041,6 +1045,7 @@ fn bola_forged_violation_import_is_rejected() {
     );
     assert_eq!(row.outcome, authorization::Outcome::UnexpectedlyAllowed);
     let report = Report {
+            exchanges: vec![],
         suggestions: vec![],
         full_site: false,
         version: 5,
@@ -1092,6 +1097,7 @@ fn bola_forged_violation_import_is_rejected() {
         xpath: None,
         xxe: None,
         crlf: None,
+        redirect: None,
         bfla: None,
     };
     report.validate().unwrap();

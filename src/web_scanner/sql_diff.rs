@@ -112,11 +112,69 @@ impl Round {
     }
 }
 
+/// Context captured by new scans. An absent envelope identifies a legacy report;
+/// an envelope without a hash explicitly records unavailable/ambiguous metadata.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ResponseContext {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hash: Option<String>,
+}
+impl ResponseContext {
+    pub(super) fn observe(response: &crate::native_http::WorkflowResponse) -> Self {
+        let unavailable = Self { hash: None };
+        if response.ambiguous.contains("content-type") || response.ambiguous.contains("location") {
+            return unavailable;
+        }
+        let media = response.headers.get("content-type").map(|value| {
+            value
+                .split(';')
+                .next()
+                .unwrap_or("")
+                .trim()
+                .to_ascii_lowercase()
+        });
+        if media.as_ref().is_some_and(|value| {
+            value.len() > 128
+                || value.split_once('/').is_none_or(|(kind, subtype)| {
+                    [kind, subtype].iter().any(|part| {
+                        part.is_empty()
+                            || !part
+                                .bytes()
+                                .all(|b| b.is_ascii_alphanumeric() || b"!#$&^_.+-".contains(&b))
+                    })
+                })
+        }) {
+            return unavailable;
+        }
+        let location = response.headers.get("location");
+        if location.is_some_and(|value| value.len() > 8192 || value.chars().any(char::is_control))
+            || ((300..400).contains(&response.status) && location.is_none())
+        {
+            return unavailable;
+        }
+        // Only a digest is retained: redirect query strings may carry credentials.
+        Self {
+            hash: Some(crate::operations::hash(
+                format!(
+                    "cumo-sql-response-context-v1\0{}\0{}\0{}",
+                    media.as_deref().unwrap_or("<absent>"),
+                    (300..400).contains(&response.status),
+                    location.map(|value| value.trim()).unwrap_or("<absent>")
+                )
+                .as_bytes(),
+            )),
+        }
+    }
+}
+
 /// Where a probe value was echoed, plus the measured response time when applicable.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Observation {
     pub status: u16,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub response_context: Option<ResponseContext>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub body_hash: Option<String>,
     pub length: usize,
@@ -245,11 +303,18 @@ enum RoundStatus {
 }
 
 fn observation_matches(left: &Observation, right: &Observation) -> bool {
-    left.status == right.status && left.body_hash == right.body_hash
+    left.status == right.status
+        && left.body_hash == right.body_hash
+        && left.response_context == right.response_context
 }
 
 fn complete_with_hash(observation: &Observation) -> bool {
-    observation.complete && observation.body_hash.is_some()
+    observation.complete
+        && observation.body_hash.is_some()
+        && observation
+            .response_context
+            .as_ref()
+            .is_none_or(|context| context.hash.is_some())
 }
 
 fn boolean_round_status(round: &Round) -> RoundStatus {
@@ -282,6 +347,14 @@ fn boolean_round_status(round: &Round) -> RoundStatus {
         return RoundStatus::Unstable;
     }
     if baseline.payload_present || control.payload_present {
+        return RoundStatus::Fail;
+    }
+    // A JSON/HTML or login-redirect switch is a response-context difference, not
+    // evidence that SQL boolean classes separated within one comparable resource.
+    if [positive_a, negative_a, positive_b, negative_b]
+        .iter()
+        .any(|observation| observation.response_context != baseline.response_context)
+    {
         return RoundStatus::Fail;
     }
     // Independent markers within a class must produce one byte-identical body hash; a
@@ -338,6 +411,15 @@ fn timing_round_status(round: &Round) -> RoundStatus {
         return RoundStatus::Unstable;
     }
     if baseline.payload_present || control.payload_present {
+        return RoundStatus::Fail;
+    }
+    if [positive_a, negative_a, positive_b, negative_b]
+        .iter()
+        .any(|observation| {
+            observation.status != baseline.status
+                || observation.response_context != baseline.response_context
+        })
+    {
         return RoundStatus::Fail;
     }
     let Some(median) = baseline_median_ms(round) else {
@@ -495,7 +577,7 @@ fn observation_part(observation: &Option<Observation>) -> String {
 }
 
 fn observation_part_value(observation: &Observation) -> String {
-    format!(
+    let legacy = format!(
         "{}:{}:{}:{}:{}:{}",
         observation.status,
         observation.body_hash.as_deref().unwrap_or(""),
@@ -506,7 +588,14 @@ fn observation_part_value(observation: &Observation) -> String {
             .elapsed_ms
             .map(|ms| ms.to_string())
             .unwrap_or_default()
-    )
+    );
+    match &observation.response_context {
+        None => legacy,
+        Some(context) => format!(
+            "{legacy}:context:{}",
+            context.hash.as_deref().unwrap_or("unavailable")
+        ),
+    }
 }
 
 fn evidence(
@@ -569,6 +658,10 @@ fn valid_observation(observation: &Observation) -> bool {
             .as_ref()
             .is_none_or(|hash| digest(hash))
         && observation.elapsed_ms.is_none_or(|ms| ms <= 60_000)
+        && observation.response_context.as_ref().is_none_or(|context| {
+            context.hash.as_ref().is_none_or(|hash| digest(hash))
+                && (!observation.complete || context.hash.is_some())
+        })
 }
 
 fn valid_round(round: &Round, family: Family) -> bool {
@@ -667,6 +760,7 @@ mod tests {
     fn observation(seed: &str, complete: bool) -> Observation {
         Observation {
             status: 200,
+            response_context: None,
             body_hash: complete.then(|| crate::operations::hash(seed.as_bytes())),
             length: seed.len(),
             complete,
@@ -678,6 +772,7 @@ mod tests {
     fn timed(seed: &str, elapsed_ms: u64) -> Observation {
         Observation {
             status: 200,
+            response_context: None,
             body_hash: Some(crate::operations::hash(seed.as_bytes())),
             length: seed.len(),
             complete: true,
@@ -767,6 +862,132 @@ mod tests {
                 confidence: Confidence::Confirmed
             }
         );
+    }
+
+    fn set_context(round: &mut Round, seed: &str) {
+        for observation in [
+            &mut round.positive_a,
+            &mut round.negative_a,
+            &mut round.baseline,
+            &mut round.control,
+            &mut round.positive_b,
+            &mut round.negative_b,
+        ]
+        .into_iter()
+        .flatten()
+        {
+            observation.response_context = Some(ResponseContext {
+                hash: Some(crate::operations::hash(seed.as_bytes())),
+            });
+        }
+    }
+
+    #[test]
+    fn response_metadata_separation_cannot_confirm_boolean_or_timing_differentials() {
+        let mut round = boolean_round("true", "false");
+        set_context(&mut round, "application/json");
+        let positive = evaluate(&candidate(
+            Family::Boolean,
+            vec![round.clone(), round.clone()],
+        ));
+        assert_eq!(positive.confidence, Confidence::Confirmed);
+        for slot in [&mut round.positive_a, &mut round.positive_b] {
+            slot.as_mut().unwrap().response_context = Some(ResponseContext {
+                hash: Some(crate::operations::hash(b"text/html; login redirect")),
+            });
+        }
+        assert_ne!(
+            evaluate(&candidate(Family::Boolean, vec![round.clone(), round])).confidence,
+            Confidence::Confirmed
+        );
+        let mut timing = timing_round((220, 250), (8, 3));
+        set_context(&mut timing, "application/json");
+        timing.positive_a.as_mut().unwrap().status = 503;
+        timing.positive_b.as_mut().unwrap().status = 503;
+        assert_ne!(
+            evaluate(&candidate(Family::Timing, vec![timing.clone(), timing])).confidence,
+            Confidence::Confirmed
+        );
+    }
+
+    #[test]
+    fn response_context_normalizes_media_type_and_never_retains_redirect_values() {
+        use crate::native_http::WorkflowResponse;
+        let mut response = WorkflowResponse {
+            request_wire: Vec::new(),
+            response_wire: Vec::new(),
+            status: 302,
+            collected_bytes: 0,
+            headers: std::collections::BTreeMap::from([
+                ("content-type".into(), "Text/HTML; charset=UTF-8".into()),
+                (
+                    "location".into(),
+                    "/login?ticket=private-fixture-value".into(),
+                ),
+            ]),
+            ambiguous: Default::default(),
+            cookies: vec![],
+            body: vec![],
+        };
+        let context = ResponseContext::observe(&response);
+        assert!(context.hash.is_some());
+        assert!(
+            !serde_json::to_string(&context)
+                .unwrap()
+                .contains("private-fixture-value")
+        );
+        response
+            .headers
+            .insert("content-type".into(), "text/html; charset=ASCII".into());
+        assert_eq!(context, ResponseContext::observe(&response));
+        response
+            .headers
+            .insert("location".into(), "/login?ticket=changed".into());
+        assert_ne!(context, ResponseContext::observe(&response));
+        response.ambiguous.insert("location".into());
+        assert!(ResponseContext::observe(&response).hash.is_none());
+        response.ambiguous.clear();
+        response.headers.remove("location");
+        assert!(ResponseContext::observe(&response).hash.is_none());
+    }
+
+    #[test]
+    fn unavailable_live_metadata_is_explicit_and_cannot_confirm() {
+        let mut round = boolean_round("true", "false");
+        set_context(&mut round, "application/json");
+        let observation = round.positive_a.as_mut().unwrap();
+        observation.response_context = Some(ResponseContext { hash: None });
+        observation.complete = false;
+        observation.body_hash = None;
+        let result = evaluate(&candidate(Family::Boolean, vec![round.clone(), round]));
+        assert_eq!(result.confidence, Confidence::Unassessed);
+    }
+
+    #[test]
+    fn legacy_observation_imports_preserve_original_evidence_hash() {
+        let candidate = candidate(
+            Family::Boolean,
+            vec![
+                boolean_round("true", "false"),
+                boolean_round("true", "false"),
+            ],
+        );
+        let row = Row::assess("/search", "q", &candidate);
+        assert_eq!(
+            row.evidence_hash,
+            "5f9f8a489b1debe8de2b523df6bdeffdaaefad1403f5c293b6fbd1b36a6857aa"
+        );
+        let encoded = serde_json::to_string(&row).unwrap();
+        assert!(!encoded.contains("response_context"));
+        let restored: Row = serde_json::from_str(&encoded).unwrap();
+        let ledger = SqlDiff {
+            candidates: 1,
+            evaluated: 1,
+            omitted: 0,
+            confirmed: 1,
+            rows: vec![restored],
+        };
+        ledger.validate(|_| true).unwrap();
     }
 
     #[test]

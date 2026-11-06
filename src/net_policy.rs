@@ -361,6 +361,35 @@ pub fn tcp_connect(
     }
 }
 
+/// A liveness connection can stop once another independent probe confirms the host.
+/// Policy pacing remains identical to ordinary TCP discovery.
+pub fn tcp_connect_cancellable(
+    address: SocketAddr,
+    timeout: Duration,
+    interface: &str,
+    active: &mut dyn FnMut() -> bool,
+) -> Result<TcpStream, String> {
+    if !active() {
+        return Err("Liveness probe cancelled".into());
+    }
+    let _operation = crate::scan_runtime::live::operation_while(active)?;
+    if !active() {
+        return Err("Liveness probe cancelled".into());
+    }
+    let address = scoped_address(address.ip(), address.port(), interface)?;
+    if !interface.is_empty() {
+        validate_interface_name(interface)?;
+    }
+    #[cfg(target_os = "linux")]
+    {
+        linux_tcp_connect_cancellable(address, timeout, interface, active)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        tcp_connect(address, timeout, interface)
+    }
+}
+
 #[allow(dead_code)]
 pub fn udp_bind(interface: &str, ipv6: bool) -> Result<UdpSocket, String> {
     let bind = if ipv6 {
@@ -398,6 +427,16 @@ fn linux_tcp_connect(
     timeout: Duration,
     interface: &str,
 ) -> Result<TcpStream, String> {
+    linux_tcp_connect_cancellable(address, timeout, interface, &mut || true)
+}
+
+#[cfg(target_os = "linux")]
+fn linux_tcp_connect_cancellable(
+    address: SocketAddr,
+    timeout: Duration,
+    interface: &str,
+    active: &mut dyn FnMut() -> bool,
+) -> Result<TcpStream, String> {
     use std::os::fd::{AsRawFd, FromRawFd};
     let domain = match address {
         SocketAddr::V4(_) => 2,  // AF_INET
@@ -407,7 +446,9 @@ fn linux_tcp_connect(
     if fd < 0 {
         return Err("Failed to create TCP socket".into());
     }
-    if let Err(error) = bind_to_device(fd, interface) {
+    if !interface.is_empty()
+        && let Err(error) = bind_to_device(fd, interface)
+    {
         unsafe {
             sys::close(fd);
         }
@@ -422,7 +463,7 @@ fn linux_tcp_connect(
             return Err(err.to_string());
         }
     }
-    wait_connected(&stream, timeout)?;
+    wait_connected(&stream, timeout, active)?;
     stream.set_nonblocking(false).map_err(|e| e.to_string())?;
     Ok(stream)
 }
@@ -484,7 +525,11 @@ struct SockAddrIn6 {
 }
 
 #[cfg(target_os = "linux")]
-fn wait_connected(stream: &TcpStream, timeout: Duration) -> Result<(), String> {
+fn wait_connected(
+    stream: &TcpStream,
+    timeout: Duration,
+    active: &mut dyn FnMut() -> bool,
+) -> Result<(), String> {
     use std::os::fd::AsRawFd;
     let fd = stream.as_raw_fd();
     let mut pollfd = sys::PollFd {
@@ -492,13 +537,26 @@ fn wait_connected(stream: &TcpStream, timeout: Duration) -> Result<(), String> {
         events: 0x0004, // POLLOUT
         revents: 0,
     };
-    let millis = timeout.as_millis().min(i32::MAX as u128) as i32;
-    let ready = unsafe { sys::poll(&mut pollfd, 1usize, millis) };
-    if ready < 0 {
-        return Err("Interface-bound connect poll failed".into());
-    }
-    if ready == 0 {
-        return Err("Interface-bound connect timed out".into());
+    let deadline = std::time::Instant::now() + timeout;
+    loop {
+        if !active() {
+            return Err("Liveness probe cancelled".into());
+        }
+        let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+        if remaining.is_zero() {
+            return Err("Interface-bound connect timed out".into());
+        }
+        let millis = remaining.as_millis().clamp(1, 20) as i32;
+        let ready = unsafe { sys::poll(&mut pollfd, 1usize, millis) };
+        if ready < 0 {
+            if std::io::Error::last_os_error().kind() == std::io::ErrorKind::Interrupted {
+                continue;
+            }
+            return Err("Interface-bound connect poll failed".into());
+        }
+        if ready > 0 {
+            break;
+        }
     }
     let mut err: i32 = 0;
     let mut len = std::mem::size_of::<i32>() as u32;
@@ -511,8 +569,11 @@ fn wait_connected(stream: &TcpStream, timeout: Duration) -> Result<(), String> {
             &mut len,
         )
     };
-    if rc != 0 || err != 0 {
+    if rc != 0 {
         return Err("Interface-bound connect failed".into());
+    }
+    if err != 0 {
+        return Err(std::io::Error::from_raw_os_error(err).to_string());
     }
     Ok(())
 }
@@ -573,6 +634,32 @@ mod sys {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn cancellable_liveness_connect_preserves_peer_and_cancels_before_sending() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        assert!(
+            super::tcp_connect_cancellable(
+                address,
+                std::time::Duration::from_secs(1),
+                "",
+                &mut || false
+            )
+            .unwrap_err()
+            .contains("cancelled")
+        );
+        let stream = super::tcp_connect_cancellable(
+            address,
+            std::time::Duration::from_millis(200),
+            "",
+            &mut || true,
+        )
+        .unwrap();
+        assert_eq!(stream.peer_addr().unwrap(), address);
+        let (_, peer) = listener.accept().unwrap();
+        assert_eq!(peer, stream.local_addr().unwrap());
+    }
+
     use super::*;
 
     #[test]

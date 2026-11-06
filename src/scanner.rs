@@ -458,12 +458,19 @@ fn set_checked(store: &SharedStore, id: &str, checked: usize) -> Result<(), Stri
 }
 
 fn add_checked(store: &SharedStore, id: &str) -> Result<(), String> {
+    add_checked_count(store, id, 1)
+}
+fn add_checked_count(store: &SharedStore, id: &str, count: usize) -> Result<(), String> {
+    if count == 0 {
+        return Ok(());
+    }
     let mut db = lock_store(store)?;
     let Some(task) = db.workspace.tasks.iter_mut().find(|task| task.id == id) else {
         return Ok(());
     };
-    task.checked += 1;
-    let persist = task.checked % 1024 == 0;
+    let previous = task.checked;
+    task.checked = task.checked.saturating_add(count);
+    let persist = previous / 1024 != task.checked / 1024;
     db.task_progress(id);
     let snapshot = if persist {
         db.prepare_progress()?
@@ -560,32 +567,20 @@ fn confirm_alive_hosts(
     let done = AtomicUsize::new(0);
     // A single wide burst can lose ICMP replies and handshakes on wireless links.
     // Probe every host once with bounded concurrency, then retry only the hosts that
-    // were not confirmed with a smaller worker pool and echo-only probes. Empty
+    // were not confirmed with a smaller worker pool and the same probe methods. Empty
     // addresses cost one short read timeout per pass; live hosts are not skipped.
     let (mut alive, on_link) = liveness_pass(
         store, id, hosts, ports, settings, allow_icmp, timeout, 32, total, &done,
     )?;
-    let confirmed: std::collections::BTreeSet<String> =
+    let mut confirmed: std::collections::BTreeSet<String> =
         alive.iter().map(|(host, _)| host.clone()).collect();
-    // IPv4 neighbors that already resolved in the kernel ARP table are very likely
-    // live, even when their echo reply was lost. Retry only those on-link hosts a few
-    // times; a routed scope without ARP evidence keeps the previous single retry.
-    let retry_from_arp = !on_link.is_empty();
-    let mut pending: Vec<(String, IpAddr)> = if retry_from_arp {
-        on_link
-            .into_iter()
-            .filter(|(host, _)| !confirmed.contains(host))
-            .collect()
-    } else {
-        hosts
-            .iter()
-            .filter(|(host, _)| !confirmed.contains(host))
-            .cloned()
-            .collect()
-    };
-    let rounds = if retry_from_arp { 3 } else { 1 };
+    let neighbors: std::collections::BTreeSet<String> =
+        on_link.iter().map(|(host, _)| host.clone()).collect();
     let retry_timeout = timeout.min(Duration::from_millis(1000));
-    for _ in 0..rounds {
+    for round in 0..3 {
+        // Every unconfirmed target gets the first retry. Neighbor-cache hints may
+        // justify additional retries, never exclusion or positive classification.
+        let pending = liveness_retry_hosts(hosts, &confirmed, (round > 0).then_some(&neighbors));
         if pending.is_empty() {
             break;
         }
@@ -605,13 +600,10 @@ fn confirm_alive_hosts(
             total,
             &done,
         )?;
-        if found.is_empty() {
-            break;
+        for (host, _) in &found {
+            confirmed.insert(host.clone());
         }
-        let confirmed: std::collections::BTreeSet<String> =
-            found.iter().map(|(host, _)| host.clone()).collect();
         alive.extend(found);
-        pending.retain(|(host, _)| !confirmed.contains(host));
     }
     alive.sort_by(|left, right| left.0.cmp(&right.0));
     let skipped = total.saturating_sub(alive.len());
@@ -621,6 +613,20 @@ fn confirm_alive_hosts(
     ));
     lock_store(store)?.save()?;
     Ok(alive)
+}
+
+fn liveness_retry_hosts(
+    hosts: &[(String, IpAddr)],
+    confirmed: &std::collections::BTreeSet<String>,
+    neighbors: Option<&std::collections::BTreeSet<String>>,
+) -> ResolvedHosts {
+    hosts
+        .iter()
+        .filter(|(host, _)| {
+            !confirmed.contains(host) && neighbors.is_none_or(|neighbors| neighbors.contains(host))
+        })
+        .cloned()
+        .collect()
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -662,18 +668,20 @@ fn liveness_pass(
                     };
                     // Neighbor/ARP evidence is collected later and never substitutes
                     // for a correlated ICMP echo or a completed TCP handshake.
+                    let explicit_port = crate::targets::explicit_port(host).map(|port| [port]);
+                    let host_ports = explicit_port
+                        .as_ref()
+                        .map_or(probe_ports, |ports| ports.as_slice());
                     let (report, probed) = crate::advanced::check_host_on(
                         *ip,
-                        probe_ports,
+                        host_ports,
                         timeout,
                         allow_icmp,
                         &settings.network_interface,
                     );
-                    for _ in 0..probed {
-                        if let Err(error) = add_checked(store, id) {
-                            *failure.lock().unwrap() = Some(error);
-                            return;
-                        }
+                    if let Err(error) = add_checked_count(store, id, probed) {
+                        *failure.lock().unwrap() = Some(error);
+                        return;
                     }
                     let confirmed = report.outcome == "alive";
                     // A resolved kernel neighbor row means the address answered ARP
@@ -734,8 +742,11 @@ fn liveness_pass(
                                 db.workspace.tasks.iter_mut().find(|task| task.id == id)
                                 && task.status == "running"
                             {
-                                task.phase =
-                                    format!("host liveness · {}/{total}", finished.min(total));
+                                task.phase = if finished <= total {
+                                    format!("host liveness · {finished}/{total}")
+                                } else {
+                                    format!("host liveness · retry verification {}", finished-total)
+                                };
                             }
                             let snapshot = if finished.is_multiple_of(32) {
                                 db.prepare_progress()
@@ -2151,12 +2162,47 @@ fn analyze_open(
                                     &service.name,
                                 ));
                         if assessments && !printer_skip {
+                            // Corroborate an already named application version through
+                            // catalog digests. Bodies are hashed and discarded; the scan
+                            // holds the workspace lock, so this stays bounded and short.
+                            let mut vendor_hashes = std::collections::BTreeMap::new();
+                            if crate::vendor_catalog::probe::eligible(&service) {
+                                let tls = service.web_pages.iter().any(|page| page.scheme == "https")
+                                    || (service.name.eq_ignore_ascii_case("HTTPS"))
+                                    || matches!(port, 443 | 8443 | 9443);
+                                if let Some(observation) = crate::vendor_catalog::probe::run(
+                                    crate::native_wire::Endpoint {
+                                        address,
+                                        host: &endpoint.host,
+                                        interface: &task.network_interface,
+                                        tls,
+                                    },
+                                    &service,
+                                    settings.timeout_ms,
+                                    &mut || true,
+                                ) {
+                                    vendor_hashes = observation.hashes;
+                                    if !service
+                                        .fingerprint
+                                        .protocol_checks
+                                        .iter()
+                                        .any(|row| row.id == crate::vendor_catalog::probe::ROW_ID)
+                                    {
+                                        service.fingerprint.protocol_checks.push(observation.row);
+                                    }
+                                }
+                            }
                             let regenerated = {
                                 let (mut next, evaluated) = crate::vulnerability::analyze_mandatory_recorded(
                                     &endpoint.host, &service, custom_rules,
                                 );
                                 service.fingerprint.rule_evaluations = evaluated;
                                 next.extend(vulnerability_intel.analyze(&endpoint.host, &service));
+                                next.extend(crate::vendor_catalog::analyze_observed(
+                                    &endpoint.host,
+                                    &service,
+                                    &vendor_hashes,
+                                ));
                                 next.extend(osv_findings);
                                 next.extend(crate::safe_scan::findings(&endpoint.host, &service));
                                 next.extend(crate::protocol_checks::findings(
@@ -3302,6 +3348,7 @@ fn analyze_safe(
         );
         let mut findings = crate::safe_scan::findings(&endpoint.host, &service);
         findings.extend(catalog.analyze(&endpoint.host, &service));
+        findings.extend(crate::vendor_catalog::analyze(&endpoint.host, &service));
         upsert_service(store, id, &endpoint.host, service)?;
         let mut db = lock_store(store)?;
         if let Some(t) = db.workspace.tasks.iter_mut().find(|t| t.id == id)
@@ -3863,9 +3910,158 @@ pub fn verify_version_candidate(
     }
 }
 
+/// Recheck one vendor-catalog candidate without starting a scan.
+///
+/// The recorded location is re-fingerprinted and the catalog is evaluated again,
+/// including bounded digest corroboration. A passing recheck never rewrites the
+/// original evidence; the caller appends an outcome event.
+pub fn verify_vendor_candidate(
+    _store: &SharedStore,
+    finding: &Finding,
+) -> Result<(bool, String), String> {
+    let target = crate::targets::Target::parse(&finding.host)?;
+    let resolver = Resolver::start();
+    let ip = resolver.resolve(&target.host, finding.port)?;
+    let address = SocketAddr::new(ip, finding.port);
+    let mut service = probe(
+        address,
+        &finding.host,
+        Duration::from_secs(2),
+        "",
+        "",
+        &mut || true,
+    )?
+    .ok_or("Service unavailable; candidate verification is inconclusive")?;
+    service.fingerprint = crate::fingerprint::enrich(&finding.host, address, &service);
+    if service
+        .fingerprint
+        .errors
+        .iter()
+        .any(|error| !error.starts_with("No supported product signature"))
+    {
+        return Err(
+            "Current product/version could not be established; candidate verification is inconclusive"
+                .into(),
+        );
+    }
+    let mut hashes = std::collections::BTreeMap::new();
+    if crate::vendor_catalog::probe::eligible(&service) {
+        let tls = service.web_pages.iter().any(|page| page.scheme == "https")
+            || matches!(finding.port, 443 | 8443 | 9443);
+        if let Some(observation) = crate::vendor_catalog::probe::run(
+            crate::native_wire::Endpoint {
+                address,
+                host: &target.host,
+                interface: "",
+                tls,
+            },
+            &service,
+            2000,
+            &mut || true,
+        ) {
+            hashes = observation.hashes;
+        }
+    }
+    let found = crate::vendor_catalog::analyze_observed(&finding.host, &service, &hashes)
+        .into_iter()
+        .find(|candidate| candidate.rule_id == finding.rule_id);
+    if let Some(candidate) = found {
+        Ok((true, candidate.evidence))
+    } else {
+        Ok((false, "Freshly observed application version does not match this vendor catalog candidate. Version tables, vendor backports and applicability still require review; no automatic resolution was applied.".into()))
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn liveness_retry_does_not_drop_targets_without_neighbor_cache_entries() {
+        let hosts = vec![
+            ("cached".into(), "127.0.0.1".parse().unwrap()),
+            ("uncached".into(), "127.0.0.2".parse().unwrap()),
+            ("confirmed".into(), "127.0.0.3".parse().unwrap()),
+        ];
+        let confirmed = std::collections::BTreeSet::from(["confirmed".to_string()]);
+        let neighbors = std::collections::BTreeSet::from(["cached".to_string()]);
+        assert_eq!(
+            super::liveness_retry_hosts(&hosts, &confirmed, None).len(),
+            2
+        );
+        let later = super::liveness_retry_hosts(&hosts, &confirmed, Some(&neighbors));
+        assert_eq!(later.len(), 1);
+        assert_eq!(later[0].0, "cached");
+    }
+
     use super::*;
+    #[test]
+    fn liveness_gate_scans_only_confirmed_hosts_and_honors_explicit_url_ports() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let closed = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let closed_port = closed.local_addr().unwrap().port();
+        drop(closed);
+        let directory = std::env::temp_dir().join(crate::operations::id("cumo-liveness-gate"));
+        let mut db = Store::open(&directory).unwrap();
+        db.workspace.assurance.policy.enabled = true;
+        let fixture: serde_json::Value =
+            serde_json::from_str(include_str!("../examples/sample-tasks.json")).unwrap();
+        let mut task: Task = serde_json::from_value(fixture["tasks"][0].clone()).unwrap();
+        task.status = "running".into();
+        task.assets.clear();
+        task.findings.clear();
+        task.checked = 0;
+        task.total = 100;
+        let id = task.id.clone();
+        db.workspace.tasks.push(task);
+        let store = Arc::new(Mutex::new(db));
+        let mut settings = Settings::default();
+        settings.scan_mode = "socket".into();
+        settings.timeout_ms = 100;
+        settings.deep_analysis = false;
+        let host = format!("http://127.0.0.1:{port}/");
+        let hosts = vec![
+            (host.clone(), "127.0.0.1".parse().unwrap()),
+            ("127.0.0.2".into(), "127.0.0.2".parse().unwrap()),
+            ("0.0.0.0".into(), "0.0.0.0".parse().unwrap()),
+        ];
+        let live = confirm_alive_hosts(
+            &store,
+            &id,
+            &hosts,
+            &[closed_port],
+            &settings,
+            &crate::advanced::Options::default(),
+        )
+        .unwrap();
+        assert_eq!(live, vec![(host.clone(), "127.0.0.1".parse().unwrap())]);
+        let open = discover_open(&store, &id, &live, &[closed_port], &settings, "", false).unwrap();
+        assert_eq!(open.len(), 1);
+        assert_eq!(open[0].host, host);
+        assert_eq!(open[0].port, port);
+        let db = store.lock().unwrap();
+        let task = &db.workspace.tasks[0];
+        assert_eq!(task.assets.len(), 1);
+        assert_eq!(
+            task.assets[0].discovery.liveness.as_ref().unwrap().outcome,
+            "alive"
+        );
+        assert_eq!(
+            task.assets[0]
+                .discovery
+                .liveness
+                .as_ref()
+                .unwrap()
+                .icmp
+                .as_ref()
+                .unwrap()
+                .status,
+            "unavailable"
+        );
+        drop(db);
+        drop(store);
+        std::fs::remove_dir_all(directory).unwrap();
+    }
+
     #[test]
     fn selected_custom_port_profile_runs_during_analysis_and_survives_append_and_reload() {
         use std::io::{Read, Write};

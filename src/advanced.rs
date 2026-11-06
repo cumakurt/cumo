@@ -5,7 +5,7 @@ use std::{
     collections::BTreeSet,
     net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, UdpSocket},
     os::fd::FromRawFd,
-    sync::atomic::{AtomicU64, Ordering},
+    sync::atomic::{AtomicBool, AtomicU64, Ordering},
     time::{Duration, Instant},
 };
 
@@ -748,7 +748,7 @@ pub fn liveness_probe_budget(options: &Options, tcp_ports: &[u16]) -> usize {
     if !options.host_liveness {
         return 0;
     }
-    // ICMP attempt + TCP open-port probes (ARP is evidence-only and is not budgeted).
+    // First-pass ICMP + TCP probes. Retries can exceed this estimate; ARP is evidence-only.
     1 + liveness_tcp_ports(tcp_ports).len()
 }
 
@@ -1068,7 +1068,7 @@ fn method_alive(result: &PingResult) -> bool {
     result.status == "responded"
 }
 
-/// Strict host liveness: ICMP first, then TCP open-connect only.
+/// Strict host liveness: correlated ICMP and TCP open-connect race concurrently.
 /// Connection refused and ARP neighbor hints are recorded but never confirm alone.
 /// Returns `(report, probes_consumed)` for progress accounting.
 #[cfg(test)]
@@ -1087,65 +1087,123 @@ pub fn check_host_on(
     allow_icmp: bool,
     interface: &str,
 ) -> (LivenessReport, usize) {
-    let mut checked = 0usize;
-    let icmp = if allow_icmp {
-        checked += 1;
-        let mut result = ping_on(ip, timeout, interface);
-        if !method_alive(&result) {
-            // The first echo request may be lost while the neighbor cache resolves
-            // a cold entry or a wireless device is in power save. Space a bounded
-            // retry so the target has a chance to wake instead of reporting a live
-            // host as unconfirmed.
-            checked += 1;
-            std::thread::sleep(Duration::from_millis(150));
-            result = ping_on(ip, timeout, interface);
-        }
-        if method_alive(&result) {
-            return (
-                LivenessReport {
-                    outcome: "alive".into(),
-                    icmp: Some(result),
-                    tcp: None,
-                    arp: None,
-                },
-                checked,
-            );
-        }
-        Some(result)
-    } else {
-        Some(PingResult {
-            status: "unavailable".into(),
-            latency_ms: None,
-            evidence: "ICMP liveness skipped by the enforced central network policy".into(),
-        })
-    };
-
-    let probes = liveness_tcp_ports(tcp_ports);
-    let (tcp, tcp_checked) = tcp_open_liveness_on(ip, &probes, timeout, interface);
-    checked += tcp_checked;
-    if method_alive(&tcp) {
-        return (
-            LivenessReport {
-                outcome: "alive".into(),
-                icmp,
-                tcp: Some(tcp),
-                arp: None,
-            },
-            checked,
-        );
+    if !valid_liveness_target(ip) {
+        return (LivenessReport { outcome: "unconfirmed".into(), icmp: None,
+            tcp: Some(PingResult { status: "unavailable".into(), latency_ms: None,
+                evidence: "Unspecified, multicast and broadcast addresses cannot identify a live unicast host".into() }), arp: None }, 0);
     }
-
-    // ARP is evidence-only: stale neighbor rows must not invent live hosts.
-    let arp = Some(arp_evidence(ip));
+    let ports = liveness_tcp_ports(tcp_ports);
+    let (icmp, tcp, checked) = race_liveness(
+        allow_icmp,
+        &ports,
+        &|active| ping_on_cancellable(ip, timeout, interface, active),
+        &|port, active| {
+            crate::net_policy::tcp_connect_cancellable(
+                SocketAddr::new(ip, port),
+                timeout,
+                interface,
+                active,
+            )
+            .map(drop)
+        },
+    );
+    // Retries belong to the host scheduler, so a silent target does not pay
+    // for a second serial echo before the first pass can advance.
+    let confirmed = icmp.as_ref().is_some_and(method_alive) || method_alive(&tcp);
     (
         LivenessReport {
-            outcome: "unconfirmed".into(),
-            icmp,
+            outcome: if confirmed { "alive" } else { "unconfirmed" }.into(),
+            icmp: icmp.or_else(|| {
+                Some(PingResult {
+                    status: "unavailable".into(),
+                    latency_ms: None,
+                    evidence: "ICMP liveness skipped by the enforced central network policy".into(),
+                })
+            }),
             tcp: Some(tcp),
-            arp,
+            arp: (!confirmed).then(|| arp_evidence(ip)),
         },
         checked,
     )
+}
+
+fn valid_liveness_target(ip: IpAddr) -> bool {
+    !ip.is_unspecified() && !ip.is_multicast() && !matches!(ip,IpAddr::V4(ip) if ip.is_broadcast())
+}
+
+/// Bounded race: a correlated echo or completed handshake cancels silent peers.
+fn race_liveness(
+    allow_icmp: bool,
+    ports: &[u16],
+    ping: &(impl Fn(&mut dyn FnMut() -> bool) -> PingResult + Sync),
+    connect: &(impl Fn(u16, &mut dyn FnMut() -> bool) -> Result<(), String> + Sync),
+) -> (Option<PingResult>, PingResult, usize) {
+    let confirmed = AtomicBool::new(false);
+    let pacing = crate::scan_runtime::live::current();
+    let (icmp, results) = std::thread::scope(|scope| {
+        let echo = allow_icmp.then(|| {
+            scope.spawn(|| {
+                let _pacing = crate::scan_runtime::live::enter(pacing.clone());
+                let result = ping(&mut || !confirmed.load(Ordering::Acquire));
+                if method_alive(&result) {
+                    confirmed.store(true, Ordering::Release);
+                }
+                result
+            })
+        });
+        let probes = ports
+            .iter()
+            .map(|port| {
+                scope.spawn(|| {
+                    let _pacing = crate::scan_runtime::live::enter(pacing.clone());
+                    let started = Instant::now();
+                    let result = connect(*port, &mut || !confirmed.load(Ordering::Acquire));
+                    let latency = started.elapsed().as_secs_f64() * 1000.0;
+                    if result.is_ok() {
+                        confirmed.store(true, Ordering::Release);
+                    }
+                    (*port, result, latency)
+                })
+            })
+            .collect::<Vec<_>>();
+        (
+            echo.map(|worker| worker.join().expect("liveness echo worker")),
+            probes
+                .into_iter()
+                .map(|worker| worker.join().expect("liveness TCP worker"))
+                .collect::<Vec<_>>(),
+        )
+    });
+    let checked = usize::from(allow_icmp) + results.len();
+    let tcp = if let Some((port, _, latency)) = results.iter().find(|(_, result, _)| result.is_ok())
+    {
+        PingResult {
+            status: "responded".into(),
+            latency_ms: Some(*latency),
+            evidence: format!(
+                "TCP connect to port {port} succeeded; open service confirms the host"
+            ),
+        }
+    } else {
+        PingResult {
+            status: if ports.is_empty() {
+                "unavailable"
+            } else {
+                "unknown"
+            }
+            .into(),
+            latency_ms: None,
+            evidence: format!(
+                "No TCP handshake confirmed the host. Refused/reset responses and cancelled probes are inconclusive. {}",
+                results
+                    .iter()
+                    .map(|(port, result, _)| format!("{port}: {}", result.as_ref().unwrap_err()))
+                    .collect::<Vec<_>>()
+                    .join("; ")
+            ),
+        }
+    };
+    (icmp, tcp, checked)
 }
 
 /// Only a completed TCP handshake confirms liveness. Refused/reset is inconclusive.
@@ -1153,102 +1211,23 @@ pub fn check_host_on(
 fn tcp_open_liveness(ip: IpAddr, ports: &[u16], timeout: Duration) -> (PingResult, usize) {
     tcp_open_liveness_on(ip, ports, timeout, "")
 }
+#[cfg(test)]
 fn tcp_open_liveness_on(
     ip: IpAddr,
     ports: &[u16],
     timeout: Duration,
     interface: &str,
 ) -> (PingResult, usize) {
-    if ports.is_empty() {
-        return (
-            PingResult {
-                status: "unavailable".into(),
-                latency_ms: None,
-                evidence: "No TCP ports were selected for liveness probes".into(),
-            },
-            0,
-        );
-    }
-    let started = Instant::now();
-    let mut checked = 0usize;
-    let mut refused = Vec::new();
-    let mut last_error = String::new();
-    // One silent port must not delay the remaining liveness candidates. Keep
-    // the task controller in each worker so policy and live pacing still apply.
-    let pacing = crate::scan_runtime::live::current();
-    let results = std::thread::scope(|scope| {
-        let handles: Vec<_> = ports
-            .iter()
-            .map(|port| {
-                let pacing = pacing.clone();
-                scope.spawn(move || {
-                    let _pacing = crate::scan_runtime::live::enter(pacing);
-                    (
-                        *port,
-                        crate::net_policy::tcp_connect(
-                            SocketAddr::new(ip, *port),
-                            timeout,
-                            interface,
-                        ),
-                    )
-                })
-            })
-            .collect();
-        handles
-            .into_iter()
-            .map(|handle| handle.join().expect("liveness worker"))
-            .collect::<Vec<_>>()
-    });
-    checked += results.len();
-    for (port, result) in results {
-        match result {
-            Ok(_) => {
-                return (
-                    PingResult {
-                        status: "responded".into(),
-                        latency_ms: Some(started.elapsed().as_secs_f64() * 1000.0),
-                        evidence: format!(
-                            "TCP connect to port {port} succeeded; open service confirms the host"
-                        ),
-                    },
-                    checked,
-                );
-            }
-            Err(error) if error.to_ascii_lowercase().contains("connection refused") => {
-                refused.push(port);
-            }
-            Err(error) => {
-                last_error = format!("port {port}: {error}");
-            }
-        }
-    }
-    let refused_note = if refused.is_empty() {
-        String::new()
-    } else {
-        format!(
-            " Ports {} refused the connection; resets alone are not treated as confirmation.",
-            refused
-                .iter()
-                .map(ToString::to_string)
-                .collect::<Vec<_>>()
-                .join(", ")
+    let (_, result, checked) = race_liveness(false, ports, &|_| unreachable!(), &|port, active| {
+        crate::net_policy::tcp_connect_cancellable(
+            SocketAddr::new(ip, port),
+            timeout,
+            interface,
+            active,
         )
-    };
-    (
-        PingResult {
-            status: "unknown".into(),
-            latency_ms: None,
-            evidence: format!(
-                "No open TCP liveness port among {}; last error: {last_error}.{refused_note}",
-                ports
-                    .iter()
-                    .map(ToString::to_string)
-                    .collect::<Vec<_>>()
-                    .join(", ")
-            ),
-        },
-        checked,
-    )
+        .map(drop)
+    });
+    (result, checked)
 }
 
 fn arp_evidence(ip: IpAddr) -> PingResult {
@@ -1799,8 +1778,43 @@ pub fn ping(ip: IpAddr, timeout: Duration) -> PingResult {
     ping_on(ip, timeout, "")
 }
 pub fn ping_on(ip: IpAddr, timeout: Duration, interface: &str) -> PingResult {
+    ping_on_cancellable(ip, timeout, interface, &mut || true)
+}
+fn correlated_echo(
+    ip: IpAddr,
+    source: IpAddr,
+    identifier: u16,
+    nonce: [u8; 8],
+    reply: &[u8],
+) -> bool {
+    source == ip
+        && reply.len() == 16
+        && reply[0] == if ip.is_ipv4() { 0 } else { 129 }
+        && reply[1] == 0
+        && reply[4..6] == identifier.to_be_bytes()
+        && reply[6..8] == [0, 1]
+        && reply[8..] == nonce
+        && (!ip.is_ipv4() || checksum(reply) == 0)
+}
+fn ping_on_cancellable(
+    ip: IpAddr,
+    timeout: Duration,
+    interface: &str,
+    active: &mut dyn FnMut() -> bool,
+) -> PingResult {
     let started = Instant::now();
     let result = (|| -> Result<(), std::io::Error> {
+        if !valid_liveness_target(ip) {
+            return Err(std::io::Error::other("Not a unicast host address"));
+        }
+        if !active() {
+            return Err(std::io::Error::other("Liveness probe cancelled"));
+        }
+        let _operation =
+            crate::scan_runtime::live::operation_while(active).map_err(std::io::Error::other)?;
+        if !active() {
+            return Err(std::io::Error::other("Liveness probe cancelled"));
+        }
         let fd = unsafe {
             socket(
                 if ip.is_ipv4() { 2 } else { 10 },
@@ -1819,7 +1833,8 @@ pub fn ping_on(ip: IpAddr, timeout: Duration, interface: &str) -> PingResult {
         socket.connect(
             crate::net_policy::scoped_address(ip, 0, interface).map_err(std::io::Error::other)?,
         )?;
-        let nonce = nonce();
+        let mut nonce = [0u8; 8];
+        std::io::Read::read_exact(&mut std::fs::File::open("/dev/urandom")?, &mut nonce)?;
         let mut packet = vec![if ip.is_ipv4() { 8 } else { 128 }, 0, 0, 0, 0, 0, 0, 1];
         packet.extend(nonce);
         if ip.is_ipv4() {
@@ -1827,22 +1842,34 @@ pub fn ping_on(ip: IpAddr, timeout: Duration, interface: &str) -> PingResult {
             packet[2..4].copy_from_slice(&c.to_be_bytes());
         }
         socket.send(&packet)?;
+        let identifier = socket.local_addr()?.port();
         let deadline = Instant::now() + timeout;
         let mut reply = [0u8; 2048];
-        while Instant::now() < deadline {
+        while Instant::now() < deadline && active() {
             socket.set_read_timeout(Some(
                 deadline
                     .saturating_duration_since(Instant::now())
+                    .min(Duration::from_millis(20))
                     .max(Duration::from_millis(1)),
             ))?;
-            let size = socket.recv(&mut reply)?;
-            if size >= 16
-                && reply[0] == if ip.is_ipv4() { 0 } else { 129 }
-                && reply[1] == 0
-                && reply[6..8] == [0, 1]
-                && reply[8..16] == nonce
-            {
-                return Ok(());
+            match socket.recv_from(&mut reply) {
+                Ok((size, source))
+                    if correlated_echo(ip, source.ip(), identifier, nonce, &reply[..size]) =>
+                {
+                    return Ok(());
+                }
+                Ok(_) => continue,
+                Err(error)
+                    if matches!(
+                        error.kind(),
+                        std::io::ErrorKind::Interrupted
+                            | std::io::ErrorKind::WouldBlock
+                            | std::io::ErrorKind::TimedOut
+                    ) =>
+                {
+                    continue;
+                }
+                Err(error) => return Err(error),
             }
         }
         Err(std::io::Error::new(
@@ -1877,6 +1904,149 @@ pub fn ping_on(ip: IpAddr, timeout: Duration, interface: &str) -> PingResult {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn correlated_echo_rejects_wrong_peer_identifier_nonce_type_and_trailing_bytes() {
+        let ip: IpAddr = "127.0.0.1".parse().unwrap();
+        let nonce = [7; 8];
+        let mut reply = vec![0, 0, 0, 0, 0x12, 0x34, 0, 1];
+        reply.extend(nonce);
+        let sum = checksum(&reply);
+        reply[2..4].copy_from_slice(&sum.to_be_bytes());
+        assert!(correlated_echo(ip, ip, 0x1234, nonce, &reply));
+        assert!(!correlated_echo(
+            ip,
+            "127.0.0.2".parse().unwrap(),
+            0x1234,
+            nonce,
+            &reply
+        ));
+        assert!(!correlated_echo(ip, ip, 0x4321, nonce, &reply));
+        assert!(!correlated_echo(ip, ip, 0x1234, [8; 8], &reply));
+        for index in [0, 1, 2, 6, 8] {
+            let mut forged = reply.clone();
+            forged[index] ^= 1;
+            assert!(!correlated_echo(ip, ip, 0x1234, nonce, &forged));
+        }
+        reply.push(0);
+        assert!(!correlated_echo(ip, ip, 0x1234, nonce, &reply));
+        let ip: IpAddr = "::1".parse().unwrap();
+        let mut reply = vec![129, 0, 0, 0, 0x12, 0x34, 0, 1];
+        reply.extend(nonce);
+        assert!(correlated_echo(ip, ip, 0x1234, nonce, &reply));
+    }
+    #[test]
+    fn non_unicast_addresses_never_become_live_hosts() {
+        for ip in ["0.0.0.0", "255.255.255.255", "224.0.0.1", "::", "ff02::1"] {
+            let (report, checked) =
+                check_host(ip.parse().unwrap(), &[80], Duration::from_millis(100), true);
+            assert_eq!(report.outcome, "unconfirmed");
+            assert_eq!(checked, 0);
+        }
+    }
+    #[test]
+    fn liveness_race_cancels_silent_peers_and_refused_ports_cannot_confirm() {
+        let (icmp, tcp, checked) = race_liveness(
+            true,
+            &[1, 2],
+            &|active| {
+                let deadline = Instant::now() + Duration::from_secs(2);
+                while active() && Instant::now() < deadline {
+                    std::thread::yield_now();
+                }
+                assert!(!active(), "Positive handshake did not cancel the echo wait");
+                PingResult {
+                    status: "unknown".into(),
+                    latency_ms: None,
+                    evidence: "Cancelled echo fixture".into(),
+                }
+            },
+            &|port, active| {
+                if port == 2 {
+                    return Ok(());
+                }
+                let deadline = Instant::now() + Duration::from_secs(2);
+                while active() && Instant::now() < deadline {
+                    std::thread::yield_now();
+                }
+                assert!(
+                    !active(),
+                    "Positive handshake did not cancel the other port"
+                );
+                Err("Liveness probe cancelled".into())
+            },
+        );
+        assert!(method_alive(&tcp));
+        assert!(!method_alive(&icmp.unwrap()));
+        assert_eq!(checked, 3);
+        let (_, tcp, _) = race_liveness(false, &[1, 2], &|_| unreachable!(), &|_, _| {
+            Err("Connection refused".into())
+        });
+        assert!(!method_alive(&tcp));
+    }
+    #[test]
+    fn correlated_echo_works_with_kernel_ping_socket_identifiers_on_loopback() {
+        for ip in ["127.0.0.1", "::1"] {
+            let result = ping(ip.parse().unwrap(), Duration::from_millis(200));
+            if result.status == "unavailable" {
+                eprintln!(
+                    "ICMP unavailable in this test environment: {}",
+                    result.evidence
+                );
+                continue;
+            }
+            assert_eq!(result.status, "responded", "{}", result.evidence);
+        }
+    }
+    #[test]
+    #[ignore = "Controlled timing benchmark; no external targets"]
+    fn liveness_race_timing_benchmark() {
+        let wait = Duration::from_millis(120);
+        let started = Instant::now();
+        std::thread::sleep(wait);
+        std::thread::sleep(Duration::from_millis(150));
+        std::thread::sleep(wait);
+        std::thread::sleep(wait);
+        let sequential = started.elapsed();
+        let started = Instant::now();
+        let (_, tcp, _) = race_liveness(
+            true,
+            &[1, 2, 3, 4],
+            &|active| {
+                let deadline = Instant::now() + wait;
+                while active() && Instant::now() < deadline {
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+                PingResult {
+                    status: "unknown".into(),
+                    latency_ms: None,
+                    evidence: "Silent ICMP fixture".into(),
+                }
+            },
+            &|port, active| {
+                let deadline = Instant::now()
+                    + if port == 4 {
+                        Duration::from_millis(5)
+                    } else {
+                        wait
+                    };
+                while active() && Instant::now() < deadline {
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+                if port == 4 {
+                    Ok(())
+                } else {
+                    Err("Liveness probe cancelled".into())
+                }
+            },
+        );
+        assert!(method_alive(&tcp));
+        println!(
+            "Controlled liveness benchmark: sequential={:.2}ms parallel={:.2}ms",
+            sequential.as_secs_f64() * 1000.0,
+            started.elapsed().as_secs_f64() * 1000.0
+        );
+    }
     #[test]
     fn liveness_tcp_ports_prefer_common_services_and_cap_at_four() {
         assert_eq!(
@@ -1900,9 +2070,12 @@ mod tests {
     fn parallel_liveness_counts_all_probes_and_finds_a_later_open_port() {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let port = listener.local_addr().unwrap().port();
+        let closed = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let closed_port = closed.local_addr().unwrap().port();
+        drop(closed);
         let (result, checked) = tcp_open_liveness(
             IpAddr::V4(Ipv4Addr::LOCALHOST),
-            &[9, port],
+            &[closed_port, port],
             Duration::from_millis(200),
         );
         assert!(method_alive(&result));
@@ -1912,9 +2085,12 @@ mod tests {
 
     #[test]
     fn liveness_requires_icmp_reply_or_open_tcp_not_refuse_or_arp() {
+        let closed = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let closed_port = closed.local_addr().unwrap().port();
+        drop(closed);
         let (tcp, checked) = tcp_open_liveness(
             IpAddr::V4(Ipv4Addr::LOCALHOST),
-            &[9],
+            &[closed_port],
             Duration::from_millis(200),
         );
         assert_eq!(checked, 1);

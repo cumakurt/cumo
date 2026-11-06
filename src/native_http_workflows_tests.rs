@@ -96,7 +96,8 @@ impl Drop for Server {
 }
 fn response(status: u16, body: &[u8]) -> Response {
     Response {
-        collected_bytes: body.len(),
+        request_wire: Vec::new(),
+        response_wire: Vec::new(),        collected_bytes: body.len(),
         status,
         body: body.into(),
         headers: BTreeMap::from([("content-type".into(), "text/html".into())]),

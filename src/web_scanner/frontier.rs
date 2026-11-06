@@ -108,7 +108,8 @@ impl Checkpoint {
             if scope::normalize(&job.path).as_deref() != Some(&job.path)
                 || job.path.contains('?')
                 || job.depth > MAX_DEPTH_CEILING
-                || !["seed", "link", "pagination", "sitemap"].contains(&job.source.as_str())
+                || !["seed", "link", "pagination", "sitemap", "javascript"]
+                    .contains(&job.source.as_str())
                 || !scope::navigable(&job.path)
                 || !self.seen.contains(&hash(&job.path))
                 || !keys.insert(&job.path)

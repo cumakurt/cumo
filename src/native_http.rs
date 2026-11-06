@@ -8,6 +8,8 @@ use std::{
 };
 #[derive(Default)]
 struct Response {
+    request_wire: Vec<u8>,
+    response_wire: Vec<u8>,
     status: u16,
     collected_bytes: usize,
     headers: std::collections::BTreeMap<String, String>,
@@ -403,6 +405,8 @@ fn parse_message_bounded(
         body.clear();
     }
     Some(Response {
+        request_wire: Vec::new(),
+        response_wire: Vec::new(),
         status: code,
         collected_bytes,
         headers: fields,
@@ -728,6 +732,8 @@ fn request_with_budget(
     }
     let mut response = parse_message_bounded(&bytes, method.head(), eof, body_limit)
         .ok_or("HTTP response was incomplete or exceeded parser bounds")?;
+    response.request_wire = wire;
+    response.response_wire = bytes;
     response.request_time = request_time;
     response.trace_marker = trace_marker;
     response.ipp_request_id = ipp_query.map(|query| query.id);
@@ -873,6 +879,8 @@ pub(crate) fn sap_control_resource(
 
 /// Bounded read-only workflow response. Raw values stay in memory until projection.
 pub(crate) struct WorkflowResponse {
+    pub request_wire: Vec<u8>,
+    pub response_wire: Vec<u8>,
     pub collected_bytes: usize,
     pub status: u16,
     pub headers: std::collections::BTreeMap<String, String>,
@@ -1042,6 +1050,8 @@ fn credential_request(
     if !request.body.is_empty() {
         io.send(request.body)?;
     }
+    let mut request_wire = bytes.as_bytes().to_vec();
+    request_wire.extend_from_slice(request.body);
     let mut bytes = Vec::new();
     let response = loop {
         if let Some(response) = parse_message_bounded(&bytes, false, false, body_limit) {
@@ -1072,6 +1082,8 @@ fn credential_request(
         return Err(Error::InvalidResponse);
     }
     Ok(WorkflowResponse {
+        request_wire,
+        response_wire: bytes,
         collected_bytes: response.collected_bytes,
         status: response.status,
         headers: response.headers,
@@ -1175,6 +1187,8 @@ pub(crate) fn browser_resource(
         }
     })?;
     Ok(WorkflowResponse {
+        request_wire: response.request_wire,
+        response_wire: response.response_wire,
         collected_bytes: response.collected_bytes,
         status: response.status,
         headers: response.headers,
@@ -1230,6 +1244,8 @@ fn workflow_request(
         return Err(Error::Cancelled);
     }
     Ok(WorkflowResponse {
+        request_wire: response.request_wire,
+        response_wire: response.response_wire,
         collected_bytes: response.collected_bytes,
         status: response.status,
         headers: response.headers,

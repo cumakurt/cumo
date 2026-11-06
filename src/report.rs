@@ -584,7 +584,201 @@ fn first_http_location(evidence: &str) -> Option<String> {
         .find(|token| {
             (token.starts_with("http://") || token.starts_with("https://")) && token.len() <= 512
         })
-        .map(|token| token.trim_end_matches([',', ';', ')', ']', '.']).to_owned())
+        .map(|token| {
+            token
+                .trim_end_matches([',', ';', ')', ']', '.', ':'])
+                .to_owned()
+        })
+}
+
+/// Link by the recorded origin and path, not merely by a matching host.
+fn finding_exchanges<'a>(
+    task: &'a Task,
+    finding: &Finding,
+) -> Vec<&'a crate::web_scanner::http_evidence::Exchange> {
+    task.assets
+        .iter()
+        .filter(|asset| asset.host == finding.host)
+        .flat_map(|asset| &asset.services)
+        .filter(|service| service.port == finding.port)
+        .flat_map(|service| &service.fingerprint.web_scans)
+        .flat_map(|report| {
+            report.exchanges.iter().filter(move |exchange| {
+                let location = format!("{}{}", report.origin, exchange.path);
+                finding.evidence.split_whitespace().any(|token| {
+                    let token = token.trim_end_matches([',', ';', ')', ']', '.', ':']);
+                    token == location
+                        || token
+                            .strip_prefix(&location)
+                            .is_some_and(|tail| tail.starts_with('?'))
+                })
+            })
+        })
+        .collect()
+}
+fn exchange_anchor(exchange: &crate::web_scanner::http_evidence::Exchange) -> String {
+    format!(
+        "http-{}",
+        crate::operations::hash(
+            format!("{}:{}", exchange.request_sha256, exchange.response_sha256).as_bytes()
+        )
+    )
+}
+fn http_exchange(exchange: &crate::web_scanner::http_evidence::Exchange, index: usize) -> String {
+    format!(
+        "<section id=\"{anchor}\" class=\"http-exchange\"><h5>HTTP exchange {index} · status {status}</h5><p class=\"note\">Recorded for this finding's origin and path. Multiple exchanges may include baseline, control and verification requests; path correlation alone does not establish which response confirmed the finding. {note}{truncated}</p><h5>Sent request</h5><pre>{request}</pre><p class=\"evidence-hash\">Original request SHA-256: {request_hash}</p><h5>Received response headers</h5><pre>{headers}</pre><h5>Received response body</h5><pre>{body}</pre><p class=\"evidence-hash\">Original wire response SHA-256: {response_hash}</p></section>",
+        anchor = exchange_anchor(exchange),
+        status = exchange.status,
+        note = esc(&exchange.body_note),
+        truncated = if exchange.truncated {
+            " Evidence truncated at the retention limit."
+        } else {
+            ""
+        },
+        request = esc(&exchange.request),
+        request_hash = esc(&exchange.request_sha256),
+        headers = esc(&exchange.response_headers),
+        body = esc(if exchange.response_body.is_empty() {
+            "No text body retained."
+        } else {
+            &exchange.response_body
+        }),
+        response_hash = esc(&exchange.response_sha256)
+    )
+}
+fn pentest_finding(task: &Task, finding: &Finding, include_legacy_evidence: bool) -> String {
+    let exchanges = finding_exchanges(task, finding);
+    let observation = if include_legacy_evidence || !exchanges.is_empty() {
+        esc(&finding.evidence)
+    } else {
+        "Historical free-form evidence is represented by its digest. No structured HTTP exchange was retained.".into()
+    };
+    let evidence = if exchanges.is_empty() {
+        "<p class=\"note\">No HTTP exchange was retained for this finding's recorded location. Historical scans, non-HTTP checks and external template observations may contain summary evidence only. Run a new authorized scan to collect additional evidence.</p>".into()
+    } else {
+        exchanges
+            .iter()
+            .enumerate()
+            .map(|(index, exchange)| {
+                format!(
+                    "<p><a href=\"#{}\">HTTP exchange {} · {} · status {}</a></p>",
+                    exchange_anchor(exchange),
+                    index + 1,
+                    esc(&exchange.path),
+                    exchange.status
+                )
+            })
+            .collect::<String>()
+    };
+    let references = finding
+        .references
+        .iter()
+        .filter(|url| url.starts_with("https://") || url.starts_with("http://"))
+        .map(|url| format!("<li><a href=\"{}\">{}</a></li>", esc(url), esc(url)))
+        .collect::<String>();
+    format!(
+        "<article class=\"finding-detail\"><p class=\"finding-id\">Finding {id} · source scan {task}</p><h3><span class=\"severity {tone}\">{severity}</span> {title}</h3><table class=\"facts\"><tbody><tr><th>Affected location</th><td>{location}</td></tr><tr><th>Review status</th><td>{status}</td></tr><tr><th>Classification / rule</th><td>{kind} / {rule}</td></tr><tr><th>Confidence</th><td>{confidence}</td></tr><tr><th>CVE / CVSS</th><td>{cve} / {cvss}</td></tr></tbody></table><h4>Observation and technical evidence</h4><pre>{observation}</pre><p class=\"evidence-hash\">Observation SHA-256: {hash}</p><h4>Impact and verification</h4><p>Recorded classification: {kind}. Confidence: {confidence}. Severity reflects the recorded assessment; business impact and exploitability require validation against the affected application's context.</p><h4>HTTP request and response evidence</h4>{evidence}<h4>Remediation</h4><p>{remediation}</p><h4>Retest and review history</h4><p>{recheck}</p><h4>References</h4><ul>{references}</ul></article>",
+        id = esc(&finding.id),
+        task = esc(&task.name),
+        tone = severity_class(&finding.severity),
+        severity = esc(&finding.severity),
+        title = esc(&finding.title),
+        location = esc(&finding_location(finding)),
+        status = esc(&finding.status),
+        kind = esc(&finding.finding_type),
+        rule = esc(&finding.rule_id),
+        confidence = esc(&finding.confidence),
+        cve = esc(finding
+            .vulnerability_id
+            .as_deref()
+            .unwrap_or("Not recorded")),
+        cvss = finding
+            .cvss_score
+            .map_or_else(|| "Not recorded".into(), |score| score.to_string()),
+        observation = observation,
+        hash = crate::operations::hash(finding.evidence.as_bytes()),
+        remediation = esc(&finding.recommendation),
+        recheck = esc(finding.latest_recheck_summary().unwrap_or("Not rechecked"))
+    )
+}
+fn http_evidence_appendix(tasks: &[&Task]) -> String {
+    let mut seen = BTreeSet::new();
+    let mut body = String::new();
+    let mut index = 0;
+    for task in tasks {
+        for asset in &task.assets {
+            for service in &asset.services {
+                for report in &service.fingerprint.web_scans {
+                    for exchange in &report.exchanges {
+                        if seen.insert((&exchange.request_sha256, &exchange.response_sha256)) {
+                            index += 1;
+                            body.push_str(&format!(
+                                "<p class=\"finding-id\">Source scan: {} · {}:{} · {}</p>",
+                                esc(&task.name),
+                                esc(&asset.host),
+                                service.port,
+                                esc(&report.origin)
+                            ));
+                            body.push_str(&http_exchange(exchange, index));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if body.is_empty() {
+        return String::new();
+    }
+    format!(
+        "<section class=\"chapter\"><h2>HTTP evidence appendix</h2><p>Each distinct retained request/response pair appears once. Finding references link to these records. Repeated bodies are not duplicated for each finding.</p>{body}</section>"
+    )
+}
+
+fn web_finding_details(tasks: &[&Task]) -> String {
+    let mut detail = String::new();
+    let mut count = 0;
+    for task in tasks {
+        let mut rows = web_report_findings(task);
+        rows.sort_by_key(|(finding, _)| severity_index(&finding.severity));
+        for (finding, _) in rows {
+            if count >= WEB_FINDING_LIMIT {
+                break;
+            }
+            count += 1;
+            detail.push_str(&pentest_finding(task, finding, false));
+        }
+    }
+    if detail.is_empty() {
+        detail.push_str("<p>No web findings were recorded in the selected scope.</p>");
+    }
+    format!(
+        "<section class=\"chapter\"><h2>Finding details and HTTP evidence</h2>{detail}</section>"
+    )
+}
+fn report_contents(document: String) -> String {
+    let mut indexed = String::new();
+    let mut rest = document.as_str();
+    let mut links = String::new();
+    let mut index = 0;
+    while let Some(at) = rest.find("<h2>") {
+        indexed.push_str(&rest[..at]);
+        rest = &rest[at + 4..];
+        let Some(end) = rest.find("</h2>") else {
+            break;
+        };
+        index += 1;
+        let title = &rest[..end];
+        links.push_str(&format!(
+            "<li><a href=\"#chapter-{index}\">{title}</a></li>"
+        ));
+        indexed.push_str(&format!("<h2 id=\"chapter-{index}\">{title}</h2>"));
+        rest = &rest[end + 5..];
+    }
+    indexed.push_str(rest);
+    if let Some(at) = indexed.find("</section>") {
+        indexed.insert_str(at+10,&format!("<nav class=\"report-contents\" aria-label=\"Report contents\"><h2>Contents</h2><ol>{links}</ol></nav>"));
+    }
+    indexed
 }
 
 fn report_template(path: &str) -> &'static str {
@@ -614,13 +808,16 @@ fn render_html(db: &Store, path: &str) -> Result<String, String> {
     if template == "web" {
         let mut document = String::from(STYLE);
         document.push_str(&web_cover(db, &tasks));
+        document.push_str(&assessment_summary(db, &tasks, true));
         document.push_str(&web_scope_and_engine(&tasks));
         document.push_str(&web_discovery_coverage(&tasks));
         document.push_str(&web_surfaces(&tasks));
         document.push_str(&web_findings_table(&tasks));
+        document.push_str(&web_finding_details(&tasks));
+        document.push_str(&http_evidence_appendix(&tasks));
         document.push_str(web_limitations());
         document.push_str("</body></html>");
-        return Ok(document);
+        return Ok(report_contents(document));
     }
     let mut document = String::new();
     document.push_str(STYLE);
@@ -631,17 +828,18 @@ fn render_html(db: &Store, path: &str) -> Result<String, String> {
     }
     if template == "remediation" {
         document.push_str(&remediation_chapter(&tasks));
-    } else {
+    } else if template != "executive" {
         for task in &tasks {
             document.push_str(&task_section(db, task));
         }
         if template == "technical" {
+            document.push_str(&http_evidence_appendix(&tasks));
             let scoped = !task_ids(path)?.is_empty();
             document.push_str(&activity(db, scoped.then_some(tasks.as_slice())));
         }
     }
     document.push_str("<section class=\"chapter\"><h2>Limitations</h2><ul><li>UDP discovery is opt-in; silence means unknown, not open. ICMP silence does not establish a down host. OS/edge signatures are unverified service claims. Cumo FID v1 groups features rather than establishing product identity.</li><li>A conventional port name is not proof of the service.</li><li>Exposure findings are observations. They are not confirmed vulnerabilities or exploit results.</li><li>Credential results retain the username and password-list index only. Password values and dictionary rows are omitted.</li><li>Screenshots show the captured page at scan time. A missing image is reported with its capture error.</li></ul></section></body></html>");
-    Ok(document)
+    Ok(report_contents(document))
 }
 
 const WEB_ENDPOINT_LIMIT: usize = 200;
@@ -1035,9 +1233,8 @@ fn web_findings_table(tasks: &[&Task]) -> String {
             if total > WEB_FINDING_LIMIT {
                 continue;
             }
-            let recheck = finding.latest_recheck_summary().unwrap_or("Not rechecked");
             rows.push_str(&format!(
-                "<tr><td>{}</td><td><span class=\"severity {}\">{}</span></td><td class=\"mono\">{}:{}</td><td>{}</td><td>{} · {}</td><td class=\"mono\">{}</td><td>{}</td><td>{}</td></tr>",
+                "<tr><td>{}</td><td><span class=\"severity {}\">{}</span></td><td class=\"mono\">{}:{}</td><td>{}</td><td>{} · {}</td></tr>",
                 esc(source),
                 severity_class(&finding.severity),
                 esc(&finding.severity),
@@ -1050,9 +1247,6 @@ fn web_findings_table(tasks: &[&Task]) -> String {
                 } else {
                     "observation, not independently confirmed"
                 },
-                esc(&crate::operations::hash(finding.evidence.as_bytes())),
-                esc(recheck),
-                esc(&finding.recommendation),
             ));
         }
     }
@@ -1067,12 +1261,12 @@ fn web_findings_table(tasks: &[&Task]) -> String {
         rows.push_str("<tr><td>—</td><td>—</td><td>—</td><td>No web finding was recorded. This does not establish the absence of vulnerabilities.</td><td>—</td><td>—</td><td>—</td><td>—</td></tr>");
     }
     format!(
-        "<section class=\"chapter\"><h2>Findings</h2><p><strong>Source</strong> distinguishes first-party Cumo web findings from Nuclei template observations. Evidence bodies are not reproduced; each row carries the SHA-256 hash of the retained evidence and the bounded recheck summary.</p>{note}<table><thead><tr><th>Source</th><th>Severity</th><th>Endpoint</th><th>Title</th><th>Verification</th><th>Evidence SHA-256</th><th>Recheck summary</th><th>Remediation</th></tr></thead><tbody>{rows}</tbody></table></section>"
+        "<section class=\"chapter\"><h2>Findings</h2><p><strong>Source</strong> distinguishes first-party Cumo web findings from Nuclei template observations. The register summarizes findings. Detailed observations, remediation and retained HTTP request/response evidence follow in the next chapter.</p>{note}<table><thead><tr><th>Source</th><th>Severity</th><th>Endpoint</th><th>Title</th><th>Verification</th></tr></thead><tbody>{rows}</tbody></table></section>"
     )
 }
 
 fn web_limitations() -> &'static str {
-    "<section class=\"chapter\"><h2>Limitations</h2><ul><li>Port discovery and endpoint identification run before the web engine. The engine only assesses an HTTP(S) service that discovery observed; an unobserved endpoint is not proof that no web service exists.</li><li>The native web engine reports bounded observations from its configured check families. A missing finding is not proof that a weakness is absent.</li><li>Nuclei rows are template matches against the installed templates. They are observations, not confirmed exploitability.</li><li>Response bodies, request headers, cookies, passwords and API tokens are never included. Evidence is represented by a SHA-256 hash and a bounded recheck summary.</li><li>Large workspaces are truncated to bounded endpoint and finding row counts; each truncation is stated in its chapter.</li></ul></section>"
+    "<section class=\"chapter\"><h2>Limitations</h2><ul><li>Port discovery and endpoint identification run before the web engine. The engine only assesses an HTTP(S) service that discovery observed; an unobserved endpoint is not proof that no web service exists.</li><li>The native web engine reports bounded observations from its configured check families. A missing finding is not proof that a weakness is absent.</li><li>Nuclei rows are template matches against the installed templates. They are observations, not confirmed exploitability.</li><li>HTTP exchanges are included only when retained by the scan. Credential headers are redacted. Authenticated and binary bodies may be omitted; truncation and missing historical evidence are stated explicitly. These are recorded observations, not a claim of full penetration-test coverage.</li><li>Large workspaces are truncated to bounded endpoint and finding row counts; each truncation is stated in its chapter.</li></ul></section>"
 }
 
 fn bounded(text: &str, limit: usize) -> String {
@@ -1187,7 +1381,7 @@ fn percent_decode(value: &str) -> Result<String, String> {
 fn cover(db: &Store, tasks: &[&Task]) -> String {
     let settings = &db.workspace.settings;
     let heading = if settings.report_cover_title.trim().is_empty() {
-        "Network assessment report".to_owned()
+        "Penetration testing assessment".to_owned()
     } else {
         esc(settings.report_cover_title.trim())
     };
@@ -1228,6 +1422,10 @@ fn cover(db: &Store, tasks: &[&Task]) -> String {
 }
 
 fn summary(db: &Store, tasks: &[&Task]) -> String {
+    assessment_summary(db, tasks, false)
+}
+
+fn assessment_summary(_db: &Store, tasks: &[&Task], web_only: bool) -> String {
     let hosts: usize = tasks
         .iter()
         .map(|task| {
@@ -1242,7 +1440,19 @@ fn summary(db: &Store, tasks: &[&Task]) -> String {
         .flat_map(|task| &task.assets)
         .map(|asset| asset.services.iter().filter(|s| s.is_endpoint()).count())
         .sum();
-    let findings: Vec<_> = tasks.iter().flat_map(|task| &task.findings).collect();
+    let findings: Vec<_> = tasks
+        .iter()
+        .flat_map(|task| {
+            if web_only {
+                web_report_findings(task)
+                    .into_iter()
+                    .map(|(finding, _)| finding)
+                    .collect::<Vec<_>>()
+            } else {
+                task.findings.iter().collect::<Vec<_>>()
+            }
+        })
+        .collect();
     let mut counts = [0usize; 5];
     for finding in &findings {
         let index = match finding.severity.as_str() {
@@ -1269,7 +1479,7 @@ fn summary(db: &Store, tasks: &[&Task]) -> String {
         "low" => 3,
         _ => 4,
     });
-    for finding in ranked.into_iter().take(8) {
+    for finding in ranked.iter().take(8) {
         highlights.push_str(&format!(
             "<li><strong>{}</strong> · {}:{} · {}</li>",
             esc(&finding.severity),
@@ -1281,21 +1491,46 @@ fn summary(db: &Store, tasks: &[&Task]) -> String {
     if highlights.is_empty() {
         highlights.push_str("<li>No exposure findings were recorded. This does not establish the absence of vulnerabilities.</li>");
     }
+    let open = findings
+        .iter()
+        .filter(|finding| finding.status == "open")
+        .count();
+    let urgent = findings
+        .iter()
+        .filter(|finding| {
+            finding.status == "open" && ["critical", "high"].contains(&finding.severity.as_str())
+        })
+        .count();
+    let verified = findings
+        .iter()
+        .filter(|finding| is_verified(finding))
+        .count();
+    let incomplete = tasks
+        .iter()
+        .filter(|task| {
+            !["completed", "imported"].contains(&task.status.as_str()) || task.error.is_some()
+        })
+        .count();
+    let actions = ranked
+        .iter()
+        .filter(|finding| finding.status == "open")
+        .take(3)
+        .map(|finding| {
+            format!(
+                "<li><strong>{}</strong>: {}</li>",
+                esc(&finding.title),
+                esc(&finding.recommendation)
+            )
+        })
+        .collect::<String>();
     format!(
-        "<section class=\"chapter\"><h2>1. Executive summary</h2><div class=\"stats\"><div><b>{tasks}</b><span>Tasks</span></div><div><b>{hosts}</b><span>Target evidence records</span></div><div><b>{services}</b><span>Open services</span></div><div><b>{}</b><span>Findings</span></div><div><b>{matches}</b><span>Accepted credential sets</span></div></div><h3>Findings by severity</h3><table><thead><tr><th>Critical</th><th>High</th><th>Medium</th><th>Low</th><th>Info</th></tr></thead><tbody><tr><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td></tr></tbody></table><h3>Priority observations</h3><ul>{highlights}</ul><p class=\"note\">Current workspace settings: scan mode {mode}, pcap rate {rate} packets/second, socket concurrency {concurrency}, random scan IP {random}, deep analysis {deep}, timeout {timeout} ms, analysis workers {workers}.</p></section>",
+        "<section class=\"chapter\"><h2>1. Executive summary</h2><p>The selected assessment records {open} open findings; {urgent} have high or critical severity. {verified} findings use verified evidence classes. Priorities below are derived from recorded observations and require review against the application’s business context.</p><div class=\"stats\"><div><b>{tasks}</b><span>Tasks</span></div><div><b>{hosts}</b><span>Target evidence records</span></div><div><b>{services}</b><span>Open services</span></div><div><b>{}</b><span>Findings</span></div><div><b>{matches}</b><span>Accepted credential sets</span></div></div><h3>Findings by severity</h3><table><thead><tr><th>Critical</th><th>High</th><th>Medium</th><th>Low</th><th>Info</th></tr></thead><tbody><tr><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td></tr></tbody></table><h3>Priority observations</h3><ul>{highlights}</ul><h3>Recommended next actions</h3><ul>{actions}</ul><p class=\"note\">{incomplete} selected tasks are unfinished, interrupted or contain a scan error. Review coverage and limitations before treating this assessment as complete. Automated evidence does not establish full penetration-test coverage.</p></section>",
         findings.len(),
         counts[0],
         counts[1],
         counts[2],
         counts[3],
         counts[4],
-        mode = esc(&db.workspace.settings.scan_mode),
-        rate = db.workspace.settings.scan_rate,
-        concurrency = db.workspace.settings.socket_concurrency,
-        random = on_off(db.workspace.settings.random_scan_ip),
-        deep = on_off(db.workspace.settings.deep_analysis),
-        timeout = db.workspace.settings.timeout_ms,
-        workers = db.workspace.settings.workers,
         tasks = tasks.len(),
     )
 }
@@ -1384,24 +1619,10 @@ fn task_section(db: &Store, task: &Task) -> String {
     if task.findings.is_empty() {
         findings.push_str("<p>No exposure findings were recorded for this task.</p>");
     }
-    for finding in &task.findings {
-        findings.push_str(&format!(
-            "<article class=\"card\"><h4><span class=\"severity {}\">{}</span> {}</h4><p>{host}:{port} · status {status} · rule {rule} · class {finding_type} · CVE {cve} · CVSS {cvss} · CISA KEV {kev}</p><h5>Evidence</h5><pre>{evidence}</pre><h5>Recommended follow-up</h5><p>{recommendation}</p><p>{references}</p></article>",
-            severity_class(&finding.severity),
-            esc(&finding.severity),
-            esc(&finding.title),
-            host = esc(&finding.host),
-            port = finding.port,
-            status = esc(&finding.status),
-            rule = esc(&finding.rule_id),
-            evidence = esc(&finding.evidence),
-            recommendation = esc(&finding.recommendation),
-            finding_type = esc(&finding.finding_type),
-            cve = esc(finding.vulnerability_id.as_deref().unwrap_or("—")),
-            cvss = finding.cvss_score.map_or_else(|| "—".into(), |score| score.to_string()),
-            kev = if finding.known_exploited { "yes" } else { "no" },
-            references = finding.references.iter().filter(|url|url.starts_with("https://")||url.starts_with("http://")).map(|url|format!("<a href=\"{}\" rel=\"noopener noreferrer\">{}</a>",esc(url),esc(url))).collect::<Vec<_>>().join(" · "),
-        ));
+    let mut ordered: Vec<_> = task.findings.iter().collect();
+    ordered.sort_by_key(|finding| severity_index(&finding.severity));
+    for finding in ordered {
+        findings.push_str(&pentest_finding(task, finding, true));
     }
     let mut hosts = String::new();
     for asset in &task.assets {
@@ -1716,11 +1937,11 @@ fn base64(data: &[u8]) -> String {
     out
 }
 
-const STYLE: &str = r#"<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Cumo network assessment</title><style>
+const STYLE: &str = r#"<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Cumo · Security assessment report</title><style>
 body{margin:0;color:#1d2b26;font:12.5px/1.55 "Segoe UI",sans-serif;background:#fff}
 h1,h2,h3,h4,h5,p{margin:0 0 10px}h1{font-size:34px;line-height:1.15;letter-spacing:-.4px}h2{font-size:20px;margin-top:4px;padding-bottom:6px;border-bottom:2px solid #167861}h3{font-size:16px;margin-top:18px}h4{font-size:14px;margin-top:14px}h5{font-size:12px;margin-top:12px;color:#31584b}
-.cover{min-height:250mm;padding:18mm 8mm;background:linear-gradient(165deg,#0f3d32 0%,#167861 58%,#e7f3ee 58%,#fff 100%);color:#fff;page-break-after:always}.cover-logo{display:block;max-height:28mm;max-width:70mm;margin:0 0 10mm;object-fit:contain}.cover-org{font-size:16px;font-weight:650;margin:0 0 8mm;color:#e7f3ee}
-.cover .lede,.cover p:not(.eyebrow):not(.prepared){max-width:130mm;color:#e7f3ee}.eyebrow{letter-spacing:.16em;text-transform:uppercase;font-size:11px;color:#b7e0d2}
+.cover{min-height:250mm;padding:18mm 8mm;background:#fff;color:#152d26;border-top:5px solid #167861;border-bottom:1px solid #c7d5ce;page-break-after:always}.cover-logo{display:block;max-height:28mm;max-width:70mm;margin:0 0 10mm;object-fit:contain}.cover-org{font-size:16px;font-weight:650;margin:0 0 8mm;color:#496258}
+.cover .lede,.cover p:not(.eyebrow):not(.prepared){max-width:130mm;color:#496258}.eyebrow{letter-spacing:.16em;text-transform:uppercase;font-size:11px;color:#496258}
 .prepared{margin-top:28mm;color:#23483c!important}.chapter{page-break-before:always}
 table{width:100%;border-collapse:collapse;margin:8px 0 16px}th,td{border:1px solid #d5e2db;padding:6px 8px;vertical-align:top;text-align:left}th{background:#eef6f2;font-weight:650}
 .facts th{width:28%;background:#f7faf8}.stats{display:flex;gap:8px;margin:12px 0}.stats div{flex:1;border:1px solid #d5e2db;border-top:3px solid #167861;padding:8px}.stats b{display:block;font-size:18px}
@@ -1730,6 +1951,18 @@ pre{white-space:pre-wrap;overflow-wrap:anywhere;background:#f4f7f5;border:1px so
 .critical{background:#8d1d18}.high{background:#b45309}.medium{background:#a16207}.low{background:#3f6212}.info{background:#1d4e89}
 img{display:block;width:100%;max-height:150mm;object-fit:contain;border:1px solid #d5e2db;margin:8px 0}
 ul{margin-top:0} 
+
+@page{size:A4;margin:18mm 14mm}
+body{max-width:1080px;margin:auto;padding:36px 44px;font:14px/1.65 "Segoe UI",sans-serif}
+.cover{min-height:235mm;box-sizing:border-box;display:flex;flex-direction:column;justify-content:center;position:relative;padding:28mm 8mm}
+.cover:before{content:"CONFIDENTIAL / ASSESSMENT RECORD";position:absolute;top:12mm;left:8mm;font:10px ui-monospace,monospace;letter-spacing:.12em;color:#496258}
+.cover h1{font-size:44px;max-width:145mm}.cover .lede{font-size:21px;color:#152d26}.prepared{font-size:12px}
+.report-contents{padding:24px 0 32px;border-bottom:1px solid #c7d5ce}.report-contents ol{columns:2;column-gap:28px;padding-left:22px}.report-contents li{break-inside:avoid;padding:4px 0}.report-contents a{color:#155e48;text-decoration:none}
+h2,h3,h4,h5{break-after:avoid}thead{display:table-header-group}tr{break-inside:avoid}td,th{overflow-wrap:anywhere}table{table-layout:fixed;font-size:12px}a{color:#155e48;overflow-wrap:anywhere}
+.card,.host,.service{break-inside:auto}.finding-detail{border-top:2px solid #152d26;padding-top:18px;margin:24px 0;break-before:page}.finding-detail h3{font-size:21px}.finding-detail .facts{margin-top:18px}.finding-id{font:11px ui-monospace,monospace;color:#496258;overflow-wrap:anywhere}
+.http-exchange{border-top:1px solid #c7d5ce;padding-top:14px;margin-top:18px;break-inside:auto}.http-exchange pre{font-size:11px;line-height:1.5;word-break:break-word;max-height:none;overflow:visible}.evidence-hash{font:10px ui-monospace,monospace;overflow-wrap:anywhere}.severity{border-radius:2px}.note,.warn{font-size:12px}.stats{flex-wrap:wrap}.stats div{min-width:90px}
+@media(max-width:700px){body{padding:20px}.cover{min-height:80vh;padding:60px 12px}.cover h1{font-size:32px}.report-contents ol{columns:1}.stats{display:grid;grid-template-columns:1fr 1fr}}
+@media print{body{max-width:none;margin:0;padding:0;font-size:10pt;line-height:1.5}.cover h1{font-size:34pt}.cover{min-height:235mm}.report-contents{page-break-after:always}pre{font-size:8pt}.report-contents a{color:inherit}.finding-detail{break-before:page}a{text-decoration:none}}
 </style></head><body>"#;
 
 #[cfg(test)]
@@ -1801,7 +2034,7 @@ mod tests {
             });
         }
         let html = html_report(&store, "/api/report.html?tasks=task-1").unwrap();
-        assert!(html.contains("Network assessment report"));
+        assert!(html.contains("Penetration testing assessment"));
         assert!(html.contains("Example &lt;exposure&gt;"));
         assert!(html.contains("marker-one"));
         assert!(html.contains("SSDP / UPnP"));
@@ -1815,7 +2048,7 @@ mod tests {
         assert!(html_report(&store, "/api/report.html?tasks=missing").is_err());
         let executive =
             html_report(&store, "/api/report.html?tasks=task-1&template=executive").unwrap();
-        assert!(executive.contains("Network assessment report"));
+        assert!(executive.contains("Penetration testing assessment"));
         assert!(!executive.contains("Activity appendix"));
         let remediation =
             html_report(&store, "/api/report.html?tasks=task-1&template=remediation").unwrap();
@@ -2005,7 +2238,7 @@ mod tests {
         let default_first = render_html(&db, "/api/report.html").unwrap();
         let default_second = render_html(&db, "/api/report.html").unwrap();
         assert_eq!(default_first, default_second);
-        assert!(default_first.contains("Network assessment report"));
+        assert!(default_first.contains("Penetration testing assessment"));
         assert!(!default_first.contains("Developer pack"));
         assert!(!default_first.contains("Compliance mapping pack"));
         drop(db);
@@ -2239,12 +2472,68 @@ mod tests {
             render_html(&db, "/api/report.html?tasks=task-1&template=technical").unwrap();
         let default_template = render_html(&db, "/api/report.html?tasks=task-1").unwrap();
         assert_eq!(technical, default_template);
-        assert!(technical.contains("Network assessment report"));
+        assert!(technical.contains("Penetration testing assessment"));
         assert!(!technical.contains("Web scan report ·"));
         let executive =
             render_html(&db, "/api/report.html?tasks=task-1&template=executive").unwrap();
         assert!(executive.contains("Executive summary"));
         assert!(!executive.contains("Web scan report ·"));
+        drop(db);
+        std::fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn pentest_report_includes_separate_http_evidence_and_linked_contents() {
+        let directory = std::env::temp_dir().join(crate::operations::id("cumo-pentest-report"));
+        let mut db = Store::open(&directory).unwrap();
+        let mut task = web_task();
+        db.workspace.settings.report_org_name = "Example security team".into();
+        task.name = "Example application assessment".into();
+        task.findings[0].title = "Reflected HTML markup in a query input".into();
+        task.findings[0].severity = "low".into();
+        task.findings[1].title = "Template observation requires validation".into();
+        task.assets[0].services[0].web_pages[0].title = "Example application".into();
+        task.findings[0].evidence =
+            "https://203.0.113.10:443/role: recorded response indicator".into();
+        task.assets[0].services[0].fingerprint.web_scans[0]
+            .exchanges
+            .push(crate::web_scanner::http_evidence::Exchange {
+                path: "/role".into(),
+                status: 200,
+                request: "GET /role HTTP/1.1\r\nHost: 203.0.113.10:443\r\n\r\n".into(),
+                response_headers: "HTTP/1.1 200 OK\r\nContent-Type: text/html".into(),
+                response_body: "<h1>Recorded response</h1><script>unsafe()</script>".into(),
+                request_sha256: "a".repeat(64),
+                response_sha256: "b".repeat(64),
+                truncated: false,
+                body_note: "Fixture HTTP response.".into(),
+            });
+        db.workspace.tasks.push(task);
+        let html = render_html(&db, "/api/report.html?template=web").unwrap();
+        assert!(html.contains("Report contents"));
+        assert!(html.contains("Executive summary"));
+        assert!(html.contains("Sent request"));
+        assert!(html.contains("Received response body"));
+        assert!(html.contains("GET /role HTTP/1.1"));
+        let exchange = &db.workspace.tasks[0].assets[0].services[0]
+            .fingerprint
+            .web_scans[0]
+            .exchanges[0];
+        let anchor = exchange_anchor(exchange);
+        assert!(anchor.len() < 127);
+        assert!(html.contains(&format!("href=\"#{anchor}\"")));
+        assert!(html.contains(&format!("id=\"{anchor}\"")));
+        assert!(html.contains("&lt;script&gt;unsafe()&lt;/script&gt;"));
+        assert!(!html.contains("<script>unsafe()"));
+        assert_eq!(html.matches("Recorded response&lt;/h1&gt;").count(), 1);
+        let pdf = crate::chromium::render_pdf(&html).unwrap();
+        assert!(pdf.starts_with(b"%PDF"));
+        if let Some(output) = std::env::var_os("CUMO_REPORT_PREVIEW_DIR") {
+            let output = std::path::PathBuf::from(output);
+            std::fs::create_dir_all(&output).unwrap();
+            std::fs::write(output.join("web-assessment.html"), html).unwrap();
+            std::fs::write(output.join("web-assessment.pdf"), pdf).unwrap();
+        }
         drop(db);
         std::fs::remove_dir_all(directory).unwrap();
     }
@@ -2269,7 +2558,10 @@ mod tests {
             "limited to the first {WEB_FINDING_LIMIT} of {} findings",
             WEB_FINDING_LIMIT + 1
         )));
-        assert_eq!(html.matches("Bounded row").count(), WEB_FINDING_LIMIT);
+        assert_eq!(
+            html.matches("class=\"finding-detail\"").count(),
+            WEB_FINDING_LIMIT
+        );
         drop(db);
         std::fs::remove_dir_all(directory).unwrap();
     }

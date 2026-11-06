@@ -360,7 +360,7 @@ run("referenceQuery='absolutely-no-such-rule'");assert.ok(run('referenceView()')
 run("referenceQuery='';referenceMode='exploit'");assert.ok(run('referenceSelection().every(({rule})=>rule.HasExp||rule.ExploitSteps)'));
 assert.throws(()=>run('acceptReferenceCatalog([])'),/rules array/);
 // Source inventory includes opaque/Go records that cannot be shown as rule structures.
-sandbox.inventory=JSON.parse(fs.readFileSync(path.join(root,'docs/reference/cumo-reference-inventory.json'),'utf8'));
+sandbox.inventory=JSON.parse(fs.readFileSync(path.join(root,'resources/cumo-reference-inventory.json'),'utf8'));
 run('referenceInventory=inventory');
 assert.ok(run('referenceView()').includes('Complete source inventory'));
 assert.ok(run('referenceInventorySummary()').includes(String(sandbox.inventory.summary.source_records)));
@@ -682,8 +682,22 @@ for(const needle of ['id="web-scan-form"','id="web-scan-name"','id="web-scan-tar
 assert.ok(webScanHtml.includes('data-action="finding-detail"'));
 assert.ok(webScanHtml.includes('web-scan-phase active" data-phase="crawling" aria-current="step"'));
 for(const legacy of ['id="web-scan-target"','id="web-scan-pages"','id="web-scan-requests"','id="web-scan-depth"','id="web-scan-kib"','id="web-scan-seconds"','class="web-scan-limits"'])assert.ok(!webScanHtml.includes(legacy),legacy);
-for(const profile of ['full','discovery','headers','xss','sqli','sql_diff','sql_timing','traversal','template','nosql','ssrf','xss_execution','command','ldap','xpath','crlf'])assert.ok(webScanHtml.includes(`<option value="${profile}"`),profile);
+for(const profile of ['full','discovery','headers','xss','sqli','sql_diff','sql_timing','traversal','template','nosql','ssrf','xss_execution','command','ldap','xpath','crlf','redirect'])assert.ok(webScanHtml.includes(`<option value="${profile}"`),profile);
 assert.ok(webScanHtml.includes('Full automated scan'));
+for(const profile of ['passive','api','quick','owasp'])assert.ok(run('webScanProfileKeys()').includes(profile));
+assert.deepEqual(JSON.parse(JSON.stringify(run("webScanProfileFamilies('quick')"))),['reflection','sql','crlf']);
+assert.deepEqual(JSON.parse(JSON.stringify(run("webScanProfileFamilies('passive')"))),['passive_policy']);
+assert.ok(!run("webScanProfileFamilies('owasp')").includes('ldap'));
+const previousWebDraftProfile=run('webScanDraft.profile');
+run("webScanDraft.profile='quick';webScanPreview=null;");
+const quickPolicy=run('webScanPolicyCard()');
+for(const needle of ['32 pages','256 requests','120 seconds'])assert.ok(quickPolicy.includes(needle),needle);
+assert.ok(!quickPolicy.includes('only after the crawl completes'));
+run('webScanDraft.profile='+JSON.stringify(previousWebDraftProfile));
+const boundedPreview=run("webScanEffectiveState({request:{advanced:{web_scanner:{max_pages:7,max_requests:19,max_seconds:11}}},effective:{profile:'quick',mode:'bounded',limits:{pages:7,requests:19,seconds:11}}})");
+assert.equal(boundedPreview.limits.requests,19);
+checks+=12;
+
 assert.ok(webScanHtml.includes('Crawl and path discovery only'));
 assert.ok(!webScanHtml.includes('<img src=x'));assert.ok(!webScanHtml.includes('<script>'));assert.ok(!webScanHtml.includes('undefined'));
 assert.equal(run("webScanFindingSource({finding_type:'nuclei_template_match'})"),'nuclei');
@@ -720,7 +734,7 @@ for(const route of ['overview','tasks','assets','findings','web-scan','analysis'
 }
 // Profile policy derives all non-fixture families for `full` and crawl-only for `discovery`.
 run("webScanPreview=null;webScanDraft.profile='full'");
-assert.equal(run('webScanPolicyState().families.length'),14);
+assert.equal(run('webScanPolicyState().families.length'),15);
 run("webScanDraft.profile='discovery'");
 assert.equal(run('webScanPolicyState().families.length'),0);
 assert.ok(run('webScanPolicyCard()').includes('Crawl and path discovery only'));

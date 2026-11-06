@@ -294,6 +294,7 @@ fn finding_recheck(store: &SharedStore, task_id: &str, finding_id: &str) -> Resu
         )?;
         let rule = if finding.finding_type == "nuclei_template_match"
             || finding.finding_type == "version_match_candidate"
+            || finding.finding_type == "vendor_version_candidate"
         {
             None
         } else {
@@ -334,6 +335,22 @@ fn finding_recheck(store: &SharedStore, task_id: &str, finding_id: &str) -> Resu
             .cloned()
             .ok_or("Finding not found")?;
         crate::nuclei::verify_finding(&task, &finding)
+    } else if finding_type == "vendor_version_candidate" {
+        let finding = {
+            let db = store.lock().map_err(|_| "Workspace lock failed")?;
+            db.workspace
+                .tasks
+                .iter()
+                .find(|task| task.id == task_id)
+                .and_then(|task| {
+                    task.findings
+                        .iter()
+                        .find(|finding| finding.id == finding_id)
+                })
+                .cloned()
+                .ok_or("Finding not found")?
+        };
+        crate::scanner::verify_vendor_candidate(store, &finding)
     } else if finding_type == "version_match_candidate" {
         let finding = {
             let db = store.lock().map_err(|_| "Workspace lock failed")?;
@@ -642,6 +659,7 @@ pub(crate) mod web_scan {
                 "ldap",
                 "xpath",
                 "crlf",
+                "redirect",
             ],
         },
         Profile {
@@ -651,6 +669,44 @@ pub(crate) mod web_scan {
         Profile {
             name: "headers",
             families: &["passive_policy"],
+        },
+        Profile {
+            name: "passive",
+            families: &["passive_policy"],
+        },
+        Profile {
+            name: "api",
+            families: &[
+                "passive_policy",
+                "sql",
+                "sql_diff",
+                "nosql",
+                "ssrf",
+                "command",
+                "crlf",
+            ],
+        },
+        Profile {
+            name: "quick",
+            families: &["reflection", "sql", "crlf"],
+        },
+        Profile {
+            name: "owasp",
+            families: &[
+                "passive_policy",
+                "reflection",
+                "markup",
+                "sql",
+                "sql_diff",
+                "traversal",
+                "template",
+                "nosql",
+                "ssrf",
+                "xss_execution",
+                "command",
+                "crlf",
+                "redirect",
+            ],
         },
         // Reflected XSS uses both the reflection and reflected-markup families.
         Profile {
@@ -704,6 +760,10 @@ pub(crate) mod web_scan {
         Profile {
             name: "crlf",
             families: &["crlf"],
+        },
+        Profile {
+            name: "redirect",
+            families: &["redirect"],
         },
     ];
 
@@ -804,6 +864,7 @@ pub(crate) mod web_scan {
 
         // No operator limits: the launcher always sets the internal ceilings.
         let mut config = Config {
+            retain_http_evidence: true,
             full_site: true,
             enabled: true,
             max_pages: MAX_PAGES_CEILING,
@@ -826,12 +887,27 @@ pub(crate) mod web_scan {
         config.discover_paths = true;
         config.max_path_probes = crate::web_scanner::MAX_DISCOVERY_PATHS;
         config.sessions.clear();
+        // These presets select implemented Cumo behavior, independently of any
+        // third-party profile text. API GET discovery keeps contract binding,
+        // same-origin and method gates in the existing inventory scheduler.
+        config.api_get_discovery = profile.name == "api";
+        if profile.name == "quick" {
+            config.full_site = false;
+            config.max_pages = 32;
+            config.max_requests = 256;
+            config.max_depth = 4;
+            config.max_seconds = 120;
+            config.max_bytes = 16 * 1024 * 1024;
+            config.max_query_variants = 2;
+            config.max_path_probes = 8;
+        }
         config.validate()?;
         let advanced = crate::advanced::Options {
             web_scanner: config,
             ..Default::default()
         };
         crate::advanced::validate(&advanced)?;
+        let config = &advanced.web_scanner;
 
         let ports: Vec<u16> = resolved
             .iter()
@@ -888,14 +964,27 @@ pub(crate) mod web_scan {
                 "Port discovery covers the union of the per-target HTTP(S) ports ({ports_text}); a bare host is probed on every listed port."
             ),
             format!("Profile {} enables {}.", profile.name, describe_profile(profile)),
-            "Whole-site discovery runs first without aggregate page, request, depth or duration quotas; detection families then consume the discovered inventory.".to_string(),
+            if config.full_site {
+                "Discovery and verification alternate as new inputs are found; whole-site mode has no aggregate page, request, depth or duration quotas.".to_string()
+            } else {
+                "Quick discovery and verification share bounded budgets: 32 pages, 256 requests, depth 4, 16 MiB and 120 seconds; omitted work remains unassessed.".to_string()
+            },
         ];
         if scheme == "mixed" {
             warnings.push(
                 "Targets resolve to different schemes; each target keeps its own scheme and the task port list is their union.".into(),
             );
         }
-        warnings.push("Whole-site discovery starts at the origin root and supplied paths; URL paths do not restrict it to a subtree. Cross-origin addresses are suggestions, never automatically scanned.".to_string());
+        warnings.push(if config.full_site {
+            "Whole-site discovery starts at the origin root and supplied paths; URL paths do not restrict it to a subtree. Cross-origin addresses are suggestions, never automatically scanned.".to_string()
+        } else {
+            "Quick discovery respects the supplied target path scope; cross-origin addresses remain suggestions and are never automatically scanned.".to_string()
+        });
+        warnings.extend(
+            profile_limitations(profile.name)
+                .into_iter()
+                .map(String::from),
+        );
         if nuclei {
             warnings.push(
                 "Nuclei findings are template observations from the installed templates, not confirmed exploitability.".into(),
@@ -927,11 +1016,88 @@ pub(crate) mod web_scan {
                 "scheme": scheme,
                 "profile": profile.name,
                 "families": profile.families,
-                "crawl": {"paths": true},
+                "crawl": {"paths": true, "api_get_discovery": config.api_get_discovery},
+                "mode": if config.full_site { "whole_site" } else { "bounded" },
+                "description": describe_profile(profile),
+                "limitations": profile_limitations(profile.name),
+                "limits": if config.full_site { Value::Null } else { json!({
+                    "pages": config.max_pages,
+                    "requests": config.max_requests,
+                    "depth": config.max_depth,
+                    "bytes": config.max_bytes,
+                    "seconds": config.max_seconds,
+                }) },
                 "nuclei": nuclei,
             },
             "warnings": warnings,
         }))
+    }
+
+    fn profile_label(name: &str) -> &'static str {
+        match name {
+            "full" => "Full native scan",
+            "discovery" => "Discovery",
+            "headers" => "Headers and cookies",
+            "passive" => "Response policy review",
+            "api" => "API review",
+            "quick" => "Quick bounded scan",
+            "owasp" => "OWASP web risk review",
+            "xss" => "Reflected input review",
+            "sqli" => "SQL injection indicators",
+            "sql_diff" => "SQL response differential",
+            "sql_timing" => "SQL timing differential",
+            "traversal" => "Path traversal indicators",
+            "template" => "Template injection indicators",
+            "nosql" => "NoSQL injection indicators",
+            "ssrf" => "SSRF indicators",
+            "xss_execution" => "Browser XSS execution",
+            "command" => "Command injection indicators",
+            "ldap" => "LDAP injection indicators",
+            "xpath" => "XPath injection indicators",
+            "crlf" => "Response splitting indicators",
+            "redirect" => "Open redirect indicators",
+            _ => "Native web scan",
+        }
+    }
+
+    fn profile_limitations(name: &str) -> Vec<&'static str> {
+        let mut notes = vec![
+            "Discoveries and response differences do not establish exploitability; inspect each check's evidence and confidence.",
+            "Authenticated role/object access and business logic require configured sessions and declared expectations; this launcher creates no test accounts or authenticated sessions.",
+        ];
+        match name {
+            "api" => notes.push("API declarations enable only eligible same-origin GET operations with bound required inputs. POST/PUT/PATCH/DELETE bodies and unbound object identifiers are not inferred or replayed."),
+            "passive" | "headers" | "discovery" => notes.push("No query injection families are selected. Discovery still sends HTTP requests and evaluates observed response policies."),
+            "owasp" => notes.push("This selects implemented Cumo checks for a web risk review; it is not complete OWASP Top 10 coverage or a compliance certification."),
+            "quick" => {
+                notes.push("Budget exhaustion is partial coverage, not a clean result. The quick preset omits timing and browser-execution verification families.");
+                notes.push("Quick budgets bound the native web stage; service identification, screenshots and optional Nuclei execution use their separate limits.");
+            }
+            _ => {}
+        }
+        notes
+    }
+
+    /// UI and API clients can inspect actual presets without creating a scan or
+    /// depending on a second manually maintained family catalog.
+    pub(crate) fn catalog() -> Value {
+        json!({
+            "version": 1,
+            "default": "full",
+            "profiles": PROFILES.iter().map(|profile| json!({
+                "id": profile.name,
+                "label": profile_label(profile.name),
+                "description": describe_profile(profile),
+                "families": profile.families,
+                "mode": if profile.name == "quick" { "bounded" } else { "whole_site" },
+                "limitations": profile_limitations(profile.name),
+            })).collect::<Vec<_>>(),
+            "capability_notes": [
+                "Profiles configure the independently implemented native Cumo engine; third-party engine and signature databases are not loaded.",
+                "Credential testing, LLM testing, malware classification, compliance certification and complete business-logic coverage are not capabilities of these web launcher presets.",
+                "Stored XSS and XXE fixture checks, authenticated authorization and function-level access checks require explicit fixture/session declarations through their existing configuration interfaces.",
+            ],
+        })
     }
 
     fn describe_profile(profile: &Profile) -> String {
@@ -1048,6 +1214,10 @@ pub(crate) mod web_scan {
             "crlf" => {
                 config.crlf_checks = true;
                 config.max_crlf_checks = 4;
+            }
+            "redirect" => {
+                config.redirect_checks = true;
+                config.max_redirect_checks = 4;
             }
             // Marker only: passive cookie/header policy runs during discovery.
             "passive_policy" => {}
@@ -1313,6 +1483,12 @@ pub fn dispatch(
     }
     // Pure payload builder: handled before the workspace lock so a preview can
     // never create a task or modify the workspace.
+    if method == "GET" && path == "/api/web-scan/rules" {
+        return Ok(crate::web_scanner::rules::catalog());
+    }
+    if method == "GET" && path == "/api/web-scan/profiles" {
+        return Ok(web_scan::catalog());
+    }
     if method == "POST" && path == "/api/web-scan/prepare" {
         // A short read of the assurance policy lets the preview apply the same
         // enqueue-time gate. No workspace mutation or scan is started.
@@ -1503,6 +1679,46 @@ pub fn dispatch(
             }
             return crate::auth::dictionary_document(profile, &db.workspace.dictionary_overrides);
         }
+        if let Some(query) = path.strip_prefix("/api/vendor-catalog/search?") {
+            let mut text = String::new();
+            let mut limit = 20usize;
+            for part in query.split('&').filter(|part| !part.is_empty()) {
+                let (key, value) = part.split_once('=').ok_or("Invalid vendor catalog query")?;
+                match key {
+                    "q" => text = percent_decode(value).chars().take(120).collect(),
+                    "limit" => {
+                        limit = value
+                            .parse::<usize>()
+                            .map_err(|_| "Invalid vendor catalog limit")?
+                    }
+                    _ => return Err("Invalid vendor catalog query".into()),
+                }
+            }
+            return Ok(crate::vendor_catalog::search(&text, limit));
+        }
+        if let Some(query) = path.strip_prefix("/api/vendor-catalog/lookup?") {
+            let mut application = None;
+            let mut version: Option<String> = None;
+            for part in query.split('&').filter(|part| !part.is_empty()) {
+                let (key, value) = part.split_once('=').ok_or("Invalid vendor catalog query")?;
+                match key {
+                    "app" => {
+                        application = Some(
+                            value
+                                .parse::<i64>()
+                                .map_err(|_| "Invalid vendor catalog application")?,
+                        )
+                    }
+                    "version" => version = Some(percent_decode(value).chars().take(120).collect()),
+                    _ => return Err("Invalid vendor catalog query".into()),
+                }
+            }
+            let application = application.ok_or("Missing vendor catalog application")?;
+            return Ok(crate::vendor_catalog::lookup(
+                application,
+                version.as_deref(),
+            ));
+        }
         if let Some(query) = path.strip_prefix("/api/tasks/compare?") {
             let (baseline_id, current_id) = two_task_query(query)?;
             let baseline = db
@@ -1549,6 +1765,10 @@ pub fn dispatch(
                 crate::nuclei::status(&db.workspace.settings.nuclei, &db.nuclei)
             }
             "/api/vulnerability-intel/nvd/status" => Ok(json!(db.nvd_mirror.status()?)),
+            "/api/vendor-catalog" => Ok(json!({
+                "catalog": crate::vendor_catalog::status(),
+                "read_only": true,
+            })),
             "/api/vulnerability-intel" => Ok(json!({
                 "records":db.workspace.vulnerability_intel.len(),
                 "cves":db.workspace.vulnerability_intel.iter().map(|r|r.cve_id.as_str()).collect::<std::collections::BTreeSet<_>>().len(),
@@ -1558,7 +1778,8 @@ pub fn dispatch(
                 "nvd_imported_at":db.workspace.nvd_imported_at,
                 "kev_imported_at":db.workspace.kev_imported_at,
                 "epss_imported_at":db.workspace.epss_imported_at,
-                "mirror":db.nvd_mirror.status()?
+                "mirror":db.nvd_mirror.status()?,
+                "vendor_catalog":crate::vendor_catalog::status()
             })),
             "/api/poc-rules" => Ok(json!({
                 "language":"rust", "total":crate::poc::catalog().len(), "source_sha256":crate::poc_rules::SOURCE_SHA256,
@@ -1622,7 +1843,7 @@ pub fn dispatch(
             "/api/unified-rules" => {
                 let inventory = overlay_reference_inventory(
                     serde_json::from_str(include_str!(
-                        "../docs/reference/cumo-reference-inventory.json"
+                        "../resources/cumo-reference-inventory.json"
                     ))
                     .map_err(|e| format!("Invalid embedded inventory: {e}"))?,
                 )?;
@@ -1652,10 +1873,8 @@ pub fn dispatch(
                     .map_err(|e| format!("Invalid embedded reference catalog: {e}"))
             }
             "/api/reference-inventory" => overlay_reference_inventory(
-                serde_json::from_str(include_str!(
-                    "../docs/reference/cumo-reference-inventory.json"
-                ))
-                .map_err(|e| format!("Invalid embedded reference inventory: {e}"))?,
+                serde_json::from_str(include_str!("../resources/cumo-reference-inventory.json"))
+                    .map_err(|e| format!("Invalid embedded reference inventory: {e}"))?,
             ),
             "/api/rules" => Ok(json!(
                 crate::vulnerability::catalog()
@@ -4594,6 +4813,7 @@ mod tests {
         ("ldap", "ldap_checks"),
         ("xpath", "xpath_checks"),
         ("crlf", "crlf_checks"),
+        ("redirect", "redirect_checks"),
     ];
 
     fn configured_family(value: &Value, flag: &str) -> bool {
@@ -4871,6 +5091,7 @@ mod tests {
                     "ldap",
                     "xpath",
                     "crlf",
+                    "redirect",
                 ],
             ),
             ("discovery", &[]),
@@ -4888,6 +5109,7 @@ mod tests {
             ("ldap", &["ldap"]),
             ("xpath", &["xpath"]),
             ("crlf", &["crlf"]),
+            ("redirect", &["redirect"]),
         ];
         for (profile, families) in profiles {
             let value = web_prepare(json!({"target": "example.com", "profile": profile}))
@@ -4928,6 +5150,119 @@ mod tests {
         // `full` never turns on the slow time-based family.
         let full = web_prepare(json!({"target": "example.com", "profile": "full"})).unwrap();
         assert!(!configured_family(&full, "sql_timing_checks"));
+    }
+
+    #[test]
+    fn web_scan_review_profiles_select_implemented_families_and_bounded_quick_limits() {
+        for (profile, families) in [
+            ("passive", vec![]),
+            (
+                "api",
+                vec!["sql", "sql_diff", "nosql", "ssrf", "command", "crlf"],
+            ),
+            ("quick", vec!["reflection", "sql", "crlf"]),
+            (
+                "owasp",
+                vec![
+                    "reflection",
+                    "markup",
+                    "sql",
+                    "sql_diff",
+                    "traversal",
+                    "template",
+                    "nosql",
+                    "ssrf",
+                    "xss_execution",
+                    "command",
+                    "crlf",
+                    "redirect",
+                ],
+            ),
+        ] {
+            let prepared =
+                web_prepare(json!({"target":"http://example.test/app/", "profile":profile}))
+                    .unwrap();
+            let config = &prepared["request"]["advanced"]["web_scanner"];
+            for (family, flag) in WEB_FAMILY_FLAGS {
+                assert_eq!(
+                    configured_family(&prepared, flag),
+                    families.contains(family),
+                    "{profile}: {family}"
+                );
+            }
+            assert_eq!(config["api_get_discovery"], profile == "api");
+            assert!(!configured_family(&prepared, "authorization_checks"));
+            assert!(!configured_family(&prepared, "stored_xss_checks"));
+            assert!(!configured_family(&prepared, "xxe_checks"));
+            if profile == "quick" {
+                assert_eq!(config["full_site"], Value::Null); // false is omitted by serialization
+                assert_eq!(config["max_pages"], 32);
+                assert_eq!(config["max_requests"], 256);
+                assert_eq!(config["max_seconds"], 120);
+                assert_eq!(config["max_bytes"], 16 * 1024 * 1024);
+                assert_eq!(config["max_depth"], 4);
+                assert_eq!(prepared["effective"]["mode"], "bounded");
+                assert_eq!(prepared["effective"]["limits"]["requests"], 256);
+                assert!(prepared["warnings"].as_array().unwrap().iter().any(|v| {
+                    v.as_str()
+                        .unwrap_or("")
+                        .contains("omitted work remains unassessed")
+                }));
+                let task: crate::model::NewTask =
+                    serde_json::from_value(prepared["request"].clone()).unwrap();
+                crate::model::task_endpoints(&task).unwrap();
+                task.advanced.web_scanner.validate().unwrap();
+            } else {
+                assert_eq!(prepared["effective"]["mode"], "whole_site");
+                assert_eq!(prepared["effective"]["limits"], Value::Null);
+                assert_launcher_ceilings(config);
+            }
+        }
+    }
+
+    #[test]
+    fn web_scan_profile_catalog_is_read_only_and_matches_preparation() {
+        let (directory, store) = rule_test_store();
+        let before = store.lock().unwrap().workspace.tasks.len();
+        let catalog = dispatch(&store, "GET", "/api/web-scan/profiles", b"").unwrap();
+        assert_eq!(catalog["version"], 1);
+        assert_eq!(catalog["default"], "full");
+        let profiles = catalog["profiles"].as_array().unwrap();
+        let mut ids = std::collections::BTreeSet::new();
+        for profile in profiles {
+            let id = profile["id"].as_str().unwrap();
+            assert!(ids.insert(id));
+            assert!(!profile["label"].as_str().unwrap().is_empty());
+            assert!(!profile["limitations"].as_array().unwrap().is_empty());
+            let prepared = web_prepare(json!({"target":"example.test", "profile":id})).unwrap();
+            assert_eq!(prepared["effective"]["families"], profile["families"]);
+            assert_eq!(prepared["effective"]["mode"], profile["mode"]);
+        }
+        for unsupported in ["weak_passwords", "llm", "malware", "pci_compliance"] {
+            assert!(!ids.contains(unsupported));
+            assert!(web_prepare(json!({"target":"example.test","profile":unsupported})).is_err());
+        }
+        assert_eq!(store.lock().unwrap().workspace.tasks.len(), before);
+        drop(store);
+        fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn web_scan_rule_catalog_is_read_only_and_separates_execution_prerequisites() {
+        let (directory, store) = rule_test_store();
+        let before = store.lock().unwrap().workspace.tasks.len();
+        let catalog=dispatch(&store,"GET","/api/web-scan/rules",b"").unwrap();
+        assert_eq!(catalog["version"],1);
+        let rules=catalog["rules"].as_array().unwrap();
+        assert_eq!(catalog["active_detector_order"].as_array().unwrap().len(),17);
+        let stored=rules.iter().find(|rule|rule["id"]=="stored_xss").unwrap();
+        assert_eq!(stored["prerequisites"]["declared_fixture"],true);
+        let authorization=rules.iter().find(|rule|rule["id"]=="authorization").unwrap();
+        assert_eq!(authorization["executor"],"session_orchestrator");
+        assert_eq!(authorization["prerequisites"]["minimum_session_references"],2);
+        assert_eq!(store.lock().unwrap().workspace.tasks.len(),before);
+        drop(store);
+        fs::remove_dir_all(directory).unwrap();
     }
 
     #[test]

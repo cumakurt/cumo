@@ -8,8 +8,11 @@ pub mod contracts;
 pub use crate::web_sessions::model::Reference as SessionReference;
 pub use authentication::{RunRequest, SessionEvidence};
 mod checks;
+pub mod http_evidence;
 mod exposure;
+mod javascript;
 mod modern;
+pub(crate) mod rules;
 mod paths;
 pub use paths::MAX_DISCOVERY_PATHS;
 mod command;
@@ -20,7 +23,9 @@ pub mod inventory;
 mod ldap;
 mod markup;
 mod nosql;
+mod passive;
 mod policy;
+mod redirect;
 mod scope;
 mod sql;
 mod sql_diff;
@@ -65,6 +70,9 @@ pub const MAX_SURFACES_CEILING: usize = 65_536;
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Config {
+    /// Persist bounded HTTP request/response evidence for explicitly prepared web scans.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub retain_http_evidence: bool,
     /// Traverse the entire origin without operator quotas or sampling candidates.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub full_site: bool,
@@ -231,10 +239,18 @@ pub struct Config {
         skip_serializing_if = "is_default_crlf_checks"
     )]
     pub max_crlf_checks: usize,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub redirect_checks: bool,
+    #[serde(
+        default = "default_redirect_checks",
+        skip_serializing_if = "is_default_redirect_checks"
+    )]
+    pub max_redirect_checks: usize,
 }
 impl Default for Config {
     fn default() -> Self {
         Self {
+            retain_http_evidence: false,
             full_site: false,
             enabled: false,
             max_pages: 8,
@@ -301,6 +317,8 @@ impl Default for Config {
             xxe_fixtures: vec![],
             crlf_checks: false,
             max_crlf_checks: default_crlf_checks(),
+            redirect_checks: false,
+            max_redirect_checks: default_redirect_checks(),
         }
     }
 }
@@ -417,6 +435,12 @@ fn default_crlf_checks() -> usize {
 }
 fn is_default_crlf_checks(value: &usize) -> bool {
     *value == crlf::DEFAULT_MAX_CRLF_CHECKS
+}
+fn default_redirect_checks() -> usize {
+    redirect::DEFAULT_MAX_REDIRECT_CHECKS
+}
+fn is_default_redirect_checks(value: &usize) -> bool {
+    *value == redirect::DEFAULT_MAX_REDIRECT_CHECKS
 }
 impl Config {
     pub(super) fn candidate_limit(&self, bounded: usize) -> usize {
@@ -821,6 +845,12 @@ impl Config {
                 "CRLF header-injection",
                 4,
             ),
+            (
+                self.redirect_checks,
+                self.max_redirect_checks,
+                "Open-redirect",
+                4,
+            ),
         ] {
             if !(1..=4).contains(&limit) {
                 return Err(format!(
@@ -953,6 +983,8 @@ pub struct Surface {
 #[serde(deny_unknown_fields)]
 pub struct Report {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub exchanges: Vec<http_evidence::Exchange>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub suggestions: Vec<Suggestion>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub full_site: bool,
@@ -1013,6 +1045,8 @@ pub struct Report {
     pub xxe: Option<xxe::Xxe>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub crlf: Option<crlf::Crlf>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub redirect: Option<redirect::Redirect>,
 }
 fn is_zero(value: &u64) -> bool {
     *value == 0
@@ -1026,6 +1060,7 @@ impl Report {
             scope::normalize_for_coverage(path, self.full_site).as_deref() == Some(path)
                 && !path.contains('?')
         };
+        http_evidence::validate(&self.exchanges)?;
         self.api.validate()?;
         if let Some(session) = &self.session {
             session.validate()?;
@@ -1281,6 +1316,21 @@ impl Report {
                 crlf.validate(in_scope)?;
             }
         }
+        if let Some(redirect) = &self.redirect {
+            if self.version < 3 {
+                return Err("Open-redirect verification requires a current report version".into());
+            }
+            let in_scope = |path: &str| {
+                self.root.is_empty()
+                    || path == self.root
+                    || path.starts_with(&format!("{}/", self.root))
+            };
+            if self.full_site {
+                redirect.validate_for_coverage(in_scope, true)?;
+            } else {
+                redirect.validate(in_scope)?;
+            }
+        }
         if ![1, 2, 3, 4, 5].contains(&self.version)
             || (self.session.is_some() && (self.version != 5 || self.checkpoint.is_some()))
             || origin.scheme.is_none()
@@ -1350,6 +1400,7 @@ impl Report {
                     && self.xpath.is_none()
                     && self.xxe.is_none()
                     && self.crlf.is_none()
+                    && self.redirect.is_none()
                     && (self.coverage.maintenance_requests != 0
                         || self.coverage.maintenance_bytes != 0))
                     || self
@@ -1459,6 +1510,7 @@ impl Report {
                     "openapi",
                     "graphql",
                     "script",
+                    "javascript",
                     "websocket",
                     "pagination",
                     "sitemap",
@@ -1795,13 +1847,16 @@ pub fn findings(host: &str, service: &crate::model::Service) -> Vec<crate::model
                         &crate::operations::hash(key.as_bytes())[..16]
                     );
                     let catalog_exposure = check.id.starts_with("cumo-rule-");
-                    finding.finding_type = if catalog_exposure {
+                    let sensitive_file = check.id == "native-web-sensitive-file-exposure";
+                    finding.finding_type = if catalog_exposure || sensitive_file {
                         "web_exposure_indicator"
                     } else {
                         "web_policy_indicator"
                     }
                     .into();
-                    finding.confidence = if catalog_exposure {
+                    finding.confidence = if sensitive_file {
+                        "observed_sensitive_artifact"
+                    } else if catalog_exposure {
                         "observed_response_markers"
                     } else {
                         "observed_response_policy"
@@ -2399,6 +2454,41 @@ pub fn findings(host: &str, service: &crate::model::Service) -> Vec<crate::model
                 });
             }
         }
+        if let Some(redirect) = &report.redirect {
+            for row in &redirect.rows {
+                if row.confidence != redirect::Confidence::Confirmed
+                    || row.outcome != redirect::Outcome::RedirectedToProbe
+                {
+                    continue;
+                }
+                let key = format!("{}|{}|{}", report.origin, row.path, row.name);
+                let digest = crate::operations::hash(key.as_bytes());
+                findings.push(crate::model::Finding {
+                    id: format!("{host}:{}:web-open-redirect-{digest}", service.port),
+                    host: host.into(),
+                    port: service.port,
+                    title: "Query input redirects to an attacker-chosen host (open redirect indicator)"
+                        .into(),
+                    severity: "low".into(),
+                    evidence: format!(
+                        "{}{} [query input: {}]: both independent absolute and scheme-relative probes received a redirect whose Location host was the reserved probe host, while the matched baseline/control pair did not; no probe destination was contacted, no redirect was followed and the Location value was discarded. Victim impact, authentication bypass and phishing success are not established",
+                        report.origin, row.path, row.name
+                    ),
+                    recommendation: "Resolve redirect destinations against a server-side allowlist of relative paths or exact trusted hosts and reject supplied absolute URLs before issuing a redirect. An observed redirect target is not proof of victim impact or authentication bypass.".into(),
+                    rule_id: format!("web-open-redirect-{}", &digest[..16]),
+                    status: "open".into(),
+                    history: vec![],
+                    finding_type: "web_open_redirect".into(),
+                    confidence: "verified_redirect_target".into(),
+                    vulnerability_id: None,
+                    cvss_score: None,
+                    known_exploited: false,
+                    epss_score: None,
+                    epss_percentile: None,
+                    references: vec!["https://cwe.mitre.org/data/definitions/601.html".into()],
+                });
+            }
+        }
         if let Some(authorization) = &report.authorization {
             for row in &authorization.rows {
                 if row.confidence != authorization::Confidence::Confirmed {
@@ -2560,6 +2650,10 @@ mod command_tests;
 mod crlf_tests;
 #[cfg(test)]
 mod ldap_tests;
+#[cfg(test)]
+mod passive_tests;
+#[cfg(test)]
+mod redirect_tests;
 #[cfg(test)]
 mod ssrf_tests;
 #[cfg(test)]

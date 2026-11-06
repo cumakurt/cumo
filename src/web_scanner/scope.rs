@@ -1,6 +1,21 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 use crate::targets::Target;
 
+/// Reject discovered path-embedded session identifiers before persisting or following them.
+pub(super) fn has_session_path_parameter(reference: &str) -> bool {
+    let path = reference.split(['?', '#']).next().unwrap_or("");
+    let decoded = crate::native_http_context::decode(path).unwrap_or_else(|| path.to_owned());
+    decoded.split(';').skip(1).any(|part| {
+        let part = part.split('/').next().unwrap_or("");
+        let Some((name, value)) = part.split_once('=') else {
+            return false;
+        };
+        !value.is_empty()
+            && crate::native_http_context::decode(name)
+                .is_some_and(|name| name.eq_ignore_ascii_case("jsessionid"))
+    })
+}
+
 #[derive(Clone, Debug)]
 pub struct Scope {
     pub origin: String,
@@ -52,6 +67,9 @@ impl Scope {
         reference: &str,
         full_site: bool,
     ) -> Option<String> {
+        if has_session_path_parameter(reference) {
+            return None;
+        }
         let reference = reference.split('#').next()?.trim();
         let encoded = if full_site {
             let mut value = String::new();
@@ -255,6 +273,26 @@ pub fn navigable(path: &str) -> bool {
 
 #[cfg(test)]
 mod encoded_navigation_tests {
+    #[test]
+    fn discovered_session_paths_are_rejected_without_rejecting_queries() {
+        let scope = super::Scope::new("example.test", 80, false, "/", false).unwrap();
+        for path in [
+            "/a;jsessionid=secret",
+            "/a%3bJSESSIONID%3dsecret/b",
+            "/a;%6asessionid=secret",
+        ] {
+            assert!(super::has_session_path_parameter(path));
+            assert!(scope.resolve_for_coverage("/", path, true).is_none());
+        }
+        for path in [
+            "/a;jsessionid=",
+            "/a?x=;jsessionid=secret",
+            "/a#;jsessionid=secret",
+            "/a;other=secret",
+        ] {
+            assert!(!super::has_session_path_parameter(path));
+        }
+    }
     #[test]
     fn encoded_mutations_cannot_bypass_navigation_guards() {
         for path in ["/account/%64elete", "/%256Cogout", "/%72eset", "/x%00"] {

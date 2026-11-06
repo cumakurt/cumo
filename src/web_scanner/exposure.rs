@@ -71,6 +71,8 @@ mod tests {
     #[test]
     fn catalog_exposures_require_path_status_markers_and_complete_response() {
         let mut response = WorkflowResponse {
+            request_wire: Vec::new(),
+            response_wire: Vec::new(),
             collected_bytes: 0,
             status: 200,
             headers: Default::default(),
@@ -122,6 +124,8 @@ mod tests {
         };
         let mut report = crate::web_scanner::run(endpoint, "/", false, "", &config, &mut || false);
         let response = WorkflowResponse {
+            request_wire: Vec::new(),
+            response_wire: Vec::new(),
             collected_bytes: 0,
             status: 200,
             headers: Default::default(),
@@ -163,6 +167,8 @@ mod tests {
     #[test]
     fn catalog_rows_fit_persisted_check_contract() {
         let response = WorkflowResponse {
+            request_wire: Vec::new(),
+            response_wire: Vec::new(),
             collected_bytes: 0,
             status: 200,
             headers: Default::default(),

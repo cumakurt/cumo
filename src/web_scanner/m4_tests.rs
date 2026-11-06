@@ -820,3 +820,101 @@ fn whole_site_browser_ignores_legacy_run_quotas_and_renders_the_complete_frontie
     report.validate().unwrap();
     assert_eq!(site.finish().len(), report.requests);
 }
+
+#[test]
+fn full_site_static_script_browser_handoff_wire_count() {
+    let site = Site::new(|path| {
+        if path == "/app/script.js" {
+            let mut response = reply(
+                "application/javascript",
+                "globalThis.staticHandoffFixture=true;",
+            );
+            response
+                .headers
+                .push_str("Cache-Control: public, max-age=300, immutable\r\n");
+            response
+        } else {
+            reply(
+                "text/html",
+                "<html><head><script src='/app/script.js'></script></head><body>handoff fixture</body></html>",
+            )
+        }
+    });
+    let mut settings = config();
+    settings.full_site = true;
+    settings.discover_robots = false;
+    settings.discover_sitemap = false;
+    settings.discover_paths = false;
+    settings.soft404_checks = false;
+    let report = site.run(&settings);
+    report.validate().unwrap();
+    let browser = report.browser.as_ref().unwrap();
+    assert!(!browser.states.is_empty());
+    let requests = site.finish();
+    let script_requests = requests
+        .iter()
+        .filter(|request| request.path == "/app/script.js")
+        .count();
+    eprintln!(
+        "static_script_handoff script_wire_requests={script_requests} all_wire_requests={} report_requests={}",
+        requests.len(),
+        report.requests
+    );
+    assert_eq!(script_requests, 1);
+    assert!(
+        browser
+            .events
+            .iter()
+            .any(|event| event.path.as_deref() == Some("/app/script.js")
+                && event.reason == "cache_replay"
+                && !event.requested
+                && event.bytes == 0)
+    );
+    assert_eq!(report.requests, requests.len());
+}
+
+#[test]
+fn full_site_private_scripts_are_recollected_for_the_anonymous_renderer() {
+    let site = Site::new(|path| {
+        if path == "/app/script.js" {
+            let mut response = reply(
+                "application/javascript",
+                "globalThis.privateHandoffFixture=true;",
+            );
+            response.headers.push_str("Cache-Control: private, max-age=300, immutable\r\nSet-Cookie: fixture=private-value; HttpOnly\r\n");
+            response
+        } else {
+            reply(
+                "text/html",
+                "<html><head><script src='/app/script.js'></script></head><body>private handoff fixture</body></html>",
+            )
+        }
+    });
+    let mut settings = config();
+    settings.full_site = true;
+    settings.discover_robots = false;
+    settings.discover_sitemap = false;
+    settings.discover_paths = false;
+    settings.soft404_checks = false;
+    let report = site.run(&settings);
+    report.validate().unwrap();
+    let requests = site.finish();
+    assert_eq!(
+        requests
+            .iter()
+            .filter(|request| request.path == "/app/script.js")
+            .count(),
+        2
+    );
+    assert_eq!(report.requests, requests.len());
+    assert!(
+        requests
+            .iter()
+            .all(|request| !request.headers.to_ascii_lowercase().contains("cookie:"))
+    );
+    assert!(
+        !serde_json::to_string(&report)
+            .unwrap()
+            .contains("private-value")
+    );
+}

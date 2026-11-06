@@ -621,19 +621,7 @@ fn observe_http(
                 details:std::collections::BTreeMap::from([("Generator advertisement".into(),vec![generator.clone()])]),
             });
         }
-        for marker in [
-            "WordPress",
-            "Drupal",
-            "Joomla",
-            "Next.js",
-            "Hugo",
-            "Ghost",
-            "Gatsby",
-            "VitePress",
-            "Docusaurus",
-            "Shopify",
-            "Magento",
-        ] {
+        for marker in GENERATOR_MARKERS {
             if generator
                 .to_ascii_lowercase()
                 .starts_with(&marker.to_ascii_lowercase())
@@ -757,6 +745,93 @@ fn between_ignore_case<'a>(text: &'a str, start: &str, end: &str) -> Option<&'a 
     let to = lower[from..].find(&end.to_ascii_lowercase())? + from;
     Some(&text[from..to])
 }
+
+/// Product names accepted from an exact HTML `generator` meta advertisement.
+///
+/// The list covers Cumo's own families plus the CMS, forum, wiki and shop
+/// products that publish a generator tag and carry a vendor version table.
+/// A match only names the technology; a version still has to match a catalog
+/// version name exactly before any candidate is produced.
+const GENERATOR_MARKERS: &[&str] = &[
+    // Static-site and application generators.
+    "WordPress",
+    "Drupal",
+    "Joomla",
+    "Next.js",
+    "Hugo",
+    "Ghost",
+    "Gatsby",
+    "VitePress",
+    "Docusaurus",
+    "Shopify",
+    "Magento",
+    // Catalog-backed content platforms.
+    "ATutor",
+    "AbanteCart",
+    "Ampache",
+    "Chamilo",
+    "Claroline",
+    "ClipBucket",
+    "Collabtive",
+    "Contao",
+    "Coppermine",
+    "CubeCart",
+    "Dolibarr",
+    "Dolphin",
+    "Dotclear",
+    "Elgg",
+    "EspoCRM",
+    "Family Connections",
+    "FluxBB",
+    "Form Tools",
+    "Frontaccounting",
+    "GibbonEdu",
+    "Hesk",
+    "LimeSurvey",
+    "MODX",
+    "MediaWiki",
+    "Mibew Messenger",
+    "Moodle",
+    "MyBB",
+    "Omeka",
+    "Opencart",
+    "Osclass",
+    "PHP Address Book",
+    "PHP-Fusion",
+    "Ph7CMS",
+    "Piwigo",
+    "PmWiki",
+    "Podcast Generator",
+    "PrestaShop",
+    "ProjectSend",
+    "Question2Answer",
+    "ReviveAdserver",
+    "Roundcube",
+    "Rukovoditel",
+    "Seo Panel",
+    "Serendipity",
+    "TCExam",
+    "TYPO3",
+    "Vanilla Forums",
+    "WeBid",
+    "WebERP",
+    "XOOPS",
+    "YOURLS",
+    "YetiForce CRM",
+    "ZenCart",
+    "Zenphoto",
+    "Zikula",
+    "b2evolution",
+    "concrete5",
+    "e107",
+    "osCommerce",
+    "osTicket",
+    "ownCloud",
+    "phpBB",
+    "phpList",
+    "phpMyFAQ",
+    "qdPM",
+];
 
 fn meta_generator(body: &str) -> Option<String> {
     crate::native_html::generator(body)

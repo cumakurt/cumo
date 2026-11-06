@@ -136,6 +136,8 @@ cumo --open
 cumo --port 8400 --data-dir ./my-workspace
 cumo --port 0 --data-dir ./temporary-workspace   # Gerçek port başlangıçta yazdırılır
 cumo --data-dir ./my-workspace --update-nvd      # Sunucusuz NVD ayna güncellemesi
+cumo --build-vendor-catalog ./vendor-data        # Gömülü üretici kataloğunu yeniden üret
+cumo --check-vendor-catalog ./vendor-data        # Gömülü üretici kataloğunun güncelliğini doğrula
 cumo --help
 ```
 
@@ -188,6 +190,7 @@ Arayüz dili: **Ayarlar → Görünüm** (İngilizce / Türkçe). Tema: açık /
 - Zafiyet taraması açıkken **62** tipli yerleşik maruziyet kontrolü (`src/builtin_rules.rs`)
 - NVD CVE 2.0 tam ayna (açılışta arka plan + **NVD kataloğu** arayüzü); triyaj için CISA KEV ve FIRST EPSS; sürümlü ekosistem kanıtında sınırlı OSV paket adayları
 - Sürüm/platform eşleşmeleri platform/dağıtım çakışmasında düşürülmüş **adaylardır** — sömürü kanıtı değildir
+- Gömülü üretici kataloğu: 4.676 uygulamanın tamamı aktarıldı ve her satırın benzersiz bir eşleştirme anahtarı var. Tarayıcının bugün adlandırabildiği küme daha dar: 116 gözlenebilir ürün adı 90 katalog uygulamasını çözüyor; yol/özet tablosu olan 69 uygulamanın tamamı adıyla eşleşiyor. Eklenti satırları yalnızca tam görünen adla eşleşir, kısa iç adla asla. Katalog yalnızca Rust ile yazılmış salt-okunur bir SQLite okuyucusuyla `Vulnerabilities.db` ve `*-acx.json` dosyalarından üretilen uygulama/sürüm aralığı ve yol/özet metadata’sı. Taramada yalnızca bağımsız parmak izi kanıtıyla adı belirlenmiş uygulamalar değerlendirilir; banner sürümü katalog sürüm adıyla tam eşleşmezse bilinmeyen kalır. Yol/özet eşleşmesi sürümü destekler, uyumsuzluk adayı düşürür. Bulgular `vendor_version_candidate` tipindedir; çalıştırılmış kontrol veya doğrulanmış zafiyet değildir. Salt-okunur sorgular: `GET /api/vendor-catalog`, `/search?q=`, `/lookup?app=&version=`
 - Nuclei: kurulumla `/usr/local/cumo/nuclei` altında sağlama toplamı doğrulanmış motor/şablonlar; Dengeli/Hızlı önayarlar; güvenli varsayılanlar (OAST/imzasız/DAST/headless açıkça etkinleştirilmedikçe kapalı). [NUCLEI.md](docs/NUCLEI.md)
 - Kural tezgâhı: özel pasif kurallar, birleşik katalog (**1.522** envanter kaydı / **1.096** yapılandırılmış PoC), yalnızca açık loopback fikstürleri için **571** taşınabilir tarama + **56** sömürü aşaması — keşifte otomatik sömürü çalıştırılmaz. [RULE-WORKBENCH.md](docs/RULE-WORKBENCH.md)
 

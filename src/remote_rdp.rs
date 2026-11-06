@@ -401,14 +401,16 @@ fn selected_security(
     stream
         .set_write_timeout(Some(budget))
         .map_err(|_| "RDP capture timeout setup failed")?;
+    // Request TLS without NLA: offering both lets a server prefer NLA even when
+    // its unauthenticated TLS logon screen is available.
     stream
-        .write_all(&crate::native_rdp::negotiation_request(3))
+        .write_all(&crate::native_rdp::negotiation_request(1))
         .map_err(|_| "RDP capture negotiation failed")?;
     let bytes = response(&mut stream, deadline, active)?;
-    match crate::native_rdp::negotiation(&bytes,3).map_err(|_|"The selected endpoint did not confirm a supported RDP protocol")? {
+    match crate::native_rdp::negotiation(&bytes,1).map_err(|_|"The selected endpoint did not confirm a supported RDP protocol")? {
         crate::native_rdp::Negotiation::Selected{protocol:1,..}=>Ok("tls"),
         crate::native_rdp::Negotiation::Legacy|crate::native_rdp::Negotiation::Selected{protocol:0,..}=>Ok("rdp"),
-        crate::native_rdp::Negotiation::Selected{protocol:2,..}=>Err("RDP screenshot requires NLA credentials; no credentials were supplied or guessed".into()),
+        crate::native_rdp::Negotiation::Rejected(5)=>Err("RDP server requires NLA authentication before it sends a logon screen; unauthenticated screenshot unavailable".into()),
         crate::native_rdp::Negotiation::Rejected(_)=>Err("RDP server rejected credential-free security negotiation; NLA or another access policy may require credentials".into()),
         _=>Err("RDP selected an unsupported capture security profile".into()),
     }

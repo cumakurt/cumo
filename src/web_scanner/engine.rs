@@ -14,6 +14,9 @@ use super::markup::{
 use super::nosql::{
     CandidateObservation as NoSqlCandidate, NoSql, Observation as NoSqlObservation,
 };
+use super::redirect::{
+    CandidateObservation as RedirectCandidate, Observation as RedirectObservation, Redirect,
+};
 use super::sql::{CandidateObservation as SqlCandidate, Observation as SqlObservation, Sql};
 use super::sql_diff::{
     CandidateObservation as SqlDiffCandidate, Family as SqlDiffFamily,
@@ -109,6 +112,8 @@ macro_rules! append_section {
 
 struct State<'a> {
     declared_checks_done: bool,
+    script_assets: BTreeSet<String>,
+    static_assets: browser::StaticAssets,
     verified_surface_count: usize,
     checked_inputs: std::collections::BTreeMap<&'static str, BTreeSet<(String, String)>>,
     live: Option<crate::scan_runtime::web_progress::Observer>,
@@ -146,76 +151,7 @@ impl State<'_> {
             None
         };
         self.live_phase("detection");
-        if self.config.reflection_checks && self.transport.is_none() {
-            self.live_check(Some("reflection"));
-            self.verify(endpoint, deadline, active);
-        }
-        self.publish_live();
-        if self.config.markup_checks && self.transport.is_none() {
-            self.live_check(Some("markup"));
-            self.verify_markup(endpoint, deadline, active);
-        }
-        self.publish_live();
-        if self.config.sql_checks && self.transport.is_none() {
-            self.live_check(Some("sql"));
-            self.verify_sql(endpoint, deadline, active);
-        }
-        self.publish_live();
-        if self.config.sql_diff_checks && self.transport.is_none() {
-            self.live_check(Some("sql_diff"));
-            self.verify_sql_diff_family(endpoint, SqlDiffFamily::Boolean, deadline, active);
-        }
-        self.publish_live();
-        if self.config.sql_timing_checks && self.transport.is_none() {
-            self.live_check(Some("sql_diff"));
-            self.verify_sql_diff_family(endpoint, SqlDiffFamily::Timing, deadline, active);
-        }
-        self.publish_live();
-        if self.config.traversal_checks && self.transport.is_none() {
-            self.live_check(Some("traversal"));
-            self.verify_traversal(endpoint, deadline, active);
-        }
-        self.publish_live();
-        if self.config.template_checks && self.transport.is_none() {
-            self.live_check(Some("template"));
-            self.verify_template(endpoint, deadline, active);
-        }
-        self.publish_live();
-        if self.config.nosql_checks && self.transport.is_none() {
-            self.live_check(Some("nosql"));
-            self.verify_nosql(endpoint, deadline, active);
-        }
-        self.publish_live();
-        if self.config.ssrf_checks && self.transport.is_none() {
-            self.live_check(Some("ssrf"));
-            self.verify_ssrf(endpoint, deadline, active);
-        }
-        self.publish_live();
-        if self.config.xss_execution_checks && self.transport.is_none() {
-            self.live_check(Some("xss_execution"));
-            self.verify_xss(endpoint, deadline, active);
-        }
-        self.publish_live();
-        if self.config.command_checks && self.transport.is_none() {
-            self.live_check(Some("command"));
-            self.verify_command(endpoint, deadline, active);
-        }
-        self.publish_live();
-        if self.config.crlf_checks && self.transport.is_none() {
-            self.live_check(Some("crlf"));
-            self.verify_crlf(endpoint, deadline, active);
-        }
-        self.publish_live();
-        if self.config.ldap_checks && self.transport.is_none() {
-            self.live_check(Some("ldap"));
-            self.verify_ldap(endpoint, deadline, active);
-        }
-        self.publish_live();
-        if self.config.xpath_checks && self.transport.is_none() {
-            self.live_check(Some("xpath"));
-            self.verify_xpath(endpoint, deadline, active);
-        }
-        self.publish_live();
+        self.verify_phase(super::rules::Phase::DiscoveredInput, endpoint, deadline, active);
         if let Some(inventory) = inventory {
             self.report.surfaces = inventory;
         }
@@ -232,16 +168,44 @@ impl State<'_> {
             return;
         }
         self.declared_checks_done = true;
-        if self.config.xxe_checks && self.transport.is_none() {
-            self.live_check(Some("xxe"));
-            self.verify_xxe(endpoint, deadline, active);
-        }
-        self.publish_live();
-        if self.config.stored_xss_checks && self.transport.is_none() {
-            self.live_check(Some("stored_xss"));
-            self.verify_stored_xss(endpoint, deadline, active);
-        }
+        self.verify_phase(super::rules::Phase::DeclaredFixture, endpoint, deadline, active);
         self.live_check(None);
+    }
+
+    fn verify_phase(
+        &mut self,
+        phase: super::rules::Phase,
+        endpoint: Endpoint<'_>,
+        deadline: Instant,
+        active: &mut dyn FnMut() -> bool,
+    ) {
+        use super::rules::Detector;
+        for detector in Detector::ALL {
+            if detector.phase() != phase || !detector.runnable(self.config, self.transport.is_some()) {
+                continue;
+            }
+            self.live_check(Some(detector.live_id()));
+            match detector {
+                Detector::Reflection => self.verify(endpoint, deadline, active),
+                Detector::Markup => self.verify_markup(endpoint, deadline, active),
+                Detector::Sql => self.verify_sql(endpoint, deadline, active),
+                Detector::SqlBoolean => self.verify_sql_diff_family(endpoint, SqlDiffFamily::Boolean, deadline, active),
+                Detector::SqlTiming => self.verify_sql_diff_family(endpoint, SqlDiffFamily::Timing, deadline, active),
+                Detector::Traversal => self.verify_traversal(endpoint, deadline, active),
+                Detector::Template => self.verify_template(endpoint, deadline, active),
+                Detector::Nosql => self.verify_nosql(endpoint, deadline, active),
+                Detector::Ssrf => self.verify_ssrf(endpoint, deadline, active),
+                Detector::XssExecution => self.verify_xss(endpoint, deadline, active),
+                Detector::Command => self.verify_command(endpoint, deadline, active),
+                Detector::Crlf => self.verify_crlf(endpoint, deadline, active),
+                Detector::Redirect => self.verify_redirect(endpoint, deadline, active),
+                Detector::Ldap => self.verify_ldap(endpoint, deadline, active),
+                Detector::Xpath => self.verify_xpath(endpoint, deadline, active),
+                Detector::Xxe => self.verify_xxe(endpoint, deadline, active),
+                Detector::StoredXss => self.verify_stored_xss(endpoint, deadline, active),
+            }
+            self.publish_live();
+        }
     }
 
     fn publish_live(&self) {
@@ -350,6 +314,11 @@ impl State<'_> {
                         self.report.coverage.failures += 1;
                         self.report.coverage.unknown_body_reserve += 1064960;
                     }
+                    if let Ok(response) = &response
+                        && self.config.retain_http_evidence
+                    {
+                        super::http_evidence::record(&mut self.report, &path, response);
+                    }
                     self.prefetched.insert(path, response);
                 }
                 Err(_) => limit(
@@ -371,11 +340,15 @@ impl State<'_> {
         }
         if let Some(transport) = &mut self.transport {
             let result = transport.fetch(&job.path, job.kind, 32768, active);
-            self.apply_collection(result)
+            let response = self.apply_collection(result)?;
+            if self.config.retain_http_evidence {
+                super::http_evidence::record(&mut self.report, &job.path, &response);
+            }
+            Ok(response)
         } else {
             self.report.requests += 1;
             fetch_resource(
-                &self.report,
+                &mut self.report,
                 self.config,
                 endpoint,
                 &job.path,
@@ -458,6 +431,11 @@ impl State<'_> {
     }
 
     fn offer(&mut self, base: &str, reference: &str, depth: u8, source: &str, kind: Kind) {
+        if scope::has_session_path_parameter(reference) {
+            self.report.coverage.candidates += 1;
+            self.report.coverage.rejected_policy += 1;
+            return;
+        }
         let next = if kind == Kind::Sitemap {
             self.origin_scope
                 .resolve_for_coverage(base, reference, self.config.full_site)
@@ -525,6 +503,14 @@ impl State<'_> {
         Some(Job::new(path, 0, "seed", kind))
     }
     fn consume(&mut self, job: &Job, response: Response) {
+        if self.collecting_static
+            && self.config.browser.enabled
+            && self.transport.is_none()
+            && job.kind == Kind::Asset
+            && job.source == "script"
+        {
+            self.static_assets.remember(&job.path, &response);
+        }
         let body_complete = !response.ambiguous.contains("content-encoding")
             && response
                 .headers
@@ -601,6 +587,26 @@ impl State<'_> {
                 body_complete,
                 self.report.session.is_none(),
             ));
+            checks.extend(super::passive::evaluate(
+                &job.path,
+                &response,
+                body_complete,
+                self.report.session.is_none(),
+            ));
+            if let Some(row) = super::passive::mixed_content(
+                &response,
+                body_complete,
+                self.scope.origin.starts_with("https:"),
+            ) {
+                checks.push(row);
+            }
+            if let Some(row) = super::passive::mixed_stylesheet(
+                &response,
+                body_complete,
+                self.scope.origin.starts_with("https:"),
+            ) {
+                checks.push(row);
+            }
             checks.extend(super::exposure::evaluate(
                 &job.path,
                 &response,
@@ -722,6 +728,41 @@ impl State<'_> {
                 if let Some(document) =
                     surface::parse_for_coverage(&response.body, self.config.full_site)
                 {
+                    for reference in document.script_sources {
+                        let Some(path) = self.scope.resolve_for_coverage(
+                            &job.path,
+                            &reference,
+                            self.config.full_site,
+                        ) else {
+                            self.report.coverage.candidates += 1;
+                            self.report.coverage.rejected_scope += 1;
+                            continue;
+                        };
+                        if self.script_assets.contains(&path) {
+                            continue;
+                        }
+                        if self.script_assets.len() >= super::javascript::MAX_SCRIPT_ASSETS {
+                            limit(
+                                &mut self.report,
+                                "Static JavaScript asset limit reached; remaining bundles unassessed",
+                            );
+                            break;
+                        }
+                        self.script_assets.insert(path);
+                        self.offer(
+                            &job.path,
+                            &reference,
+                            job.depth.saturating_add(1),
+                            "script",
+                            Kind::Asset,
+                        );
+                    }
+                    if document.omitted_script_sources > 0 {
+                        limit(
+                            &mut self.report,
+                            "HTML script-source limit reached; remaining bundles unassessed",
+                        );
+                    }
                     for reference in document.links {
                         self.offer(
                             &job.path,
@@ -740,7 +781,20 @@ impl State<'_> {
                             Kind::Page,
                         );
                     }
+                    let (mut post_forms, mut forms_without_token) = (0usize, 0usize);
                     for form in document.forms {
+                        let state_changing =
+                            ["POST", "PUT", "PATCH", "DELETE"].contains(&form.method.as_str());
+                        let has_token = form
+                            .fields
+                            .iter()
+                            .any(|field| super::passive::token_field(field));
+                        if state_changing {
+                            post_forms += 1;
+                            if !has_token {
+                                forms_without_token += 1;
+                            }
+                        }
                         if let Some(action) = self.scope.resolve_for_coverage(
                             &job.path,
                             &form.action,
@@ -783,6 +837,11 @@ impl State<'_> {
                             self.report.coverage.rejected_scope += 1;
                             self.report.coverage.candidates += 1;
                         }
+                    }
+                    if let Some(row) =
+                        super::passive::form_token_absence(post_forms, forms_without_token)
+                    {
+                        checks.push(row);
                     }
                     for (source, count) in [
                         ("script", document.scripts),
@@ -881,6 +940,49 @@ impl State<'_> {
                     }
                 }
             }
+        }
+        if job.kind == Kind::Asset
+            && body_complete
+            && (200..300).contains(&response.status)
+            && [
+                "application/javascript",
+                "text/javascript",
+                "application/ecmascript",
+                "text/ecmascript",
+            ]
+            .contains(&media.as_str())
+        {
+            let extraction = super::javascript::extract(&response.body);
+            for route in extraction.routes {
+                let resolved = self
+                    .scope
+                    .resolve_for_coverage("/", &route, self.config.full_site);
+                if resolved.as_ref().is_some_and(|path| {
+                    !scope::navigable(&scope::location(path))
+                        || !policy::query_allowed(path, self.config)
+                }) {
+                    self.report.coverage.candidates += 1;
+                    self.report.coverage.rejected_policy += 1;
+                    continue;
+                }
+                self.offer(
+                    "/",
+                    &route,
+                    job.depth.saturating_add(1),
+                    "javascript",
+                    Kind::Page,
+                );
+            }
+            if extraction.limited {
+                limit(
+                    &mut self.report,
+                    "Static JavaScript parser/candidate budget reached; remaining code unassessed",
+                );
+            }
+            limit(
+                &mut self.report,
+                "Static JavaScript GET-call literals are discovery candidates; dynamic URLs, request bodies, relative calls and runtime reachability are unassessed",
+            );
         }
         let generation = self.generation(job.kind);
         self.api.update_generation(
@@ -1025,7 +1127,7 @@ impl State<'_> {
                 self.report.requests += 1;
                 self.report.coverage.maintenance_requests += 1;
                 let response =
-                    fetch_resource(&self.report, self.config, endpoint, &path, deadline, active);
+                    fetch_resource(&mut self.report, self.config, endpoint, &path, deadline, active);
                 let response = match response {
                     Ok(response) => response,
                     Err(_) => {
@@ -1247,7 +1349,7 @@ impl State<'_> {
                 self.report.requests += 1;
                 self.report.coverage.maintenance_requests += 1;
                 let response =
-                    fetch_resource(&self.report, self.config, endpoint, &path, deadline, active);
+                    fetch_resource(&mut self.report, self.config, endpoint, &path, deadline, active);
                 let response = match response {
                     Ok(response) => response,
                     Err(_) => {
@@ -1470,7 +1572,7 @@ impl State<'_> {
                 self.report.requests += 1;
                 self.report.coverage.maintenance_requests += 1;
                 let response =
-                    fetch_resource(&self.report, self.config, endpoint, &path, deadline, active);
+                    fetch_resource(&mut self.report, self.config, endpoint, &path, deadline, active);
                 let response = match response {
                     Ok(response) => response,
                     Err(_) => {
@@ -1719,7 +1821,7 @@ impl State<'_> {
                     self.report.requests += 1;
                     self.report.coverage.maintenance_requests += 1;
                     let response = fetch_resource(
-                        &self.report,
+                        &mut self.report,
                         self.config,
                         endpoint,
                         &path,
@@ -1765,6 +1867,8 @@ impl State<'_> {
                     if !complete {
                         self.report.coverage.unknown_body_reserve += response.body.len();
                     }
+                    let response_context = sql_diff::ResponseContext::observe(&response);
+                    let complete = complete && response_context.hash.is_some();
                     let payload_present = complete
                         && [&positive_a, &negative_a, &positive_b, &negative_b]
                             .iter()
@@ -1776,6 +1880,7 @@ impl State<'_> {
                             });
                     let observation = SqlDiffObservation {
                         status: response.status,
+                        response_context: Some(response_context),
                         body_hash: complete.then(|| crate::operations::hash(&response.body)),
                         length: response.body.len(),
                         complete,
@@ -2789,7 +2894,7 @@ impl State<'_> {
                 self.report.requests += 1;
                 self.report.coverage.maintenance_requests += 1;
                 let response =
-                    fetch_resource(&self.report, self.config, endpoint, &path, deadline, active);
+                    fetch_resource(&mut self.report, self.config, endpoint, &path, deadline, active);
                 let response = match response {
                     Ok(response) => response,
                     Err(_) => {
@@ -3244,6 +3349,152 @@ impl State<'_> {
             confirmed
         );
         let note = "CRLF probes place percent-encoded CR/LF GET query values and inspect response header names; confirmation means both probes injected the same bounded response header and controls did not. Response splitting, cache poisoning and exploitation are not established";
+        if !self.report.limitations.iter().any(|text| text == note)
+            && self.report.limitations.len() < 16
+        {
+            self.report.limitations.push(note.into());
+        }
+    }
+
+    /// Bounded open-redirect verification. See `redirect::evaluate`.
+    fn verify_redirect(
+        &mut self,
+        endpoint: Endpoint<'_>,
+        deadline: Instant,
+        active: &mut dyn FnMut() -> bool,
+    ) {
+        let eligible = self
+            .indicator_eligible(super::redirect::probe_path)
+            .into_iter()
+            .filter(|(_, name)| super::redirect::parameter(name))
+            .collect::<std::collections::BTreeSet<_>>();
+        let eligible = if self.config.full_site {
+            fresh_candidates(
+                eligible,
+                self.checked_inputs.entry("verify_redirect").or_default(),
+            )
+        } else {
+            eligible
+        };
+        let total = eligible.len();
+        let selected = eligible
+            .into_iter()
+            .take(self.config.candidate_limit(self.config.max_redirect_checks))
+            .collect::<Vec<_>>();
+        let mut omitted = total.saturating_sub(selected.len());
+        let nonce = crate::operations::id("redirect");
+        let mut rows = Vec::new();
+        let mut evaluated = 0;
+        let mut confirmed = 0;
+        for (index, (route, name)) in selected.iter().enumerate() {
+            let (absolute, relative) = super::redirect::payloads(&nonce, index);
+            let expected = super::redirect::probe_token(&nonce, index);
+            let (baseline_marker, control_marker, _) = verification::markers(&nonce, index);
+            let mut candidate = RedirectCandidate::default();
+            let mut stopped = false;
+            let mut cancelled = false;
+            for (slot, value) in [
+                (0u8, baseline_marker.as_str()),
+                (1, control_marker.as_str()),
+                (2, absolute.as_str()),
+                (3, relative.as_str()),
+            ] {
+                let Some(path) = super::redirect::probe_path(route, name, value) else {
+                    stopped = true;
+                    break;
+                };
+                let probe = {
+                    let report = &mut self.report;
+                    let robots = self.robots.as_ref();
+                    fetch_probe(
+                        report,
+                        self.config,
+                        endpoint,
+                        robots,
+                        deadline,
+                        active,
+                        &path,
+                        "Robots policy excluded remaining open-redirect verification requests",
+                        "Open-redirect verification request failed; transport errors were not blindly retried",
+                    )
+                };
+                let probe = match probe {
+                    Ok(probe) => probe,
+                    Err(ProbeFailure::Cancelled) => {
+                        cancelled = true;
+                        break;
+                    }
+                    Err(ProbeFailure::Stopped) => {
+                        stopped = true;
+                        break;
+                    }
+                };
+                let observation = RedirectObservation {
+                    status: probe.status,
+                    body_hash: probe.complete.then(|| crate::operations::hash(&probe.body)),
+                    length: probe.body.len(),
+                    complete: probe.complete,
+                    redirect_token: probe
+                        .complete
+                        .then(|| {
+                            probe.headers.get("location").and_then(|location| {
+                                super::redirect::location_token(location, &expected)
+                            })
+                        })
+                        .flatten(),
+                };
+                match slot {
+                    0 => candidate.baseline = Some(observation),
+                    1 => candidate.control = Some(observation),
+                    _ => candidate.tests.push(observation),
+                }
+            }
+            if candidate.baseline.is_none()
+                && candidate.control.is_none()
+                && candidate.tests.is_empty()
+            {
+                omitted += 1;
+            } else {
+                if candidate
+                    .baseline
+                    .as_ref()
+                    .is_some_and(|value| value.complete)
+                    && candidate
+                        .control
+                        .as_ref()
+                        .is_some_and(|value| value.complete)
+                    && candidate.tests.len() == 2
+                    && candidate.tests.iter().all(|test| test.complete)
+                {
+                    evaluated += 1;
+                }
+                if self.config.full_site || rows.len() < 4 {
+                    let row = super::redirect::Row::assess(route, name, &candidate);
+                    if row.confidence == super::redirect::Confidence::Confirmed {
+                        confirmed += 1;
+                    }
+                    rows.push(row);
+                } else {
+                    omitted += 1;
+                }
+            }
+            if stopped || cancelled {
+                omitted += selected.len() - index - 1;
+                break;
+            }
+        }
+        append_section!(
+            self.report.redirect,
+            Redirect {
+                candidates: rows.len() + omitted,
+                evaluated,
+                omitted,
+                confirmed,
+                rows,
+            },
+            confirmed
+        );
+        let note = "Open-redirect probes use absolute and scheme-relative .invalid URLs as GET query values and inspect only the Location host. Confirmation means both redirected to the reserved host while controls did not; no destination was contacted and victim impact is not established";
         if !self.report.limitations.iter().any(|text| text == note)
             && self.report.limitations.len() < 16
         {
@@ -4097,21 +4348,28 @@ fn response_allowance(report: &Report, config: &Config) -> usize {
         .min(1048576)
 }
 fn fetch_resource(
-    report: &Report,
+    report: &mut Report,
     config: &Config,
     endpoint: Endpoint<'_>,
     path: &str,
     deadline: Instant,
     active: &mut dyn FnMut() -> bool,
 ) -> Result<Response, crate::native_wire::Error> {
-    if !config.full_site {
-        return crate::native_http::workflow_resource(endpoint, path, "GET", deadline, active);
+    let response = if !config.full_site {
+        crate::native_http::workflow_resource(endpoint, path, "GET", deadline, active)
+    } else {
+        let allowance = response_allowance(report, config);
+        if allowance < 1024 {
+            return Err(crate::native_wire::Error::ByteLimit);
+        }
+        crate::native_http::browser_resource(endpoint, path, allowance, deadline, active)
+    };
+    if let Ok(response) = &response {
+        if config.retain_http_evidence {
+            super::http_evidence::record(report, path, response);
+        }
     }
-    let allowance = response_allowance(report, config);
-    if allowance < 1024 {
-        return Err(crate::native_wire::Error::ByteLimit);
-    }
-    crate::native_http::browser_resource(endpoint, path, allowance, deadline, active)
+    response
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -4222,6 +4480,9 @@ fn post_probe(
             return Err(ProbeFailure::Stopped);
         }
     };
+    if config.retain_http_evidence {
+        super::http_evidence::record(report, path, &response);
+    }
     let collected = if report.version >= 4 {
         response.collected_bytes
     } else {
@@ -4294,7 +4555,7 @@ pub(super) fn initial_report(
         endpoint.address.port(),
         "/",
     );
-    Report {suggestions:vec![],full_site:config.full_site,version:if config.browser.enabled {4}else{3},assessed_at:crate::store::now(),origin:scope.as_ref().map(|s|s.origin.clone()).unwrap_or_else(||fallback.trim_end_matches('/').into()),root:scope.as_ref().map(|s|policy::display(&s.root,config,false)).unwrap_or_default(),status:"complete".into(),requests:0,bytes:0,blocked:0,pages:vec![],surfaces:vec![],limitations:vec!["Bounded unauthenticated GET discovery; no form submission, authenticated journey replay or injection verification".into()],coverage:Coverage::default(),templates:Default::default(),checkpoint:None,api:Default::default(),browser:None,session:None,verification:None,markup:None,sql:None,sql_diff:None,traversal:None,template:None,nosql:None,ssrf:None,xss:None,authorization:None,bfla:None,stored_xss:None,command:None,ldap:None,xpath:None,xxe:None,crlf:None}
+    Report {exchanges:vec![],suggestions:vec![],full_site:config.full_site,version:if config.browser.enabled {4}else{3},assessed_at:crate::store::now(),origin:scope.as_ref().map(|s|s.origin.clone()).unwrap_or_else(||fallback.trim_end_matches('/').into()),root:scope.as_ref().map(|s|policy::display(&s.root,config,false)).unwrap_or_default(),status:"complete".into(),requests:0,bytes:0,blocked:0,pages:vec![],surfaces:vec![],limitations:vec!["Bounded unauthenticated GET discovery; no form submission, authenticated journey replay or injection verification".into()],coverage:Coverage::default(),templates:Default::default(),checkpoint:None,api:Default::default(),browser:None,session:None,verification:None,markup:None,sql:None,sql_diff:None,traversal:None,template:None,nosql:None,ssrf:None,xss:None,authorization:None,bfla:None,stored_xss:None,command:None,ldap:None,xpath:None,xxe:None,crlf:None,redirect:None}
 }
 pub fn run(
     endpoint: Endpoint<'_>,
@@ -4392,6 +4653,8 @@ pub(super) fn run_with_runtime<'a>(
     .unwrap();
     let mut state = State {
         declared_checks_done: false,
+        script_assets: Default::default(),
+        static_assets: Default::default(),
         verified_surface_count: 0,
         checked_inputs: Default::default(),
         live: crate::scan_runtime::live::current()
@@ -4892,6 +5155,8 @@ mod progressive_tests {
         let scope = scope::Scope::new(endpoint.host, 80, false, "/", false).unwrap();
         let mut state = State {
             declared_checks_done: false,
+            script_assets: Default::default(),
+            static_assets: Default::default(),
             verified_surface_count: 0,
             checked_inputs: Default::default(),
             live: None,

@@ -59,5 +59,5 @@ document.addEventListener('click',event=>{
  else if(action==='web-security-reset'){resetWebSecurityView();query='';severityFilter='all';statusFilter='all';confidenceFilter='all';document.getElementById('global-search').value='';render();}
  else if(action==='web-security-export')exportWebSecurity();
  else if(action==='web-security-inventory')location.hash='web';
- else if(action==='web-security-scan'){newScan('Web');const form=document.getElementById('scan-form');form.elements.native_web_enabled.checked=true;form.elements.assessments.checked=true;updateScanSelection(form);}
+ else if(action==='web-security-scan'){webScanLaunchOpen=true;location.hash='web-scan';}
 });

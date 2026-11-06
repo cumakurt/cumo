@@ -1004,6 +1004,8 @@ mod tests {
         body: &str,
     ) -> crate::native_http::WorkflowResponse {
         crate::native_http::WorkflowResponse {
+            request_wire: Vec::new(),
+            response_wire: Vec::new(),
             collected_bytes: body.len(),
             status: 200,
             headers: headers

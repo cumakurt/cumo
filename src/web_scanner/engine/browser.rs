@@ -13,7 +13,169 @@ struct Cached {
     headers: Vec<(String, String)>,
     body: Vec<u8>,
     usable: bool,
+    expires_at: Option<Instant>,
 }
+// A short-lived handoff avoids downloading explicitly immutable anonymous scripts
+// once for static discovery and again for rendering. It is not a shared HTTP cache.
+const STATIC_CACHE_BYTES: usize = 4 * 1024 * 1024;
+#[derive(Default)]
+pub(super) struct StaticAssets {
+    entries: BTreeMap<String, Cached>,
+    bytes: usize,
+}
+impl StaticAssets {
+    pub(super) fn remember(&mut self, path: &str, response: &Response) {
+        if self.entries.contains_key(path)
+            || self.entries.len() >= super::super::javascript::MAX_SCRIPT_ASSETS
+            || self.bytes.saturating_add(response.body.len()) > STATIC_CACHE_BYTES
+        {
+            return;
+        }
+        let Some(expires_at) =
+            immutable_script_expiry(response, crate::store::now(), Instant::now())
+        else {
+            return;
+        };
+        self.bytes += response.body.len();
+        self.entries.insert(
+            path.into(),
+            Cached {
+                status: response.status,
+                headers: response
+                    .headers
+                    .iter()
+                    .filter(|(name, _)| {
+                        ![
+                            "connection",
+                            "transfer-encoding",
+                            "content-length",
+                            "keep-alive",
+                            "upgrade",
+                            "trailer",
+                            "te",
+                        ]
+                        .contains(&name.as_str())
+                    })
+                    .map(|(name, value)| (name.clone(), value.clone()))
+                    .chain(std::iter::once((
+                        "Content-Length".into(),
+                        response.body.len().to_string(),
+                    )))
+                    .collect(),
+                body: response.body.clone(),
+                usable: true,
+                expires_at: Some(expires_at),
+            },
+        );
+    }
+    fn into_browser_cache(self) -> BTreeMap<(u64, String), Cached> {
+        self.entries
+            .into_iter()
+            .filter(|(_, cached)| {
+                cached
+                    .expires_at
+                    .is_some_and(|expiry| expiry > Instant::now())
+            })
+            .map(|(path, cached)| ((0, path), cached))
+            .collect()
+    }
+}
+fn immutable_script_expiry(response: &Response, now: u64, monotonic: Instant) -> Option<Instant> {
+    if response.status != 200
+        || !response.ambiguous.is_empty()
+        || !response.cookies.is_empty()
+        || [
+            "set-cookie",
+            "vary",
+            "location",
+            "www-authenticate",
+            "authorization",
+            "authentication-info",
+            "proxy-authenticate",
+            "proxy-authorization",
+            "content-range",
+            "content-disposition",
+        ]
+        .iter()
+        .any(|name| response.headers.contains_key(*name))
+        || response
+            .headers
+            .get("content-encoding")
+            .is_some_and(|value| !value.eq_ignore_ascii_case("identity"))
+    {
+        return None;
+    }
+    let media = response
+        .headers
+        .get("content-type")?
+        .split(';')
+        .next()?
+        .trim()
+        .to_ascii_lowercase();
+    if ![
+        "application/javascript",
+        "text/javascript",
+        "application/ecmascript",
+        "text/ecmascript",
+    ]
+    .contains(&media.as_str())
+    {
+        return None;
+    }
+    let mut public = false;
+    let mut immutable = false;
+    let mut max_age = None;
+    for directive in response.headers.get("cache-control")?.split(',') {
+        let directive = directive.trim().to_ascii_lowercase();
+        match directive.as_str() {
+            "public" => public = true,
+            "immutable" => immutable = true,
+            _ => {
+                let (name, value) = directive.split_once('=').unwrap_or((&directive, ""));
+                if [
+                    "private",
+                    "no-store",
+                    "no-cache",
+                    "must-revalidate",
+                    "proxy-revalidate",
+                ]
+                .contains(&name.trim())
+                {
+                    return None;
+                }
+                if name.trim() == "max-age" {
+                    if max_age.is_some()
+                        || value.is_empty()
+                        || !value.bytes().all(|byte| byte.is_ascii_digit())
+                    {
+                        return None;
+                    }
+                    max_age = Some(value.parse::<u64>().ok()?);
+                }
+            }
+        }
+    }
+    if !public || !immutable {
+        return None;
+    }
+    let mut age = response
+        .headers
+        .get("age")
+        .map(|value| value.trim().parse::<u64>())
+        .transpose()
+        .ok()?
+        .unwrap_or(0);
+    if let Some(date) = response.headers.get("date") {
+        let timestamp = u64::try_from(crate::time_format::http_date(date, now)?).ok()?;
+        age = age.max(now.saturating_sub(timestamp));
+    }
+    let remaining = max_age?.checked_sub(age)?.min(60);
+    if remaining == 0 {
+        return None;
+    }
+    monotonic.checked_add(Duration::from_secs(remaining))
+}
+
 struct Bridge<'a, 'b> {
     state: &'a mut State<'b>,
     endpoint: Endpoint<'a>,
@@ -339,6 +501,7 @@ impl Bridge<'_, '_> {
                             headers: vec![],
                             body: vec![],
                             usable: false,
+                            expires_at: None,
                         },
                     );
                     return None;
@@ -411,6 +574,7 @@ impl Bridge<'_, '_> {
                 headers,
                 body: response.body.clone(),
                 usable: !encoded && !ambiguous,
+                expires_at: None,
             };
             let identity = self.state.identity(path, kind);
             let duplicate = self.state.config.full_site
@@ -647,6 +811,14 @@ impl Handler for Bridge<'_, '_> {
             event.reason = "depth_limit".into();
             self.push(event);
             return None;
+        }
+        let cache_key = self.cache_key(&path);
+        if self.cache.get(&cache_key).is_some_and(|entry| {
+            entry
+                .expires_at
+                .is_some_and(|expiry| expiry <= Instant::now())
+        }) {
+            self.cache.remove(&cache_key);
         }
         if self.cache.contains_key(&self.cache_key(&path)) && !self.check_identity() {
             event.outcome = "not_assessed".into();
@@ -925,6 +1097,11 @@ pub(super) fn run(
     active: &mut dyn FnMut() -> bool,
 ) {
     let config = state.config.browser.clone();
+    let cache = if state.transport.is_none() {
+        std::mem::take(&mut state.static_assets).into_browser_cache()
+    } else {
+        BTreeMap::new()
+    };
     let mut bridge = Bridge {
         base: state.seed.clone(),
         state,
@@ -939,7 +1116,7 @@ pub(super) fn run(
         sequence: 0,
         sequence_offset: 0,
         depth: 0,
-        cache: BTreeMap::new(),
+        cache,
         renderer_generation: None,
         restart_requested: false,
         dom_seen: BTreeSet::new(),
@@ -972,4 +1149,127 @@ pub(super) fn run(
         );
     }
     bridge.state.report.browser = Some(bridge.report);
+}
+
+#[cfg(test)]
+mod static_asset_tests {
+    use super::*;
+    fn response() -> Response {
+        Response {
+        request_wire: Vec::new(),
+        response_wire: Vec::new(),            collected_bytes: 32,
+            status: 200,
+            headers: BTreeMap::from([
+                ("content-type".into(), "application/javascript".into()),
+                (
+                    "cache-control".into(),
+                    "public, max-age=300, immutable".into(),
+                ),
+            ]),
+            ambiguous: BTreeSet::new(),
+            cookies: vec![],
+            body: b"globalThis.staticFixture=true;".to_vec(),
+        }
+    }
+    #[test]
+    fn only_fresh_explicitly_public_immutable_scripts_can_be_handed_off() {
+        let mut value = response();
+        let instant = Instant::now();
+        assert_eq!(
+            immutable_script_expiry(&value, 784111777, instant),
+            Some(instant + Duration::from_secs(60))
+        );
+        value.headers.insert("age".into(), "299".into());
+        assert_eq!(
+            immutable_script_expiry(&value, 784111777, instant),
+            Some(instant + Duration::from_secs(1))
+        );
+        value.headers.insert("age".into(), "300".into());
+        assert!(immutable_script_expiry(&value, 784111777, instant).is_none());
+        value.headers.remove("age");
+        value
+            .headers
+            .insert("date".into(), "Sun, 06 Nov 1994 08:49:37 GMT".into());
+        assert!(immutable_script_expiry(&value, 784112077, instant).is_none());
+        for directives in [
+            "public, max-age=300",
+            "immutable, max-age=300",
+            "public, immutable, max-age=0",
+            "public, immutable, max-age=300, no-cache",
+            "public, immutable, max-age=300, private",
+            "public, immutable, max-age=300, no-store",
+            "public, immutable, max-age=300, max-age=300",
+        ] {
+            let mut value = response();
+            value
+                .headers
+                .insert("cache-control".into(), directives.into());
+            assert!(
+                immutable_script_expiry(&value, 0, instant).is_none(),
+                "{directives}"
+            );
+        }
+    }
+    #[test]
+    fn cookies_variants_credentials_redirects_encoding_and_ambiguity_prevent_handoff() {
+        let instant = Instant::now();
+        for name in [
+            "set-cookie",
+            "vary",
+            "authorization",
+            "location",
+            "www-authenticate",
+            "content-range",
+        ] {
+            let mut value = response();
+            value.headers.insert(name.into(), "private-fixture".into());
+            assert!(
+                immutable_script_expiry(&value, 0, instant).is_none(),
+                "{name}"
+            );
+        }
+        let mut value = response();
+        value.cookies.push("session=private-fixture".into());
+        assert!(immutable_script_expiry(&value, 0, instant).is_none());
+        let mut value = response();
+        value.ambiguous.insert("content-type".into());
+        assert!(immutable_script_expiry(&value, 0, instant).is_none());
+        let mut value = response();
+        value
+            .headers
+            .insert("content-encoding".into(), "gzip".into());
+        assert!(immutable_script_expiry(&value, 0, instant).is_none());
+        let mut value = response();
+        value
+            .headers
+            .insert("content-type".into(), "application/json".into());
+        assert!(immutable_script_expiry(&value, 0, instant).is_none());
+        value = response();
+        value.status = 302;
+        assert!(immutable_script_expiry(&value, 0, instant).is_none());
+    }
+    #[test]
+    fn handoff_has_byte_and_entry_caps_and_drops_expired_entries() {
+        let mut cache = StaticAssets::default();
+        for index in 0..super::super::super::javascript::MAX_SCRIPT_ASSETS + 1 {
+            cache.remember(&format!("/script-{index}.js"), &response());
+        }
+        assert_eq!(
+            cache.entries.len(),
+            super::super::super::javascript::MAX_SCRIPT_ASSETS
+        );
+        let mut cache = StaticAssets::default();
+        let mut large = response();
+        large.body = vec![b';'; 1024 * 1024];
+        for index in 0..5 {
+            cache.remember(&format!("/large-{index}.js"), &large);
+        }
+        assert_eq!(cache.entries.len(), 4);
+        assert_eq!(cache.bytes, STATIC_CACHE_BYTES);
+        cache.entries.get_mut("/large-0.js").unwrap().expires_at =
+            Some(Instant::now() - Duration::from_secs(1));
+        let handed_off = cache.into_browser_cache();
+        assert_eq!(handed_off.len(), 3);
+        assert!(handed_off.keys().all(|(generation, _)| *generation == 0));
+    }
 }

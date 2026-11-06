@@ -459,6 +459,7 @@ mod targets;
 mod task_log;
 mod time_format;
 mod tls;
+mod vendor_catalog;
 mod vuln_intel;
 mod vulnerability;
 mod web;
@@ -482,6 +483,7 @@ const MAX_BODY: usize = {
     if epss > nvd { epss } else { nvd }
 };
 const HTML: &str = include_str!("../ui/index.html");
+const DESIGN_CSS: &str = include_str!("../ui/design.css");
 const CSS: &str = include_str!("../ui/style.css");
 const JS: &str = include_str!("../ui/app.js");
 const UX_JS: &str = include_str!("../ui/ux.js");
@@ -548,6 +550,7 @@ fn run() -> Result<(), String> {
     let mut stdio = false;
     let mut open = false;
     let mut update_nvd = false;
+    let mut vendor_catalog: Option<(PathBuf, bool)> = None;
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
         match arg.as_str() {
@@ -565,6 +568,18 @@ fn run() -> Result<(), String> {
             "--stdio" => stdio = true,
             "--open" => open = true,
             "--update-nvd" => update_nvd = true,
+            "--build-vendor-catalog" => {
+                vendor_catalog = Some((
+                    PathBuf::from(args.next().ok_or("Missing vendor catalog directory")?),
+                    false,
+                ));
+            }
+            "--check-vendor-catalog" => {
+                vendor_catalog = Some((
+                    PathBuf::from(args.next().ok_or("Missing vendor catalog directory")?),
+                    true,
+                ));
+            }
             "--version" | "-V" => {
                 println!(
                     "Cumo {} · {} · AGPL-3.0-only\nhttps://github.com/cumakurt/cumo",
@@ -575,7 +590,7 @@ fn run() -> Result<(), String> {
             }
             "--help" | "-h" => {
                 println!(
-                    "Cumo 0.1\nUsage: cumo [--bind 127.0.0.1] [--port 8362] [--data-dir /usr/local/cumo] [--open] [--stdio] [--update-nvd]\nBinds only loopback addresses. --open launches your browser. --stdio accepts JSON API requests without starting scans, updates or a server. --update-nvd refreshes the complete NVD mirror and exits. Normal server startup refreshes NVD in the background."
+                    "Cumo 0.1\nUsage: cumo [--bind 127.0.0.1] [--port 8362] [--data-dir /usr/local/cumo] [--open] [--stdio] [--update-nvd] [--build-vendor-catalog DIR | --check-vendor-catalog DIR]\nBinds only loopback addresses. --open launches your browser. --stdio accepts JSON API requests without starting scans, updates or a server. --update-nvd refreshes the complete NVD mirror and exits. Normal server startup refreshes NVD in the background. --build-vendor-catalog regenerates the embedded vendor catalog from an operator-supplied directory; --check-vendor-catalog verifies it is current."
                 );
                 return Ok(());
             }
@@ -584,6 +599,23 @@ fn run() -> Result<(), String> {
     }
     if stdio && update_nvd {
         return Err("--stdio and --update-nvd cannot be combined".into());
+    }
+    if let Some((source, check)) = vendor_catalog {
+        if stdio || update_nvd {
+            return Err("--build-vendor-catalog and --check-vendor-catalog run alone".into());
+        }
+        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("resources");
+        let summary = vendor_catalog::import::write(&source, &root, check)?;
+        println!(
+            "{}",
+            if check {
+                "Vendor catalog verified"
+            } else {
+                "Vendor catalog built"
+            }
+        );
+        println!("{summary}");
+        return Ok(());
     }
     let engine = engine::Engine::open(&directory)?;
     if update_nvd {
@@ -956,6 +988,7 @@ fn serve(
         }
         "/"=>respond(stream,200,"text/html; charset=utf-8",HTML.replace("__SESSION_TOKEN__",token).as_bytes()),
         "/license"=>respond(stream,200,"text/plain; charset=utf-8",include_bytes!("../LICENSE")),
+        "/design.css"=>respond(stream,200,"text/css; charset=utf-8",DESIGN_CSS.as_bytes()),
         "/style.css"=>respond(stream,200,"text/css; charset=utf-8",CSS.as_bytes()),
         "/surface.js"=>respond(stream,200,"text/javascript; charset=utf-8",SURFACE_JS.as_bytes()),
         "/web-findings.js"=>respond(stream,200,"text/javascript; charset=utf-8",WEB_FINDINGS_JS.as_bytes()),

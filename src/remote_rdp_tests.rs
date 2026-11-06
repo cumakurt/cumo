@@ -104,9 +104,9 @@ fn nla_required_custom_port_never_launches_a_renderer_or_sends_credentials() {
             &request[..15],
             &[3, 0, 0, 19, 14, 0xe0, 0, 0, 0, 0, 0, 1, 0, 8, 0]
         );
-        assert_eq!(&request[15..], &3u32.to_le_bytes());
-        let mut response = vec![3, 0, 0, 19, 14, 0xd0, 0, 0, 0, 0, 0, 2, 0, 8, 0];
-        response.extend(2u32.to_le_bytes());
+        assert_eq!(&request[15..], &1u32.to_le_bytes());
+        let mut response = vec![3, 0, 0, 19, 14, 0xd0, 0, 0, 0, 0, 0, 3, 0, 8, 0];
+        response.extend(5u32.to_le_bytes());
         socket.write_all(&response).unwrap();
         assert_eq!(socket.read(&mut [0]).unwrap(), 0);
         listener.set_nonblocking(true).unwrap();
@@ -118,7 +118,37 @@ fn nla_required_custom_port_never_launches_a_renderer_or_sends_credentials() {
         Duration::from_secs(2),
         &mut || true,
     );
-    assert!(result.err().unwrap().contains("NLA credentials"));
+    assert!(
+        result
+            .err()
+            .unwrap()
+            .contains("requires NLA authentication")
+    );
+    server.join().unwrap();
+}
+
+#[test]
+fn tls_only_offer_allows_servers_that_prefer_nla_when_it_is_offered() {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    let server = thread::spawn(move || {
+        let (mut socket, _) = listener.accept().unwrap();
+        let mut request = [0; 19];
+        socket.read_exact(&mut request).unwrap();
+        assert_eq!(&request[15..], &1u32.to_le_bytes());
+        let mut response = vec![3, 0, 0, 19, 14, 0xd0, 0, 0, 0, 0, 0, 2, 0, 8, 0];
+        response.extend(1u32.to_le_bytes());
+        socket.write_all(&response).unwrap();
+    });
+    assert_eq!(
+        selected_security(
+            endpoint(address),
+            Instant::now() + Duration::from_secs(2),
+            &mut || true
+        )
+        .unwrap(),
+        "tls"
+    );
     server.join().unwrap();
 }
 

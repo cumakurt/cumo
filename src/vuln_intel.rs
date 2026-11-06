@@ -832,17 +832,93 @@ impl IndexedCatalog {
     }
     pub fn applicability_gaps(&self, service: &crate::model::Service) -> usize {
         let mut indices = BTreeSet::new();
-        for observed in observed_products(&service.fingerprint) {
+        let observations = observed_products(&service.fingerprint);
+        let fp = &service.fingerprint;
+        let mut unversioned = Vec::new();
+        if let (Some(product), None) = (&fp.product, &fp.version) {
+            unversioned.push((product.as_str(), fp.vendor.as_deref()));
+        }
+        for technology in &fp.technologies {
+            if technology.version.is_none() {
+                let vendor = fp
+                    .product
+                    .as_ref()
+                    .filter(|product| norm(product) == norm(&technology.name))
+                    .and(fp.vendor.as_deref());
+                unversioned.push((technology.name.as_str(), vendor));
+            }
+        }
+        for cpe in &fp.inventory_cpes {
+            if crate::inventory::valid_cpe(cpe) {
+                let parts: Vec<_> = cpe.split(':').collect();
+                if parts[2] == "a" && matches!(parts[5], "*" | "-") {
+                    unversioned.push((
+                        parts[4],
+                        (!matches!(parts[3], "*" | "-")).then_some(parts[3]),
+                    ));
+                }
+            }
+        }
+        for observed in &observations {
             if let Some(matched) = self.products.get(&norm(&observed.name)) {
+                indices.extend(matched.iter().copied());
+            }
+        }
+        for (name, _) in &unversioned {
+            if let Some(matched) = self.products.get(&norm(name)) {
                 indices.extend(matched.iter().copied());
             }
         }
         indices
             .into_iter()
             .filter(|i| {
-                self.records[*i].applicability.as_ref().is_some_and(|c| {
-                    crate::applicability::evaluate(c, &service.fingerprint).is_none()
-                })
+                let record = &self.records[*i];
+                let versioned_relevant = observations.iter().any(|observed| {
+                    observed
+                        .vendor
+                        .as_deref()
+                        .is_none_or(|vendor| vendor_matches(&record.vendor, vendor))
+                        && product_matches(&record.vendor, &record.product, &observed.name)
+                });
+                let unversioned_relevant = unversioned.iter().any(|(name, vendor)| {
+                    vendor.is_none_or(|vendor| vendor_matches(&record.vendor, vendor))
+                        && product_matches(&record.vendor, &record.product, name)
+                });
+                if !versioned_relevant && !unversioned_relevant {
+                    return false;
+                }
+                if let Some(condition) = &record.applicability {
+                    match crate::applicability::evaluate(condition, &service.fingerprint) {
+                        None => return true,
+                        Some(false) => return false,
+                        Some(true) => {}
+                    }
+                }
+                let bounded = record.exact_version.is_some()
+                    || record.version_start_including.is_some()
+                    || record.version_start_excluding.is_some()
+                    || record.version_end_including.is_some()
+                    || record.version_end_excluding.is_some();
+                if !bounded {
+                    return false;
+                }
+                let mut unknown = unversioned_relevant;
+                for observed in &observations {
+                    if observed
+                        .vendor
+                        .as_deref()
+                        .is_some_and(|vendor| !vendor_matches(&record.vendor, vendor))
+                        || !product_matches(&record.vendor, &record.product, &observed.name)
+                    {
+                        continue;
+                    }
+                    match version_match_state(&observed.version, record) {
+                        Some(true) => return false,
+                        None => unknown = true,
+                        Some(false) => {}
+                    }
+                }
+                unknown
             })
             .count()
     }
@@ -880,34 +956,38 @@ fn norm(s: &str) -> String {
 }
 
 pub(crate) fn version_matches(version: &str, r: &VulnerabilityRecord) -> bool {
+    version_match_state(version, r) == Some(true)
+}
+
+pub(crate) fn version_match_state(version: &str, r: &VulnerabilityRecord) -> Option<bool> {
     if let Some(bound) = &r.version_start_including
-        && compare_versions(version, bound).is_none_or(|c| c.is_lt())
+        && compare_versions(version, bound)?.is_lt()
     {
-        return false;
+        return Some(false);
     }
     if let Some(bound) = &r.version_start_excluding
-        && compare_versions(version, bound).is_none_or(|c| !c.is_gt())
+        && !compare_versions(version, bound)?.is_gt()
     {
-        return false;
+        return Some(false);
     }
     if let Some(bound) = &r.version_end_including
-        && compare_versions(version, bound).is_none_or(|c| c.is_gt())
+        && compare_versions(version, bound)?.is_gt()
     {
-        return false;
+        return Some(false);
     }
     if let Some(bound) = &r.version_end_excluding
-        && compare_versions(version, bound).is_none_or(|c| !c.is_lt())
+        && !compare_versions(version, bound)?.is_lt()
     {
-        return false;
+        return Some(false);
     }
     let has_range = r.version_start_including.is_some()
         || r.version_start_excluding.is_some()
         || r.version_end_including.is_some()
         || r.version_end_excluding.is_some();
-    (has_range || r.exact_version.is_some())
-        && r.exact_version
-            .as_deref()
-            .is_none_or(|exact| compare_versions(version, exact) == Some(std::cmp::Ordering::Equal))
+    if let Some(exact) = r.exact_version.as_deref() {
+        return Some(compare_versions(version, exact)?.is_eq());
+    }
+    if has_range { Some(true) } else { None }
 }
 
 fn compare_versions(a: &str, b: &str) -> Option<std::cmp::Ordering> {
@@ -915,6 +995,11 @@ fn compare_versions(a: &str, b: &str) -> Option<std::cmp::Ordering> {
         let s = s.split('+').next()?;
         if s.is_empty()
             || s.len() > 100
+            || !s.bytes().any(|byte| byte.is_ascii_digit())
+            || s.get(..7)
+                .is_some_and(|prefix| prefix.eq_ignore_ascii_case("unknown"))
+            || s.get(..6)
+                .is_some_and(|prefix| prefix.eq_ignore_ascii_case("latest"))
             || !s
                 .bytes()
                 .all(|b| b.is_ascii_alphanumeric() || b"._-~".contains(&b))
@@ -1197,6 +1282,81 @@ mod tests {
         assert!(version_matches("2.4.58", &r));
         assert!(!version_matches("2.4.59", &r));
         assert!(!version_matches("2.4.60", &r));
+    }
+    #[test]
+    fn nonnumeric_or_placeholder_versions_cannot_satisfy_version_ranges() {
+        let mut r = import_nvd(&nvd(), &BTreeSet::new()).unwrap().remove(0);
+        r.exact_version = None;
+        r.version_start_including = None;
+        r.version_start_excluding = None;
+        r.version_end_including = None;
+        r.version_end_excluding = Some("2.4.60".into());
+        for unknown in [
+            "unknown",
+            "unknown-1",
+            "latest",
+            "latest-1",
+            "...",
+            "unknown+1",
+            "",
+        ] {
+            assert!(!version_matches(unknown, &r), "{unknown:?}");
+        }
+        assert!(version_matches("2.4.59", &r));
+        assert!(!version_matches("2.4.60", &r));
+        let service: crate::model::Service = serde_json::from_value(serde_json::json!({
+            "port":80, "protocol":"tcp", "name":"http", "basis":"fixture", "evidence":"",
+            "fingerprint":{"product":"Apache", "version":"unknown-1"}
+        }))
+        .unwrap();
+        assert!(
+            IndexedCatalog::new(vec![r])
+                .analyze("192.0.2.1", &service, &BTreeSet::new(), &BTreeMap::new())
+                .is_empty()
+        );
+    }
+    #[test]
+    fn unresolved_versions_are_reported_as_applicability_gaps() {
+        let mut record = import_nvd(&nvd(), &BTreeSet::new()).unwrap().remove(0);
+        record.applicability = None;
+        let catalog = IndexedCatalog::new(vec![record.clone()]);
+        let mut service: crate::model::Service = serde_json::from_value(serde_json::json!({
+            "port":80, "protocol":"tcp", "name":"http", "basis":"fixture", "evidence":"",
+            "fingerprint":{"product":"Apache", "vendor":"Apache", "version":"unknown-1"}
+        }))
+        .unwrap();
+        assert_eq!(catalog.applicability_gaps(&service), 1);
+        service.fingerprint.version = None;
+        assert_eq!(catalog.applicability_gaps(&service), 1);
+        service.fingerprint.version = Some("2.4.59".into());
+        assert_eq!(catalog.applicability_gaps(&service), 0);
+        service
+            .fingerprint
+            .technologies
+            .push(crate::fingerprint::Technology {
+                name: "Apache".into(),
+                version: Some("unknown-1".into()),
+                evidence: "fixture".into(),
+            });
+        assert_eq!(catalog.applicability_gaps(&service), 0);
+        service.fingerprint.technologies.clear();
+        service.fingerprint.version = Some("2.4.60".into());
+        assert_eq!(catalog.applicability_gaps(&service), 0);
+        service.fingerprint.version = Some("unknown-1".into());
+        service.fingerprint.vendor = Some("Other Vendor".into());
+        assert_eq!(catalog.applicability_gaps(&service), 0);
+        record.applicability = Some(
+            serde_json::json!({"operator":"OR","cpeMatch":[{"criteria":"cpe:2.3:a:apache:http_server:*:*:*:*:*:*:*:*","versionEndExcluding":"2.4.60","vulnerable":true}]}),
+        );
+        assert_eq!(
+            IndexedCatalog::new(vec![record]).applicability_gaps(&service),
+            0
+        );
+        service.fingerprint.product = None;
+        service.fingerprint.version = None;
+        service.fingerprint.inventory_cpes =
+            vec!["cpe:2.3:a:apache:http_server:*:*:*:*:*:*:*:*".into()];
+        assert_eq!(catalog.applicability_gaps(&service), 1);
     }
     #[test]
     fn platform_conditions_require_a_consistent_observed_family() {

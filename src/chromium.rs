@@ -341,8 +341,8 @@ impl Browser {
             "marginRight": 12.0 / 25.4,
             "printBackground": true,
             "displayHeaderFooter": true,
-            "headerTemplate": "<div style=\"width:100%;font-size:9px;color:#5d6f66;padding:0 14mm;font-family:sans-serif;display:flex;justify-content:space-between;\"><span>Cumo network assessment</span><span>Local workspace</span></div>",
-            "footerTemplate": "<div style=\"width:100%;font-size:9px;color:#5d6f66;padding:0 14mm;font-family:sans-serif;display:flex;justify-content:space-between;\"><span>Exposure observations are not confirmed vulnerabilities. Passwords are omitted.</span><span>Page <span class=\"pageNumber\"></span> of <span class=\"totalPages\"></span></span></div>"
+            "headerTemplate": "<div style=\"width:100%;font-size:9px;color:#5d6f66;padding:0 14mm;font-family:sans-serif;display:flex;justify-content:space-between;\"><span>Cumo · Security assessment</span><span>Local workspace</span></div>",
+            "footerTemplate": "<div style=\"width:100%;font-size:9px;color:#5d6f66;padding:0 14mm;font-family:sans-serif;display:flex;justify-content:space-between;\"><span>Confidential · Assessment evidence · Cumo</span><span>Page <span class=\"pageNumber\"></span> of <span class=\"totalPages\"></span></span></div>"
         }))?;
         let encoded = printed
             .get("data")

@@ -6,6 +6,12 @@ pub struct Document {
     pub pagination: Vec<String>,
     pub forms: Vec<Form>,
     pub scripts: usize,
+    pub script_sources: Vec<String>,
+    pub omitted_script_sources: usize,
+    pub absolute_scripts_without_integrity: usize,
+    pub absolute_stylesheets_without_integrity: usize,
+    pub insecure_stylesheets: usize,
+    pub meta_csp_frame_ancestors: usize,
     pub websocket_hints: usize,
 }
 pub struct Form {
@@ -13,6 +19,15 @@ pub struct Form {
     pub method: String,
     pub fields: Vec<String>,
     pub password: bool,
+}
+fn absolute_http_reference(source: &str) -> bool {
+    source
+        .get(..8)
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case("https://"))
+        || source
+            .get(..7)
+            .is_some_and(|prefix| prefix.eq_ignore_ascii_case("http://"))
+        || source.starts_with("//")
 }
 /// Conservative bounded HTML extraction. Ambiguous containers suppress traversal.
 #[cfg(test)]
@@ -63,6 +78,21 @@ pub fn parse_for_coverage(body: &[u8], full_site: bool) -> Option<Document> {
         }
         let tag = raw[..size].to_ascii_lowercase();
         let attributes = crate::native_html::attributes_for_coverage(&raw[size..], full_site)?;
+        if tag == "meta"
+            && attributes
+                .get("http-equiv")
+                .is_some_and(|value| value.trim().eq_ignore_ascii_case("content-security-policy"))
+            && attributes.get("content").is_some_and(|value| {
+                value.split(';').any(|directive| {
+                    directive
+                        .split_ascii_whitespace()
+                        .next()
+                        .is_some_and(|name| name.eq_ignore_ascii_case("frame-ancestors"))
+                })
+            })
+        {
+            document.meta_csp_frame_ancestors += 1;
+        }
         if !full_site
             && matches!(
                 tag.as_str(),
@@ -94,6 +124,51 @@ pub fn parse_for_coverage(body: &[u8], full_site: bool) -> Option<Document> {
         {
             document.links.push(source.clone());
         }
+        if tag == "script"
+            && let Some(source) = attributes.get("src")
+            && absolute_http_reference(source)
+            && attributes
+                .get("integrity")
+                .is_none_or(|value| value.trim().is_empty())
+        {
+            document.absolute_scripts_without_integrity += 1;
+        }
+        if tag == "link"
+            && attributes.get("rel").is_some_and(|rel| {
+                rel.split_ascii_whitespace()
+                    .any(|token| token.eq_ignore_ascii_case("stylesheet"))
+            })
+            && attributes
+                .get("href")
+                .is_some_and(|href| absolute_http_reference(href))
+            && attributes
+                .get("integrity")
+                .is_none_or(|value| value.trim().is_empty())
+        {
+            document.absolute_stylesheets_without_integrity += 1;
+        }
+        if tag == "link"
+            && attributes.get("rel").is_some_and(|rel| {
+                rel.split_ascii_whitespace()
+                    .any(|token| token.eq_ignore_ascii_case("stylesheet"))
+            })
+            && attributes.get("href").is_some_and(|href| {
+                href.get(..7)
+                    .is_some_and(|prefix| prefix.eq_ignore_ascii_case("http://"))
+            })
+        {
+            document.insecure_stylesheets += 1;
+        }
+        if tag == "script"
+            && let Some(source) = attributes.get("src").filter(|value| !value.is_empty())
+            && !document.script_sources.contains(source)
+        {
+            if document.script_sources.len() < super::javascript::MAX_SCRIPT_ASSETS {
+                document.script_sources.push(source.clone());
+            } else {
+                document.omitted_script_sources += 1;
+            }
+        }
         if tag == "form" {
             if current.is_some() || (!full_site && document.forms.len() >= 16) {
                 return None;
@@ -120,9 +195,10 @@ pub fn parse_for_coverage(body: &[u8], full_site: bool) -> Option<Document> {
                 }
                 form.fields.push(name.clone());
             }
-            form.password |= attributes
-                .get("type")
-                .is_some_and(|s| s.eq_ignore_ascii_case("password"));
+            form.password |= tag == "input"
+                && attributes
+                    .get("type")
+                    .is_some_and(|s| s.eq_ignore_ascii_case("password"));
         }
         if matches!(
             tag.as_str(),
@@ -161,6 +237,27 @@ pub fn parse_for_coverage(body: &[u8], full_site: bool) -> Option<Document> {
 
 #[cfg(test)]
 mod coverage_tests {
+    #[test]
+    fn script_sources_are_deduplicated_and_bounded_without_executing_inline_code() {
+        let scripts = (0..super::super::javascript::MAX_SCRIPT_ASSETS + 3)
+            .map(|index| format!("<script src='/bundle-{index}.js'></script>"))
+            .collect::<String>();
+        let body = format!(
+            "<!-- <script src='/comment.js'></script> --><script>fetch('/inline')</script>{scripts}<script src='/bundle-0.js'></script>"
+        );
+        let document = super::parse_for_coverage(body.as_bytes(), false).unwrap();
+        assert_eq!(
+            document.script_sources.len(),
+            super::super::javascript::MAX_SCRIPT_ASSETS
+        );
+        assert_eq!(document.omitted_script_sources, 3);
+        assert!(
+            !document
+                .script_sources
+                .iter()
+                .any(|source| source.contains("comment"))
+        );
+    }
     #[test]
     fn whole_site_html_keeps_links_after_large_svg_and_many_elements() {
         let vector = "M 1 2 ".repeat(2500);

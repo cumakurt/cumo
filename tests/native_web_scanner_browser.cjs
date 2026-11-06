@@ -92,12 +92,12 @@ try{
   await page.waitForFunction(()=>document.querySelector('.native-preflight-result').textContent.includes('SOCKET'));
   const preview=posts.at(-1).body;assert.equal(preview.nuclei,false);assert.equal(preview.assessments,true);assert.equal(preview.advanced.extended_checks,false);
   const familyDefaults={};
-  for(const family of ['authorization','bfla','command','crlf','ldap','markup','nosql','sql','sql_diff','sql_timing','ssrf','stored_xss','template','traversal','xpath','xss_execution','xxe']){
+  for(const family of ['authorization','bfla','command','crlf','ldap','markup','nosql','sql','sql_diff','sql_timing','ssrf','stored_xss','template','traversal','xpath','xss_execution','xxe','redirect']){
     familyDefaults[family+'_checks']=false;
     familyDefaults['max_'+family+'_checks']=['stored_xss','xxe'].includes(family)?1:2;
   }
   Object.assign(familyDefaults,{authorization_expectations:[],bfla_expectations:[],stored_xss_fixtures:[],xxe_fixtures:[]});
-  assert.deepEqual(preview.advanced.web_scanner,{...familyDefaults,enabled:true,max_pages:8,max_requests:12,max_depth:1,max_bytes:4194304,max_seconds:10,discover_robots:true,discover_sitemap:true,soft404_checks:true,allow_paths:['/robots.txt','/sitemap.xml','/app'],deny_paths:['/app/private'],redact_path_keys:['ticket'],redact_identifiers:true,max_query_variants:2,max_template_variants:3,max_retries:1,resume:null,api_catalogs:[catalog],api_get_discovery:true,api_get_paths:['/app/users/42'],max_api_operations:32,reflection_checks:false,max_reflection_checks:2,browser:{...browserDefaults,enabled:true,max_interactions:2,max_resource_bytes:1048576,max_cpu_seconds:8}});
+  assert.deepEqual(preview.advanced.web_scanner,{...familyDefaults,enabled:true,full_site:true,max_pages:8,max_requests:12,max_depth:1,max_bytes:4194304,max_seconds:10,discover_robots:true,discover_sitemap:true,soft404_checks:true,allow_paths:['/robots.txt','/sitemap.xml','/app'],deny_paths:['/app/private'],redact_path_keys:['ticket'],redact_identifiers:true,max_query_variants:2,max_template_variants:3,max_retries:1,resume:null,api_catalogs:[catalog],api_get_discovery:true,api_get_paths:['/app/users/42'],max_api_operations:32,reflection_checks:false,max_reflection_checks:2,browser:{...browserDefaults,enabled:true,max_interactions:2,max_resource_bytes:1048576,max_cpu_seconds:8}});
   await page.locator('[data-action=scan-step-next]').click();await page.locator('[data-action=scan-step-next]').click();
   const reviewState=await page.evaluate(()=>({step:document.getElementById('scan-form').dataset.step,review:document.getElementById('scan-review').textContent,invalid:[...document.querySelectorAll('#scan-form :invalid')].map(e=>[e.name,e.validationMessage])}));
   assert(reviewState.review.includes(language==='tr'?'Cumo yerel web tarayıcısı':'Cumo native web scanner'),JSON.stringify({language,width,...reviewState}));

@@ -982,6 +982,7 @@ mod tests {
 
     fn parent() -> super::super::Report {
         super::super::Report {
+            exchanges: vec![],
             suggestions: vec![],
             full_site: false,
             version: 1,
@@ -1018,6 +1019,7 @@ mod tests {
             xpath: None,
             xxe: None,
             crlf: None,
+            redirect: None,
         }
     }
 

@@ -17,6 +17,10 @@ use std::{
 enum Mode {
     /// True-class tautologies separate from false-class/baseline on both rounds.
     BooleanPositive,
+    /// Body classes separate but positives switch media type (e.g. an error renderer).
+    BooleanMediaSwitch,
+    /// Positive-class requests are redirected to a login page.
+    BooleanRedirectSwitch,
     /// Only the first round separates the classes.
     OneRoundOnly,
     /// Every probe returns a unique body (randomized/static variation).
@@ -107,7 +111,9 @@ impl Server {
                 // Seed plus the first six interleaved probes (T, F, B, C, T', F') form round 0.
                 let first_round = search_hits <= 7;
                 let mut body = match mode {
-                    Mode::BooleanPositive => {
+                    Mode::BooleanPositive
+                    | Mode::BooleanMediaSwitch
+                    | Mode::BooleanRedirectSwitch => {
                         if is_tautology {
                             "<html>true-class</html>".into()
                         } else {
@@ -165,8 +171,23 @@ impl Server {
                 if mode == Mode::UniqueBodies && is_contradiction {
                     body = format!("<html>false-unique:{value}</html>");
                 }
+                let status = if mode == Mode::BooleanRedirectSwitch && is_tautology {
+                    302
+                } else {
+                    200
+                };
+                let media = if mode == Mode::BooleanMediaSwitch && is_tautology {
+                    "application/json"
+                } else {
+                    "text/html"
+                };
+                let redirect = if status == 302 {
+                    "Location: /login?ticket=private-fixture-value\r\n"
+                } else {
+                    ""
+                };
                 let response = format!(
-                    "HTTP/1.1 200 Fixture\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    "HTTP/1.1 {status} Fixture\r\nContent-Type: {media}\r\n{redirect}Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
                     body.len()
                 );
                 let _ = stream.write_all(response.as_bytes());
@@ -325,6 +346,29 @@ fn positive_boolean_differential_is_confirmed_across_two_rounds() {
     assert!(!encoded.contains("cumo-sqld"));
     assert!(!encoded.contains("cumo-sqlt"));
     assert!(encoded.contains("\"sql_diff\""));
+}
+
+#[test]
+fn media_or_login_redirect_switches_do_not_confirm_sql_differentials() {
+    for mode in [Mode::BooleanMediaSwitch, Mode::BooleanRedirectSwitch] {
+        let report = run_fixture(mode, "/search?q=seed", &boolean_config(1, 20));
+        report.validate().unwrap();
+        assert_eq!(report.sql_diff.as_ref().unwrap().confirmed, 0, "{mode:?}");
+        let row = only_row(&report);
+        assert_ne!(row.confidence, Confidence::Confirmed, "{mode:?}");
+        assert!(
+            row.rounds
+                .iter()
+                .flat_map(|round| [round.positive_a.as_ref(), round.baseline.as_ref()])
+                .flatten()
+                .all(|observation| observation.response_context.is_some())
+        );
+        assert!(
+            !serde_json::to_string(&report)
+                .unwrap()
+                .contains("private-fixture-value")
+        );
+    }
 }
 
 #[test]

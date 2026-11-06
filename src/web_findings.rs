@@ -105,6 +105,7 @@ fn classification(
         || finding.finding_type == "web_xpath_signature"
         || finding.finding_type == "web_xxe_expansion"
         || finding.finding_type == "web_crlf_injection"
+        || finding.finding_type == "web_open_redirect"
     {
         return Some(("cumo", "web_check"));
     }

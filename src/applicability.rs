@@ -2,7 +2,7 @@
 //! Three-valued NVD Boolean applicability. Missing inventory is unknown, never false.
 use crate::{
     fingerprint::Fingerprint,
-    vuln_intel::{TargetPlatform, VulnerabilityRecord, product_matches, version_matches},
+    vuln_intel::{TargetPlatform, VulnerabilityRecord, product_matches, version_match_state},
 };
 use serde_json::Value;
 pub fn validate(root: &Value) -> Result<(), String> {
@@ -115,8 +115,12 @@ fn criterion(row: &Value, fp: &Fingerprint) -> Option<bool> {
         if bounded {
             if matches!(observed[5], "*" | "-") {
                 unknown = true;
-            } else if !version_matches(observed[5], &range) {
-                mismatch = true;
+            } else {
+                match version_match_state(observed[5], &range) {
+                    Some(true) => {}
+                    Some(false) => mismatch = true,
+                    None => unknown = true,
+                }
             }
         }
         if !mismatch && !unknown {
@@ -162,10 +166,14 @@ fn criterion(row: &Value, fp: &Fingerprint) -> Option<bool> {
                 }
                 _ => {}
             }
-            if !bounded || version_matches(version, &range) {
+            if !bounded {
                 return Some(true);
             }
-            negative = true;
+            match version_match_state(version, &range) {
+                Some(true) => return Some(true),
+                Some(false) => negative = true,
+                None => incomplete_match = true,
+            }
         }
     }
     if negative && !incomplete_match {
@@ -237,6 +245,26 @@ mod tests {
     fn negated_absence_is_unknown() {
         let root = json!({"operator":"OR","negate":true,"cpeMatch":[{"criteria":"cpe:2.3:a:a:b:1:*:*:*:*:*:*:*","vulnerable":false}]});
         assert_eq!(evaluate(&root, &Fingerprint::default()), None);
+    }
+    #[test]
+    fn uncomparable_version_stays_unknown_even_under_negation() {
+        let root = json!({"operator":"OR","negate":true,"cpeMatch":[{"criteria":"cpe:2.3:a:acme:widget:*:*:*:*:*:*:*:*","versionEndExcluding":"2.0","vulnerable":false}]});
+        let mut fp = Fingerprint {
+            product: Some("widget".into()),
+            version: Some("unknown-1".into()),
+            ..Default::default()
+        };
+        assert_eq!(evaluate(&root, &fp), None);
+        fp.version = Some("1.0".into());
+        assert_eq!(evaluate(&root, &fp), Some(false));
+        fp.version = Some("3.0".into());
+        assert_eq!(evaluate(&root, &fp), Some(true));
+        let inventory = Fingerprint {
+            inventory_cpes: vec!["cpe:2.3:a:acme:widget:unknown-1:*:*:*:*:*:*:*".into()],
+            ..Default::default()
+        };
+        assert!(crate::inventory::valid_cpe(&inventory.inventory_cpes[0]));
+        assert_eq!(evaluate(&root, &inventory), None);
     }
 }
 

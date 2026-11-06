@@ -62,9 +62,9 @@ assert.equal(await page.getByRole('button',{name:'Toggle navigation'}).getAttrib
 await page.keyboard.press('Control+k');
 assert(await page.locator('#command-palette-input').evaluate(el=>el===document.activeElement));
 await page.keyboard.press('Escape');
-await page.locator('#global-search').fill('missing-host-fixture');
+await page.locator('#global-search:visible, #view-search:visible').fill('missing-host-fixture');
 await page.getByRole('heading',{name:'No matching assets',exact:true}).waitFor();
-await page.locator('#global-search').fill('');
+await page.locator('#global-search:visible, #view-search:visible').fill('');
 await page.getByRole('button',{name:'Full map'}).click();
 await page.getByRole('heading',{name:'Network map',level:1,exact:true}).waitFor();
 await page.locator('.service-endpoint').first().click();
@@ -141,12 +141,12 @@ for(const view of ['analysis','tasks','assets','findings','network','reports','s
  if(view==='tasks')assert.equal(await page.locator('.task-table tbody tr').count(),fixture.tasks.length);
  if(view==='tasks')await page.screenshot({path:screenshot('tasks-mobile.png'),fullPage:true});
 }
-await page.route('**/api/state',route=>route.abort());
+await page.route('**/api/state*',route=>route.abort());
 await page.goto('http://127.0.0.1:8362/#overview');await page.reload();
 await page.getByRole('heading',{name:'Cannot open the workspace',exact:true}).waitFor();
 await page.getByRole('button',{name:'Retry connection',exact:true}).waitFor();
 await page.screenshot({path:screenshot('error.png'),fullPage:true});
-await page.unroute('**/api/state');await page.getByRole('button',{name:'Retry connection',exact:true}).click();
+await page.unroute('**/api/state*');await page.getByRole('button',{name:'Retry connection',exact:true}).click();
 await page.getByRole('heading',{name:'Operation overview',exact:true}).waitFor();
 assert.deepEqual(errors,[]);
 } finally {await browser.close();}

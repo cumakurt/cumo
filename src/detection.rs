@@ -168,7 +168,8 @@ pub fn reassess(db: &mut crate::store::Store) -> Result<Value, String> {
                     report.reason =
                         "No product/version observation; no safety conclusion is available".into();
                 } else {
-                    let found = catalog.analyze(&asset.host, service);
+                    let mut found = catalog.analyze(&asset.host, service);
+                    found.extend(crate::vendor_catalog::analyze(&asset.host, service));
                     report.outcome = if found.is_empty() {
                         "no_match"
                     } else {

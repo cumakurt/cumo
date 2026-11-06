@@ -134,6 +134,8 @@ cumo --open
 cumo --port 8400 --data-dir ./my-workspace
 cumo --port 0 --data-dir ./temporary-workspace   # Actual port printed at startup
 cumo --data-dir ./my-workspace --update-nvd      # Headless NVD mirror update, then exit
+cumo --build-vendor-catalog ./vendor-data        # Rebuild the embedded vendor catalog, then exit
+cumo --check-vendor-catalog ./vendor-data        # Verify the embedded vendor catalog is current
 cumo --help
 ```
 
@@ -145,6 +147,8 @@ cumo --help
 | `--open` | Opens the UI with `xdg-open` |
 | `--stdio` | One JSON API request on stdin. No listen socket, scheduler or feed worker |
 | `--update-nvd` | Refreshes the complete NVD mirror and exits. Cannot be combined with `--stdio` |
+| `--build-vendor-catalog DIR` | Reads `Vulnerabilities.db` and `*-acx.json` from DIR with Cumo's own read-only Rust importer, writes `resources/vendor-*.json`, then exits |
+| `--check-vendor-catalog DIR` | Rebuilds in memory and verifies the embedded vendor resources are byte-identical; writes nothing |
 
 ```sh
 printf '%s\n' '{"method":"GET","path":"/api/state"}' | cumo --stdio --data-dir ./offline-workspace
@@ -285,9 +289,9 @@ Coverage records connection established, connection refused, no response and err
 
 ### Host liveness
 
-Host liveness defaults **on**. Confirmation is ICMP-first: a correlated echo reply marks the host alive. Otherwise Cumo tries a completed TCP handshake on up to four selected ports, preferring 80, 443, 22 and 445 and reserving slots for other selected ports so a host that only listens on a port such as 8080 is not skipped. Connection refused, reset, and kernel neighbor or ARP rows are evidence only. They do not create inventory. Silence is unconfirmed, not proven offline. Unconfirmed addresses skip the port sweep and are not added as assets.
+Host liveness defaults **on**. Correlated ICMP echo and TCP handshakes run concurrently. The first valid echo or completed handshake confirms the host and cancels silent peer probes. TCP probes use up to four selected ports, preferring 80, 443, 22 and 445 and reserving slots for other selected ports. Explicit URL ports are probed directly. This bounded precheck can miss a host whose ICMP is filtered and whose service is outside the four probe ports; turn liveness filtering off when every scoped target must receive the full port sweep. Connection refused, reset, and kernel neighbor or ARP rows are evidence only. They do not create inventory. Silence is unconfirmed, not proven offline. Unconfirmed addresses skip the port sweep and are not added as assets.
 
-The gate uses short timeouts and parallelism up to the socket concurrency setting, capped at 256. Neighbor probes and traceroute run after that gate, and only for confirmed hosts. When liveness is off, every resolved target is eligible for discovery, including neighbor and traceroute when those options are on.
+The gate uses 32 bounded host workers for the first pass and 16 for retries; network operations retain the configured live rate/concurrency limits. Every unconfirmed address receives a retry, even when other addresses have ARP hints. Neighbor hints can trigger additional retries, never positive confirmation. Linux probe waits are cancellable in 20 ms slices. ICMP checks match the peer address, kernel-selected identifier, sequence and an exact cryptographically random nonce payload; IPv4 checksums are also validated. Unspecified, multicast and broadcast addresses cannot become live unicast targets. Neighbor probes and traceroute run after that gate, and only for confirmed hosts. When liveness is off, every resolved target is eligible for discovery, including neighbor and traceroute when those options are on.
 
 An enabled central policy turns ICMP off inside this gate and the scan continues with the TCP probes. Separately, turning on the ICMP ping option or local-neighbor discovery rejects the whole governed scan, because those paths are outside the port-scoped policy.
 
@@ -352,7 +356,7 @@ Native checks are Rust. No external script body or third-party scanner binary is
 |--------|--------|
 | TCP / UDP | Enable or disable each transport. UDP silence is unknown, never an open port |
 | ICMP ping | Additional ping evidence. It does not replace the strict liveness gate |
-| Host liveness | ICMP echo, then open TCP. Default on |
+| Host liveness | Correlated ICMP and TCP handshake in parallel. Default on |
 | mDNS / UPnP | Opt-in local discovery |
 | NetBIOS / LLMNR | Directed unicast queries. Silence stays unknown |
 | OS fingerprinting | Coarse family estimate |
@@ -463,6 +467,14 @@ A version match is a **candidate**. Platform and distro conflicts demote it. KEV
 CISA KEV and FIRST EPSS are fetched as triage feeds. OSV package candidates are produced only when versioned ecosystem evidence exists. Reassessment of saved inventory uses the current catalog and does not claim the host was rechecked.
 
 Manual intelligence import merges records. Two rows that share a CVE and version range but differ in applicability stay distinct. Reimporting the same row is idempotent.
+
+### Vendor version catalog
+
+Cumo embeds a factual vendor application/version catalog built with its own read-only Rust reader. `--build-vendor-catalog DIR` reads the operator-supplied `Vulnerabilities.db` (applications, version ordinals, inclusive vulnerability ranges, severity, CWE, CVE identifiers and fix text) and the exported `*-acx.json` path/hash tables. No SQLite driver, interpreter, executable check, payload or vendor binary is imported, and the build never runs the supplied application.
+
+The import transfers all 4,676 applications and every row keeps an unambiguous match key. What the scanner can name today is narrower: 116 observable product names resolve 90 catalog applications, and all 69 applications that carry a path/hash table resolve by name, so each can reach digest corroboration. Plugin rows are matched by their full display name only, never by a short internal slug. At scan time only applications already named by independent fingerprint evidence are considered. The observed banner version must match a catalog version name exactly; an unknown string is left unknown instead of being mapped to a nearby ordinal. For applications with catalog fingerprints, at most eight selected paths receive one bounded GET each and only the SHA-256 of a complete 200 response is retained. A matching digest corroborates the catalog version table; a mismatch demotes the candidate.
+
+Vendor findings use `finding_type` `vendor_version_candidate` and rule ids of the form `vendor-<application>-<vulnerability>-<port>`. CVSS base scores are computed from the stored vector. Matches are candidates, not executed tests or confirmed vulnerabilities; vendor backports and build-specific fixes still require review. Nearest-match searches are available read-only through `GET /api/vendor-catalog/search?q=` and `GET /api/vendor-catalog/lookup?app=&version=`. Retrospective reassessment includes vendor candidates, and a recorded vendor candidate can be rechecked through the existing finding recheck path. The static investigation and its boundaries are recorded in [research/vendor-catalog-integration.md](research/vendor-catalog-integration.md).
 
 ### Rule workbench
 
@@ -791,11 +803,16 @@ web port alone does not include unrelated protocol findings. See
 ### Native web scanner development
 
 The scan wizard's Checks step includes an opt-in **Cumo native web scanner**, independent
-of Nuclei. The Rust engine adds bounded same-origin HTML/API discovery and per-page passive assessments
+of Nuclei. The Rust engine adds bounded same-origin HTML/API discovery and per-page passive
+assessments (cookie/header policy, catalog exposure markers, framework debug pages,
+version-bearing headers, wildcard CORS, advertised methods, cacheable session responses,
+exposed sensitive artifacts, unsigned JWTs and OAuth advertisements)
 using existing parsers/checks. Optional isolated Chromium discovery executes application
-JavaScript through the pinned Rust transport. It does not yet replay authenticated workflows
-or verify injection vulnerabilities. The detailed design,
-implementation ledger and staged competitive-validation program are in [webplan.md](webplan.md).
+JavaScript through the pinned Rust transport. Injection verification is opt-in per family and
+bounded; anonymous confirmed CRLF and open-redirect indicators, plus declared stored-XSS/XXE
+fixtures, are the currently implemented verification paths. The detailed design,
+implementation ledger and staged competitive-validation program are in
+[research/acunetix-25.11-deep-analysis.md](research/acunetix-25.11-deep-analysis.md).
 
 M2 adds optional robots/sitemap discovery, path policies, identifier masking, query and
 pagination limits, catch-all controls, bounded HTTP retries and explicit continuation
