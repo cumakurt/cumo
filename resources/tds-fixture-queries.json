@@ -1,0 +1,50 @@
+[
+  [
+    "SELECT name, CONVERT(nvarchar(32), value_in_use) AS advertised_value FROM sys.configurations WHERE name IN ('remote access','remote admin connections','xp_cmdshell','Ole Automation Procedures','clr enabled','cross db ownership chaining','Ad Hoc Distributed Queries','contained database authentication') ORDER BY name",
+    [
+      "name",
+      "advertised_value"
+    ],
+    [
+      "clr enabled",
+      "0"
+    ]
+  ],
+  [
+    "SELECT TOP(16) name AS database_name, CONVERT(nvarchar(8), HAS_DBACCESS(name)) AS access_advertisement FROM sys.databases ORDER BY name",
+    [
+      "database_name",
+      "access_advertisement"
+    ],
+    [
+      "master",
+      null
+    ]
+  ],
+  [
+    "SELECT CONVERT(nvarchar(128), SERVERPROPERTY('ProductVersion')) AS product_version, CONVERT(nvarchar(128), DB_NAME()) AS current_database, CONVERT(nvarchar(32), @@TRANCOUNT) AS transaction_count",
+    [
+      "product_version",
+      "current_database",
+      "transaction_count"
+    ],
+    [
+      "16.0.1",
+      "master",
+      "0"
+    ]
+  ],
+  [
+    "SELECT TOP(16) TABLE_SCHEMA AS schema_name, TABLE_NAME AS table_name, TABLE_TYPE AS table_type FROM INFORMATION_SCHEMA.TABLES ORDER BY TABLE_SCHEMA, TABLE_NAME",
+    [
+      "schema_name",
+      "table_name",
+      "table_type"
+    ],
+    [
+      "dbo",
+      "inventory",
+      "BASE TABLE"
+    ]
+  ]
+]

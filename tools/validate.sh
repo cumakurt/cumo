@@ -2,10 +2,10 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Deterministic offline validation runner for Cumo.
 #
-# Executes the quality gates recorded in docs/VALIDATION.md without network
+# Executes the quality gates recorded in README.md without network
 # access, live scans, external targets, or credentials. Each step prints one
 # summary line; the final line is exactly one VALIDATE_OK or VALIDATE_FAILED.
-# Usage and environment flags: docs/CI.md.
+# Usage and environment flags: README.md.
 set -euo pipefail
 
 ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -64,7 +64,7 @@ run_step() {
 }
 
 # First-party Rust sources changed versus HEAD (or VALIDATE_RUSTFMT_BASE).
-# Matches the changed-file rustfmt form recorded in docs/VALIDATION.md:
+# Matches the changed-file rustfmt form recorded in README.md:
 # rustfmt --check --edition 2024 --config skip_children=true.
 changed_rust_sources() {
   if [[ -n "${VALIDATE_RUSTFMT_BASE:-}" ]]; then
@@ -85,11 +85,11 @@ stage_fmt() {
     [[ -n "$path" ]] || continue
     [[ -f "$path" ]] || continue
     # Documented pre-existing formatting debt; `cargo fmt --check` still
-    # reports these files (see docs/VALIDATION.md).
+    # reports these files (see README.md).
     case "$path" in
       src/native_brute.rs|src/native_brute_specs.rs) continue ;;
     esac
-    if [[ "$path" == 'build.rs' || "$path" == src/* ]]; then
+    if [[ "$path" == 'build.rs' || "$path" == src/* || "$path" == tools/dev/* ]]; then
       files+=("$path")
     fi
   done <<< "$listing"
@@ -137,11 +137,7 @@ stage_web_fixtures() {
 }
 
 stage_poc_rules() {
-  if [[ ! -f tools/generate_poc_rules.py ]]; then
-    printf 'poc-rules: tools/generate_poc_rules.py not present\n'
-    return 0
-  fi
-  python3 tools/generate_poc_rules.py --check
+  cargo run --offline --bin cumo-dev -- generate-poc-rules --check
 }
 
 run_step fmt stage_fmt

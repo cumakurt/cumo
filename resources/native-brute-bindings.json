@@ -1,0 +1,372 @@
+{
+  "afp-brute": [
+    "native_brute/auth_attempt/native_inventory/advanced",
+    "native-afp-brute",
+    "Explicit brute_force with a custom audit dictionary, factory defaults disabled on sensitive paths, attempts capped by audit.max_attempts with audit.delay_ms spacing. One fresh session per candidate; accepted and denied classes only; supplied passwords never enter evidence or export ([redacted]). Independent fixture classifiers prove accept/deny/redaction. AFP on selected matching ports/service names only; no post-auth command execution or returned-target follow-up."
+  ],
+  "ajp-brute": [
+    "native_brute/auth_attempt/native_inventory/advanced",
+    "native-ajp-brute",
+    "Explicit brute_force with a custom audit dictionary, factory defaults disabled on sensitive paths, attempts capped by audit.max_attempts with audit.delay_ms spacing. One fresh session per candidate; accepted and denied classes only; supplied passwords never enter evidence or export ([redacted]). Independent fixture classifiers prove accept/deny/redaction. AJP on selected matching ports/service names only; no post-auth command execution or returned-target follow-up."
+  ],
+  "backorifice-brute": [
+    "native_brute/auth_attempt/native_inventory/advanced",
+    "native-backorifice-brute",
+    "Explicit brute_force with a custom audit dictionary, factory defaults disabled on sensitive paths, attempts capped by audit.max_attempts with audit.delay_ms spacing. One fresh session per candidate; accepted and denied classes only; supplied passwords never enter evidence or export ([redacted]). Independent fixture classifiers prove accept/deny/redaction. Back Orifice on selected matching ports/service names only; no post-auth command execution or returned-target follow-up."
+  ],
+  "cassandra-brute": [
+    "native_brute/auth_attempt/native_inventory/advanced",
+    "native-cassandra-brute",
+    "Explicit brute_force with a custom audit dictionary, factory defaults disabled on sensitive paths, attempts capped by audit.max_attempts with audit.delay_ms spacing. One fresh session per candidate; accepted and denied classes only; supplied passwords never enter evidence or export ([redacted]). Independent fixture classifiers prove accept/deny/redaction. Cassandra CQL on selected matching ports/service names only; no post-auth command execution or returned-target follow-up."
+  ],
+  "cics-enum": [
+    "native_brute/auth_attempt/native_inventory/advanced",
+    "native-cics-enum",
+    "Explicit brute_force with a custom audit dictionary, factory defaults disabled on sensitive paths, attempts capped by audit.max_attempts with audit.delay_ms spacing. One fresh session per candidate; accepted and denied classes only; supplied passwords never enter evidence or export ([redacted]). Independent fixture classifiers prove accept/deny/redaction. CICS region enumeration on selected matching ports/service names only; no post-auth command execution or returned-target follow-up."
+  ],
+  "cics-user-brute": [
+    "native_brute/auth_attempt/native_inventory/advanced",
+    "native-cics-user-brute",
+    "Explicit brute_force with a custom audit dictionary, factory defaults disabled on sensitive paths, attempts capped by audit.max_attempts with audit.delay_ms spacing. One fresh session per candidate; accepted and denied classes only; supplied passwords never enter evidence or export ([redacted]). Independent fixture classifiers prove accept/deny/redaction. CICS user authentication on selected matching ports/service names only; no post-auth command execution or returned-target follow-up."
+  ],
+  "cics-user-enum": [
+    "native_brute/auth_attempt/native_inventory/advanced",
+    "native-cics-user-enum",
+    "Explicit brute_force with a custom audit dictionary, factory defaults disabled on sensitive paths, attempts capped by audit.max_attempts with audit.delay_ms spacing. One fresh session per candidate; accepted and denied classes only; supplied passwords never enter evidence or export ([redacted]). Independent fixture classifiers prove accept/deny/redaction. CICS user enumeration on selected matching ports/service names only; no post-auth command execution or returned-target follow-up."
+  ],
+  "citrix-brute-xml": [
+    "native_brute/auth_attempt/native_inventory/advanced",
+    "native-citrix-brute-xml",
+    "Explicit brute_force with a custom audit dictionary, factory defaults disabled on sensitive paths, attempts capped by audit.max_attempts with audit.delay_ms spacing. One fresh session per candidate; accepted and denied classes only; supplied passwords never enter evidence or export ([redacted]). Independent fixture classifiers prove accept/deny/redaction. Citrix XML authentication on selected matching ports/service names only; no post-auth command execution or returned-target follow-up."
+  ],
+  "cvs-brute": [
+    "native_brute/auth_attempt/native_inventory/advanced",
+    "native-cvs-brute",
+    "Explicit brute_force with a custom audit dictionary, factory defaults disabled on sensitive paths, attempts capped by audit.max_attempts with audit.delay_ms spacing. One fresh session per candidate; accepted and denied classes only; supplied passwords never enter evidence or export ([redacted]). Independent fixture classifiers prove accept/deny/redaction. CVS pserver on selected matching ports/service names only; no post-auth command execution or returned-target follow-up."
+  ],
+  "cvs-brute-repository": [
+    "native_brute/auth_attempt/native_inventory/advanced",
+    "native-cvs-brute-repository",
+    "Explicit brute_force with a custom audit dictionary, factory defaults disabled on sensitive paths, attempts capped by audit.max_attempts with audit.delay_ms spacing. One fresh session per candidate; accepted and denied classes only; supplied passwords never enter evidence or export ([redacted]). Independent fixture classifiers prove accept/deny/redaction. CVS pserver repository on selected matching ports/service names only; no post-auth command execution or returned-target follow-up."
+  ],
+  "deluge-rpc-brute": [
+    "native_brute/auth_attempt/native_inventory/advanced",
+    "native-deluge-rpc-brute",
+    "Explicit brute_force with a custom audit dictionary, factory defaults disabled on sensitive paths, attempts capped by audit.max_attempts with audit.delay_ms spacing. One fresh session per candidate; accepted and denied classes only; supplied passwords never enter evidence or export ([redacted]). Independent fixture classifiers prove accept/deny/redaction. Deluge RPC on selected matching ports/service names only; no post-auth command execution or returned-target follow-up."
+  ],
+  "dicom-brute": [
+    "native_brute/auth_attempt/native_inventory/advanced",
+    "native-dicom-brute",
+    "Explicit brute_force with a custom audit dictionary, factory defaults disabled on sensitive paths, attempts capped by audit.max_attempts with audit.delay_ms spacing. One fresh session per candidate; accepted and denied classes only; supplied passwords never enter evidence or export ([redacted]). Independent fixture classifiers prove accept/deny/redaction. DICOM association on selected matching ports/service names only; no post-auth command execution or returned-target follow-up."
+  ],
+  "domcon-brute": [
+    "native_brute/auth_attempt/native_inventory/advanced",
+    "native-domcon-brute",
+    "Explicit brute_force with a custom audit dictionary, factory defaults disabled on sensitive paths, attempts capped by audit.max_attempts with audit.delay_ms spacing. One fresh session per candidate; accepted and denied classes only; supplied passwords never enter evidence or export ([redacted]). Independent fixture classifiers prove accept/deny/redaction. Domino console on selected matching ports/service names only; no post-auth command execution or returned-target follow-up."
+  ],
+  "dpap-brute": [
+    "native_brute/auth_attempt/native_inventory/advanced",
+    "native-dpap-brute",
+    "Explicit brute_force with a custom audit dictionary, factory defaults disabled on sensitive paths, attempts capped by audit.max_attempts with audit.delay_ms spacing. One fresh session per candidate; accepted and denied classes only; supplied passwords never enter evidence or export ([redacted]). Independent fixture classifiers prove accept/deny/redaction. DPAP on selected matching ports/service names only; no post-auth command execution or returned-target follow-up."
+  ],
+  "drda-brute": [
+    "native_brute/auth_attempt/native_inventory/advanced",
+    "native-drda-brute",
+    "Explicit brute_force with a custom audit dictionary, factory defaults disabled on sensitive paths, attempts capped by audit.max_attempts with audit.delay_ms spacing. One fresh session per candidate; accepted and denied classes only; supplied passwords never enter evidence or export ([redacted]). Independent fixture classifiers prove accept/deny/redaction. DRDA on selected matching ports/service names only; no post-auth command execution or returned-target follow-up."
+  ],
+  "ftp-brute": [
+    "native_brute/auth_attempt/native_inventory/advanced",
+    "native-ftp-brute",
+    "Explicit brute_force with a custom audit dictionary, factory defaults disabled on sensitive paths, attempts capped by audit.max_attempts with audit.delay_ms spacing. One fresh session per candidate; accepted and denied classes only; supplied passwords never enter evidence or export ([redacted]). Independent fixture classifiers prove accept/deny/redaction. FTP on selected matching ports/service names only; no post-auth command execution or returned-target follow-up."
+  ],
+  "http-brute": [
+    "native_brute/auth_attempt/native_inventory/advanced",
+    "native-http-brute",
+    "Explicit brute_force with a custom audit dictionary, factory defaults disabled on sensitive paths, attempts capped by audit.max_attempts with audit.delay_ms spacing. One fresh session per candidate; accepted and denied classes only; supplied passwords never enter evidence or export ([redacted]). Independent fixture classifiers prove accept/deny/redaction. HTTP Basic on selected matching ports/service names only; no post-auth command execution or returned-target follow-up."
+  ],
+  "http-form-brute": [
+    "native_brute/auth_attempt/native_inventory/advanced",
+    "native-http-form-brute",
+    "Explicit brute_force with a custom audit dictionary, factory defaults disabled on sensitive paths, attempts capped by audit.max_attempts with audit.delay_ms spacing. One fresh session per candidate; accepted and denied classes only; supplied passwords never enter evidence or export ([redacted]). Independent fixture classifiers prove accept/deny/redaction. HTTP form on selected matching ports/service names only; no post-auth command execution or returned-target follow-up."
+  ],
+  "http-iis-short-name-brute": [
+    "native_brute/auth_attempt/native_inventory/advanced",
+    "native-http-iis-short-name-brute",
+    "Explicit brute_force with a custom audit dictionary, factory defaults disabled on sensitive paths, attempts capped by audit.max_attempts with audit.delay_ms spacing. One fresh session per candidate; accepted and denied classes only; supplied passwords never enter evidence or export ([redacted]). Independent fixture classifiers prove accept/deny/redaction. IIS short-name on selected matching ports/service names only; no post-auth command execution or returned-target follow-up."
+  ],
+  "http-joomla-brute": [
+    "native_brute/auth_attempt/native_inventory/advanced",
+    "native-http-joomla-brute",
+    "Explicit brute_force with a custom audit dictionary, factory defaults disabled on sensitive paths, attempts capped by audit.max_attempts with audit.delay_ms spacing. One fresh session per candidate; accepted and denied classes only; supplied passwords never enter evidence or export ([redacted]). Independent fixture classifiers prove accept/deny/redaction. Joomla administrator on selected matching ports/service names only; no post-auth command execution or returned-target follow-up."
+  ],
+  "http-wordpress-brute": [
+    "native_brute/auth_attempt/native_inventory/advanced",
+    "native-http-wordpress-brute",
+    "Explicit brute_force with a custom audit dictionary, factory defaults disabled on sensitive paths, attempts capped by audit.max_attempts with audit.delay_ms spacing. One fresh session per candidate; accepted and denied classes only; supplied passwords never enter evidence or export ([redacted]). Independent fixture classifiers prove accept/deny/redaction. WordPress on selected matching ports/service names only; no post-auth command execution or returned-target follow-up."
+  ],
+  "iax2-brute": [
+    "native_brute/auth_attempt/native_inventory/advanced",
+    "native-iax2-brute",
+    "Explicit brute_force with a custom audit dictionary, factory defaults disabled on sensitive paths, attempts capped by audit.max_attempts with audit.delay_ms spacing. One fresh session per candidate; accepted and denied classes only; supplied passwords never enter evidence or export ([redacted]). Independent fixture classifiers prove accept/deny/redaction. IAX2 on selected matching ports/service names only; no post-auth command execution or returned-target follow-up."
+  ],
+  "imap-brute": [
+    "native_brute/auth_attempt/native_inventory/advanced",
+    "native-imap-brute",
+    "Explicit brute_force with a custom audit dictionary, factory defaults disabled on sensitive paths, attempts capped by audit.max_attempts with audit.delay_ms spacing. One fresh session per candidate; accepted and denied classes only; supplied passwords never enter evidence or export ([redacted]). Independent fixture classifiers prove accept/deny/redaction. IMAP on selected matching ports/service names only; no post-auth command execution or returned-target follow-up."
+  ],
+  "impress-remote-discover": [
+    "native_brute/auth_attempt/native_inventory/advanced",
+    "native-impress-remote-discover",
+    "Explicit brute_force with a custom audit dictionary, factory defaults disabled on sensitive paths, attempts capped by audit.max_attempts with audit.delay_ms spacing. One fresh session per candidate; accepted and denied classes only; supplied passwords never enter evidence or export ([redacted]). Independent fixture classifiers prove accept/deny/redaction. OpenOffice Impress remote on selected matching ports/service names only; no post-auth command execution or returned-target follow-up."
+  ],
+  "informix-brute": [
+    "native_brute/auth_attempt/native_inventory/advanced",
+    "native-informix-brute",
+    "Explicit brute_force with a custom audit dictionary, factory defaults disabled on sensitive paths, attempts capped by audit.max_attempts with audit.delay_ms spacing. One fresh session per candidate; accepted and denied classes only; supplied passwords never enter evidence or export ([redacted]). Independent fixture classifiers prove accept/deny/redaction. Informix SQLI on selected matching ports/service names only; no post-auth command execution or returned-target follow-up."
+  ],
+  "ipmi-brute": [
+    "native_brute/auth_attempt/native_inventory/advanced",
+    "native-ipmi-brute",
+    "Explicit brute_force with a custom audit dictionary, factory defaults disabled on sensitive paths, attempts capped by audit.max_attempts with audit.delay_ms spacing. One fresh session per candidate; accepted and denied classes only; supplied passwords never enter evidence or export ([redacted]). Independent fixture classifiers prove accept/deny/redaction. IPMI RMCP+ on selected matching ports/service names only; no post-auth command execution or returned-target follow-up."
+  ],
+  "irc-brute": [
+    "native_brute/auth_attempt/native_inventory/advanced",
+    "native-irc-brute",
+    "Explicit brute_force with a custom audit dictionary, factory defaults disabled on sensitive paths, attempts capped by audit.max_attempts with audit.delay_ms spacing. One fresh session per candidate; accepted and denied classes only; supplied passwords never enter evidence or export ([redacted]). Independent fixture classifiers prove accept/deny/redaction. IRC PASS on selected matching ports/service names only; no post-auth command execution or returned-target follow-up."
+  ],
+  "irc-sasl-brute": [
+    "native_brute/auth_attempt/native_inventory/advanced",
+    "native-irc-sasl-brute",
+    "Explicit brute_force with a custom audit dictionary, factory defaults disabled on sensitive paths, attempts capped by audit.max_attempts with audit.delay_ms spacing. One fresh session per candidate; accepted and denied classes only; supplied passwords never enter evidence or export ([redacted]). Independent fixture classifiers prove accept/deny/redaction. IRC SASL on selected matching ports/service names only; no post-auth command execution or returned-target follow-up."
+  ],
+  "iscsi-brute": [
+    "native_brute/auth_attempt/native_inventory/advanced",
+    "native-iscsi-brute",
+    "Explicit brute_force with a custom audit dictionary, factory defaults disabled on sensitive paths, attempts capped by audit.max_attempts with audit.delay_ms spacing. One fresh session per candidate; accepted and denied classes only; supplied passwords never enter evidence or export ([redacted]). Independent fixture classifiers prove accept/deny/redaction. iSCSI login on selected matching ports/service names only; no post-auth command execution or returned-target follow-up."
+  ],
+  "ldap-brute": [
+    "native_brute/auth_attempt/native_inventory/advanced",
+    "native-ldap-brute",
+    "Explicit brute_force with a custom audit dictionary, factory defaults disabled on sensitive paths, attempts capped by audit.max_attempts with audit.delay_ms spacing. One fresh session per candidate; accepted and denied classes only; supplied passwords never enter evidence or export ([redacted]). Independent fixture classifiers prove accept/deny/redaction. LDAP simple bind on selected matching ports/service names only; no post-auth command execution or returned-target follow-up."
+  ],
+  "lu-enum": [
+    "native_brute/auth_attempt/native_inventory/advanced",
+    "native-lu-enum",
+    "Explicit brute_force with a custom audit dictionary, factory defaults disabled on sensitive paths, attempts capped by audit.max_attempts with audit.delay_ms spacing. One fresh session per candidate; accepted and denied classes only; supplied passwords never enter evidence or export ([redacted]). Independent fixture classifiers prove accept/deny/redaction. LU name enumeration on selected matching ports/service names only; no post-auth command execution or returned-target follow-up."
+  ],
+  "membase-brute": [
+    "native_brute/auth_attempt/native_inventory/advanced",
+    "native-membase-brute",
+    "Explicit brute_force with a custom audit dictionary, factory defaults disabled on sensitive paths, attempts capped by audit.max_attempts with audit.delay_ms spacing. One fresh session per candidate; accepted and denied classes only; supplied passwords never enter evidence or export ([redacted]). Independent fixture classifiers prove accept/deny/redaction. Membase/Couchbase on selected matching ports/service names only; no post-auth command execution or returned-target follow-up."
+  ],
+  "metasploit-msgrpc-brute": [
+    "native_brute/auth_attempt/native_inventory/advanced",
+    "native-metasploit-msgrpc-brute",
+    "Explicit brute_force with a custom audit dictionary, factory defaults disabled on sensitive paths, attempts capped by audit.max_attempts with audit.delay_ms spacing. One fresh session per candidate; accepted and denied classes only; supplied passwords never enter evidence or export ([redacted]). Independent fixture classifiers prove accept/deny/redaction. Metasploit msgrpc on selected matching ports/service names only; no post-auth command execution or returned-target follow-up."
+  ],
+  "metasploit-xmlrpc-brute": [
+    "native_brute/auth_attempt/native_inventory/advanced",
+    "native-metasploit-xmlrpc-brute",
+    "Explicit brute_force with a custom audit dictionary, factory defaults disabled on sensitive paths, attempts capped by audit.max_attempts with audit.delay_ms spacing. One fresh session per candidate; accepted and denied classes only; supplied passwords never enter evidence or export ([redacted]). Independent fixture classifiers prove accept/deny/redaction. Metasploit XML-RPC on selected matching ports/service names only; no post-auth command execution or returned-target follow-up."
+  ],
+  "mikrotik-routeros-brute": [
+    "native_brute/auth_attempt/native_inventory/advanced",
+    "native-mikrotik-routeros-brute",
+    "Explicit brute_force with a custom audit dictionary, factory defaults disabled on sensitive paths, attempts capped by audit.max_attempts with audit.delay_ms spacing. One fresh session per candidate; accepted and denied classes only; supplied passwords never enter evidence or export ([redacted]). Independent fixture classifiers prove accept/deny/redaction. MikroTik Winbox password on selected matching ports/service names only; no post-auth command execution or returned-target follow-up."
+  ],
+  "mmouse-brute": [
+    "native_brute/auth_attempt/native_inventory/advanced",
+    "native-mmouse-brute",
+    "Explicit brute_force with a custom audit dictionary, factory defaults disabled on sensitive paths, attempts capped by audit.max_attempts with audit.delay_ms spacing. One fresh session per candidate; accepted and denied classes only; supplied passwords never enter evidence or export ([redacted]). Independent fixture classifiers prove accept/deny/redaction. Mobile Mouse on selected matching ports/service names only; no post-auth command execution or returned-target follow-up."
+  ],
+  "mongodb-brute": [
+    "native_brute/auth_attempt/native_inventory/advanced",
+    "native-mongodb-brute",
+    "Explicit brute_force with a custom audit dictionary, factory defaults disabled on sensitive paths, attempts capped by audit.max_attempts with audit.delay_ms spacing. One fresh session per candidate; accepted and denied classes only; supplied passwords never enter evidence or export ([redacted]). Independent fixture classifiers prove accept/deny/redaction. MongoDB on selected matching ports/service names only; no post-auth command execution or returned-target follow-up."
+  ],
+  "ms-sql-brute": [
+    "native_brute/auth_attempt/native_inventory/advanced",
+    "native-ms-sql-brute",
+    "Explicit brute_force with a custom audit dictionary, factory defaults disabled on sensitive paths, attempts capped by audit.max_attempts with audit.delay_ms spacing. One fresh session per candidate; accepted and denied classes only; supplied passwords never enter evidence or export ([redacted]). Independent fixture classifiers prove accept/deny/redaction. Microsoft SQL Server on selected matching ports/service names only; no post-auth command execution or returned-target follow-up."
+  ],
+  "mysql-brute": [
+    "native_brute/auth_attempt/native_inventory/advanced",
+    "native-mysql-brute",
+    "Explicit brute_force with a custom audit dictionary, factory defaults disabled on sensitive paths, attempts capped by audit.max_attempts with audit.delay_ms spacing. One fresh session per candidate; accepted and denied classes only; supplied passwords never enter evidence or export ([redacted]). Independent fixture classifiers prove accept/deny/redaction. MySQL on selected matching ports/service names only; no post-auth command execution or returned-target follow-up."
+  ],
+  "mysql-enum": [
+    "native_brute/auth_attempt/native_inventory/advanced",
+    "native-mysql-enum",
+    "Explicit brute_force with a custom audit dictionary, factory defaults disabled on sensitive paths, attempts capped by audit.max_attempts with audit.delay_ms spacing. One fresh session per candidate; accepted and denied classes only; supplied passwords never enter evidence or export ([redacted]). Independent fixture classifiers prove accept/deny/redaction. MySQL user enumeration on selected matching ports/service names only; no post-auth command execution or returned-target follow-up."
+  ],
+  "nessus-brute": [
+    "native_brute/auth_attempt/native_inventory/advanced",
+    "native-nessus-brute",
+    "Explicit brute_force with a custom audit dictionary, factory defaults disabled on sensitive paths, attempts capped by audit.max_attempts with audit.delay_ms spacing. One fresh session per candidate; accepted and denied classes only; supplied passwords never enter evidence or export ([redacted]). Independent fixture classifiers prove accept/deny/redaction. Nessus on selected matching ports/service names only; no post-auth command execution or returned-target follow-up."
+  ],
+  "nessus-xmlrpc-brute": [
+    "native_brute/auth_attempt/native_inventory/advanced",
+    "native-nessus-xmlrpc-brute",
+    "Explicit brute_force with a custom audit dictionary, factory defaults disabled on sensitive paths, attempts capped by audit.max_attempts with audit.delay_ms spacing. One fresh session per candidate; accepted and denied classes only; supplied passwords never enter evidence or export ([redacted]). Independent fixture classifiers prove accept/deny/redaction. Nessus XML-RPC on selected matching ports/service names only; no post-auth command execution or returned-target follow-up."
+  ],
+  "netbus-brute": [
+    "native_brute/auth_attempt/native_inventory/advanced",
+    "native-netbus-brute",
+    "Explicit brute_force with a custom audit dictionary, factory defaults disabled on sensitive paths, attempts capped by audit.max_attempts with audit.delay_ms spacing. One fresh session per candidate; accepted and denied classes only; supplied passwords never enter evidence or export ([redacted]). Independent fixture classifiers prove accept/deny/redaction. NetBus on selected matching ports/service names only; no post-auth command execution or returned-target follow-up."
+  ],
+  "nexpose-brute": [
+    "native_brute/auth_attempt/native_inventory/advanced",
+    "native-nexpose-brute",
+    "Explicit brute_force with a custom audit dictionary, factory defaults disabled on sensitive paths, attempts capped by audit.max_attempts with audit.delay_ms spacing. One fresh session per candidate; accepted and denied classes only; supplied passwords never enter evidence or export ([redacted]). Independent fixture classifiers prove accept/deny/redaction. Nexpose on selected matching ports/service names only; no post-auth command execution or returned-target follow-up."
+  ],
+  "nje-node-brute": [
+    "native_brute/auth_attempt/native_inventory/advanced",
+    "native-nje-node-brute",
+    "Explicit brute_force with a custom audit dictionary, factory defaults disabled on sensitive paths, attempts capped by audit.max_attempts with audit.delay_ms spacing. One fresh session per candidate; accepted and denied classes only; supplied passwords never enter evidence or export ([redacted]). Independent fixture classifiers prove accept/deny/redaction. NJE node on selected matching ports/service names only; no post-auth command execution or returned-target follow-up."
+  ],
+  "nje-pass-brute": [
+    "native_brute/auth_attempt/native_inventory/advanced",
+    "native-nje-pass-brute",
+    "Explicit brute_force with a custom audit dictionary, factory defaults disabled on sensitive paths, attempts capped by audit.max_attempts with audit.delay_ms spacing. One fresh session per candidate; accepted and denied classes only; supplied passwords never enter evidence or export ([redacted]). Independent fixture classifiers prove accept/deny/redaction. NJE password on selected matching ports/service names only; no post-auth command execution or returned-target follow-up."
+  ],
+  "nping-brute": [
+    "native_brute/auth_attempt/native_inventory/advanced",
+    "native-nping-brute",
+    "Explicit brute_force with a custom audit dictionary, factory defaults disabled on sensitive paths, attempts capped by audit.max_attempts with audit.delay_ms spacing. One fresh session per candidate; accepted and denied classes only; supplied passwords never enter evidence or export ([redacted]). Independent fixture classifiers prove accept/deny/redaction. Nping echo on selected matching ports/service names only; no post-auth command execution or returned-target follow-up."
+  ],
+  "omp2-brute": [
+    "native_brute/auth_attempt/native_inventory/advanced",
+    "native-omp2-brute",
+    "Explicit brute_force with a custom audit dictionary, factory defaults disabled on sensitive paths, attempts capped by audit.max_attempts with audit.delay_ms spacing. One fresh session per candidate; accepted and denied classes only; supplied passwords never enter evidence or export ([redacted]). Independent fixture classifiers prove accept/deny/redaction. OMP2 on selected matching ports/service names only; no post-auth command execution or returned-target follow-up."
+  ],
+  "openvas-otp-brute": [
+    "native_brute/auth_attempt/native_inventory/advanced",
+    "native-openvas-otp-brute",
+    "Explicit brute_force with a custom audit dictionary, factory defaults disabled on sensitive paths, attempts capped by audit.max_attempts with audit.delay_ms spacing. One fresh session per candidate; accepted and denied classes only; supplied passwords never enter evidence or export ([redacted]). Independent fixture classifiers prove accept/deny/redaction. OpenVAS OTP on selected matching ports/service names only; no post-auth command execution or returned-target follow-up."
+  ],
+  "oracle-brute": [
+    "native_brute/auth_attempt/native_inventory/advanced",
+    "native-oracle-brute",
+    "Explicit brute_force with a custom audit dictionary, factory defaults disabled on sensitive paths, attempts capped by audit.max_attempts with audit.delay_ms spacing. One fresh session per candidate; accepted and denied classes only; supplied passwords never enter evidence or export ([redacted]). Independent fixture classifiers prove accept/deny/redaction. Oracle TNS on selected matching ports/service names only; no post-auth command execution or returned-target follow-up."
+  ],
+  "oracle-brute-stealth": [
+    "native_brute/auth_attempt/native_inventory/advanced",
+    "native-oracle-brute-stealth",
+    "Explicit brute_force with a custom audit dictionary, factory defaults disabled on sensitive paths, attempts capped by audit.max_attempts with audit.delay_ms spacing. One fresh session per candidate; accepted and denied classes only; supplied passwords never enter evidence or export ([redacted]). Independent fixture classifiers prove accept/deny/redaction. Oracle TNS stealth on selected matching ports/service names only; no post-auth command execution or returned-target follow-up."
+  ],
+  "oracle-sid-brute": [
+    "native_brute/auth_attempt/native_inventory/advanced",
+    "native-oracle-sid-brute",
+    "Explicit brute_force with a custom audit dictionary, factory defaults disabled on sensitive paths, attempts capped by audit.max_attempts with audit.delay_ms spacing. One fresh session per candidate; accepted and denied classes only; supplied passwords never enter evidence or export ([redacted]). Independent fixture classifiers prove accept/deny/redaction. Oracle SID on selected matching ports/service names only; no post-auth command execution or returned-target follow-up."
+  ],
+  "pcanywhere-brute": [
+    "native_brute/auth_attempt/native_inventory/advanced",
+    "native-pcanywhere-brute",
+    "Explicit brute_force with a custom audit dictionary, factory defaults disabled on sensitive paths, attempts capped by audit.max_attempts with audit.delay_ms spacing. One fresh session per candidate; accepted and denied classes only; supplied passwords never enter evidence or export ([redacted]). Independent fixture classifiers prove accept/deny/redaction. pcAnywhere on selected matching ports/service names only; no post-auth command execution or returned-target follow-up."
+  ],
+  "pgsql-brute": [
+    "native_brute/auth_attempt/native_inventory/advanced",
+    "native-pgsql-brute",
+    "Explicit brute_force with a custom audit dictionary, factory defaults disabled on sensitive paths, attempts capped by audit.max_attempts with audit.delay_ms spacing. One fresh session per candidate; accepted and denied classes only; supplied passwords never enter evidence or export ([redacted]). Independent fixture classifiers prove accept/deny/redaction. PostgreSQL on selected matching ports/service names only; no post-auth command execution or returned-target follow-up."
+  ],
+  "pop3-brute": [
+    "native_brute/auth_attempt/native_inventory/advanced",
+    "native-pop3-brute",
+    "Explicit brute_force with a custom audit dictionary, factory defaults disabled on sensitive paths, attempts capped by audit.max_attempts with audit.delay_ms spacing. One fresh session per candidate; accepted and denied classes only; supplied passwords never enter evidence or export ([redacted]). Independent fixture classifiers prove accept/deny/redaction. POP3 on selected matching ports/service names only; no post-auth command execution or returned-target follow-up."
+  ],
+  "redis-brute": [
+    "native_brute/auth_attempt/native_inventory/advanced",
+    "native-redis-brute",
+    "Explicit brute_force with a custom audit dictionary, factory defaults disabled on sensitive paths, attempts capped by audit.max_attempts with audit.delay_ms spacing. One fresh session per candidate; accepted and denied classes only; supplied passwords never enter evidence or export ([redacted]). Independent fixture classifiers prove accept/deny/redaction. Redis AUTH on selected matching ports/service names only; no post-auth command execution or returned-target follow-up."
+  ],
+  "rexec-brute": [
+    "native_brute/auth_attempt/native_inventory/advanced",
+    "native-rexec-brute",
+    "Explicit brute_force with a custom audit dictionary, factory defaults disabled on sensitive paths, attempts capped by audit.max_attempts with audit.delay_ms spacing. One fresh session per candidate; accepted and denied classes only; supplied passwords never enter evidence or export ([redacted]). Independent fixture classifiers prove accept/deny/redaction. rexec on selected matching ports/service names only; no post-auth command execution or returned-target follow-up."
+  ],
+  "rlogin-brute": [
+    "native_brute/auth_attempt/native_inventory/advanced",
+    "native-rlogin-brute",
+    "Explicit brute_force with a custom audit dictionary, factory defaults disabled on sensitive paths, attempts capped by audit.max_attempts with audit.delay_ms spacing. One fresh session per candidate; accepted and denied classes only; supplied passwords never enter evidence or export ([redacted]). Independent fixture classifiers prove accept/deny/redaction. rlogin on selected matching ports/service names only; no post-auth command execution or returned-target follow-up."
+  ],
+  "rpcap-brute": [
+    "native_brute/auth_attempt/native_inventory/advanced",
+    "native-rpcap-brute",
+    "Explicit brute_force with a custom audit dictionary, factory defaults disabled on sensitive paths, attempts capped by audit.max_attempts with audit.delay_ms spacing. One fresh session per candidate; accepted and denied classes only; supplied passwords never enter evidence or export ([redacted]). Independent fixture classifiers prove accept/deny/redaction. RPCAP on selected matching ports/service names only; no post-auth command execution or returned-target follow-up."
+  ],
+  "rsync-brute": [
+    "native_brute/auth_attempt/native_inventory/advanced",
+    "native-rsync-brute",
+    "Explicit brute_force with a custom audit dictionary, factory defaults disabled on sensitive paths, attempts capped by audit.max_attempts with audit.delay_ms spacing. One fresh session per candidate; accepted and denied classes only; supplied passwords never enter evidence or export ([redacted]). Independent fixture classifiers prove accept/deny/redaction. rsync on selected matching ports/service names only; no post-auth command execution or returned-target follow-up."
+  ],
+  "rtsp-url-brute": [
+    "native_brute/auth_attempt/native_inventory/advanced",
+    "native-rtsp-url-brute",
+    "Explicit brute_force with a custom audit dictionary, factory defaults disabled on sensitive paths, attempts capped by audit.max_attempts with audit.delay_ms spacing. One fresh session per candidate; accepted and denied classes only; supplied passwords never enter evidence or export ([redacted]). Independent fixture classifiers prove accept/deny/redaction. RTSP URL on selected matching ports/service names only; no post-auth command execution or returned-target follow-up."
+  ],
+  "sip-brute": [
+    "native_brute/auth_attempt/native_inventory/advanced",
+    "native-sip-brute",
+    "Explicit brute_force with a custom audit dictionary, factory defaults disabled on sensitive paths, attempts capped by audit.max_attempts with audit.delay_ms spacing. One fresh session per candidate; accepted and denied classes only; supplied passwords never enter evidence or export ([redacted]). Independent fixture classifiers prove accept/deny/redaction. SIP digest on selected matching ports/service names only; no post-auth command execution or returned-target follow-up."
+  ],
+  "smb-brute": [
+    "native_brute/auth_attempt/native_inventory/advanced",
+    "native-smb-brute",
+    "Explicit brute_force with a custom audit dictionary, factory defaults disabled on sensitive paths, attempts capped by audit.max_attempts with audit.delay_ms spacing. One fresh session per candidate; accepted and denied classes only; supplied passwords never enter evidence or export ([redacted]). Independent fixture classifiers prove accept/deny/redaction. SMB on selected matching ports/service names only; no post-auth command execution or returned-target follow-up."
+  ],
+  "smtp-brute": [
+    "native_brute/auth_attempt/native_inventory/advanced",
+    "native-smtp-brute",
+    "Explicit brute_force with a custom audit dictionary, factory defaults disabled on sensitive paths, attempts capped by audit.max_attempts with audit.delay_ms spacing. One fresh session per candidate; accepted and denied classes only; supplied passwords never enter evidence or export ([redacted]). Independent fixture classifiers prove accept/deny/redaction. SMTP on selected matching ports/service names only; no post-auth command execution or returned-target follow-up."
+  ],
+  "snmp-brute": [
+    "native_brute/auth_attempt/native_inventory/advanced",
+    "native-snmp-brute",
+    "Explicit brute_force with a custom audit dictionary, factory defaults disabled on sensitive paths, attempts capped by audit.max_attempts with audit.delay_ms spacing. One fresh session per candidate; accepted and denied classes only; supplied passwords never enter evidence or export ([redacted]). Independent fixture classifiers prove accept/deny/redaction. SNMP community on selected matching ports/service names only; no post-auth command execution or returned-target follow-up."
+  ],
+  "socks-brute": [
+    "native_brute/auth_attempt/native_inventory/advanced",
+    "native-socks-brute",
+    "Explicit brute_force with a custom audit dictionary, factory defaults disabled on sensitive paths, attempts capped by audit.max_attempts with audit.delay_ms spacing. One fresh session per candidate; accepted and denied classes only; supplied passwords never enter evidence or export ([redacted]). Independent fixture classifiers prove accept/deny/redaction. SOCKS on selected matching ports/service names only; no post-auth command execution or returned-target follow-up."
+  ],
+  "ssh-brute": [
+    "native_brute/auth_attempt/native_inventory/advanced",
+    "native-ssh-brute",
+    "Explicit brute_force with a custom audit dictionary, factory defaults disabled on sensitive paths, attempts capped by audit.max_attempts with audit.delay_ms spacing. One fresh session per candidate; accepted and denied classes only; supplied passwords never enter evidence or export ([redacted]). Independent fixture classifiers prove accept/deny/redaction. SSH on selected matching ports/service names only; no post-auth command execution or returned-target follow-up."
+  ],
+  "svn-brute": [
+    "native_brute/auth_attempt/native_inventory/advanced",
+    "native-svn-brute",
+    "Explicit brute_force with a custom audit dictionary, factory defaults disabled on sensitive paths, attempts capped by audit.max_attempts with audit.delay_ms spacing. One fresh session per candidate; accepted and denied classes only; supplied passwords never enter evidence or export ([redacted]). Independent fixture classifiers prove accept/deny/redaction. Subversion on selected matching ports/service names only; no post-auth command execution or returned-target follow-up."
+  ],
+  "telnet-brute": [
+    "native_brute/auth_attempt/native_inventory/advanced",
+    "native-telnet-brute",
+    "Explicit brute_force with a custom audit dictionary, factory defaults disabled on sensitive paths, attempts capped by audit.max_attempts with audit.delay_ms spacing. One fresh session per candidate; accepted and denied classes only; supplied passwords never enter evidence or export ([redacted]). Independent fixture classifiers prove accept/deny/redaction. Telnet on selected matching ports/service names only; no post-auth command execution or returned-target follow-up."
+  ],
+  "tso-enum": [
+    "native_brute/auth_attempt/native_inventory/advanced",
+    "native-tso-enum",
+    "Explicit brute_force with a custom audit dictionary, factory defaults disabled on sensitive paths, attempts capped by audit.max_attempts with audit.delay_ms spacing. One fresh session per candidate; accepted and denied classes only; supplied passwords never enter evidence or export ([redacted]). Independent fixture classifiers prove accept/deny/redaction. TSO user enumeration on selected matching ports/service names only; no post-auth command execution or returned-target follow-up."
+  ],
+  "vmauthd-brute": [
+    "native_brute/auth_attempt/native_inventory/advanced",
+    "native-vmauthd-brute",
+    "Explicit brute_force with a custom audit dictionary, factory defaults disabled on sensitive paths, attempts capped by audit.max_attempts with audit.delay_ms spacing. One fresh session per candidate; accepted and denied classes only; supplied passwords never enter evidence or export ([redacted]). Independent fixture classifiers prove accept/deny/redaction. VMware vmauthd on selected matching ports/service names only; no post-auth command execution or returned-target follow-up."
+  ],
+  "vnc-brute": [
+    "native_brute/auth_attempt/native_inventory/advanced",
+    "native-vnc-brute",
+    "Explicit brute_force with a custom audit dictionary, factory defaults disabled on sensitive paths, attempts capped by audit.max_attempts with audit.delay_ms spacing. One fresh session per candidate; accepted and denied classes only; supplied passwords never enter evidence or export ([redacted]). Independent fixture classifiers prove accept/deny/redaction. VNC on selected matching ports/service names only; no post-auth command execution or returned-target follow-up."
+  ],
+  "vtam-enum": [
+    "native_brute/auth_attempt/native_inventory/advanced",
+    "native-vtam-enum",
+    "Explicit brute_force with a custom audit dictionary, factory defaults disabled on sensitive paths, attempts capped by audit.max_attempts with audit.delay_ms spacing. One fresh session per candidate; accepted and denied classes only; supplied passwords never enter evidence or export ([redacted]). Independent fixture classifiers prove accept/deny/redaction. VTAM LU enumeration on selected matching ports/service names only; no post-auth command execution or returned-target follow-up."
+  ],
+  "xmpp-brute": [
+    "native_brute/auth_attempt/native_inventory/advanced",
+    "native-xmpp-brute",
+    "Explicit brute_force with a custom audit dictionary, factory defaults disabled on sensitive paths, attempts capped by audit.max_attempts with audit.delay_ms spacing. One fresh session per candidate; accepted and denied classes only; supplied passwords never enter evidence or export ([redacted]). Independent fixture classifiers prove accept/deny/redaction. XMPP on selected matching ports/service names only; no post-auth command execution or returned-target follow-up."
+  ]
+}

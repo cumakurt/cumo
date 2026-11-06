@@ -1,0 +1,41 @@
+{
+  "enabled": true,
+  "max_pages": 8,
+  "max_requests": 16,
+  "max_depth": 1,
+  "max_bytes": 262144,
+  "max_seconds": 10,
+  "discover_robots": true,
+  "discover_sitemap": true,
+  "soft404_checks": true,
+  "allow_paths": [
+    "/robots.txt",
+    "/sitemap.xml",
+    "/app"
+  ],
+  "deny_paths": [
+    "/app/private"
+  ],
+  "redact_path_keys": [
+    "ticket"
+  ],
+  "redact_identifiers": true,
+  "max_query_variants": 2,
+  "max_template_variants": 3,
+  "max_retries": 1,
+  "resume": null,
+  "api_catalogs": [],
+  "api_get_discovery": false,
+  "api_get_paths": [],
+  "max_api_operations": 64,
+  "browser": {
+    "enabled": false,
+    "max_states": 4,
+    "max_interactions": 4,
+    "max_events": 128,
+    "settle_ms": 300,
+    "max_resource_bytes": 262144,
+    "max_memory_mib": 1536,
+    "max_cpu_seconds": 10
+  }
+}

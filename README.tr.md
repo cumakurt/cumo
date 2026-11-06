@@ -1,306 +1,179 @@
-# Cumo · Saldırı Yüzeyi Haritalama
+# Cumo
 
-[English](README.md)
+Cumo, Linux üzerinde çalışan yerel ağ envanteri, güvenlik değerlendirmesi ve web testi uygulamasıdır. Tarama motoru, API, depolama, raporlama ve geliştirme araçları Rust ile yazılmıştır. HTML, CSS ve JavaScript arayüzü uygulamaya gömülüdür; ürünü çalıştırmak için ön yüz derleme hizmeti veya Python gerekmez.
 
-Yerel ağ keşfi, kanıta dayalı servis tanımlama, web ekran görüntüleri, zafiyet triyajı ve etkileşimli port analizi — Linux üzerinde aynı kullanıcıya ait loopback çalışma alanı olarak çalışır.
+[English](README.md) · [Lisans](LICENSE) · [Veri kaynakları ve köken bilgisi](resources/README.md)
 
-**Geliştirici:** Cuma KURT · [E-posta](mailto:cumakurt@gmail.com) · [GitHub](https://github.com/cumakurt/cumo) · [LinkedIn](https://www.linkedin.com/in/cuma-kurt-34414917/)
+Cumo tek yerel kullanıcı için tek süreç olarak çalışır, yalnızca loopback adresine bağlanır ve çalışma alanlarını yerelde saklar. Yalnızca değerlendirmeye yetkili olduğunuz sistemlerde kullanın. Bir gözlem, sürüm adayı veya tamamlanmamış kontrol tek başına zafiyet ya da güvenlik kanıtı değildir.
 
-**Lisans:** GNU Affero General Public License, **yalnızca sürüm 3** (`AGPL-3.0-only`). Telif © 2026 Cuma KURT. Ayrıntılar için [LICENSE](LICENSE) ve [NOTICE](NOTICE). Hakkında ekranı tam lisansı gösterir. Üçüncü taraf bağımlılıkların kendi lisansları geçerlidir.
+## Kurulum ve çalıştırma
 
-Ayrıntılı ürün referansı [README.md](README.md) dosyasındadır: her ekran, port profili, keşif seçeneği, yerel denetim ailesi, kimlik doğrulama bağdaştırıcısı, Active Directory, operasyon, güvence ve rapor. Bu dosya kısa Türkçe yol arkadaşıdır.
-
----
-
-## İçindekiler
-
-1. [Cumo ne yapar?](#cumo-ne-yapar)
-2. [Hızlı başlangıç](#hizli-baslangic)
-3. [Gereksinimler](#gereksinimler)
-4. [Kurulum](#kurulum)
-5. [Çalıştırma ve CLI](#calistirma-ve-cli)
-6. [Tipik iş akışı](#tipik-is-akisi)
-7. [Ürün yetenekleri](#urun-yetenekleri)
-8. [Güvenlik ve güven modeli](#guvenlik-ve-guven-modeli)
-9. [Sınırlar ve amaç dışı konular](#sinirlar-ve-amac-disi-konular)
-10. [Doğrulama](#dogrulama)
-11. [Dokümantasyon haritası](#dokumantasyon-haritasi)
-12. [Uygulama notları](#uygulama-notlari)
-
----
-
-<a id="cumo-ne-yapar"></a>
-## Cumo ne yapar?
-
-Cumo, yetkili saldırı yüzeyini **yerel bir Linux motoru** ile haritalar; gömülü web arayüzünü varsayılan olarak `http://127.0.0.1:8362` adresinde sunar.
-
-| Alan | Davranış |
-|------|----------|
-| Keşif | IPv4/IPv6 hedefler, CIDR/aralık/joker, TCP (Pcap veya Socket), isteğe bağlı UDP/ICMP/gelişmiş sondalar |
-| Tanımlama | Banner’lar, HTTP(S) kanıtı, TLS sertifikaları, satıcı/ürün/teknoloji ipuçları |
-| Web | Sınırlı HTTP/HTTPS sondaları ve korumalı Chromium ekran görüntüleri |
-| Bulgular | 62 yerleşik maruziyet kontrolü, NVD/KEV/EPSS/OSV adayları, isteğe bağlı Nuclei eşleşmeleri |
-| Kimlik bilgisi | Açıkça etkinleştirilen protokol bağdaştırıcıları (SSH, RDP, veritabanları, HTTP Basic/form, …) — varsayılan kapalı |
-| Operasyon | Yinelenen izleyiciler, iş kuyruğu, şifreli yedek, güvence politikası |
-
-Cumo bir çok kullanıcılı SaaS, uzak tarayıcı çiftliği veya “açık port / sürüm dizesi = doğrulanmış sömürülebilir CVE” iddiası değildir. Bulgular, açık güven düzeyleriyle envanter ve triyaj sinyalleridir.
-
----
-
-<a id="hizli-baslangic"></a>
-## Hızlı başlangıç
-
-```sh
-./install.sh
-cumo --open
-```
-
-Yazdırılan adresi açın (genelde **http://127.0.0.1:8362**), adlı bir tarama oluşturun, terminal sürecini açık tutun ve **Varlıklar** / **Bulgular** üzerinden inceleyin.
-
-Araç zinciri zaten kuruluysa:
-
-```sh
-cargo build --release --locked
-./target/release/cumo --open
-```
-
-Kurulum önizlemesi (değişiklik yok):
+Gereksinimler: Linux, **Rust 1.94+**, Cargo, C bağlayıcısı, OpenSSL geliştirme dosyaları ve sistem OpenSSL TLS/kripto kütüphaneleri. Kurucu dağıtım paketlerini kontrol eder ve kurabilir. Web ekran görüntüsü, tarayıcı keşfi ve PDF için Chromium gerekir. İsteğe bağlı yeteneklerin ek araçları aşağıda açıklanmıştır.
 
 ```sh
 ./install.sh --dry-run
-```
-
----
-
-<a id="gereksinimler"></a>
-## Gereksinimler
-
-| Öğe | Notlar |
-|-----|--------|
-| İşletim sistemi | Linux |
-| Derleme | Rust/Cargo **1.94+**, C bağlayıcı, OpenSSL, curl, gzip |
-| Arayüz / raporlar | Chromium (`CUMO_CHROMIUM` yürütülebilir dosyayı geçersiz kılar) |
-| SSH denetimi | OpenSSH `ssh` istemcisi |
-| RDP denetimi | `xfreerdp3` veya stdin / yalnızca-kimlik-doğrulama destekli uyumlu `xfreerdp` |
-| Pcap keşfi | Ham TCP soketi izni (`CAP_NET_RAW` veya root); yoksa Socket modu |
-
-Ekran görüntüleri ve PDF raporları Chromium’u doğrudan başlatır. Chromium’u normal kullanıcı olarak çalıştırın; yakalama korumalı alanı korur ve başlangıç hatalarını açıkça gösterir.
-
----
-
-<a id="kurulum"></a>
-## Kurulum
-
-### Otomatik Linux kurulumu
-
-Proje dizininden, kendi kullanıcınızla:
-
-```sh
 ./install.sh
 cumo --open
 ```
 
-Kurulum betiği:
-
-- `/etc/os-release`, mimari ve eksik derleme/tarayıcı bileşenlerini algılar
-- APT, DNF/YUM, Pacman, Zypper ve APK ailelerini destekler (paketler depo yapılandırmasına bağlıdır)
-- Gerekirse Rust kurar, `cargo build --release --locked` ile derler
-- İkiliyi `/usr/local/bin/cumo` altına, varsayılan veri dizinini `/usr/local/cumo` altına kurar (kuran kullanıcıya ait)
-- Kısmi kurulumu başarı saymak yerine hatalarda durur
-- Yeniden çalıştırmada: içerik değiştiyse ikiliyi günceller; çalışma alanı verisini korur; Nuclei motor/şablonlarını sürüm değişince yeniler
-- Sistem paketleri ve kurulum yolları için sudo kullanır; uygulama normal kullanıcı olarak çalışır
-
-Kurulumdaki derleme yüzdesi **yaklaşık, zamana dayalıdır** (Cargo toplam yüzde vermez). %100 yalnızca Cargo başarılı olduktan sonra gösterilir.
+Yönetilen kurulum `/usr/local/cumo` kullanır. Sistem paketleri ve kurulum dizinleri için yükseltilmiş yetki istenebilir; uygulamayı normal kullanıcınızla çalıştırın. Güncelleme çalışma alanlarını korur. Önce yapılacak işlemleri görüntüleyebilir veya farklı dizin seçebilirsiniz:
 
 ```sh
-./install.sh --dry-run                  # Önizleme; hiçbir şey değiştirmez
-./install.sh --no-system-packages       # Önkoşullar zaten kurulu
-./install.sh --prefix /opt/cumo         # Alternatif kurulum öneki
+./install.sh --no-system-packages --prefix /opt/cumo
 ```
 
-### Elle derleme
+Kaynaktan derleme:
 
 ```sh
-cd cumo
-cargo build --release --locked
-./target/release/cumo --open
+cargo build --locked --release --bin cumo
+./target/release/cumo --data-dir "$HOME/.local/share/cumo" --open
 ```
 
----
+Cargo bağımlılıkları önbellekteyse `--offline` kullanılabilir. Ürünü derlemek veya çalıştırmak için Node paket kurulumu gerekmez.
 
-<a id="calistirma-ve-cli"></a>
-## Çalıştırma ve CLI
+Komut satırı seçenekleri:
 
-```sh
-cumo --open
-cumo --port 8400 --data-dir ./my-workspace
-cumo --port 0 --data-dir ./temporary-workspace   # Gerçek port başlangıçta yazdırılır
-cumo --data-dir ./my-workspace --update-nvd      # Sunucusuz NVD ayna güncellemesi
-cumo --build-vendor-catalog ./vendor-data        # Gömülü üretici kataloğunu yeniden üret
-cumo --check-vendor-catalog ./vendor-data        # Gömülü üretici kataloğunun güncelliğini doğrula
-cumo --help
-```
+- `--bind 127.0.0.1`: yalnızca loopback IPv4/IPv6.
+- `--port 8362`: yerel arayüz/API portu; `0` boş port seçer.
+- `--data-dir YOL`: çalışma alanı kökü; varsayılan `/usr/local/cumo`.
+- `--open`: başlangıçta tarayıcıyı açar.
+- `--stdio`: HTTP sunucusu, zamanlayıcı ve arka plan veri güncelleme işçileri olmadan satır başına JSON API.
+- `--update-nvd`: NVD aynasını günceller.
+- `--build-vendor-catalog DİZİN` / `--check-vendor-catalog DİZİN`: kullanıcının sağladığı üretici dizininden metaveri üretir/doğrular.
+- `--help` / `--version`.
 
-| Bayrak / davranış | Ayrıntı |
-|-------------------|---------|
-| Bağlama adresi | Her zaman `127.0.0.1`; Host doğrulaması alternatif hostları reddeder |
-| `--open` | `xdg-open` kullanır |
-| `--data-dir` | Varsayılan `/usr/local/cumo`; çalışma alanları `workspaces/<slug>/` altında |
-| `--stdio` | Doğrulama için çevrimdışı JSON API (soket/zamanlayıcı yok) |
+Ortak NVD aynası `--data-dir` seçeneğinden bağımsız olarak `/usr/local/cumo/nvd` altında bulunur. İlk veri indirmesinin bitmesi tarama başlatmanın ön koşulu değildir. Her tarama mevcut istihbaratın sabit bir anlık görüntüsünü kullanır; eksik katalog kapsamını kaydeder.
 
-```sh
-printf '%s\n' '{"method":"GET","path":"/api/state"}' | cumo --stdio --data-dir ./offline-workspace
-```
+## Gezinme ve günlük kullanım
 
-Arayüzü kullanırken ve kuyruklu/zamanlanmış görevleri beklerken motor sürecini çalışır durumda tutun.
+Arayüz, göreve göre gruplanmış 22 bölüme sahiptir:
 
-NVD arşivleri ve doğrulanmış indeksleri, `--data-dir` seçiminden bağımsız olarak `/usr/local/cumo/nvd` altında paylaşılır. Başlangıçta yerel önbellek yüklenir; resmi metadata SHA-256 değeri değişmeyen yılların arşivi yeniden indirilmez. Besleme indirmeleri taramayı bekletmez; tarama mevcut katalog anlık görüntüsünü kullanır ve eksik katalog kapsamını olay günlüğüne yazar.
+- **Çalışma alanı:** Genel Bakış, Görevler, Web Scan, Bulgular, Varlıklar.
+- **İnceleme:** Analiz, Ağ, Web Güvenliği, Web, Ekran Görüntüleri, Hesaplar.
+- **İşletim:** Operasyonlar, Güvence, Raporlar, Etkinlik.
+- **Başvuru:** Kurallar, NVD, İkonlar, Yetenekler, Servisler.
+- **Ayarlar ve Hakkında**, yan menünün alt bölümündedir.
 
----
+Web Scan web değerlendirmesini başlatır; Web Güvenliği web bulgularını, Web ise gözlenen web kaynaklarını inceler. Analiz içinde kayıtlı protokol analizi ve Active Directory kanıtları bulunur. Mevcut görev/varlık kayıtlarına erişim, hash bağlantıları ve AD yol takma adı korunur.
 
-<a id="tipik-is-akisi"></a>
-## Tipik iş akışı
+Ortak tipografi, boşluklar, durum adları, formlar ve inceleme panelleri Cumo tasarım dilini ve uygulamaya özel devre sembollerini kullanır. Türkçe/İngilizce, açık/koyu/sistem teması, sıkı görünüm, daraltılabilir yan menü ve dar ekran menüsü desteklenir. Komut paleti Ctrl/Cmd+K ile açılır. Görev kapsamı görünür kalır; görünüm filtreleri oturum içi geri gezinmede, kayıtlı görünümler ve sütun tercihleri tarayıcı depolamasında korunur.
 
-1. **Tarama oluşturun** — IPv4/IPv6, alan adları, CIDR, noktalı maskeler, aralıklar, jokerler ve isteğe bağlı dışlamalar ([hedef biçimleri](docs/TARGET-FORMATS.md)).
-2. **Port seçin** — Tümü (1–65535), Minimal, Web, Veritabanı, Kurumsal veya özel. Geniş aralıklar bellekte tembel kalır.
-3. **Seçenekler** — Zafiyet taraması varsayılan **açık** (desteklenen tüm yerleşik kontroller birlikte). Kimlik bilgisi denetimi varsayılan **kapalı**. Nuclei, keşfedilen web uygulamaları için varsayılan **açık**.
-4. **Çalıştırın** — Canlılık (önce ICMP, sonra yalnızca açık TCP) → keşif → web için ekran görüntüsü → tanımlama → bulgular/Nuclei. Duraklat / sürdür / durdur ve tek seferlik zamanlama vardır. Çalışma alanı başına en fazla **sekiz** eşzamanlı görev.
-5. **İnceleyin** — Varlıklar (port sekmeleri), Bulgular triyajı, Web bulucu, Hesaplar (kabul edilen kimlik bilgileri), gerekirse Operasyonlar / Güvence.
-6. **Dışa aktarın** — Kapsamlı CSV, JSON, HTML veya PDF (parolalar yok). Ekle/birleştir taramalar önceki kanıtı korur ve eşleşen `host:port` gözlemlerini günceller.
+## Normal ağ taraması
 
-İçe aktarılan JSON asla taramayı kendiliğinden başlatmaz. `examples/sample-tasks.json` sentetik çevrimdışı bir fikstürdür; gerçek bir değerlendirme değildir.
+Dört adımlı sihirbaz kapsam, keşif, değerlendirme ve son kontrolü düzenler. Normal taramada zafiyet değerlendirmesi ve Nuclei varsayılan olarak açıktır. Kimlik bilgisi denetimi, AD devam taraması ve ileri düzey müdahaleci işlemler ayrıca seçilir. Servis tanıma keşfin parçasıdır; eski protokol tanıma kapatma alanlarıyla devre dışı bırakılamaz.
 
-Arayüz dili: **Ayarlar → Görünüm** (İngilizce / Türkçe). Tema: açık / koyu / sistem.
+Hedefler IP, ana makine adı, aralık, CIDR ve HTTP(S) URL olabilir. URL şeması, açıkça belirtilen port ve yol korunur. Hariç tutmalar sonrasında görev başına en fazla **65.536 hedef kimliği** ve **65.535 TCP portu** seçilebilir. Ana makine adları çözümlenip adreslere sabitlenir; çözümlenen hariç adresler de uygulanır. Link-local IPv6 için arayüz gerekir; IPv6 alt ağı örtük olarak numaralandırılmaz.
 
----
+Default profili 1.000 TCP portu ve ayrı bir 64 portluk UDP seçimi içerir. UDP taraması ayrıca açılır ve en fazla 128 seçili portla sınırlıdır. Diğer profiller web, veritabanı, kurumsal/AD, Windows, uzaktan erişim, depolama, sanallaştırma, konteyner, posta, veri, gözlemlenebilirlik ve özel portları kapsar. UDP sessizliği **bilinmiyor** olarak kalır.
 
-<a id="urun-yetenekleri"></a>
-## Ürün yetenekleri
+### TCP port taramasından önce canlılık keşfi
 
-### Keşif ve kanıt
+Canlılık açıkken Cumo önce hedefleri çözümler, yanıt verenleri doğrular, ardından olağan keşfi ve tam TCP port taramasını doğrulanan hedeflerde yürütür. ICMP ile seçili portlardan en fazla dört TCP örneği eşzamanlı denenir; URL’nin açık portu dikkate alınır. İlk geçerli olumlu yanıt diğer denemeleri ve hız sınırı kuyruğundaki beklemeleri iptal eder. Hedefler eşzamanlı işlenir, doğrulanamayanlara sınırlı yeniden deneme uygulanır.
 
-- Seçili her açık TCP portuna sınırlı **HTTP ve HTTPS** sondası (401/405 dahil tüm durumlar saklanır)
-- Chromium yakalama: taze bağlam, JS çalıştırma, 1280×800 PNG; kendi imzalı/süresi dolmuş sertifikalar yalnızca **envanter** için kabul edilir; farklı host’a üst düzey yönlendirme engellenir
-- Servis kanıtı: HTTP başlık/meta/çerez (değerler karartılır), SSH/SMTP/FTP/RDP/TLS gözlemleri; varsa yerel komşu önbelleğinden MAC/OUI
-- Gelişmiş keşif (UDP, ICMP, NetBIOS/LLMNR, mDNS/UPnP, …): [ADVANCED-DISCOVERY.md](docs/ADVANCED-DISCOVERY.md)
-- İsteğe bağlı: Linux arayüz bağlama, curl/Nuclei için HTTP(S) vekil (ekran görüntüleri doğrudan kalır), yazıcı dışlama
+TCP ret/reset yanıtı, ARP/komşu kaydı veya ilgisiz paket hedefi canlı saydırmaz. ICMP yanıtında kaynak, kimlik, sıra numarası ve yeni rastgele nonce eşleşmelidir; IPv4 sağlama toplamı kontrol edilir. Belirsiz, multicast ve genel broadcast adresleri reddedilir. Ayrıntılar: [uygulama ve doğrulama](tasks/host-liveness-validation.md).
 
-### Zafiyet ve istihbarat
+Sessizlik **doğrulanamadı** anlamına gelir; kapalı demek değildir. ICMP filtreleniyor ve servis örneklenen portlar dışında çalışıyorsa canlı hedef atlanabilir. Bütün hedeflere tam TCP taraması gerektiğinde canlılık kapısını kapatın. Proxy/SYN proxy davranışı nedeniyle mutlak sıfır yanlış pozitif kimlik garantisi verilemez. Açıkça seçilen ileri UDP/yol işlemleri, TCP canlılık kapısından ayrı olarak çözümlenmiş hedefleri inceleyebilir.
 
-- Zafiyet taraması açıkken **62** tipli yerleşik maruziyet kontrolü (`src/builtin_rules.rs`)
-- NVD CVE 2.0 tam ayna (açılışta arka plan + **NVD kataloğu** arayüzü); triyaj için CISA KEV ve FIRST EPSS; sürümlü ekosistem kanıtında sınırlı OSV paket adayları
-- Sürüm/platform eşleşmeleri platform/dağıtım çakışmasında düşürülmüş **adaylardır** — sömürü kanıtı değildir
-- Gömülü üretici kataloğu: 4.676 uygulamanın tamamı aktarıldı ve her satırın benzersiz bir eşleştirme anahtarı var. Tarayıcının bugün adlandırabildiği küme daha dar: 116 gözlenebilir ürün adı 90 katalog uygulamasını çözüyor; yol/özet tablosu olan 69 uygulamanın tamamı adıyla eşleşiyor. Eklenti satırları yalnızca tam görünen adla eşleşir, kısa iç adla asla. Katalog yalnızca Rust ile yazılmış salt-okunur bir SQLite okuyucusuyla `Vulnerabilities.db` ve `*-acx.json` dosyalarından üretilen uygulama/sürüm aralığı ve yol/özet metadata’sı. Taramada yalnızca bağımsız parmak izi kanıtıyla adı belirlenmiş uygulamalar değerlendirilir; banner sürümü katalog sürüm adıyla tam eşleşmezse bilinmeyen kalır. Yol/özet eşleşmesi sürümü destekler, uyumsuzluk adayı düşürür. Bulgular `vendor_version_candidate` tipindedir; çalıştırılmış kontrol veya doğrulanmış zafiyet değildir. Salt-okunur sorgular: `GET /api/vendor-catalog`, `/search?q=`, `/lookup?app=&version=`
-- Nuclei: kurulumla `/usr/local/cumo/nuclei` altında sağlama toplamı doğrulanmış motor/şablonlar; Dengeli/Hızlı önayarlar; güvenli varsayılanlar (OAST/imzasız/DAST/headless açıkça etkinleştirilmedikçe kapalı). [NUCLEI.md](docs/NUCLEI.md)
-- Kural tezgâhı: özel pasif kurallar, birleşik katalog (**1.522** envanter kaydı / **1.096** yapılandırılmış PoC), yalnızca açık loopback fikstürleri için **571** taşınabilir tarama + **56** sömürü aşaması — keşifte otomatik sömürü çalıştırılmaz. [RULE-WORKBENCH.md](docs/RULE-WORKBENCH.md)
+Pcap modu ham soket yetkisi varsa IPv4 SYN kullanır; yoksa Socket moduna geçilir. IPv6 soket kullanır. Görev hızı ve eşzamanlılık canlı değiştirilebilir. Duraklatma, sürdürme, durdurma, yeniden tarama, hedef ekleme ve zamanlama vardır. Çalışma alanı başına en fazla sekiz etkin görev, 200 kayıtlı görev ve toplam 16 çalışma alanı desteklenir. Yeniden başlatmada önceki etkin görevler kesintiye uğramış olarak yüklenir.
 
-Yerel web motoru ayrıca tamamlanmış yanıtlarda anonim JSON API kimlik/kimlik bilgisi alanlarını, veritabanı istisnası sızıntılarını ve HTML bağlantılarında gözlenen OAuth implicit flow / S256 PKCE eksikliği işaretlerini değerlendirir. Hassas alan değerleri rapora yazılmaz. OAuth işaretleri sunucuda doğrulanmış açık anlamına gelmez; rol/nesne erişim kontrolü ve iş mantığı değerlendirmesi için test oturumları ve beklenen yetkilerin tanımlanması gerekir.
+## Ayrı Web Scan akışı
 
-### Kimlik bilgisi denetimi (yalnızca yetkili kullanım)
+Başlatıcı hedef seçimi, profil, yapılandırma, başlatma, gerçek ilerleme ve sonuç incelemesini bir araya getirir. 21 profil vardır: Full, Discovery, Headers, Passive, API, Quick, OWASP, XSS, SQL injection, SQL differential, SQL timing, Traversal, Template, NoSQL, SSRF, Browser XSS execution, Command, LDAP, XPath, CRLF ve Redirect.
 
-Bağdaştırıcılar: SMTP STARTTLS/SMTPS, RDP NLA, SSH, FTP/FTPS, HTTP(S) Basic, HTTP(S) form girişi, MySQL, PostgreSQL, MSSQL, SMB, SNMP, MQTT, VNC.
+Ayrı Web Scan başlatıcısında **Nuclei varsayılan olarak kapalıdır**; bağımsız açılabilir. Bu davranış normal tarama sihirbazından farklıdır. Hazırlanan görevler yerel web keşfini, yalıtılmış tarayıcı Workflow keşfini, yol keşfini ve sınırlı HTTP kanıt saklamayı açar.
 
-- Varsayılan olarak paketlenmiş protokol sözlükleri; çalışma alanında düzenle/değiştir/geri yükle
-- Deneme/gecikme sert sınırları; parolalar stdin ile, dışa aktarımda saklanmaz (yalnızca kullanıcı adı + parola listesi **indeksi**)
-- TLS/SSH host anahtarları için güven gerekir; eksik bağımlılık ve protokol hataları asla “kabul edildi” olmaz
-- Ayrıntılar: [CREDENTIAL-VALIDATION.md](docs/CREDENTIAL-VALIDATION.md)
+Bütün site modu seçili origin’in kökünden ve verilen yollardan başlayarak uygun kaynakları izler. URL yolunun verilmesi tek başına alt ağaç sınırı oluşturmaz. Başka origin reklamları otomatik hedefe dönüştürülmez. Quick modu 32 sayfa, 256 istek, dört derinlik, 16 MiB ve 120 saniye sınırları kullanır; yol/sorgu keşfi azaltılır, zamanlama ve tarayıcıda çalıştırma aileleri kullanılmaz.
 
-### Operasyonlar, güvence ve raporlama
+Bütün site modu sınırlı tarayıcının sayfa/istek/derinlik/şablon/sorgu kotalarını kaldırır. Eksiksiz kapsama garantisi değildir: aktarım, ayrıştırma, tarayıcı, çalışma süresi ve depolama korumaları geçerlidir; atlanan ve kısmi kapsam açıklanır. Genel API web tarayıcısının varsayılanları daha tutucudur ve ayrı başlatıcının varsayılanlarıyla aynı değildir. Sınırlı statik keşifte sonlandırılmış kontrol noktaları devam için kullanılabilir; tarayıcı/bütün site taramaları eski sınırlı kontrol noktalarını kullanmaz.
 
-- Genel bakış, Analiz grafikleri/kayıtları, Operasyon merkezi (izleyiciler, kuyruk, TLS envanteri, şifreli yedek, isteğe bağlı webhook)
-- Güvence: merkezi tarama politikası, kapsama, soruşturmalar, SLA’lar, sapma, envanter mutabakatı ([ASSURANCE.md](docs/ASSURANCE.md), [OPERATIONS.md](docs/OPERATIONS.md))
-- HTML/PDF şablonları: `technical` / `executive` / `remediation`; isteğe bağlı markalı kapak
-- İsteğe bağlı FOFA zenginleştirmesi host’ları incelemeye alır ve kendi başına tarama başlatmaz ([INTEGRATIONS.md](docs/INTEGRATIONS.md))
+Yerel motor pasif politikaları ve açıkça yapılandırılmış yansıma/işaretleme, SQL hata/fark/zamanlama, traversal, şablon, NoSQL, SSRF, tarayıcı XSS, komut, LDAP, XPath, XXE, CRLF ve yönlendirme kontrollerini içerir. Pasif yanıt incelemesi olağan başlık ve çerez politikasını, CORS ve kimlik bilgisi ifşasını, debug/hata sayfalarını, sürüm bildiren başlıkları, reklam edilen metotları, eşitleyici token envanterini, form eylemlerini, gezilebilir dizin indekslerini, üretim dışı metin dosyalarını ve hassas ikili dosyaları (kasa veritabanları, erişim kayıtları, SQL dökümleri, arşivler, anahtar materyali ve yapılandırma yedekleri) kapsar; her satır kendi sınırını belirtir ve gövde değerlerini saklamaz. Statik JavaScript analizi ayrıca izin listesindeki GET istemci çağrılarını, enterpolasyonlu rota şablonlarını ve tanımlı `params` adlarını kod çalıştırmadan okur. Kalıcı XSS ve XXE için açık, gözden çıkarılabilir test ortamı sözleşmesi gerekir. Yetkilendirme, BOLA/BFLA, toplu alan ataması ve iş akışı kontrolleri doğrulanmış oturumlar ve tanımlı beklentiler gerektirir; uygulama hesap veya izin kuralı uydurmaz.
 
----
+OpenAPI 2/3 JSON, GraphQL alt kümesi, WSDL ve OpenRPC ile API envanteri hazırlanabilir. Çevrimdışı önizleme sunucuya bağlanmaz. Yalnızca açıkça uygun ve kapsama bağlı GET işlemleri keşfedilir; reklam edilen işlem keyfî değişiklik yetkisi vermez.
 
-<a id="guvenlik-ve-guven-modeli"></a>
-## Güvenlik ve güven modeli
+Tarayıcı keşfi Chromium’u sabitlenmiş yerel aktarım ve Linux ağ çıkış kısıtlarıyla kullanır. Dinamik yollar, fetch istekleri, çerçeveler ve desteklenen shadow-DOM etkinliği gözlenebilir. Yalıtım yeteneği yoksa değerlendirilmedi olarak gösterilir. Bu destek her SPA, CAPTCHA, MFA veya dış kimlik sağlayıcı akışının otomatik tamamlanacağı anlamına gelmez.
 
-| Konu | Davranış |
-|------|----------|
-| Bağlama | Yalnızca `127.0.0.1` |
-| Tarayıcı CSRF | Host / Origin / `Sec-Fetch-Site` kontrolleri |
-| Değişiklikler | JSON POST’lar ve sözlük içeriği GET’leri için `X-Cumo-Token` gerekir |
-| Ekran görüntüleri / yollar | Yalnızca bir görevde referans verilen güvenli PNG adları |
-| Çalışma alanı | Aynı kullanıcılı yerel süreç güveni — **çok kullanıcılı kimlik doğrulama değildir** |
-| Depolama | Çalışma alanı JSON’u diskte şifreli değildir (şifreli yedek ayrı ve isteğe bağlıdır) |
+### Geçici doğrulanmış oturumlar ve kayıt aracı
 
-Yalnızca **değerlendirme yetkiniz olan** ağları ve sistemleri tarayın. Kimlik bilgisi denetimi ve Nuclei gürültülü veya hassas trafik üretebilir; kapsamı dar tutun.
+Doğrulanmış web oturumları ve canlı tarayıcı giriş kayıt aracı uygulanmıştır. Tespit bakımı ve gözlenen varlık bağlamından erişilir. Oturum; gözlenen origin, açık görev/kök/rol kapsamı, 2xx yanıt ve boş olmayan kimlik işareti içeren korumalı GET doğrulaması, 1–1.800 saniyelik ömür gerektirir. Yerel keşifte en fazla üç ayrı rol referansı kullanılabilir.
 
----
+Form/JSON girişi ve açık yenileme işlemi, kapsamdaki gizli alan/JSON/header değerlerini çıkarabilir. Tarayıcı girişi sonlu bir adım dizisi kullanır. Kayıt aracı önizleme, kontrol seçimi, doldurma, tıklama, gezinme, bitirme, tekrar oynatma ve iptal destekler. Durum değiştiren POST için tanımlı izin gerekir; keşfedilen yazma işlemleri otomatik oynatılmaz. Özel değerler geçicidir. Süreç yeniden başladığında canlı oturum sırları silinir, kuyruktaki referansların kullanılamadığı görünür kalır.
 
-<a id="sinirlar-ve-amac-disi-konular"></a>
-## Sınırlar ve amaç dışı konular
+Bu akış klasik kimlik bilgisi denetimindeki basit HTTP form girişinden ayrıdır. Klasik denetim genel çok adımlı/CSRF/SPA giriş otomasyonu sağlamaz.
 
-- Tam tescilli CVE/PoC ürün veritabanı veya otomatik sömürü çalışma zamanı değildir
-- CSRF / SPA / captcha form girişleri desteklenmez
-- NVD adayları geri taşıma veya hatalı banner’larda yanlış pozitif üretebilir
-- İşletim sistemi etiketleri banner ipuçlarıdır; doğrulanmış parmak izi değildir
-- Pcap modu IPv4 SYN keşfidir; tam paket yakalama yığını değildir
-- Bulut pazaryeri, uzak Cumo sunucuları, DOCX Word şablonları ve tescilli üçüncü taraf görev ikilileri kapsam dışıdır
+### Bulgu ayrıntısı ve HTTP kanıtı
 
-Tam kapsam ve boşluklar: [FEATURES.md](docs/FEATURES.md).
+Bulgu açıldığında kaynak, önem/güven, sayfa/kontrol bağlamı, öneri ve mevcut kapsam kanıtı gösterilir. **Gönderilen istek** ve **alınan yanıt** ayrı incelenir. HTML metni güvenli biçimde kaçırılarak gösterilir ve çalıştırılmaz. Origin/yol ilişkisi tek başına belirli bir alışverişin bulguya neden olduğunu kanıtlamaz.
 
-### Depolama ve kapasite (özet)
+Hazırlanan Web Scan görevleri en fazla **64 HTTP alışverişi**, **toplam 1 MiB** ve **istek/yanıt bölümü başına 16 KiB** saklar. Gönderilen baytlar, yanıt başlıkları, çözümlenmiş metin ve özgün aktarım SHA-256 değeri ayrılır. Yetkilendirme başlıkları gizlenir. Kimlik doğrulanmış, ikili, kodlanmış veya UTF-8 olmayan gövdeler atlanabilir; eksik/kesilmiş kanıt etiketlenir. Haricî Nuclei çıktısı ve her Chromium olayı otomatik tam ham kayıt içermez. Önceden saklanmamış tarihî gövdeler sonradan üretilemez.
 
-- Görev başına en fazla **65.536** genişletilmiş hedef kimliği ve **65.535** TCP portu; **200** saklanan görev
-- Keşif/analiz sırasında kontrol noktaları; ani kesmede kaydedilmemiş iş kaybolabilir; yeniden başlatma etkin görevleri **Kesintiye uğradı** yapar
-- Varsayılanlar ve ayarlar: Pcap hız önayarları, Socket eşzamanlılığı 16–1024, analiz işçileri 1–32 — ayrıntılar için [FEATURES.md](docs/FEATURES.md) ve kaynak ayar doğrulaması
+## Raporlar ve dışa aktarma
 
----
+HTML ve PDF ortak rapor modeliyle sızma testi düzeni kullanır: gizlilik kapak sayfası, bağlantılı içindekiler, yönetici özeti, kapsam/kapsama açıklaması, önem sıralı bulgular, düzeltme ve tekrar test önerileri. Teknik, Yönetici, Düzeltme ve Web şablonları farklı okurlara yöneliktir. Web raporu bulguları yinelenmeyen istek/yanıt ekine bağlar; eksik tarihî kanıtı belirtir. Yönetici şablonu teknik eki içermez.
 
-<a id="dogrulama"></a>
-## Doğrulama
+PDF aynı HTML’den Chromium ve A4 baskı stilleriyle üretilir. Kurum, başlık, özet ve PNG logo kullanılabilir. Örnekler: [HTML](tasks/design-review/web-assessment.html), [PDF](tasks/design-review/web-assessment.pdf).
+
+CSV envanter/düzeltme işlerine yöneliktir. Sürüm 1 JSON görev aktarımı ve uyumlu yalın görev dizisi içe aktarımı desteklenir; içe aktarma tarama başlatmaz. Türetilmiş görünüm metaverisi yeniden hesaplanır. Parolalar ve ekran görüntüsü baytları aktarılmaz; HTTP gövdeleri hassas uygulama verisi içerebilir. KML açıkça verilen koordinatları kullanır, örtük konum sorgusu yapmaz.
+
+## Değerlendirme, istihbarat ve inceleme
+
+- **Yerleşik kurallar:** 62 türlenmiş maruziyet kontrolü ve içe aktarılabilir pasif özel kurallar. Başvuru kataloğu 1.522 kaynak kaydı / 1.096 kural nesnesi içerir; katalog sayısı çalıştırılabilir/başarılı kontrol sayısı değildir. Kurallar ve Yetenekler desteklenen, kısmi ve değerlendirilmemiş davranışı ayırır. Yerel PoC testlerinin ayrı yürütme sözleşmesi vardır.
+- **Protokol değerlendirmeleri:** altyapı, veritabanı, dizin, depolama, yönetim, posta ve cihaz protokolleri için yerel Rust adaptörleri. 619 kayıtlık başvuru envanteri sınırlı uygulama bağlarını ve çevrimdışı iş akışlarını gösterir; bütün özgün betiklerle tam eşdeğerlik veya her cihazda doğrulanmış uyumluluk iddiası değildir. İleri kimlik bilgisi/yazma/sır/çalıştırma/kesinti/fuzz/exploit işlemleri ayrıca açılır.
+- **Zafiyet istihbaratı:** NVD anlık görüntüleri, CISA KEV, EPSS içe aktarma/güncelleme zamanlamaları ve OSV paket eşleştirme. Üretici metaverisi 4.676 uygulama, 60.012 sürüm ve 94.333 zafiyet kaydı; sürüm parmak izleri 69 uygulama, 18.880 sürüm ve 23.089 yol/hash çifti içerir. Bunlar aktarılmış bilgilerdir. Sürüm adayı için bağımsız uygulama tanımı ve tam sürüm veya destekleyici yol/hash gerekir; üretici çalıştırılabilir kontrolleri yürütülmez.
+- **Tespit bakımı:** kayıtlı envanteri yeniden değerlendirme, CycloneDX/SPDX SBOM (8 MiB / 5.000 paket), sabit anahtarlı SSH üzerinden sınırlı paket toplama, güvenilen HTTPS/Kerberos WinRM ve PowerShell ile Windows toplama. İşlemler açıkça başlatılır. Veri zamanlaması 0–720 saat, normalde 24 saattir; geri yüklenen dış zamanlamalar gözden geçirilene kadar kapatılır.
+- **Kimlik bilgisi denetimi:** isteğe bağlı SMTP STARTTLS/SMTPS, RDP NLA, SSH, FTP/FTPS, HTTP Basic/basit form, MySQL, PostgreSQL, MSSQL, SMB, SNMP, MQTT, VNC. Tutucu profil üç deneme / 2.000 ms; dengeli on / 1.000 ms; özel sınırlar 100 deneme ve en az 250 ms’dir. Sözlük satır kimliği saklanır, parola saklanmaz. SNMP denetimi kayıtlı uç nokta gerektirir; tek başına UDP-only ajan keşfetmez.
+- **Active Directory:** ayrı keşif veya seçilmiş devam taraması; en fazla 4.096 açık IP, verilen domain/DC izin listesi, RootDSE ve salt okunur analiz. Devam taraması gerekli portları ekler, canlılık kapısını atlar, kimlik bilgilerini kopyalamaz. Kimlik bilgisi taşıyan dizin işlemleri doğrulanmış LDAPS/StartTLS gerektirir. Analizde kaynak/güven/geçmiş, filtreler ve CSV/JSON bulunur.
+- **Operasyonlar:** izleyiciler, değişiklik uyarıları, sahip/öncelik/son tarihli vakalar, varlık profilleri, hedef doğrulama, TLS sertifika takibi, şifreli yedek ve webhook. Sayfayı açmak tarama başlatmaz; geri yükleme dış işleri ve kimlik bilgilerini sessizce yeniden etkinleştirmez.
+- **Güvence:** açık IP kapsamı, port/hız/eşzamanlılık/zaman politikaları, kapsama tanıları, incelemeler/SLA, başlangıç çizgileri, yapılandırma farkı ve açık alan eşlemeli beklenen envanter CSV incelemesi. Ret/sessizlik/hata/olumlu gözlem ayrı tutulur; kanıt yokluğu yokluk kanıtı değildir.
+
+FOFA, açık kimlik bilgili HTTPS isteğiyle hedef hazırlayabilir. Uzak Cumo düğümleri, genel bulut pazar yerleri ve yapay zekâ sağlayıcıları bağlı ürün yetenekleri değildir.
+
+## Depolama, erişim ve dış araçlar
+
+Çalışma alanı JSON’u yereldir ve **diskte şifrelenmez**; şifreli yedek ayrı özelliktir. Bu uygulama aynı kullanıcıya ait loopback hizmetidir, çok kullanıcılı barındırılan servis değildir. Değişiklikler ve korumalı sözlük okumaları yerel oturum anahtarı ile Host/Origin/Fetch-Site denetimleri kullanır. Ekran görüntüsü sunumu kayıtlı güvenli PNG yollarını doğrular.
+
+İsteğe bağlı bağımlılıklar:
+
+- Chromium: web görüntüsü, tarayıcı keşfi, PDF.
+- FreeRDP, Xvfb, X11 araçları: özel ekran üzerinden RDP görüntüsü. VNC görüntüsü kimlik doğrulanmamış framebuffer’ı girdi göndermeden okur.
+- OpenSSH: sabitlenmiş sunucu anahtarıyla kimlik doğrulanmış işlemler/toplama.
+- PowerShell: açıkça yapılandırılmış WinRM toplama.
+- Nuclei: isteğe bağlı haricî motor; normalde `/usr/local/cumo/nuclei/nuclei` ve yerel şablon kataloğu. Güncelleyici yayın sağlama toplamını doğrular; değişmeyen/yeni sürümleri ve topluluk şablonlarını korur.
+- `curl` / `gzip`: istihbarat indirme/açma.
+
+Envanter ekran görüntüsündeki TLS toleransı, kimlik bilgisi taşıyan işlemler için sertifika güveni oluşturmaz. Araç durumu, ön koşullar ve desteklenmeyen sonuçlar arayüzde gösterilir.
+
+## Geliştirme ve doğrulama
+
+Projeye ait Python üreticileri, CLI testleri ve protokol yardımcıları [tools/dev](tools/dev/main.rs) altında Rust’a taşınmıştır. Ürün `cumo`, geliştirme aracı ayrı `cumo-dev` ikilisidir. Varsayılan `cargo run` ürünü açmaya devam eder.
 
 ```sh
-cargo fmt --check
+cargo build --offline --bin cumo-dev
+cargo test --offline --bin cumo-dev
 cargo test --offline --bin cumo
-cargo clippy --offline --bin cumo -- -D warnings
-cargo build --release --locked
-node --check ui/app.js
-node --check ui/assurance.js
+cargo clippy --offline --bin cumo-dev -- -D warnings
 node tests/ui_contract.cjs
-node tests/analysis_contract.cjs
-python3 tests/installer_update.py
-bash -n install.sh
-shellcheck install.sh
-./install.sh --dry-run
+node tests/web_findings_contract.cjs
+./target/debug/cumo-dev generate-poc-rules --check
+./target/debug/cumo-dev generate-brute-cohort --check
+./target/debug/cumo-dev installer-test
+./target/debug/cumo-dev process-contract
+./target/debug/cumo-dev smoke all --binary ./target/release/cumo
 ```
 
-Node arayüz sözleşmeleri sistem `postcss` paketini kullanır (Debian’da `node-postcss`). Canlı fikstürler yalnızca loopback kullanır. Sonuçlar ve doğrulanmayan yollar: [VALIDATION.md](docs/VALIDATION.md).
+`smoke` güncel derlenmiş ürün ister; stdio kullanır ve tarama işçisi başlatmaz. JSON sözleşmeleri durağan test verisidir; canlı oturum kontrolleri kontrollü loopback kimlik sunucusu kullanır. Kurucu testleri özel arşivler ve Rust komut taklitleriyle ağ/sudo olmadan çalışır.
 
----
+`./tools/validate.sh` çevrimdışı kapıları yürütüp `VALIDATE_OK` / `VALIDATE_FAILED` üretir. `VALIDATE_SKIP_*` açık atlama, `VALIDATE_FORCE_FAIL` hata yayılımını kontrol içindir. `cumo-dev validate-native`, aşama günlükleri ve isteğe bağlı tam yerel test gruplarıyla (`--tls`, `--smb`, `--ssh` vb.) katı doğrulama yapar. Biçim/lint/test hatası toplu çalışmayı durdurur; atlanan kontrol geçmiş sayılmaz. Çalıştırıcı zaman aşımı/kesintide alt süreç gruplarını temizler.
 
-<a id="dokumantasyon-haritasi"></a>
-## Dokümantasyon haritası
+```sh
+./target/debug/cumo-dev validate-native --tls --smb --no-release --logs target/native-validation
+./target/debug/cumo-dev build-work-plan --output tasks/native-remaining-work-plan.md
+./target/debug/cumo-dev build-behavior-inventory --source /path/to/reviewed-619-scripts
+```
 
-| Belge | Konu |
-|-------|------|
-| [FEATURES.md](docs/FEATURES.md) | Uygulanan özellikler ve açık boşluklar |
-| [INTERFACE.md](docs/INTERFACE.md) | Arayüz davranışı |
-| [NUCLEI.md](docs/NUCLEI.md) | Nuclei entegrasyonu |
-| [VULNERABILITY-INTELLIGENCE.md](docs/VULNERABILITY-INTELLIGENCE.md) | NVD / KEV / EPSS / OSV |
-| [RULE-WORKBENCH.md](docs/RULE-WORKBENCH.md) | Kurallar ve PoC tezgâhı |
-| [CREDENTIAL-VALIDATION.md](docs/CREDENTIAL-VALIDATION.md) | Kimlik bilgisi bağdaştırıcıları |
-| [OPERATIONS.md](docs/OPERATIONS.md) / [ASSURANCE.md](docs/ASSURANCE.md) | Operasyon ve politika |
-| [ADVANCED-DISCOVERY.md](docs/ADVANCED-DISCOVERY.md) | UDP/ICMP/IPv6 ve ilgili |
-| [TARGET-FORMATS.md](docs/TARGET-FORMATS.md) | Hedef sözdizimi |
-| [ANALYTICS.md](docs/ANALYTICS.md) | Analiz modülü |
-| [INTEGRATIONS.md](docs/INTEGRATIONS.md) | FOFA ve bağlı hizmetler |
-| [VALIDATION.md](docs/VALIDATION.md) | Test sonuçları |
-| [TECHNOLOGY-ICONS.md](docs/TECHNOLOGY-ICONS.md) | İkon kataloğu |
-| [README.md](README.md) | Bu kılavuzun İngilizcesi |
+Envanter üreticisi betiklerin yalnızca metaverisini okur, çalıştırmaz; farklı/eksik başvuru kümesini reddeder. İş planı üretimi işaretleri, Türkçe notları, tamamlanan/eski kayıtları ve dosya izinlerini atomik değiştirmeyle korur. Tam tarayıcı testleri için ayrı Node test bağımlılıkları vardır: `npm ci --prefix tests/fixtures/web-browser --ignore-scripts`, ardından `./tools/test-web-scanner.sh`. İsteğe bağlı protokol testleri ilgili gerçek yerel araçları, özel ağ ad alanlarını veya servisleri gerektirir; doğrulama çalıştırıcısı sistem servisi başlatmaz.
 
-Teknik uygulama belgeleri (`docs/` altındaki çoğu dosya) İngilizce tutulur; ürün arayüzü Ayarlar’dan Türkçe seçilebilir.
+## Kaynak ve lisans
 
----
+Başlangıç noktaları: [CLI/sunucu](src/main.rs), [API](src/api.rs), [tarayıcı](src/scanner.rs), [web motoru](src/web_scanner.rs), [geçici oturumlar](src/web_sessions.rs), [raporlar](src/report.rs), [arayüz](ui/app.js), [ortak tasarım](ui/design.css). [Örnek görevler](examples/sample-tasks.json) çevrimdışı inceleme içindir.
 
-<a id="uygulama-notlari"></a>
-## Uygulama notları
-
-Rust motoru gömülü anlamsal HTML/CSS/JavaScript sunar — ön yüz derleme sistemi, CDN veya Electron yoktur. Koordinasyon `src/scanner.rs` içindedir; analiz aşamaları `fingerprint.rs`, `auth.rs`, `vulnerability.rs`, `web.rs`; kalıcılık/yaşam döngüsü `store.rs` ve `api.rs`. Chromium, DevTools borusu üzerinden yönetilir. `build.rs` yeniden üretilebilir derleme için girdileri izler.
-
-Birincil referanslar: [Chrome DevTools Protocol](https://chromedevtools.github.io/devtools-protocol/), [curl](https://curl.se/docs/manpage.html), [FreeRDP](https://github.com/FreeRDP/FreeRDP/blob/master/client/common/cmdline.h), [RDP müzakeresi](https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-rdpbcgr/902b090b-9cb3-4efc-92bf-ee13373371e3).
-
-Orijinal incelemede kullanılan çevrimdışı kaynak dağıtımı ayrı ve değişmeden kalır; Cumo çalışma zamanında onu yüklemez veya yürütmez.
+Cumo’nun özgün kodu AGPL-3.0-only lisanslıdır. Aktarılan katalog, sözlük, ikon ve başvuru verileri kendi yazarlık/lisans/ticari marka yükümlülüklerini korur. [NOTICE](NOTICE), [kaynak notları](resources/README.md), [sözlük köken bilgisi](resources/dictionaries/README.md) ve gömülü arayüz atıflarına bakın. Üçüncü taraf veriler Cumo kodu olarak yeniden lisanslanmaz.

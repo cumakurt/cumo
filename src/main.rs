@@ -457,6 +457,8 @@ mod store;
 mod surface_api;
 mod targets;
 mod task_log;
+#[cfg(test)]
+mod test_peer;
 mod time_format;
 mod tls;
 mod vendor_catalog;

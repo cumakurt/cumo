@@ -3,7 +3,7 @@
 # Run the complete web-engine suite with local fixtures and no external network.
 set -eu
 cd "$(dirname "$0")/.."
-for prerequisite in cargo node python3 openssl unshare ip setpriv sysctl; do
+for prerequisite in cargo node openssl unshare ip setpriv sysctl; do
     command -v "$prerequisite" >/dev/null 2>&1 || {
         echo "Missing test prerequisite: $prerequisite" >&2
         exit 1
@@ -28,6 +28,7 @@ if [ ! -d tests/fixtures/web-browser/node_modules/esbuild ]; then
     echo 'Run npm ci --prefix tests/fixtures/web-browser --ignore-scripts first.' >&2
     exit 1
 fi
+cargo build --offline --bin cumo-dev
 # Mapping the current user preserves Chromium's sandbox; capabilities are needed
 # only to bring up loopback inside this disposable network namespace. Drop
 # inherited and ambient capabilities before tests so permission checks stay real.
@@ -35,5 +36,5 @@ exec unshare --user --map-current-user --keep-caps --net sh -c '
     set -eu
     ip link set lo up
     sysctl -q -w net.ipv4.ip_unprivileged_port_start=0
-    exec setpriv --inh-caps=-all --ambient-caps=-all --bounding-set=-all cargo test --offline web_scanner:: -- --test-threads=1 "$@"
+    exec setpriv --inh-caps=-all --ambient-caps=-all --bounding-set=-all cargo test --offline --bin cumo web_scanner:: -- --test-threads=1 "$@"
 ' sh "$@"

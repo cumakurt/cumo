@@ -80,7 +80,7 @@ build_release() {
   build_log="$(mktemp)"
   started=$SECONDS
   next_report=0
-  "${cargo_command[@]}" build --release --locked -q \
+  "${cargo_command[@]}" build --release --locked --bin cumo -q \
     --manifest-path "$PROJECT_DIR/Cargo.toml" \
     --target-dir "$PROJECT_DIR/target" >"$build_log" 2>&1 &
   build_pid=$!
@@ -488,7 +488,7 @@ fi
 
 step "Building release binary"
 if $DRY_RUN; then
-  note "would: cargo build --release --locked -q"
+  note "would: cargo build --release --locked --bin cumo -q"
 else
   build_release || fail "Release build failed"
 fi

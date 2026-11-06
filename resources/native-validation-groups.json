@@ -1,0 +1,67 @@
+{
+  "tls": [
+    "native_omp_targets::tests::real_tls_same_session_authentication_gate_inventory_and_secret_redaction",
+    "native_cipher_inventory::tests::real_tls_fixture_enumerates_exact_ciphers_and_exhausts_selected_candidate_universe",
+    "tls::certificate_details::tests::real_certificate_has_serial_public_key_signature_and_every_extension",
+    "native_management_real_tests::openssl_npn_advertisements_complete_transport_without_application_data",
+    "native_management_real_tests::tds_wrapped_real_tls_preserves_fresh_identity_metadata_and_certificate_verification",
+    "native_mqtt::tests::real_mqtt_tls_preserves_secure_transport_and_closes_the_ephemeral_subscription",
+    "native_tls_params::tests::real_tls_peer_parameters_distinguish_dhe_ecdhe_and_tls13_without_application_requests",
+    "native_ftp::tests::ftp_anonymous_system_fallback_uses_real_explicit_and_implicit_tls_without_data_operations",
+    "native_iphttps::tests::iphttps_real_tls_uses_fixed_fallback_or_exact_scope_and_sends_no_ipv6_or_proxy_data",
+    "native_vpn_init::tests::vpn_init_real_tls_keeps_selected_scope_and_stops_before_auth_reply_or_connect",
+    "native_xmpp::tests::xmpp_starttls_restarts_the_stream_on_the_original_socket_without_authentication",
+    "native_sstp::tests::sstp_real_https_stage_uses_fresh_ids_and_never_sends_tunnel_or_authentication_data",
+    "native_https_redirect::tests::same_port_redirect_verifies_real_pinned_tls_without_following_location",
+    "native_alpn::tests::alpn_enumeration_decodes_real_tls12_and_tls13_without_sending_application_data",
+    "native_certificate::tests::observed_peer_certificate_populates_analysis_without_additional_handshake_or_application_data",
+    "native_coap::tests::coaps_resource_discovery_uses_a_real_pinned_dtls_handshake",
+    "native_discovery_tests::tls_profiles_negotiate_only_the_requested_version",
+    "native_discovery_tests::starttls_and_tls_service_identification_use_real_handshakes",
+    "native_memcached::tests::memcached_tls_block_reads_preserve_separate_record_boundaries_without_authentication",
+    "native_nntp::tests::nntp_real_starttls_refreshes_capabilities_and_stops_before_authentication",
+    "native_rdp::tests::rdp_target_metadata_uses_real_tls_on_the_original_x224_connection_and_stops_before_type3",
+    "tls::trust_tests::tls_unexpected_transport_eof_is_an_error_instead_of_a_clean_message_boundary",
+    "tls::trust_tests::assessment_ca_verifies_dns_and_ip_without_changing_system_trust"
+  ],
+  "desktop": [
+    "remote_desktop::rdp::tests::real_private_xrdp_logon_pixels_are_captured_without_credentials_or_input",
+    "remote_desktop::rdp::tests::real_private_xvfb_display_artifacts_are_removed_after_success_cancellation_and_failure",
+    "remote_desktop::rdp::tests::real_private_vnc_framebuffer_pixels_come_from_the_system_server"
+  ],
+  "rmi": [
+    "native_rmi::tests::real_java_registry_returns_names_without_any_object_lookup_or_deserialization",
+    "native_jdwp::tests::real_java_debug_endpoint_returns_capabilities_without_application_inspection"
+  ],
+  "smb": [
+    "native_smb_services::tests::private_signed_samba_service_inventory",
+    "native_smb_accounts::tests::private_signed_samba_account_inventory",
+    "native_smb_server::service_fixture::private_signed_samba_server_inventory",
+    "native_smb_inventory::service_fixture::private_signed_samba_share_and_directory_inventory",
+    "native_smb::real_tests::real_private_samba_validates_smb_matrix_and_legacy_os_over_direct_and_netbios_transports",
+    "native_smb_ntlm::tests::real_samba_yields_type2_names_on_the_negotiated_socket_without_credentials_or_tree_requests"
+  ],
+  "ssh": [
+    "native_ssh_hostkey::tests::ssh_hostkey_matches_real_daemon_fingerprint_and_stops_before_user_authentication",
+    "native_ssh_userauth::tests::wrong_host_key_pin_stops_before_any_user_authentication_message",
+    "native_ssh_userauth::tests::real_ssh_daemon_returns_fresh_methods_and_unsigned_public_key_decline_without_signed_login"
+  ],
+  "webdav": [
+    "native_webdav::real_tests::real_apache_dav_lists_only_selected_metadata_without_get_or_mutation"
+  ],
+  "ipp": [
+    "native_ipp_jobs::real_tests::real_cups_scheduler_returns_job_state_metadata_without_print_or_document_operations"
+  ],
+  "autoindex": [
+    "fingerprint::observe::directory_real_tests::real_autoindex_uses_one_selected_get_and_never_fetches_advertised_files"
+  ],
+  "snmp": [
+    "native_management_real_tests::actual_snmp_agent_reuses_fresh_audit_socket_and_retains_typed_partial_views"
+  ],
+  "mqtt": [
+    "native_management_real_tests::actual_mqtt_broker_exposes_only_fixed_system_version_and_acknowledges_cleanup"
+  ],
+  "mysql": [
+    "native_management_real_tests::actual_mysql_session_collects_five_fixed_metadata_queries_after_fresh_authentication"
+  ]
+}

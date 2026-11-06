@@ -1,5 +1,6 @@
 [package]
 name = "cumo"
+default-run = "cumo"
 version = "0.1.0"
 edition = "2024"
 rust-version = "1.94"
@@ -16,3 +17,7 @@ serde_json = "1.0"
 [profile.release]
 lto = true
 strip = true
+
+[[bin]]
+name = "cumo-dev"
+path = "tools/dev/main.rs"

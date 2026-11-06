@@ -1,0 +1,47 @@
+{
+  "smb-server-stats": [
+    "Prototype exists; disabled and uncredited",
+    "src/native_smb_server.rs; src/native_smb_rpc.rs; src/native_smb_session.rs",
+    "The private authenticated administrator-scoped Samba peer returned DCE fault 0x1c010002 for NetrServerStatisticsGet. Verify a supported authorized server, correct request/service semantics and independent response captures before adding production routing. Existing counter parser fixtures are not live interoperability proof."
+  ],
+  "smb-enum-services": [
+    "Not implemented",
+    "src/native_smb_rpc.rs; src/native_smb_session.rs",
+    "Implement read-only SCMR service enumeration. The shared RPC pipe allowlist currently permits srvsvc/samr only; add svcctl only with a bounded native bind/context/handle implementation and tests. No service creation, start/stop or configuration operation."
+  ],
+  "db2-das-info": [
+    "Researched; framing not established",
+    "src/native_drda.rs; src/native_wire.rs",
+    "A DAS implementation is distinct from the existing DRDA workflow. Establish independently captured/public protocol framing, cookie/session negotiation and a metadata-only operation before implementation; do not replay opaque export/action blobs or credit a version alias."
+  ],
+  "eppc-enum-processes": [
+    "Researched; framing not established",
+    "src/native_wire.rs",
+    "Establish actual PPCT/EPPC request/response framing and correlation with independent captures. The old unframed receive/regex approach is insufficient. Implement only process metadata; no remote application events or execution."
+  ],
+  "informix-query": [
+    "Researched; SQLI core missing",
+    "src/native_wire.rs; src/auth.rs",
+    "Implement genuine SQLI handshake, instance/database selection, one supplied account, framed query/status/row codec and bounded read-only query contract. Reusing another database adapter or returning readiness is not implementation."
+  ],
+  "informix-tables": [
+    "Researched; depends on SQLI",
+    "src/native_wire.rs; src/native_saved_analysis.rs",
+    "Depends on the Informix session/query codec. Query actual supported catalog metadata for selected database/schema, qualify account visibility and paging, discard row contents and credentials."
+  ],
+  "metasploit-info": [
+    "Not implemented",
+    "src/native_http.rs; src/native_wire.rs",
+    "Define native MessagePack authentication/version/host-inventory schemas. A console or command operation needs a separate explicit execution contract; do not silently run commands or count a version-only response as full host inventory."
+  ],
+  "tls-ticketbleed": [
+    "Explicit deferral; no network trigger",
+    "src/native_ticketbleed.rs; src/tls.rs",
+    "The existing module deliberately returns not_assessed and earns no credit. Genuine bounded assessment needs a controlled TLS session-ticket handshake and independent positive/negative protocol evidence; do not promote its explanation row."
+  ],
+  "unittest": [
+    "Infrastructure behavior; completion semantics unresolved",
+    "tools/validate-native.py; tests/native_validation_runner_test.py",
+    "Define the inventory meaning separately from protocol checks. Existing Rust tests do not automatically complete this reference behavior. If delivered as an offline tool, provide a real documented entrypoint and tests, without a synthetic network ResultRow."
+  ]
+}
