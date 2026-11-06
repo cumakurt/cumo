@@ -2949,3 +2949,118 @@ html[data-focus="1"] #toast {
 
 /* Native visibility must win over component display rules. */
 [hidden] { display: none !important; }
+
+/* ----------------------------------------------------------- toolbar tails */
+
+/* Saved views, result counts and bulk actions sit on a quieter second line so
+   the primary filters keep the first row to themselves. */
+.toolbar-tail {
+  display: flex;
+  align-items: center;
+  gap: var(--s2);
+  flex-wrap: wrap;
+}
+
+.toolbar-tail .muted {
+  font-family: var(--font-mono);
+  font-size: var(--t-meta);
+  white-space: nowrap;
+}
+
+.saved-views {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.saved-views .button {
+  border-color: var(--line);
+  background: var(--bg);
+  font-weight: 500;
+}
+
+.toolbar .bulk-triage {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-wrap: wrap;
+  padding-left: var(--s3);
+  border-left: 1px solid var(--line);
+}
+
+.bulk-triage-label {
+  margin-right: 2px;
+  color: var(--muted);
+  font-family: var(--font-mono);
+  font-size: var(--t-label);
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+
+.bulk-triage .button {
+  min-height: 28px;
+  padding: 4px 8px;
+  border-color: transparent;
+  background: transparent;
+  color: var(--muted);
+  font-size: var(--t-meta);
+  font-weight: 500;
+}
+
+.bulk-triage .button:hover {
+  border-color: var(--line);
+  background: var(--surface);
+  color: var(--text);
+}
+
+.bulk-triage .button .icon {
+  width: 13px;
+  height: 13px;
+  opacity: 0.65;
+}
+
+/* Severity distribution strip: colour plus a text count, never colour alone. */
+.severity-distribution {
+  display: flex;
+  align-items: center;
+  gap: var(--s5);
+  flex-wrap: wrap;
+  margin: 0 0 var(--s4);
+  padding: 0;
+}
+
+.severity-distribution > * {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  color: var(--muted);
+  font-size: var(--t-small);
+}
+
+.severity-distribution i {
+  width: 9px;
+  height: 9px;
+  border-radius: 2px;
+  flex: none;
+}
+
+.severity-distribution strong {
+  color: var(--text-strong);
+  font-family: var(--font-mono);
+  font-weight: 600;
+}
+
+@media (max-width: 760px) {
+  .toolbar .bulk-triage {
+    width: 100%;
+    padding-left: 0;
+    border-left: 0;
+    padding-top: var(--s2);
+    border-top: 1px solid var(--line-soft);
+  }
+
+  .toolbar-tail {
+    width: 100%;
+  }
+}

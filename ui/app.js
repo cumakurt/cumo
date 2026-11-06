@@ -226,6 +226,7 @@ Object.assign(trText,{"Running scans": "Çalışan taramalar", "Live logs": "Can
 Object.assign(trText,analysisText,operationsText,assuranceText);
 Object.assign(trText,{'Collapse navigation':'Menüyü daralt','Expand navigation':'Menüyü genişlet'});
 Object.assign(trText,{'Workspace':'Çalışma alanı','Investigate':'İncele','Operate':'Yönet','Reference':'Başvuru','Command palette':'Komut paleti'});
+Object.assign(trText,{'Findings':'Bulgular','Operations':'Operasyonlar','Assurance':'Güvence','Web security':'Web güvenliği','Capabilities':'Yetenekler','Icon catalog':'Simge kataloğu'});
 Object.assign(trText,{
   'DAILY WORKSPACE':'GÜNLÜK ÇALIŞMA','Daily workspace':'Günlük çalışma','Operations management':'Operasyon yönetimi','Reference and tools':'Referans ve araçlar',
   'Compact tables':'Yoğun tablolar','Compact':'Yoğun','Comfortable':'Rahat','Needs attention':'İlgilenilmesi gerekenler','CURRENT WORK':'GÜNCEL İŞLER',
@@ -535,12 +536,17 @@ function applyDensity(){
   control.setAttribute('aria-label',tr('Compact tables'));control.title=tr('Compact tables');
   control.innerHTML=icon('layers')+`<span>${tr(visualDensity==='compact'?'Compact':'Comfortable')}</span>`;
 }
-const NAV_GROUPS=[['daily','Workspace',['overview','tasks','web-scan','findings','assets']],['analysis','Investigate',['analysis','network','web-security','web','screenshots','accounts']],['operations','Operate',['operations','assurance','reports','activity']],['tools','Reference',['rules','nvd','icons','capabilities','services']]];
+const NAV_GROUPS=[['workspace','Workspace',['overview','findings','tasks','assets']],['investigate','Investigate',['web-scan','web-security','analysis','network','web','screenshots','accounts']],['operate','Operate',['operations','assurance','reports','activity']],['reference','Reference',['rules','nvd','icons','capabilities','services']]];
+// Short navigation labels; the full page name stays in breadcrumbs and headings.
+// Every short label is a substring of the full page name so the accessible
+// name still contains the visible text (WCAG 2.5.3 Label in Name).
+const NAV_LABELS={findings:'Findings',operations:'Operations',assurance:'Assurance','web-security':'Web security',capabilities:'Capabilities',icons:'Icon catalog'};
+function navLabel(id,fallback){return tr(NAV_LABELS[id]||fallback);}
 function pageSection(){const group=NAV_GROUPS.find(([, ,pages])=>pages.includes(page));return tr(group?group[1]:'Workspace');}
 function renderNavigation(){
   const groups=NAV_GROUPS;
-  const link=id=>{const item=navigation.find(n=>n?.[0]===id);return `<a class="nav-item ${page===id?'active':''}" href="#${id}" ${page===id?'aria-current="page"':''} title="${attr(tr(item[2]))}" aria-label="${attr(tr(item[2]))}">${icon("cumo-"+id)}<span class="nav-label">${tr(item[2])}</span>${id==='tasks'?runningTaskBadge():id==='assets'?`<span class="nav-count">${new Set(state.tasks.flatMap(t=>t.assets.map(a=>a.host))).size}</span>`:id==='findings'?`<span class="nav-count">${state.tasks.reduce((n,t)=>n+t.findings.filter(f=>f.status==='open').length,0)}</span>`:id==='web-security'?`<span class="nav-count">${webSecurityEntries(state.tasks).filter(finding=>finding.status==='open').length}</span>`:''}</a>`;};
-  return groups.map(([id,label,pages],index)=>index===0?`<div class="nav-daily">${pages.map(link).join('')}</div>`:`<details class="nav-group" data-group="${id}" ${(sidebarCollapsed&&matchMedia('(min-width: 761px)').matches)||pages.includes(page)||navGroupOpen[id]?'open':''}><summary>${tr(label)}${icon('arrow')}</summary><div class="nav-group-links">${pages.map(link).join('')}</div></details>`).join('');
+  const link=id=>{const item=navigation.find(n=>n?.[0]===id);return `<a class="nav-item ${page===id?'active':''}" href="#${id}" ${page===id?'aria-current="page"':''} title="${attr(tr(item[2]))}" aria-label="${attr(tr(item[2]))}">${icon("cumo-"+id)}<span class="nav-label">${esc(navLabel(id,item[2]))}</span>${id==='tasks'?runningTaskBadge():id==='assets'?`<span class="nav-count">${new Set(state.tasks.flatMap(t=>t.assets.map(a=>a.host))).size}</span>`:id==='findings'?`<span class="nav-count">${state.tasks.reduce((n,t)=>n+t.findings.filter(f=>f.status==='open').length,0)}</span>`:id==='web-security'?`<span class="nav-count">${webSecurityEntries(state.tasks).filter(finding=>finding.status==='open').length}</span>`:''}</a>`;};
+  return groups.map(([id,label,pages],index)=>index===0?`<div class="nav-daily">${pages.map(link).join('')}</div>`:`<details class="nav-group" data-group="${id}" ${(sidebarCollapsed&&matchMedia('(min-width: 761px)').matches)||pages.includes(page)||navGroupOpen[id]===true?'open':''}><summary>${tr(label)}${icon('arrow')}</summary><div class="nav-group-links">${pages.map(link).join('')}</div></details>`).join('');
 }
 function attentionPanel(){
   const live=selectedTasks().filter(t=>['running','paused','queued','failed'].includes(t.status)&&matches(t.name,t.targets)).slice(0,3);
