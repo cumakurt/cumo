@@ -504,3 +504,32 @@ engine end to end. This is a validation record, not a claim that Cumo solves Jui
   `research/cumo-vendor-rule-audit.md`.
 - **Boundaries:** writes, RCE payloads, DoS, business logic, web3, OSINT and CTF trivia are
   refused by design. DOM XSS through the SPA hash route is only an indicator today.
+
+# Non-web LAN scan validation (2026-11-06)
+
+Local `192.168.1.0/24` was scanned twice with the default 1,000-port TCP set, UDP 53/123/161,
+broadcast discovery and `extended_checks`. Ground truth came from `fping`, `ip neigh` and
+targeted `nmap`. Full detail in `tasks/lan-scan-validation.md`.
+
+## Checklist
+
+- [x] Confirm socket fallback is announced, not silent, when `CAP_NET_RAW` is missing
+- [x] Verify liveness admits only hosts that answer ICMP echo or complete a TCP handshake
+- [x] Verify a host that left the network stays `unconfirmed` (`.6`)
+- [x] Verify service inventories against targeted nmap probes (exact match on 4 hosts)
+- [x] Prove every compiled rule executes: 68/68 ledger rows on every service (1,428 rows)
+- [x] Prove `extended_checks` families run: 99 distinct native protocol check ids
+- [x] Verify credential-gated SMB inventory is refused without credentials
+- [x] Verify report scopes and SARIF export
+
+## Review
+
+- Liveness is conservative and correct. Sleeping Wi-Fi clients are reported `unconfirmed`,
+  never as down; a follow-up scan confirmed the three missed hosts within a minute.
+- One run lost services on two hosts (NAS and printer) that were confirmed alive; the repeat
+  run and two focused runs found every service, so the loss was device sleep during the scan
+  window rather than a discovery defect.
+- Rules: 68 evidence rules per service plus per-protocol native families; families with no
+  matching service on this network were not applicable, not skipped.
+- Progress `total` shrinks after the liveness gate because dead hosts cost only liveness
+  probes; the preview before the scan still estimates all 254 hosts.
