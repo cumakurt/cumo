@@ -840,6 +840,88 @@ mod tests {
         );
     }
     #[test]
+    fn credential_gated_inventory_is_validated_once_and_never_again_from_persisted_state() {
+        // Passwords are `skip_serializing`, so a stored task can never carry them.
+        // Enqueue-time validation must reject a missing pair, while the scan-time
+        // scope expansion must not re-check secrets that were already accepted.
+        let base = NewTask {
+            web_scan: false,
+            safe_discovery: None,
+            ad_discovery: false,
+            nuclei: Some(false),
+            name: "credential gate".into(),
+            targets: "192.0.2.1".into(),
+            ports: "445".into(),
+            exclusions: String::new(),
+            scheduled_at: 0,
+            assessments: true,
+            rule_ids: None,
+            advanced: crate::advanced::Options {
+                extended_checks: true,
+                netbus_inventory: true,
+                ..Default::default()
+            },
+            audit: Default::default(),
+        };
+        assert!(task_endpoints(&base).is_err());
+        assert!(
+            preview_task_endpoints(&base).is_ok(),
+            "scope expansion for an already accepted task must not require secrets"
+        );
+
+        let mut accepted = NewTask {
+            web_scan: false,
+            safe_discovery: None,
+            ad_discovery: false,
+            nuclei: Some(false),
+            name: "credential gate".into(),
+            targets: "192.0.2.1".into(),
+            ports: "445".into(),
+            exclusions: String::new(),
+            scheduled_at: 0,
+            assessments: true,
+            rule_ids: None,
+            advanced: crate::advanced::Options {
+                extended_checks: true,
+                netbus_inventory: true,
+                ..Default::default()
+            },
+            audit: Default::default(),
+        };
+        accepted.audit.enabled = true;
+        accepted.audit.passwords = vec!["fixture-secret".into()];
+        assert!(task_endpoints(&accepted).is_ok());
+
+        // The value a stored/loaded task carries has no passwords at all.
+        let persisted: crate::auth::AuditConfig =
+            serde_json::from_str(&serde_json::to_string(&accepted.audit).unwrap()).unwrap();
+        assert!(persisted.passwords.is_empty());
+        let reloaded = NewTask {
+            web_scan: false,
+            safe_discovery: None,
+            ad_discovery: false,
+            nuclei: Some(false),
+            name: "credential gate".into(),
+            targets: "192.0.2.1".into(),
+            ports: "445".into(),
+            exclusions: String::new(),
+            scheduled_at: 0,
+            assessments: true,
+            rule_ids: None,
+            advanced: crate::advanced::Options {
+                extended_checks: true,
+                netbus_inventory: true,
+                ..Default::default()
+            },
+            audit: persisted,
+        };
+        assert!(task_endpoints(&reloaded).is_err());
+        assert!(
+            preview_task_endpoints(&reloaded).is_ok(),
+            "scan start must accept a stored task whose secrets were never persisted"
+        );
+    }
+    #[test]
     fn scan_settings_default_to_pcap_and_reject_invalid_ranges() {
         let settings: Settings =
             serde_json::from_str(r#"{"timeout_ms":600,"workers":16,"theme":"light"}"#).unwrap();

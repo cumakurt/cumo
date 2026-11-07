@@ -755,6 +755,16 @@ pub fn liveness_probe_budget(options: &Options, tcp_ports: &[u16]) -> usize {
 const LIVENESS_PREFERRED_PORTS: &[u16] = &[80, 443, 22, 445];
 const LIVENESS_TCP_LIMIT: usize = 4;
 
+/// Bounded ICMP echo attempts inside one liveness window.
+///
+/// A single datagram is enough on a wired LAN, but wireless links drop echo
+/// replies and a lost reply becomes an honest yet avoidable `unconfirmed`.
+/// Spacing a few sends across the same per-host timeout recovers most of them
+/// without extending that timeout: every attempt still requires a correlated
+/// echo reply for the exact nonce, identifier and sequence, so additional sends
+/// cannot confirm a host that never answered.
+const ICMP_ECHO_ATTEMPTS: usize = 3;
+
 /// Up to four TCP ports used for open-connect liveness probes.
 /// Prefer common services, but reserve slots for other selected ports so hosts
 /// that only listen on e.g. 8080/8443 are not starved when preferred ports are listed.
@@ -1841,35 +1851,49 @@ fn ping_on_cancellable(
             let c = checksum(&packet);
             packet[2..4].copy_from_slice(&c.to_be_bytes());
         }
-        socket.send(&packet)?;
         let identifier = socket.local_addr()?.port();
         let deadline = Instant::now() + timeout;
         let mut reply = [0u8; 2048];
-        while Instant::now() < deadline && active() {
-            socket.set_read_timeout(Some(
-                deadline
-                    .saturating_duration_since(Instant::now())
-                    .min(Duration::from_millis(20))
-                    .max(Duration::from_millis(1)),
-            ))?;
-            match socket.recv_from(&mut reply) {
-                Ok((size, source))
-                    if correlated_echo(ip, source.ip(), identifier, nonce, &reply[..size]) =>
-                {
-                    return Ok(());
+        for attempt in 0..ICMP_ECHO_ATTEMPTS {
+            if !active() || Instant::now() >= deadline {
+                break;
+            }
+            // Each attempt owns one equal slice of what remains, so a late
+            // attempt cannot extend the per-host deadline.
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            let slice = remaining / (ICMP_ECHO_ATTEMPTS - attempt) as u32;
+            let attempt_deadline = (Instant::now() + slice).min(deadline);
+            // A failed send is not fatal: the next attempt may still reach the
+            // peer, and the overall timeout remains authoritative.
+            if socket.send(&packet).is_err() {
+                continue;
+            }
+            while Instant::now() < attempt_deadline && active() {
+                socket.set_read_timeout(Some(
+                    attempt_deadline
+                        .saturating_duration_since(Instant::now())
+                        .min(Duration::from_millis(20))
+                        .max(Duration::from_millis(1)),
+                ))?;
+                match socket.recv_from(&mut reply) {
+                    Ok((size, source))
+                        if correlated_echo(ip, source.ip(), identifier, nonce, &reply[..size]) =>
+                    {
+                        return Ok(());
+                    }
+                    Ok(_) => continue,
+                    Err(error)
+                        if matches!(
+                            error.kind(),
+                            std::io::ErrorKind::Interrupted
+                                | std::io::ErrorKind::WouldBlock
+                                | std::io::ErrorKind::TimedOut
+                        ) =>
+                    {
+                        continue;
+                    }
+                    Err(error) => return Err(error),
                 }
-                Ok(_) => continue,
-                Err(error)
-                    if matches!(
-                        error.kind(),
-                        std::io::ErrorKind::Interrupted
-                            | std::io::ErrorKind::WouldBlock
-                            | std::io::ErrorKind::TimedOut
-                    ) =>
-                {
-                    continue;
-                }
-                Err(error) => return Err(error),
             }
         }
         Err(std::io::Error::new(
@@ -1997,6 +2021,30 @@ mod tests {
             }
             assert_eq!(result.status, "responded", "{}", result.evidence);
         }
+    }
+
+    #[test]
+    fn a_silent_icmp_target_stays_bounded_across_the_echo_budget() {
+        // 192.0.2.0/24 is the reserved documentation range: no host answers, so the
+        // probe must exhaust its bounded echo attempts inside one timeout window and
+        // report `unknown` rather than hang or claim liveness.
+        let timeout = Duration::from_millis(300);
+        let started = Instant::now();
+        let result = ping("192.0.2.1".parse().unwrap(), timeout);
+        let elapsed = started.elapsed();
+        assert_ne!(result.status, "responded");
+        // The whole attempt budget shares the single per-host deadline.
+        assert!(
+            elapsed < timeout + Duration::from_millis(600),
+            "echo budget exceeded its window: {elapsed:?}"
+        );
+        assert!(super::ICMP_ECHO_ATTEMPTS >= 2);
+    }
+    #[test]
+    fn echo_attempt_budget_is_small_and_documented() {
+        // Three spaced sends recover most wireless reply loss without turning a
+        // silent subnet into a long scan; the constant is the single source of truth.
+        assert_eq!(super::ICMP_ECHO_ATTEMPTS, 3);
     }
     #[test]
     #[ignore = "Controlled timing benchmark; no external targets"]

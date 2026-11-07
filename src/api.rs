@@ -2269,7 +2269,10 @@ pub fn dispatch(
                 }
                 crate::rules::validate_selection(task.rule_ids.as_deref(), &task.custom_rule_snapshot)?;
                 if task.name.is_empty() || task.name.len()>120 || task.assets.len()>crate::targets::MAX_TARGETS || task.findings.len()>10000 {return Err("Imported task exceeds workspace limits".into());}
-                let (hosts,ports)=task_endpoints(&NewTask{web_scan:task.web_scan,safe_discovery:None,ad_discovery:false,nuclei:Some(false),name:task.name.clone(),targets:task.targets.clone(),ports:task.ports.clone(),exclusions:task.exclusions.clone(),scheduled_at:0,assessments:true,rule_ids:None,advanced:task.advanced.clone(),audit:Default::default()})?;
+                // Import never starts a scan and JSON export omits passwords, so the
+                // reconstruction only needs scope/limit validation. The audit is
+                // validated separately above (`validate_imported_audit`).
+                let (hosts,ports)=preview_task_endpoints(&NewTask{web_scan:task.web_scan,safe_discovery:None,ad_discovery:false,nuclei:Some(false),name:task.name.clone(),targets:task.targets.clone(),ports:task.ports.clone(),exclusions:task.exclusions.clone(),scheduled_at:0,assessments:true,rule_ids:None,advanced:task.advanced.clone(),audit:Default::default()})?;
                 task.total=hosts.iter().map(|host| if task.advanced.tcp {crate::targets::port_count(host,&ports)}else{0}).sum::<usize>()+hosts.len()*crate::advanced::probe_count(&task.advanced)+hosts.len()*crate::advanced::liveness_probe_budget(&task.advanced,&ports);
                 if task.checked>task.total {return Err("Imported progress exceeds task size".into());}
                 for asset in &mut task.assets {

@@ -533,3 +533,45 @@ targeted `nmap`. Full detail in `tasks/lan-scan-validation.md`.
   matching service on this network were not applicable, not skipped.
 - Progress `total` shrinks after the liveness gate because dead hosts cost only liveness
   probes; the preview before the scan still estimates all 254 hosts.
+
+# Native rule reachability audit (2026-11-07)
+
+Question: does a normal (non-web) scan actually run the `native_*` modules?
+
+## Answer
+
+They are wired in, but 91% are opt-in. Measured with the compiled binary:
+
+| Scan | Distinct native protocol checks | Passive ledger rules |
+|---|---|---|
+| Default options | **1** (`native-http-grep`) | 68 |
+| `extended_checks` | **47** | 68 |
+| `extended_checks` + `http_readonly_vulnerability_checks` | **47** (9 of them from the read-only suite) | 68 |
+| LAN scan from `tasks/lan-scan-validation.md` | **99** | 68 |
+
+- 384 `mod native_*` declarations: 25 reachable with default options, 349 gated by a flag,
+  6 request-handler only, 4 test-only, 0 unreferenced.
+- The dominant gate is `advanced::Options::extended_checks` (default `false`). It gates the
+  TLS/HTTP/SSH/SNMP/native-inventory blocks and every non-basic UDP inventory.
+- All 30 risk-class flags are present as checkboxes in the scan dialog
+  (`ui/app.js` rule-choices), so they are user-reachable; they are simply off by default.
+
+## Defect found and fixed
+
+Credential-gated inventories never started: `src/scanner.rs` rebuilt the request with
+`audit: Default::default()` and re-ran credential validation, but `AuditConfig::passwords` is
+`#[serde(skip_serializing)]`, so a loaded task has no password by design. Every
+`netbus_inventory`, `cics_inventory`, `smb_*_inventory`, `omp_target_inventory` and
+`metasploit_info_inventory` task failed at scan start even when correctly configured.
+
+- Scan start and JSON import now use `preview_task_endpoints` (same scope/limit checks, no
+  secret re-validation).
+- Regression test: `model::tests::credential_gated_inventory_is_validated_once_and_never_again_from_persisted_state`.
+- Live verification: `extended_checks` + `netbus_inventory` + one supplied password now
+  completes with `error == null`; previously it failed before the first probe.
+
+## Reports
+
+- `research/native-scan-reachability.md` — per-module bucket, gate and caller.
+- `research/native-optin-flag-audit.md` — flag defaults and UI reachability.
+- `research/native-check-ledger.md` — measured check counts and the fix note.

@@ -123,6 +123,35 @@ fn connect_is_negative(error: &str) -> bool {
         || lower.contains("interface-bound connect failed")
 }
 
+/// A discovery-proven open port whose verification connect did not complete.
+///
+/// The endpoint reached analysis because discovery recorded a completed TCP
+/// handshake. On a busy or power-saving wireless link a second connect can still
+/// be lost, so dropping the service would hide a true open port behind an empty
+/// inventory. The row keeps the handshake evidence and states plainly that the
+/// service identity was not verified.
+fn unverified_open_service(port: u16) -> Service {
+    Service {
+        port,
+        protocol: "TCP".into(),
+        name: service_name(port).into(),
+        evidence:
+            "TCP handshake completed during discovery; the follow-up verification connect did not complete"
+                .into(),
+        basis: "Open port confirmed by a completed discovery handshake; service identity not verified"
+            .into(),
+        web_pages: Vec::new(),
+        web_probe_error: Some(
+            "Banner, fingerprint and content checks are unassessed because the verification connect failed"
+                .into(),
+        ),
+        desktop_captures: Vec::new(),
+        fingerprint: Default::default(),
+        audit: Default::default(),
+        exposure_observations: Vec::new(),
+    }
+}
+
 fn probe(
     address: std::net::SocketAddr,
     host: &str,
@@ -577,10 +606,14 @@ fn confirm_alive_hosts(
     let neighbors: std::collections::BTreeSet<String> =
         on_link.iter().map(|(host, _)| host.clone()).collect();
     let retry_timeout = timeout.min(Duration::from_millis(1000));
-    for round in 0..3 {
-        // Every unconfirmed target gets the first retry. Neighbor-cache hints may
-        // justify additional retries, never exclusion or positive classification.
-        let pending = liveness_retry_hosts(hosts, &confirmed, (round > 0).then_some(&neighbors));
+    // Wi-Fi clients sleep and let their neighbor entry expire, so a retry round must
+    // not depend on a fresh ARP row: the first rounds probe every host that is still
+    // unconfirmed. Only later rounds narrow to hosts with neighbor evidence, so a
+    // silent subnet does not pay for unbounded retries.
+    for round in 0..LIVENESS_RETRY_ROUNDS {
+        // Neighbor-cache hints may justify additional retries, never exclusion or
+        // positive classification.
+        let pending = liveness_retry_hosts(hosts, &confirmed, retry_gate(round, &neighbors));
         if pending.is_empty() {
             break;
         }
@@ -627,6 +660,23 @@ fn liveness_retry_hosts(
         })
         .cloned()
         .collect()
+}
+
+/// Total liveness attempts after the first pass.
+const LIVENESS_RETRY_ROUNDS: usize = 3;
+/// Rounds that retry every unconfirmed host regardless of neighbor evidence.
+///
+/// A sleeping wireless client stops answering echo and lets its ARP entry expire,
+/// so gating the second attempt on a cached neighbor row would drop exactly the
+/// hosts that need the retry.
+const LIVENESS_BROAD_RETRY_ROUNDS: usize = 2;
+
+/// Neighbor evidence narrows retries only after the broad rounds.
+fn retry_gate(
+    round: usize,
+    neighbors: &std::collections::BTreeSet<String>,
+) -> Option<&std::collections::BTreeSet<String>> {
+    (round >= LIVENESS_BROAD_RETRY_ROUNDS).then_some(neighbors)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -745,7 +795,10 @@ fn liveness_pass(
                                 task.phase = if finished <= total {
                                     format!("host liveness · {finished}/{total}")
                                 } else {
-                                    format!("host liveness · retry verification {}", finished-total)
+                                    format!(
+                                        "host liveness · retry verification {}",
+                                        finished - total
+                                    )
                                 };
                             }
                             let snapshot = if finished.is_multiple_of(32) {
@@ -1300,6 +1353,12 @@ fn analyze_open(
                             return;
                         }
                     };
+                    // `endpoint` is here because discovery already completed a TCP
+                    // handshake, so a lost verification connect must not delete a
+                    // proven open port.
+                    if service.is_none() {
+                        service = Some(unverified_open_service(endpoint.port));
+                    }
                     // Screenshot first when a web application is detected, before fingerprint work.
                     if let Some(service) = service.as_mut()
                         && settings.deep_analysis
@@ -3528,6 +3587,12 @@ fn run_task(store: SharedStore, id: String, resolver: &Resolver) {
         if task.assessments {
             lock_store(&store)?.event(format!("Task {id}: NVD catalog snapshot: {} source CVEs; complete: {}; last successful update: {}. Version-based matches remain candidates.", vulnerability_intel.source_cves, vulnerability_intel.catalog_complete, vulnerability_intel.last_success.map(|t|t.to_string()).unwrap_or_else(|| "never".into())));
         }
+        // Rebuild only for scope/port expansion. Credential requirements were
+        // enforced when the task was accepted, and passwords are deliberately not
+        // persisted (`AuditConfig::passwords` is `skip_serializing`), so re-running
+        // credential validation here would reject every credential-gated inventory
+        // at scan start. `preview_task_endpoints` performs the same scope and limit
+        // checks without re-validating secrets that no longer exist.
         let request = NewTask {
             web_scan: task.web_scan,
             ad_discovery: false,
@@ -3545,7 +3610,7 @@ fn run_task(store: SharedStore, id: String, resolver: &Resolver) {
         };
         // Tasks created before the mandatory catalog mode keep their saved IDs, but new
         // and rerun scans always evaluate every validated passive workspace rule.
-        let (hosts, ports) = task_endpoints(&request)?;
+        let (hosts, ports) = preview_task_endpoints(&request)?;
         let mut resolved_hosts = Vec::new();
         let excluded = crate::targets::NetworkScope::from_exclusions(&task.exclusions)?;
         lock_store(&store)?.event(format!(
@@ -3990,6 +4055,48 @@ mod tests {
         let later = super::liveness_retry_hosts(&hosts, &confirmed, Some(&neighbors));
         assert_eq!(later.len(), 1);
         assert_eq!(later[0].0, "cached");
+    }
+
+    #[test]
+    fn a_lost_verification_connect_keeps_a_discovery_proven_open_port() {
+        // Discovery already completed a handshake for this port, so the service
+        // must survive a failed follow-up connect with an honest basis instead of
+        // disappearing from the inventory.
+        let service = super::unverified_open_service(8008);
+        assert_eq!(service.port, 8008);
+        assert_eq!(service.protocol, "TCP");
+        assert!(service.evidence.contains("discovery"));
+        assert!(service.basis.contains("not verified"));
+        assert!(service.web_pages.is_empty());
+        assert!(service.web_probe_error.is_some());
+        assert!(service.fingerprint.protocol_checks.is_empty());
+    }
+
+    #[test]
+    fn liveness_retries_every_unconfirmed_host_before_narrowing_to_neighbors() {
+        let neighbors = std::collections::BTreeSet::from(["cached".to_string()]);
+        // The broad rounds must not be gated by a cached neighbor row: a sleeping
+        // wireless client loses that row precisely when it needs the retry.
+        assert!(super::retry_gate(0, &neighbors).is_none());
+        assert!(super::retry_gate(1, &neighbors).is_none());
+        // Only the final round narrows to neighbor evidence.
+        assert!(super::retry_gate(2, &neighbors).is_some());
+        assert_eq!(super::LIVENESS_BROAD_RETRY_ROUNDS, 2);
+        assert!(super::LIVENESS_RETRY_ROUNDS > super::LIVENESS_BROAD_RETRY_ROUNDS);
+
+        let hosts = vec![("sleepy".into(), "127.0.0.4".parse().unwrap())];
+        let confirmed = std::collections::BTreeSet::new();
+        let broad = super::retry_gate(1, &neighbors);
+        assert_eq!(
+            super::liveness_retry_hosts(&hosts, &confirmed, broad).len(),
+            1,
+            "a host without a neighbor row must still be retried"
+        );
+        let narrow = super::retry_gate(2, &neighbors);
+        assert!(
+            super::liveness_retry_hosts(&hosts, &confirmed, narrow).is_empty(),
+            "the narrowing round may skip hosts without neighbor evidence"
+        );
     }
 
     use super::*;
