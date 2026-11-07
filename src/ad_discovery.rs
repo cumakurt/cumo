@@ -86,7 +86,7 @@ pub fn create(store: &SharedStore, body: &[u8]) -> Result<Value, String> {
     } else {
         r.ports
     };
-    let request = json!({"name":"AD and network discovery","targets":r.targets,"exclusions":r.exclusions,"ports":ports,"nuclei":false,"assessments":true,"ad_discovery":true,"safe_discovery":{},"advanced":{"tcp":true,"host_liveness":false,"icmp_ping":false,"udp":false,"mdns":false,"upnp":false,"llmnr":false,"netbios":false}});
+    let request = json!({"name":"AD and network discovery","targets":r.targets,"exclusions":r.exclusions,"ports":ports,"nuclei":false,"assessments":true,"ad_discovery":true,"safe_discovery":{},"advanced":{"tcp":true,"host_liveness":false,"icmp_ping":false,"udp":false,"mdns":false,"upnp":false,"llmnr":false,"netbios":false,"extended_checks":false}});
     crate::api::dispatch(
         store,
         "POST",
@@ -534,7 +534,7 @@ mod tests {
     }
     #[test]
     fn subnet_profiles_are_bounded_and_do_not_filter_hosts_on_icmp() {
-        let mut r:NewTask=serde_json::from_value(json!({"name":"fixture","targets":"192.0.2.0/24","ports":DEFAULT_PORTS,"nuclei":false,"ad_discovery":true,"safe_discovery":{},"advanced":{"host_liveness":false}})).unwrap();
+        let mut r:NewTask=serde_json::from_value(json!({"name":"fixture","targets":"192.0.2.0/24","ports":DEFAULT_PORTS,"nuclei":false,"ad_discovery":true,"safe_discovery":{},"advanced":{"host_liveness":false,"extended_checks":false}})).unwrap();
         assert!(validate_new(&r).is_ok());
         r.targets = "192.0.0.0/16".into();
         assert!(validate_new(&r).is_err());

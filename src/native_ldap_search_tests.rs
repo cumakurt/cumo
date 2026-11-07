@@ -152,6 +152,7 @@ fn invalid_disabled_scope_and_cancelled_queries_never_start_a_directory_request(
     assert_eq!(row.status, "not_assessed");
     let options = crate::advanced::Options {
         ldap_search_base: BASE.into(),
+        extended_checks: false,
         ..Default::default()
     };
     assert!(crate::advanced::validate(&options).is_err());

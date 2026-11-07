@@ -102,23 +102,23 @@ Every module listed below is covered; the gate names the exact reason it stays o
 
 ## Expected finding
 
-Native modules are **not excluded** from normal scans, but the vast majority are **opt-in only**.
+Native modules are wired into the normal scan, and the read-only majority now runs by default.
 
-- 25/384 (6.5%) execute with `Options::default()`: the shared transport, passive/banner/HTML
-  handling, safe-scan protocol probes (`native_rdp`, `native_smb`, `native_sql_browser`) and the
-  `observe.rs` fingerprint pipeline (HTTP metadata, certificate/ROCA, TLS clock/params).
-- 349/384 (90.9%) sit behind flags. The dominant gate is `advanced::Options::extended_checks`
-  (default `false`): it gates the entire TLS/HTTP/SSH/SNMP/native-inventory blocks
-  (`scanner.rs:1526,1656,1899,2147,3124`) and all non-basic UDP inventories (`native_udp.rs:35`).
-  `udp=false` keeps even the basic UDP path off by default.
+- `extended_checks` was changed to `true` in `Options::default()` after this audit. That
+  promotes the whole `extended_checks`-gated group (the largest bucket) to default once TCP
+  discovery is on: the TLS/HTTP/SSH/SNMP/native-inventory blocks
+  (`scanner.rs:1526,1656,1899,2147,3124`) now run without operator action.
+- Still opt-in: the risk classes that mutate state or touch secrets — `intrusive_mutation`,
+  `secret_extraction`, `execution_checks`, `disruption_checks`, `fuzz_checks`,
+  `exploit_checks`, `brute_force` — plus `udp`, `local_broadcast_discovery`,
+  `external_service_queries`, credential-gated `smb_*_inventory`, `cics`, `netbus`,
+  `omp_target_inventory` and `metasploit_info_inventory`. All are checkboxes in the scan dialog.
 - No module is fully unreferenced. Six are request-handler only (offline export/preparation/
   catalog) and four are test-only.
-- `native_inventory::run("T3")` looks unconditional at `scanner.rs:1885`, but brace-depth tracing
-  shows it nested inside the `extended_checks` HTTP block that opens at `1656` and closes at
-  `1898`, so it is not default.
 
-Measured effect (see `research/native-check-ledger.md`): a default loopback scan produced
-**1** distinct native protocol check id; enabling `extended_checks` produced **47**.
+Measured effect (see `research/native-check-ledger.md`): before the change a default loopback
+scan produced **1** distinct native protocol check id; after the change the same default scan
+produced **38** (and **47** with the legacy read-only web suite additionally enabled).
 
 ## How to verify by hand
 

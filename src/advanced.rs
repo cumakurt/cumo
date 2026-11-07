@@ -213,7 +213,11 @@ impl Default for Options {
             trace_hops: default_trace_hops(),
             local_neighbor: false,
             arp_discovery: false,
-            extended_checks: false,
+            // Read-only protocol depth is on by default so a normal scan actually
+            // exercises the compiled native checks; the bounded mutation, secret,
+            // execution, disruption, fuzz, exploit and brute-force classes stay
+            // explicit opt-ins.
+            extended_checks: true,
             discovery_profile: String::new(),
             sap_control: false,
             coap_resource: crate::native_coap::DEFAULT_RESOURCE.into(),
@@ -2379,6 +2383,7 @@ mod guest_inventory_option_tests {
     fn session_creating_diagnostics_require_explicit_transport_and_extended_opt_in() {
         let mut o = Options {
             netbus_anonymous_check: true,
+            extended_checks: false,
             ..Default::default()
         };
         assert!(validate(&o).is_err());
@@ -2448,6 +2453,7 @@ mod next_inventory_option_tests {
     fn new_protocol_checks_are_explicit_and_require_matching_discovery_transport() {
         let mut options = Options {
             smb_service_inventory: true,
+            extended_checks: false,
             ..Default::default()
         };
         assert!(validate(&options).is_err());

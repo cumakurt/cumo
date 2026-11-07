@@ -575,3 +575,34 @@ Credential-gated inventories never started: `src/scanner.rs` rebuilt the request
 - `research/native-scan-reachability.md` — per-module bucket, gate and caller.
 - `research/native-optin-flag-audit.md` — flag defaults and UI reachability.
 - `research/native-check-ledger.md` — measured check counts and the fix note.
+
+# Default profile enables extended protocol checks (2026-11-07)
+
+## Change
+
+- `advanced::Options::default()` now sets `extended_checks: true`, so a normal scan runs the
+  read-only native protocol families instead of only `native-http-grep`.
+- The scan dialog's Default preset now renders the "Extended native protocol checks" switch
+  checked.
+- The dedicated Web Scan launcher (`POST /api/web-scan/prepare`) and every safe-scan builder
+  pin `extended_checks: false` explicitly, so those specialised profiles keep their previous
+  behaviour.
+- Risk classes that mutate state or touch secrets stay opt-in: mutation, secret extraction,
+  execution, disruption, fuzzing, exploit and brute-force.
+
+## Review
+
+- Measured with a default loopback task: **1 → 38** distinct native protocol check ids
+  (47 with the legacy read-only web suite also enabled). See
+  `research/native-check-ledger.md`.
+- Trade-off: a default scan is slower because the extra protocols are actually probed. The
+  UDP path, multicast discovery and all risk classes are still off by default.
+- Updated: `src/advanced.rs`, `src/api.rs`, `src/ad_discovery.rs`, `src/surface_api.rs`,
+  `ui/app.js`, `tools/dev/web_smoke.rs`, contract fixtures, affected tests, README (EN/TR)
+  and the two research reports.
+
+## Verification
+
+- `cargo test --offline --bin cumo -- --test-threads=1`: 2845 passed, 0 failed.
+- `cumo-dev smoke all --binary target/debug/cumo`: every contract suite passed.
+- `node --check ui/app.js` and `node tests/ui_contract.cjs`: passed.

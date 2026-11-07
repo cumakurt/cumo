@@ -136,6 +136,7 @@ fn explicit_zone_validation_excludes_implicit_guesses_addresses_and_injection() 
     }
     let options = crate::advanced::Options {
         dns_zone: "example.test".into(),
+        extended_checks: false,
         ..Default::default()
     };
     assert!(crate::advanced::validate(&options).is_err());

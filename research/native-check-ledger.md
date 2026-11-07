@@ -81,3 +81,22 @@ The credential-gate defect above was real and has been fixed in the same change 
 - Live check after the fix: a task with `extended_checks` + `netbus_inventory` + one supplied
   password now reaches `status == "completed"` with `error == null`. It previously failed at
   start. NetBus emitted no row only because no NetBus port was open on the target.
+
+## Change after the audit: `extended_checks` is now on by default
+
+`advanced::Options::default()` now sets `extended_checks: true`; the dedicated Web Scan
+launcher pins it back to `false` because it runs its own bounded engine, and every safe-scan
+builder sets it explicitly to `false`.
+
+Re-measured with the compiled binary and a default task (`{"tcp":true}`, loopback,
+`22,80,443,3000,3306,5432,6379,8080,8443`):
+
+| Scan | Distinct native protocol checks |
+|---|---:|
+| Default before the change | 1 |
+| Default after the change | **38** |
+| Default + `http_readonly_vulnerability_checks` | 47 |
+
+So a normal scan now exercises the native protocol families the code already contained,
+instead of only `native-http-grep`. Mutation, secret, execution, disruption, fuzz, exploit and
+brute-force classes remain explicit opt-ins.

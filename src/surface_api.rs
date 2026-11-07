@@ -110,7 +110,7 @@ pub fn dispatch(
     } else {
         r.ports
     };
-    let mut request = json!({"name":"Safe attack surface discovery","targets":r.targets,"exclusions":r.exclusions,"ports":ports,"safe_discovery":r.config,"nuclei":false,"assessments":true,"advanced":{"tcp":true,"host_liveness":false,"icmp_ping":false,"udp":r.config.sql_browser,"udp_ports":"1434","mdns":false,"upnp":false,"netbios":false,"llmnr":false}});
+    let mut request = json!({"name":"Safe attack surface discovery","targets":r.targets,"exclusions":r.exclusions,"ports":ports,"safe_discovery":r.config,"nuclei":false,"assessments":true,"advanced":{"tcp":true,"host_liveness":false,"icmp_ping":false,"udp":r.config.sql_browser,"udp_ports":"1434","mdns":false,"upnp":false,"netbios":false,"llmnr":false,"extended_checks":false}});
     let parsed: NewTask =
         serde_json::from_value(request.clone()).map_err(|_| "Invalid safe scan configuration")?;
     validate_new(&parsed, &r.config)?;
@@ -139,7 +139,7 @@ mod tests {
     use super::*;
     #[test]
     fn safe_scope_disallows_authentication_and_unselected_protocol_hints() {
-        let mut r:NewTask=serde_json::from_value(json!({"name":"fixture","targets":"server.example.test","ports":"22","nuclei":false,"advanced":{"host_liveness":false}})).unwrap();
+        let mut r:NewTask=serde_json::from_value(json!({"name":"fixture","targets":"server.example.test","ports":"22","nuclei":false,"advanced":{"host_liveness":false,"extended_checks":false}})).unwrap();
         assert!(validate_new(&r, &Config::default()).is_ok());
         r.audit.enabled = true;
         assert!(validate_new(&r, &Config::default()).is_err());
@@ -192,7 +192,7 @@ mod api_tests {
     }
     #[test]
     fn custom_ports_and_sql_browser_cannot_escape_declared_scope() {
-        let r:NewTask=serde_json::from_value(json!({"name":"fixture","targets":"192.0.2.10","ports":"22","nuclei":false,"advanced":{"host_liveness":false},"safe_discovery":{"port_hints":{"445":"smb"}}})).unwrap();
+        let r:NewTask=serde_json::from_value(json!({"name":"fixture","targets":"192.0.2.10","ports":"22","nuclei":false,"advanced":{"host_liveness":false,"extended_checks":false},"safe_discovery":{"port_hints":{"445":"smb"}}})).unwrap();
         assert!(validate_new(&r, r.safe_discovery.as_ref().unwrap()).is_err());
     }
 }

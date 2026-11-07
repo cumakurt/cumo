@@ -123,6 +123,7 @@ fn read_only_scans_also_record_required_web_and_remote_desktop_identification() 
         task.nuclei = None;
         task.advanced = crate::advanced::Options {
             host_liveness: false,
+            extended_checks: false,
             ..Default::default()
         };
         let config = crate::safe_scan::Config::default();

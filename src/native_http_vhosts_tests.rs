@@ -20,7 +20,10 @@ fn hostname_scope_is_explicit_unique_bounded_and_excludes_header_path_or_ip_inje
     }
     assert!(validate(&["APP.example.test".into(), "app.example.test".into()]).is_err());
     assert!(validate(&vec!["app.example.test".into(); 9]).is_err());
-    let options = crate::advanced::Options::default();
+    let options = crate::advanced::Options {
+        extended_checks: false,
+        ..Default::default()
+    };
     assert!(options.http_virtual_hosts.is_empty());
     let mut options = crate::advanced::Options {
         http_virtual_hosts: vec!["app.example.test".into()],

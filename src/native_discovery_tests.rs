@@ -57,7 +57,7 @@ fn readiness_preview_is_read_only_and_checks_path_scope() {
 #[test]
 fn legacy_options_and_new_evidence_round_trip_with_bounds() {
     let options: advanced::Options = serde_json::from_value(json!({"tcp":true})).unwrap();
-    assert!(!options.trace_route && !options.local_neighbor && !options.extended_checks);
+    assert!(!options.trace_route && !options.local_neighbor && options.extended_checks);
     assert_eq!(options.trace_port, 33434);
     let request:NewTask=serde_json::from_value(json!({"name":"Too broad","targets":"192.0.2.0/23","ports":"443","advanced":{"trace_route":true}})).unwrap();
     assert!(task_endpoints(&request).is_err());

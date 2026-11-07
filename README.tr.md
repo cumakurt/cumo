@@ -60,7 +60,7 @@ Ortak tipografi, boşluklar, durum adları, formlar ve inceleme panelleri Cumo t
 
 ## Normal ağ taraması
 
-Dört adımlı sihirbaz kapsam, keşif, değerlendirme ve son kontrolü düzenler. Normal taramada zafiyet değerlendirmesi ve Nuclei varsayılan olarak açıktır. Kimlik bilgisi denetimi, AD devam taraması ve ileri düzey müdahaleci işlemler ayrıca seçilir. Servis tanıma keşfin parçasıdır; eski protokol tanıma kapatma alanlarıyla devre dışı bırakılamaz.
+Dört adımlı sihirbaz kapsam, keşif, değerlendirme ve son kontrolü düzenler. Normal taramada zafiyet değerlendirmesi, Nuclei ve salt okunur genişletilmiş protokol denetimleri varsayılan olarak açıktır. Kimlik bilgisi denetimi, AD devam taraması ve ileri düzey müdahaleci işlemler ayrıca seçilir. Genişletilmiş protokol denetimleri sınırlı salt okunur protokol değerlendirmesi ekler; değişiklik, sır çıkarma, komut çalıştırma, kesinti, fuzzing, exploit ve kaba kuvvet sınıfları açıkça seçilmeye devam eder ve anahtar olarak görünür. Servis tanıma keşfin parçasıdır; eski protokol tanıma kapatma alanlarıyla devre dışı bırakılamaz.
 
 Hedefler IP, ana makine adı, aralık, CIDR ve HTTP(S) URL olabilir. URL şeması, açıkça belirtilen port ve yol korunur. Hariç tutmalar sonrasında görev başına en fazla **65.536 hedef kimliği** ve **65.535 TCP portu** seçilebilir. Ana makine adları çözümlenip adreslere sabitlenir; çözümlenen hariç adresler de uygulanır. Link-local IPv6 için arayüz gerekir; IPv6 alt ağı örtük olarak numaralandırılmaz.
 

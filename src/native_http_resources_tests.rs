@@ -155,7 +155,10 @@ fn explicit_resource_requests_are_pinned_and_get_only_selected_metadata_or_polic
 }
 #[test]
 fn scope_is_disabled_by_default_and_cancelled_paths_produce_no_network_request() {
-    let mut options = crate::advanced::Options::default();
+    let mut options = crate::advanced::Options {
+        extended_checks: false,
+        ..Default::default()
+    };
     assert!(options.http_metadata_paths.is_empty());
     options.http_metadata_paths = vec!["/settings.ini.bak".into()];
     assert!(crate::advanced::validate(&options).is_err());

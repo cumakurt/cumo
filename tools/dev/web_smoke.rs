@@ -48,7 +48,10 @@ pub fn run(root: &Path, binary: &Path) -> Result<(), String> {
     assert_eq!(saved["id"], task["id"]);
     assert_eq!(saved["advanced"]["web_scanner"], config);
     assert!(saved["nuclei"].is_null());
-    assert_eq!(saved["advanced"]["extended_checks"], false);
+    // A task created through the generic API inherits the normal-scan defaults,
+    // which now include read-only extended protocol checks. The dedicated Web Scan
+    // launcher still pins this to false because it runs its own bounded engine.
+    assert_eq!(saved["advanced"]["extended_checks"], true);
     let mut invalid = body.clone();
     invalid["assessments"] = json!(false);
     assert!(

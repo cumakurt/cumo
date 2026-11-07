@@ -902,8 +902,11 @@ pub(crate) mod web_scan {
             config.max_path_probes = 8;
         }
         config.validate()?;
+        // The dedicated Web Scan keeps its own bounded native engine and does not
+        // inherit the normal-scan default for extended protocol checks.
         let advanced = crate::advanced::Options {
             web_scanner: config,
+            extended_checks: false,
             ..Default::default()
         };
         crate::advanced::validate(&advanced)?;

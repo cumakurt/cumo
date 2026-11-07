@@ -3,7 +3,10 @@ use super::*;
 use std::io::Write;
 #[test]
 fn literal_echo_scope_has_no_implicit_dns_multicast_or_zone_dependent_destination() {
-    let mut options = crate::advanced::Options::default();
+    let mut options = crate::advanced::Options {
+        extended_checks: false,
+        ..Default::default()
+    };
     assert!(options.socks_echo_target.is_empty());
     options.socks_echo_target = "192.0.2.9:7007".into();
     assert!(crate::advanced::validate(&options).is_err());

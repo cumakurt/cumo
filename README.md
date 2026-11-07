@@ -60,7 +60,7 @@ Shared typography, spacing, status labels, forms and inspection panels use Cumo'
 
 ## Normal network scans
 
-The four-step wizard configures scope, discovery, assessment and review. A normal scan enables vulnerability assessment and Nuclei by default. Credential auditing, AD follow-up and intrusive advanced workflows require explicit selection. Service identification is part of discovery and cannot be disabled through obsolete protocol-detection switches.
+The four-step wizard configures scope, discovery, assessment and review. A normal scan enables vulnerability assessment, Nuclei and the read-only extended protocol checks by default. Credential auditing, AD follow-up and intrusive advanced workflows require explicit selection. Extended protocol checks add bounded read-only protocol assessment; the mutation, secret-extraction, execution, disruption, fuzzing, exploit and brute-force classes stay explicit opt-ins and remain visible as switches. Service identification is part of discovery and cannot be disabled through obsolete protocol-detection switches.
 
 Targets accept IP addresses, hostnames, ranges, CIDRs and HTTP(S) URLs. URL scheme, explicit port and path remain part of scope. After exclusions, a task permits at most **65,536 target identities** and **65,535 TCP ports**. Hostnames are resolved and pinned; resolved exclusions are enforced. Link-local IPv6 requires an interface; Cumo does not enumerate an IPv6 subnet implicitly.
 

@@ -116,7 +116,10 @@ fn absent_advertisement_opt_in_requirements_and_cancellation_never_start_guest_l
         "not_assessed"
     );
     assert!(socket.accept().is_err());
-    let mut options = crate::advanced::Options::default();
+    let mut options = crate::advanced::Options {
+        extended_checks: false,
+        ..Default::default()
+    };
     assert!(!options.afp_guest_inventory);
     options.afp_guest_inventory = true;
     assert!(crate::advanced::validate(&options).is_err());
