@@ -272,7 +272,10 @@ fn quote_context_reflection_is_not_element_markup() {
     assert_eq!(row.outcome, Outcome::Reflected);
     assert_eq!(row.confidence, Confidence::Unconfirmed);
     assert!(row.tests.iter().all(
-        |test| test.payload_present && test.context == Some(super::markup::Context::Attribute)
+        // The added quote detail now labels the enclosing double-quoted attribute; the
+        // previous generic label was `attribute`.
+        |test| test.payload_present
+            && test.context == Some(super::markup::Context::AttributeDoubleQuoted)
     ));
 }
 

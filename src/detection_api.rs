@@ -272,7 +272,7 @@ pub fn dispatch(
             }
             let r: Input = decode(body)?;
             let _busy = begin(store)?;
-            let (finding, rule, observed) = {
+            let (finding, rule, observed, binding) = {
                 let db = store.lock().map_err(|_| "Workspace lock failed")?;
                 let task = db
                     .workspace
@@ -298,7 +298,12 @@ pub fn dispatch(
                 } else {
                     None
                 };
-                (f, rule, task.finished_at.unwrap_or(task.created_at))
+                (
+                    f.clone(),
+                    rule,
+                    task.finished_at.unwrap_or(task.created_at),
+                    crate::scanner::VerificationBinding::from_task(task, &f.host, f.port),
+                )
             };
             let revision = rule
                 .as_ref()
@@ -307,7 +312,7 @@ pub fn dispatch(
                 .map_err(|e| e.to_string())?
                 .unwrap_or("current-catalog-version-check".into());
             let result = if let Some(rule) = &rule {
-                crate::scanner::verify_endpoint(&finding.host, finding.port, rule)
+                crate::scanner::verify_endpoint(&binding, rule)
             } else {
                 crate::scanner::verify_version_candidate(store, &finding)
             };

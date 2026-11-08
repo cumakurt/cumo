@@ -32,8 +32,20 @@ const MARKER_HEX_LEN: usize = 16;
 const MAX_FIELDS: usize = 16;
 const MAX_FIELD_VALUE: usize = 2048;
 const MAX_RESTORE_STEPS: usize = 4;
+/// Maximum accepted RFC 6901 JSON pointer length for a JSON vector.
+const MAX_JSON_POINTER: usize = 512;
+/// Maximum accepted header value length for a header vector.
+const MAX_HEADER_VALUE: usize = 4096;
 /// Transport body bound shared with the native credential transport.
 const MAX_REQUEST_BODY: usize = 8192;
+/// Header vectors may only write these request fields. Framing, authentication and cookie
+/// headers change request semantics or carry secrets, so they are never writable here.
+pub const ALLOWED_HEADERS: [&str; 4] = [
+    "User-Agent",
+    "Referer",
+    "X-Forwarded-For",
+    "X-Requested-With",
+];
 /// Approved writes per declared fixture: one per independent payload.
 pub const WRITES_PER_FIXTURE: usize = 2;
 /// The global name exposed by the existing inert browser oracle.
@@ -55,6 +67,37 @@ impl Encoding {
             Encoding::Json => "application/json",
         }
     }
+}
+
+/// Persistence vector for a declared fixture.
+///
+/// `Form` is the default and preserves the existing body-encoded fixture behavior. `Json` writes
+/// an escaped JSON string at a declared field or RFC 6901 pointer. `Header` writes one allow-listed
+/// request header value and never sends a body. The scan engine currently sends only the default
+/// form vector; JSON and header rendering are available to the confirmation planning layer.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[cfg_attr(not(test), allow(dead_code))]
+pub enum Vector {
+    #[default]
+    Form,
+    Json,
+    Header,
+}
+
+impl Vector {
+    fn is_form(&self) -> bool {
+        *self == Self::Form
+    }
+}
+
+/// One rendered write for a declared vector. It carries request material only; the caller owns
+/// transport and must send it at most once.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[cfg_attr(not(test), allow(dead_code))]
+pub enum RenderedWrite {
+    Body { content_type: String, body: String },
+    Header { name: String, value: String },
 }
 
 /// Local equivalent of the session-runtime mutation permit. The caller owns the one-use window.
@@ -211,6 +254,16 @@ pub struct Fixture {
     pub permit: Permit,
     /// Declared dynamic field that receives the payload.
     pub payload_field: String,
+    /// Persistence vector. Defaults to `Form` so existing declarations stay valid.
+    #[serde(default, skip_serializing_if = "Vector::is_form")]
+    pub vector: Vector,
+    /// Declared RFC 6901 pointer for the JSON vector. When absent the payload is written at the
+    /// top-level `payload_field`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub json_pointer: Option<String>,
+    /// Declared allow-listed header name for the header vector.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub header: Option<String>,
     /// The fixture state may be left as written; no restoration program is required.
     #[serde(default, skip_serializing_if = "is_false")]
     pub disposable: bool,
@@ -229,18 +282,52 @@ impl Fixture {
         {
             return Err("Stored-XSS fixtures require a canonical query-free read-back path".into());
         }
-        self.permit.validate()?;
-        if !field_name(&self.payload_field)
-            || !self
-                .permit
-                .fields
-                .get(&self.payload_field)
-                .is_some_and(Option::is_none)
-        {
-            return Err(
-                "Stored-XSS fixtures require a declared dynamic payload field (`null` value)"
-                    .into(),
-            );
+        match self.vector {
+            Vector::Form => {
+                self.validate_body_vector()?;
+                if self.json_pointer.is_some() {
+                    return Err("JSON pointers require the JSON vector".into());
+                }
+                if self.header.is_some() {
+                    return Err("Declared headers require the header vector".into());
+                }
+            }
+            Vector::Json => {
+                self.validate_body_vector()?;
+                if self.permit.encoding != Encoding::Json {
+                    return Err("Stored-XSS JSON vectors require JSON permit encoding".into());
+                }
+                if let Some(pointer) = &self.json_pointer
+                    && !json_pointer(pointer)
+                {
+                    return Err("Stored-XSS JSON vectors require a bounded RFC 6901 pointer".into());
+                }
+                if self.header.is_some() {
+                    return Err("Stored-XSS JSON vectors do not declare request headers".into());
+                }
+            }
+            Vector::Header => {
+                if !crate::web_sessions::valid_path(&self.permit.path)
+                    || !self.permit.fields.is_empty()
+                {
+                    return Err(
+                        "Stored-XSS header vectors require a scoped write path without a body declaration"
+                            .into(),
+                    );
+                }
+                if canonical_header(self.header.as_deref().unwrap_or_default()).is_none() {
+                    return Err(format!(
+                        "Stored-XSS header vectors require one allow-listed header ({})",
+                        ALLOWED_HEADERS.join(", ")
+                    ));
+                }
+                if !field_name(&self.payload_field) {
+                    return Err("Stored-XSS header vectors require a bounded payload label".into());
+                }
+                if self.json_pointer.is_some() {
+                    return Err("JSON pointers require the JSON vector".into());
+                }
+            }
         }
         if self.restoration.len() > MAX_RESTORE_STEPS
             || (!self.disposable && self.restoration.is_empty())
@@ -256,6 +343,175 @@ impl Fixture {
         }
         Ok(())
     }
+
+    fn validate_body_vector(&self) -> Result<(), String> {
+        self.permit.validate()?;
+        if !field_name(&self.payload_field)
+            || !self
+                .permit
+                .fields
+                .get(&self.payload_field)
+                .is_some_and(Option::is_none)
+        {
+            return Err(
+                "Stored-XSS fixtures require a declared dynamic payload field (`null` value)"
+                    .into(),
+            );
+        }
+        Ok(())
+    }
+
+    /// Render the declared vector for one payload. Returns `None` for an invalid configuration or
+    /// a payload that cannot be represented safely (control bytes, header outside the allow-list).
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub fn render_payload(&self, payload: &str) -> Option<RenderedWrite> {
+        match self.vector {
+            Vector::Form => self
+                .permit
+                .render(&self.payload_field, payload)
+                .map(|(content_type, body)| RenderedWrite::Body { content_type, body }),
+            Vector::Json => self.render_json(payload),
+            Vector::Header => self.render_header(payload),
+        }
+    }
+
+    fn render_json(&self, payload: &str) -> Option<RenderedWrite> {
+        if self.permit.encoding != Encoding::Json || !field_value(payload) {
+            return None;
+        }
+        let pointer = match &self.json_pointer {
+            Some(pointer) if json_pointer(pointer) => pointer.clone(),
+            Some(_) => return None,
+            None => format!("/{}", escape_pointer_token(&self.payload_field)),
+        };
+        // Fixed fields keep their declared string type. The payload always arrives as a JSON
+        // string so serde_json performs the escaping rather than string concatenation.
+        let mut document = serde_json::Map::new();
+        for (name, value) in &self.permit.fields {
+            if name == &self.payload_field {
+                continue;
+            }
+            document.insert(
+                name.clone(),
+                serde_json::Value::String(value.clone().unwrap_or_default()),
+            );
+        }
+        let mut document = serde_json::Value::Object(document);
+        set_json_pointer(
+            &mut document,
+            &pointer,
+            serde_json::Value::String(payload.into()),
+        )?;
+        let body = serde_json::to_string(&document).ok()?;
+        (body.len() <= MAX_REQUEST_BODY).then(|| RenderedWrite::Body {
+            content_type: Encoding::Json.content_type().into(),
+            body,
+        })
+    }
+
+    fn render_header(&self, payload: &str) -> Option<RenderedWrite> {
+        let name = canonical_header(self.header.as_deref()?)?;
+        if !header_value(payload) {
+            return None;
+        }
+        Some(RenderedWrite::Header {
+            name: name.into(),
+            value: payload.into(),
+        })
+    }
+}
+
+fn canonical_header(value: &str) -> Option<&'static str> {
+    ALLOWED_HEADERS
+        .iter()
+        .copied()
+        .find(|allowed| value.eq_ignore_ascii_case(allowed))
+}
+
+/// A header value must stay a single printable HTTP field value: no CR, LF, NUL or other control
+/// characters, and a bounded length.
+fn header_value(value: &str) -> bool {
+    !value.is_empty() && value.len() <= MAX_HEADER_VALUE && !value.chars().any(char::is_control)
+}
+
+/// RFC 6901 pointer validation. Array indices are not modelled; every segment must be a bounded
+/// object key with valid `~0`/`~1` escapes and no control characters.
+fn json_pointer(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= MAX_JSON_POINTER
+        && value.starts_with('/')
+        && value.split('/').skip(1).all(pointer_segment)
+}
+
+fn pointer_segment(segment: &str) -> bool {
+    let bytes = segment.as_bytes();
+    let mut index = 0;
+    while index < bytes.len() {
+        match bytes[index] {
+            b'~' => {
+                if !matches!(bytes.get(index + 1), Some(b'0') | Some(b'1')) {
+                    return false;
+                }
+                index += 2;
+            }
+            byte if byte < 0x20 || byte == 0x7f => return false,
+            _ => index += 1,
+        }
+    }
+    true
+}
+
+fn decode_pointer_segment(segment: &str) -> String {
+    let mut decoded = String::with_capacity(segment.len());
+    let mut characters = segment.chars();
+    while let Some(character) = characters.next() {
+        if character != '~' {
+            decoded.push(character);
+            continue;
+        }
+        match characters.next() {
+            Some('0') => decoded.push('~'),
+            Some('1') => decoded.push('/'),
+            Some(other) => {
+                decoded.push('~');
+                decoded.push(other);
+            }
+            None => decoded.push('~'),
+        }
+    }
+    decoded
+}
+
+fn escape_pointer_token(value: &str) -> String {
+    value.replace('~', "~0").replace('/', "~1")
+}
+
+/// Write `value` at `pointer`, creating intermediate objects. A pointer that traverses an
+/// existing non-object value is rejected rather than silently replacing the declared document.
+fn set_json_pointer(
+    root: &mut serde_json::Value,
+    pointer: &str,
+    value: serde_json::Value,
+) -> Option<()> {
+    let segments = pointer
+        .split('/')
+        .skip(1)
+        .map(decode_pointer_segment)
+        .collect::<Vec<_>>();
+    let (last, parents) = segments.split_last()?;
+    let mut current = root;
+    for segment in parents {
+        let object = current.as_object_mut()?;
+        if !object.contains_key(segment) {
+            object.insert(
+                segment.clone(),
+                serde_json::Value::Object(serde_json::Map::new()),
+            );
+        }
+        current = object.get_mut(segment)?;
+    }
+    current.as_object_mut()?.insert(last.clone(), value);
+    Some(())
 }
 
 /// One-use write window for a declared fixture. Each grant is consumed exactly once and is never
@@ -327,6 +583,16 @@ pub fn contains_marker(body: &[u8], marker: &str) -> bool {
         && body
             .windows(marker.len())
             .any(|window| window == marker.as_bytes())
+}
+
+/// Persistence requires the exact marker in two independent read-back fetches. A marker observed
+/// after a single fetch is a stored reflection, not confirmation; evaluation additionally requires
+/// both oracle executions and satisfied restoration.
+#[cfg_attr(not(test), allow(dead_code))]
+pub fn marker_persisted(read_backs: &[&[u8]], marker: &str) -> bool {
+    read_backs.len() >= 2
+        && contains_marker(read_backs[0], marker)
+        && contains_marker(read_backs[1], marker)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -1059,6 +1325,162 @@ mod tests {
             mutate(&mut forged.rows[0]);
             assert!(forged.validate(|_| true).is_err());
         }
+    }
+
+    fn json_vector_fixture() -> Fixture {
+        serde_json::from_value(serde_json::json!({
+            "read_path": "/items",
+            "vector": "json",
+            "json_pointer": "/item/body",
+            "permit": {
+                "path": "/items",
+                "encoding": "json",
+                "fields": {"body": null, "kind": "note"}
+            },
+            "payload_field": "body",
+            "disposable": true
+        }))
+        .unwrap()
+    }
+
+    fn header_vector_fixture(header: Option<&str>) -> Fixture {
+        let mut value = serde_json::json!({
+            "read_path": "/profile",
+            "vector": "header",
+            "permit": {"path": "/profile", "encoding": "form", "fields": {}},
+            "payload_field": "agent",
+            "disposable": true
+        });
+        if let Some(header) = header {
+            value["header"] = serde_json::json!(header);
+        }
+        serde_json::from_value(value).unwrap()
+    }
+
+    #[test]
+    fn json_vector_renders_a_declared_pointer_and_preserves_types() {
+        let fixture = json_vector_fixture();
+        fixture.validate().unwrap();
+        let RenderedWrite::Body { content_type, body } = fixture.render_payload("a\"b<c>").unwrap()
+        else {
+            panic!("JSON vector must render a body");
+        };
+        assert_eq!(content_type, "application/json");
+        let document: serde_json::Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(document["item"]["body"], "a\"b<c>");
+        assert_eq!(document["kind"], "note");
+        assert!(document["kind"].is_string());
+        assert!(body.contains("\\\""));
+
+        let mut top_level = json_vector_fixture();
+        top_level.json_pointer = None;
+        top_level.validate().unwrap();
+        let RenderedWrite::Body { body, .. } = top_level.render_payload("value").unwrap() else {
+            panic!("JSON vector must render a body");
+        };
+        let document: serde_json::Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(document["body"], "value");
+        assert_eq!(document["kind"], "note");
+    }
+
+    #[test]
+    fn header_vector_writes_only_allow_listed_single_line_values() {
+        let fixture = header_vector_fixture(Some("user-agent"));
+        fixture.validate().unwrap();
+        let RenderedWrite::Header { name, value } = fixture
+            .render_payload("<img src=x onerror=cumoXss('m')>")
+            .unwrap()
+        else {
+            panic!("header vector must render a header");
+        };
+        assert_eq!(name, "User-Agent");
+        assert_eq!(value, "<img src=x onerror=cumoXss('m')>");
+
+        let long = "a".repeat(MAX_HEADER_VALUE + 1);
+        for payload in ["a\r\nb", "a\rb", "a\nb", "a\0b", "", long.as_str()] {
+            assert!(
+                fixture.render_payload(payload).is_none(),
+                "header value accepted {payload:?}"
+            );
+        }
+
+        let unsupported = header_vector_fixture(Some("Authorization"));
+        assert!(unsupported.validate().is_err());
+        assert!(unsupported.render_payload("value").is_none());
+        let undeclared = header_vector_fixture(None);
+        assert!(undeclared.validate().is_err());
+        assert!(undeclared.render_payload("value").is_none());
+    }
+
+    #[test]
+    fn vector_configuration_rejects_cross_vector_options() {
+        let mut pointer = json_vector_fixture();
+        pointer.json_pointer = Some("item/body".into());
+        assert!(pointer.validate().is_err());
+        pointer.json_pointer = Some("/item/~2body".into());
+        assert!(pointer.validate().is_err());
+        pointer.json_pointer = Some("/item/body".into());
+        pointer.permit.encoding = Encoding::Form;
+        assert!(pointer.validate().is_err());
+
+        let form = fixture();
+        let mut form_with_pointer = form.clone();
+        form_with_pointer.json_pointer = Some("/body".into());
+        assert!(form_with_pointer.validate().is_err());
+        let mut form_with_header = form;
+        form_with_header.header = Some("User-Agent".into());
+        assert!(form_with_header.validate().is_err());
+
+        let mut header_with_body = header_vector_fixture(Some("Referer"));
+        header_with_body
+            .permit
+            .fields
+            .insert("fixed".into(), Some("value".into()));
+        assert!(header_with_body.validate().is_err());
+    }
+
+    #[test]
+    fn persistence_requires_the_exact_marker_from_a_second_fetch() {
+        let marker = "0123456789abcdef";
+        let first = format!("<div>{marker}</div>");
+        let second = format!("<div>{marker}</div>");
+        assert!(marker_persisted(
+            &[first.as_bytes(), second.as_bytes()],
+            marker
+        ));
+        assert!(!marker_persisted(&[first.as_bytes()], marker));
+        assert!(!marker_persisted(
+            &[first.as_bytes(), b"<div>stable</div>"],
+            marker
+        ));
+        assert!(!marker_persisted(
+            &[b"<div>stable</div>", b"<div>stable</div>"],
+            marker
+        ));
+        assert!(!marker_persisted(
+            &[first.as_bytes(), second.as_bytes()],
+            "different"
+        ));
+
+        // Storage alone is never confirmation: both markers must also execute.
+        let marker_only = evaluate(&candidate(
+            vec![stored(true, false), stored(true, false)],
+            Restoration::Succeeded,
+        ));
+        assert_ne!(marker_only.confidence, Confidence::Confirmed);
+    }
+
+    #[test]
+    fn form_vector_preserves_existing_render_behavior() {
+        let fixture = fixture();
+        fixture.validate().unwrap();
+        assert_eq!(
+            fixture.render_payload("payload"),
+            Some(RenderedWrite::Body {
+                content_type: "application/x-www-form-urlencoded".into(),
+                body: "body=payload&csrf=fixed-token".into(),
+            })
+        );
     }
 
     #[test]

@@ -5,6 +5,8 @@ use crate::{
     store::{Store, now},
 };
 use serde_json::{Value, json};
+use std::collections::BTreeSet;
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
 static SEQUENCE: AtomicU64 = AtomicU64::new(1);
 fn identifier() -> String {
@@ -245,6 +247,51 @@ fn record_finding_recheck(
     }))
 }
 
+/// Maximum concurrent finding rechecks across all workspaces in this process.
+const MAX_IN_FLIGHT_RECHECKS: usize = 64;
+static IN_FLIGHT_RECHECKS: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
+
+/// Process-wide recheck identity: workspace directory, task and finding.
+///
+/// Two requests that resolve to the same finding must not verify concurrently;
+/// distinct findings stay independent.
+fn recheck_key(directory: &std::path::Path, task_id: &str, finding_id: &str) -> String {
+    format!("{}\0{task_id}\0{finding_id}", directory.display())
+}
+
+/// Releases its recheck registration on every exit path, including a panic.
+#[derive(Debug)]
+struct RecheckInFlight {
+    key: String,
+}
+
+impl RecheckInFlight {
+    fn acquire(key: String) -> Result<Self, String> {
+        let mut in_flight = IN_FLIGHT_RECHECKS
+            .lock()
+            .map_err(|_| "Recheck registry lock was poisoned; restart Cumo")?;
+        if in_flight.contains(&key) {
+            return Err("A verification for this finding is already running".into());
+        }
+        if in_flight.len() >= MAX_IN_FLIGHT_RECHECKS {
+            return Err("Server is busy with verification work; retry shortly".into());
+        }
+        in_flight.insert(key.clone());
+        Ok(Self { key })
+    }
+}
+
+impl Drop for RecheckInFlight {
+    fn drop(&mut self) {
+        // A poisoned registry must still release this entry; callers report the
+        // poisoning themselves when they next acquire.
+        let mut in_flight = IN_FLIGHT_RECHECKS
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        in_flight.remove(&self.key);
+    }
+}
+
 /// One bounded recheck of a recorded finding against its recorded location.
 ///
 /// Validation uses the workspace binding and the existing assurance policy.
@@ -252,7 +299,14 @@ fn record_finding_recheck(
 /// target, no credential and no inventory mutation. A completed attempt always
 /// appends a history event; transport failures become `inconclusive`.
 fn finding_recheck(store: &SharedStore, task_id: &str, finding_id: &str) -> Result<Value, String> {
-    let (host, port, finding_type, rule, prior_evidence) = {
+    // Registration happens before any transport work and is released by Drop on
+    // success, validation failure, transport failure or panic.
+    let key = {
+        let db = store.lock().map_err(|_| "Workspace lock failed")?;
+        recheck_key(db.directory(), task_id, finding_id)
+    };
+    let _in_flight = RecheckInFlight::acquire(key)?;
+    let (finding_type, rule, prior_evidence, binding) = {
         let db = store.lock().map_err(|_| "Workspace lock failed")?;
         let task = db
             .workspace
@@ -310,11 +364,10 @@ fn finding_recheck(store: &SharedStore, task_id: &str, finding_id: &str) -> Resu
             )
         };
         (
-            finding.host.clone(),
-            finding.port,
             finding.finding_type.clone(),
             rule,
             finding.evidence.clone(),
+            crate::scanner::VerificationBinding::from_task(task, &finding.host, finding.port),
         )
     };
     // At most one bounded verification transport; errors are outcomes, not losses.
@@ -369,7 +422,7 @@ fn finding_recheck(store: &SharedStore, task_id: &str, finding_id: &str) -> Resu
         crate::scanner::verify_version_candidate(store, &finding)
     } else {
         let rule = rule.expect("rule resolved above for exposure observations");
-        crate::scanner::verify_endpoint(&host, port, &rule)
+        crate::scanner::verify_endpoint(&binding, &rule)
     };
     let (outcome, digest_source) = match attempt {
         Ok((true, evidence)) => (RecheckOutcome::Confirmed, evidence),
@@ -1636,8 +1689,12 @@ pub fn dispatch(
                     .iter()
                     .find(|task| task.id == id)
                     .ok_or("Task not found")?;
+                let mut task_value = workspace_task_value(task, &db, true)?;
+                if let Some(page) = workspace_page(query)? {
+                    apply_workspace_page(&mut task_value, page);
+                }
                 return Ok(json!({
-                    "task": workspace_task_value(task, &db, true)?,
+                    "task": task_value,
                     "events": db.workspace.events.iter().filter(|event| crate::task_log::belongs(&event.message, &task.id)).collect::<Vec<_>>()
                 }));
             }
@@ -1797,6 +1854,33 @@ pub fn dispatch(
                         "planned_scan_requests":crate::poc::plan(rule, crate::poc::Phase::Scan).map(|steps| steps.len()).ok()})
                 }).collect::<Vec<_>>()
             })),
+            "/api/state/revision" => Ok(json!({
+                "revision": db.revision(),
+                "tasks": db.workspace.tasks.len()
+            })),
+            "/api/state?view=summary" => {
+                let mut settings =
+                    serde_json::to_value(&db.workspace.settings).map_err(|e| e.to_string())?;
+                if let Some(proxy) = settings.get("http_proxy").and_then(|v| v.as_str()) {
+                    settings["http_proxy"] = json!(crate::net_policy::redact_http_proxy(proxy));
+                }
+                // Lightweight poll view: metadata and cheap per-task counts only.
+                // Events are already bounded to the workspace tail.
+                Ok(json!({
+                    "version": db.workspace.version,
+                    "settings": settings,
+                    "revision": db.revision(),
+                    "tasks": db.workspace.tasks.iter().map(workspace_summary_task_value).collect::<Vec<_>>(),
+                    "events": db.workspace.events,
+                    "custom_rules": db.workspace.custom_rules,
+                    "operations_status": {
+                        "alerts": db.workspace.operations.alerts.iter().filter(|a| !a.acknowledged).count(),
+                        "monitors": db.workspace.operations.monitors.iter().filter(|m| m.enabled).count(),
+                    },
+                    "nvd_imported_at": db.workspace.nvd_imported_at,
+                    "kev_imported_at": db.workspace.kev_imported_at,
+                }))
+            }
             "/api/state" | "/api/state?view=workspace" => {
                 let mut settings =
                     serde_json::to_value(&db.workspace.settings).map_err(|e| e.to_string())?;
@@ -1813,6 +1897,7 @@ pub fn dispatch(
                     .collect::<Result<Vec<_>, String>>()?;
                 let mut value = json!({
                     "version": db.workspace.version, "settings": settings,
+                    "revision": db.revision(),
                     "tasks": tasks, "events": db.workspace.events,
                     "custom_rules": db.workspace.custom_rules,
                     "operations_status":{"alerts":db.workspace.operations.alerts.iter().filter(|a|!a.acknowledged).count(),"monitors":db.workspace.operations.monitors.iter().filter(|m|m.enabled).count()},
@@ -2080,6 +2165,39 @@ pub fn dispatch(
     } else {
         Vec::new()
     };
+    // Task commands own their transactional path: pause/resume/stop use a narrow
+    // field journal, while rerun/append/delete take a full snapshot. Running them
+    // inside the outer `change` would clone the whole workspace needlessly and
+    // nest two commits.
+    if let Some((id, action)) = path
+        .strip_prefix("/api/tasks/")
+        .and_then(|tail| tail.split_once('/'))
+        && !id.is_empty()
+        && !action.is_empty()
+        && !action.contains('/')
+    {
+        let result = crate::task_commands::apply(&mut db, id, action);
+        if result.is_ok() {
+            if ["delete", "rerun", "stop"].contains(&action) {
+                db.web_sessions.revoke_task(id);
+            }
+            if action == "delete" {
+                db.scan_controls.remove(id);
+            }
+            if let Some(control) = db.scan_controls.get(id) {
+                let status = db
+                    .workspace
+                    .tasks
+                    .iter()
+                    .find(|task| task.id == id)
+                    .map(|task| task.status.as_str())
+                    .unwrap_or("stopped");
+                control.signal(status);
+            }
+            db.remove_unreferenced_screenshots(&stale_screenshots);
+        }
+        return result;
+    }
     let result=db.change(|db| {
         if let Some(rest) = path.strip_prefix("/api/dictionaries/") {
             return update_dictionary(db, rest, body);
@@ -2157,7 +2275,10 @@ pub fn dispatch(
             crate::net_policy::validate_interface_name(&network_interface)?;
             crate::net_policy::validate_http_proxy(&http_proxy)?;
             let nuclei=if request.nuclei.unwrap_or(db.workspace.settings.nuclei.enabled) {Some(db.workspace.settings.nuclei.clone())} else {None};
-            db.workspace.tasks.insert(0,Task{scan_tuning:None,web_scan:request.web_scan,safe_discovery:request.safe_discovery.clone(),nuclei,nuclei_report:Default::default(),id:id.clone(),name:request.name.trim().into(),targets:request.targets,ports:request.ports,exclusions:request.exclusions,status:"queued".into(),created_at:now(),scheduled_at:request.scheduled_at,finished_at:None,checked:0,total,assets:vec![],findings:vec![],error:None,phase:"discovery".into(),discovery_mode:String::new(),random_scan_ip,deep_analysis,advanced:request.advanced,audit:request.audit,rule_ids:None,custom_rule_snapshot:db.workspace.custom_rules.clone(),assessments,append_mode:false,network_interface,http_proxy});
+            let mut audit=request.audit;
+            // Freeze the credential workflow now; the secret vector is cleared on stop.
+            audit.credential_mode=crate::auth::classify_credential_mode(&audit).into();
+            db.workspace.tasks.insert(0,Task{scan_tuning:None,web_scan:request.web_scan,safe_discovery:request.safe_discovery.clone(),nuclei,nuclei_report:Default::default(),id:id.clone(),name:request.name.trim().into(),targets:request.targets,ports:request.ports,exclusions:request.exclusions,status:"queued".into(),created_at:now(),scheduled_at:request.scheduled_at,finished_at:None,checked:0,total,assets:vec![],findings:vec![],error:None,phase:"discovery".into(),discovery_mode:String::new(),random_scan_ip,deep_analysis,advanced:request.advanced,audit,rule_ids:None,custom_rule_snapshot:db.workspace.custom_rules.clone(),assessments,append_mode:false,network_interface,http_proxy});
             if let Some(config)=request.safe_discovery {db.workspace.safe_scans.insert(id.clone(),config);}
             if request.ad_discovery {let task=&db.workspace.tasks[0];db.workspace.ad_discoveries.insert(id.clone(),crate::ad_discovery::Job{task_id:id.clone(),status:"waiting_scan".into(),scope:task.targets.clone(),exclusions:task.exclusions.clone(),..Default::default()});}
             db.event(format!("Task created: {id}"));Ok(json!({"id":id}))
@@ -2290,7 +2411,7 @@ pub fn dispatch(
                                 capture.width=None; capture.height=None;
                             }
                         }
-                        if service.web_pages.len()>2 {return Err("A service can contain at most two web endpoints".into());}
+                        if service.web_pages.len()>crate::web::MAX_WEB_PAGES {return Err(format!("A service can contain at most {} web endpoints",crate::web::MAX_WEB_PAGES));}
                         for page in &mut service.web_pages {
                             if !crate::web::valid_page(page, &asset.host, service.port) {return Err("Invalid imported web endpoint".into());}
                             if page.screenshot.take().is_some() {page.screenshot_error=Some("Screenshot files are not included in JSON backups; run a new port analysis to capture again".into());}
@@ -2303,71 +2424,35 @@ pub fn dispatch(
                 }
                 if task.findings.iter().any(|f|! ["critical","high","medium","low","info"].contains(&f.severity.as_str()) || !["open","reviewed","accepted","resolved","not_applicable"].contains(&f.status.as_str()) || f.evidence.len()>16000 || f.title.len()>300 || f.references.len()>8 || f.references.iter().any(|url|url.len()>2048 || !(url.starts_with("https://")||url.starts_with("http://"))) || f.cvss_score.is_some_and(|score|!score.is_finite()||!(0.0..=10.0).contains(&score)) || f.history.len()>64 || f.history.iter().any(|event| !["observed","status_changed","intelligence_reassessment",crate::model::FINDING_RECHECK_ACTION].contains(&event.action.as_str()) || !["open","reviewed","accepted","resolved","not_applicable"].contains(&event.status.as_str()) || event.evidence.len()>16000)) {return Err("Invalid imported finding".into());}
                 crate::nuclei::validate_report(&task.nuclei_report)?;
-                task.nuclei=None;task.id=identifier();task.status="imported".into();task.error=None;task.audit.passwords.clear();
+                task.nuclei=None;task.id=identifier();task.status="imported".into();task.error=None;
+                task.audit.credential_mode=crate::auth::classify_imported_credential_mode(&task.audit).into();
+                task.audit.passwords.clear();
             }
             let count=tasks.len();crate::operations::register_imports(&mut db.workspace,&tasks);db.workspace.tasks.splice(0..0,tasks);db.event(format!("Imported {count} tasks; no scan started"));Ok(json!({"imported":count}))
         },
         _=> {
             let parts:Vec<_>=path.split('/').collect();
             if parts.len()!=5 || parts[1]!="api" || parts[2]!="tasks" {return Err("Route not found".into());}
-            let id=parts[3];let action=parts[4];
-            if ["rerun","delete"].contains(&action) && db.active_tasks.contains(id) {
-                return Err("The scan is still stopping. Wait for in-flight connections to finish".into());
-            }
-            if action == "rerun" || action == "append" {
-                let task = db.workspace.tasks.iter().find(|task| task.id == id).ok_or("Task not found")?;
-                crate::rules::validate_selection(task.rule_ids.as_deref(), &task.custom_rule_snapshot)?;
-                crate::scan_policy::task(&db.workspace.assurance.policy,task,None)?;
-            }
-            let task=task_mut(db,id)?;
-            match action {
-                "pause" if task.status=="running"=>task.status="paused".into(),
-                "resume" if task.status=="paused"=>task.status="running".into(),
-                "stop" if ["queued","running","paused"].contains(&task.status.as_str())=>{
-                    task.status="stopped".into();
-                    task.phase="stopped".into();
-                    task.audit.passwords.clear();
-                    task.finished_at=Some(now());
-                    task.append_mode=false;
-                    // Surface Nuclei stop immediately so the UI does not keep a stale "running" report.
-                    if matches!(task.nuclei_report.status.as_str(), "running" | "queued") {
-                        task.nuclei_report.status="stopped".into();
-                        task.nuclei_report.finished_at=Some(now());
-                        if task.nuclei_report.error.as_ref().is_none_or(String::is_empty) {
-                            task.nuclei_report.error=Some("Nuclei scan stopped".into());
-                        }
-                    }
-                },
-                "rerun" if !["queued","running","paused"].contains(&task.status.as_str())=> {
-                    if task.audit.enabled && task.audit.passwords.is_empty() && !crate::auth::uses_bundled_dictionary(&task.audit) {return Err("Credential passwords are not retained. Create a new scan and supply the credential list again".into());}
-                    task.nuclei_report=Default::default();task.status="queued".into();task.phase="discovery".into();task.scheduled_at=0;task.checked=0;task.assets.clear();task.findings.clear();task.error=None;task.finished_at=None;task.append_mode=false;
-                },
-                "append" if !["queued","running","paused"].contains(&task.status.as_str())=> {
-                    if task.audit.enabled && task.audit.passwords.is_empty() && !crate::auth::uses_bundled_dictionary(&task.audit) {return Err("Credential passwords are not retained. Create a new scan and supply the credential list again".into());}
-                    task.nuclei_report=Default::default();task.status="queued".into();task.phase="discovery".into();task.scheduled_at=0;task.checked=0;task.error=None;task.finished_at=None;task.append_mode=true;
-                },
-                "delete" if !["running","paused"].contains(&task.status.as_str())=>db.workspace.tasks.retain(|t|t.id!=id),
-                _=>return Err("Action is not available for the task's current state".into()),
-            }
-            if action=="rerun" || action=="append" {
-                db.workspace.task_logs.entry(id.into()).or_default().reset();db.workspace.assurance.coverage.remove(id);
-                if let Some(job)=db.workspace.ad_discoveries.get_mut(id) {
-                    *job=crate::ad_discovery::Job {task_id:job.task_id.clone(),scope:job.scope.clone(),exclusions:job.exclusions.clone(),status:"waiting_scan".into(),..Default::default()};
-                }
-            }
-            if action=="delete" {db.workspace.task_logs.remove(id);}
-            if ["delete","rerun","stop"].contains(&action) {db.web_sessions.revoke_task(id);}
-
-            db.event(format!("Task {action}: {id}"));Ok(json!({"ok":true}))
+            crate::task_commands::apply(db, parts[3], parts[4])
         }
         }
     });
-    if result.is_ok() {
-        if let Some(id) = path
+    if result.is_ok()
+        && let Some((id, action)) = path
             .strip_prefix("/api/tasks/")
-            .and_then(|tail| tail.split_once('/').map(|(id, _)| id))
-            && let Some(control) = db.scan_controls.get(id)
-        {
+            .and_then(|tail| tail.split_once('/'))
+    {
+        // Session revocation is an irreversible runtime action; perform it only
+        // after the persistent task mutation has committed.
+        if ["delete", "rerun", "stop"].contains(&action) {
+            db.web_sessions.revoke_task(id);
+        }
+        if action == "delete" {
+            // A deleted task has no execution left; drop its runtime controller
+            // instead of retaining progress previews for the process lifetime.
+            db.scan_controls.remove(id);
+        }
+        if let Some(control) = db.scan_controls.get(id) {
             let status = db
                 .workspace
                 .tasks
@@ -2415,6 +2500,75 @@ fn update_dictionary(db: &mut Store, rest: &str, body: &[u8]) -> Result<Value, S
         }
         _ => Err("Route not found".into()),
     }
+}
+
+/// Upper bound for assets or findings in one paged task-detail response.
+const MAX_TASK_DETAIL_PAGE: usize = 1000;
+
+/// Parse optional `offset`/`limit` pagination for `/api/tasks/{id}/workspace`.
+/// An empty query keeps the historical unbounded response.
+fn workspace_page(query: &str) -> Result<Option<(usize, usize)>, String> {
+    if query.is_empty() {
+        return Ok(None);
+    }
+    let mut offset = 0usize;
+    let mut limit = MAX_TASK_DETAIL_PAGE;
+    for part in query.split('&').filter(|part| !part.is_empty()) {
+        let (key, value) = part.split_once('=').ok_or("Invalid task workspace query")?;
+        let value: usize = value.parse().map_err(|_| "Invalid task workspace query")?;
+        match key {
+            "offset" => offset = value,
+            "limit" => limit = value.min(MAX_TASK_DETAIL_PAGE),
+            _ => return Err("Invalid task workspace query".into()),
+        }
+    }
+    Ok(Some((offset, limit)))
+}
+
+fn apply_workspace_page(value: &mut Value, (offset, limit): (usize, usize)) {
+    for key in ["assets", "findings"] {
+        let Some(array) = value.get_mut(key).and_then(Value::as_array_mut) else {
+            continue;
+        };
+        let total = array.len();
+        *array = array.iter().skip(offset).take(limit).cloned().collect();
+        value["pagination"][key] = json!({
+            "offset": offset,
+            "limit": limit,
+            "total": total,
+        });
+    }
+}
+
+/// Task projection for `GET /api/state?view=summary`: status/progress fields and
+/// cheap counts, without assets, findings, or web-scan detail.
+fn workspace_summary_task_value(task: &crate::model::Task) -> Value {
+    let service_count: usize = task.assets.iter().map(|asset| asset.services.len()).sum();
+    let open_finding_count = task
+        .findings
+        .iter()
+        .filter(|finding| finding.status == "open")
+        .count();
+    json!({
+        "id": task.id,
+        "name": task.name,
+        "targets": task.targets,
+        "ports": task.ports,
+        "status": task.status,
+        "phase": task.phase,
+        "checked": task.checked,
+        "total": task.total,
+        "created_at": task.created_at,
+        "scheduled_at": task.scheduled_at,
+        "finished_at": task.finished_at,
+        "error": task.error,
+        "append_mode": task.append_mode,
+        "web_scan": task.web_scan,
+        "asset_count": task.assets.len(),
+        "service_count": service_count,
+        "finding_count": task.findings.len(),
+        "open_finding_count": open_finding_count,
+    })
 }
 
 fn workspace_task_value(
@@ -2480,6 +2634,58 @@ mod tests {
         let directory = std::env::temp_dir().join(format!("cumo-rule-api-{}", identifier()));
         let store = Arc::new(Mutex::new(Store::open(&directory).unwrap()));
         (directory, store)
+    }
+
+    #[test]
+    fn recheck_in_flight_registry_deduplicates_and_releases() {
+        let directory = std::path::Path::new("/fixture/workspace");
+        let key = recheck_key(directory, "task-guard", "finding-guard");
+        let first = RecheckInFlight::acquire(key.clone()).unwrap();
+        assert_eq!(
+            RecheckInFlight::acquire(key.clone()).unwrap_err().as_str(),
+            "A verification for this finding is already running"
+        );
+        // A different finding is independent while the first is in flight.
+        let different_key = recheck_key(directory, "task-guard", "finding-other");
+        let different = RecheckInFlight::acquire(different_key).unwrap();
+        drop(first);
+        // Dropping the guard releases the key for the next attempt.
+        let _reacquired = RecheckInFlight::acquire(key).unwrap();
+        drop(different);
+    }
+
+    #[test]
+    fn recheck_in_flight_registry_enforces_its_bound() {
+        let directory = std::path::Path::new("/fixture/bound");
+        let mut held = Vec::new();
+        let mut index = 0;
+        while IN_FLIGHT_RECHECKS.lock().unwrap().len() < MAX_IN_FLIGHT_RECHECKS {
+            let key = recheck_key(directory, "task-bound", &format!("finding-{index}"));
+            held.push(RecheckInFlight::acquire(key).unwrap());
+            index += 1;
+            assert!(
+                index < MAX_IN_FLIGHT_RECHECKS * 2,
+                "registry did not reach its bound"
+            );
+        }
+        let overflow = recheck_key(directory, "task-bound", "finding-overflow");
+        assert_eq!(
+            RecheckInFlight::acquire(overflow).unwrap_err().as_str(),
+            "Server is busy with verification work; retry shortly"
+        );
+        held.clear();
+        let _reacquired =
+            RecheckInFlight::acquire(recheck_key(directory, "task-bound", "finding-0")).unwrap();
+    }
+
+    fn fixture_asset(host: &str) -> Asset {
+        Asset {
+            host: host.into(),
+            services: vec![fixture_service(80)],
+            notes: String::new(),
+            tags: String::new(),
+            discovery: Default::default(),
+        }
     }
 
     #[test]
@@ -2961,6 +3167,117 @@ mod tests {
                 .all(|finding| finding.status == "reviewed")
         );
         drop(db);
+        drop(store);
+        fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn state_revision_advances_with_committed_workspace_changes() {
+        let (directory, store) = rule_test_store();
+        let first = dispatch(&store, "GET", "/api/state/revision", b"").unwrap();
+        let revision = first["revision"].as_u64().unwrap();
+        store
+            .lock()
+            .unwrap()
+            .change(|db| {
+                db.event("Revision fixture".into());
+                Ok(())
+            })
+            .unwrap();
+        let second = dispatch(&store, "GET", "/api/state/revision", b"").unwrap();
+        assert!(second["revision"].as_u64().unwrap() > revision);
+        let state = dispatch(&store, "GET", "/api/state", b"").unwrap();
+        assert_eq!(state["revision"], second["revision"]);
+        drop(store);
+        fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn summary_state_view_omits_detail_and_reports_counts() {
+        let (directory, store) = rule_test_store();
+        let created = dispatch(&store, "POST", "/api/tasks", br#"{"name":"Summary","targets":"192.0.2.1","ports":"80","nuclei":false,"assessments":false}"#).unwrap();
+        let id = created["id"].as_str().unwrap().to_owned();
+        {
+            let mut db = store.lock().unwrap();
+            let task = db
+                .workspace
+                .tasks
+                .iter_mut()
+                .find(|task| task.id == id)
+                .unwrap();
+            task.assets.push(fixture_asset("192.0.2.1"));
+            task.assets.push(fixture_asset("192.0.2.2"));
+            task.findings.push(fixture_finding("f-open", "open"));
+            task.findings
+                .push(fixture_finding("f-reviewed", "reviewed"));
+        }
+        let summary = dispatch(&store, "GET", "/api/state?view=summary", b"").unwrap();
+        let summary_task = &summary["tasks"][0];
+        assert!(summary["revision"].as_u64().is_some());
+        assert_eq!(summary_task["asset_count"], 2);
+        assert_eq!(summary_task["service_count"], 2);
+        assert_eq!(summary_task["finding_count"], 2);
+        assert_eq!(summary_task["open_finding_count"], 1);
+        assert_eq!(summary_task["id"], id);
+        assert!(summary_task.get("assets").is_none());
+        assert!(summary_task.get("findings").is_none());
+        assert!(summary_task.get("web_execution").is_none());
+        // The full views keep their existing detailed payloads.
+        for path in ["/api/state", "/api/state?view=workspace"] {
+            let full = dispatch(&store, "GET", path, b"").unwrap();
+            assert_eq!(full["tasks"][0]["assets"].as_array().unwrap().len(), 2);
+            assert_eq!(full["tasks"][0]["findings"].as_array().unwrap().len(), 2);
+        }
+        drop(store);
+        fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn task_workspace_detail_is_paged_only_when_requested() {
+        let (directory, store) = rule_test_store();
+        let created = dispatch(&store, "POST", "/api/tasks", br#"{"name":"Paged","targets":"192.0.2.1","ports":"80","nuclei":false,"assessments":false}"#).unwrap();
+        let id = created["id"].as_str().unwrap().to_owned();
+        {
+            let mut db = store.lock().unwrap();
+            let task = db
+                .workspace
+                .tasks
+                .iter_mut()
+                .find(|task| task.id == id)
+                .unwrap();
+            for host in ["192.0.2.1", "192.0.2.2", "192.0.2.3"] {
+                task.assets.push(fixture_asset(host));
+            }
+            task.findings.push(fixture_finding("f-1", "open"));
+            task.findings.push(fixture_finding("f-2", "open"));
+        }
+        let full = dispatch(&store, "GET", &format!("/api/tasks/{id}/workspace"), b"").unwrap();
+        assert_eq!(full["task"]["assets"].as_array().unwrap().len(), 3);
+        assert_eq!(full["task"]["findings"].as_array().unwrap().len(), 2);
+        assert!(full["task"].get("pagination").is_none());
+
+        let page = dispatch(
+            &store,
+            "GET",
+            &format!("/api/tasks/{id}/workspace?offset=1&limit=1"),
+            b"",
+        )
+        .unwrap();
+        assert_eq!(page["task"]["assets"].as_array().unwrap().len(), 1);
+        assert_eq!(page["task"]["assets"][0]["host"], "192.0.2.2");
+        assert_eq!(page["task"]["pagination"]["assets"]["total"], 3);
+        assert_eq!(page["task"]["findings"].as_array().unwrap().len(), 1);
+        assert_eq!(page["task"]["pagination"]["findings"]["total"], 2);
+
+        assert!(
+            dispatch(
+                &store,
+                "GET",
+                &format!("/api/tasks/{id}/workspace?limit=unbounded"),
+                b""
+            )
+            .is_err()
+        );
         drop(store);
         fs::remove_dir_all(directory).unwrap();
     }

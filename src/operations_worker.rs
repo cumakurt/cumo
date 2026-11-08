@@ -131,7 +131,8 @@ fn verification(store: &SharedStore, v: &Verification) -> Result<(bool, String),
         return crate::scanner::verify_version_candidate(store, &finding);
     }
     let rule=rule.ok_or("This evidence class has no independently executable single-rule check; inspect the recorded evidence or run an authorized assessment")?;
-    crate::scanner::verify_endpoint(&v.host, v.port, &rule)
+    let binding = crate::scanner::VerificationBinding::from_task(&task, &v.host, v.port);
+    crate::scanner::verify_endpoint(&binding, &rule)
 }
 fn persist(
     db: &mut crate::store::Store,

@@ -190,6 +190,9 @@ pub struct Session<'a> {
     deadline: Instant,
     remaining: usize,
     active: &'a mut dyn FnMut() -> bool,
+    /// Holds the pacing permit for the whole bounded protocol session. Without
+    /// this, `tcp_connect` would release it while reads/writes and TLS still run.
+    _operation: crate::scan_runtime::live::Operation,
 }
 impl<'a> Session<'a> {
     pub fn local_address(&self) -> Result<SocketAddr, Error> {
@@ -241,6 +244,8 @@ impl<'a> Session<'a> {
         if Instant::now() >= deadline {
             return Err(Error::Deadline);
         }
+        let operation = crate::scan_runtime::live::operation_while(&mut *active)
+            .map_err(|_| Error::Cancelled)?;
         let budget = deadline
             .saturating_duration_since(Instant::now())
             .min(Duration::from_millis(500))
@@ -277,6 +282,7 @@ impl<'a> Session<'a> {
             deadline,
             remaining: 65536,
             active,
+            _operation: operation,
         })
     }
     fn budget(&mut self) -> Result<Duration, Error> {

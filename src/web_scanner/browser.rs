@@ -1020,6 +1020,12 @@ mod tests {
             xxe: None,
             crlf: None,
             redirect: None,
+            dom_hints: vec![],
+            dom_analysis_truncated: false,
+            input_probes: vec![],
+            sql_union: vec![],
+            nosql_mongo: vec![],
+            oob: vec![],
         }
     }
 

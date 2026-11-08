@@ -8,17 +8,20 @@ pub mod contracts;
 pub use crate::web_sessions::model::Reference as SessionReference;
 pub use authentication::{RunRequest, SessionEvidence};
 mod checks;
-pub mod http_evidence;
 mod exposure;
+pub mod http_evidence;
 mod javascript;
 mod modern;
-pub(crate) mod rules;
 mod paths;
+pub(crate) mod rules;
 pub use paths::MAX_DISCOVERY_PATHS;
 mod command;
 mod crlf;
 mod discovery;
+mod dom_analysis;
+mod encoding;
 mod frontier;
+mod input;
 pub mod inventory;
 mod ldap;
 mod markup;
@@ -29,6 +32,8 @@ mod redirect;
 mod scope;
 mod sql;
 mod sql_diff;
+mod sql_oob;
+mod sql_union;
 mod ssrf;
 mod stored_xss;
 mod template;
@@ -66,6 +71,44 @@ pub const MAX_BYTES_CEILING: usize = 1 << 30;
 pub const MAX_SECONDS_CEILING: u64 = 86_400;
 /// Advertised surfaces across all pages; bounded independently of pages.
 pub const MAX_SURFACES_CEILING: usize = 65_536;
+
+/// Mandatory process-resource envelopes. Whole-site mode may exceed the operator
+/// quotas above, but it must never grow the in-memory frontier or report without
+/// bound. Reaching one of these bounds produces an explicit limited report.
+pub const HARD_MAX_PAGES: usize = 250_000;
+pub const HARD_MAX_REQUESTS: usize = 2_000_000;
+pub const HARD_MAX_BYTES: usize = 2 * (1 << 30);
+pub const HARD_MAX_SURFACES: usize = 262_144;
+pub const HARD_MAX_FRONTIER: usize = 500_000;
+pub const HARD_MAX_SECONDS: u64 = 7 * 86_400;
+
+/// Effective whole-site resource envelope.
+///
+/// The defaults are the mandatory compile-time bounds above. The field exists on
+/// [`Config`] so tests can exercise the plateau with small deterministic limits;
+/// it is never part of the serialized configuration, and operator input cannot
+/// raise it past the compile-time bounds.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct ResourceBudget {
+    pub(crate) max_pages: usize,
+    pub(crate) max_requests: usize,
+    pub(crate) max_bytes: usize,
+    pub(crate) max_surfaces: usize,
+    pub(crate) max_frontier: usize,
+    pub(crate) max_seconds: u64,
+}
+impl Default for ResourceBudget {
+    fn default() -> Self {
+        Self {
+            max_pages: HARD_MAX_PAGES,
+            max_requests: HARD_MAX_REQUESTS,
+            max_bytes: HARD_MAX_BYTES,
+            max_surfaces: HARD_MAX_SURFACES,
+            max_frontier: HARD_MAX_FRONTIER,
+            max_seconds: HARD_MAX_SECONDS,
+        }
+    }
+}
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -126,6 +169,29 @@ pub struct Config {
         skip_serializing_if = "is_default_sql_checks"
     )]
     pub max_sql_checks: usize,
+    /// Apply deterministic encoding variants to live SQL and XSS query probes. The
+    /// baseline and control markers always stay plain, and confirmation conditions are
+    /// unchanged.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub waf_encoding: bool,
+    /// Probe typed input points derived from API catalog `body` parameters.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub json_body_checks: bool,
+    /// Probe allow-listed header input points derived from API catalogs.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub header_checks: bool,
+    /// Probe declared path parameters derived from API catalogs.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub path_checks: bool,
+    /// Probe query inputs with nonce-only UNION marker payloads.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub sql_union_checks: bool,
+    /// Probe JSON body inputs with a MongoDB operator differential.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub nosql_mongo_checks: bool,
+    /// Opt-in out-of-band SQL callback configuration. Disabled by default.
+    #[serde(default, skip_serializing_if = "is_default_oob")]
+    pub oob: sql_oob::OobConfig,
     #[serde(default, skip_serializing_if = "is_false")]
     pub sql_diff_checks: bool,
     #[serde(
@@ -246,6 +312,10 @@ pub struct Config {
         skip_serializing_if = "is_default_redirect_checks"
     )]
     pub max_redirect_checks: usize,
+    /// Effective whole-site resource envelope; compile-time defaults and not
+    /// operator-serializable because the mandatory bounds must not be raised.
+    #[serde(skip)]
+    pub(crate) budget: ResourceBudget,
 }
 impl Default for Config {
     fn default() -> Self {
@@ -283,6 +353,13 @@ impl Default for Config {
             max_markup_checks: default_markup_checks(),
             sql_checks: false,
             max_sql_checks: default_sql_checks(),
+            waf_encoding: false,
+            json_body_checks: false,
+            header_checks: false,
+            path_checks: false,
+            sql_union_checks: false,
+            nosql_mongo_checks: false,
+            oob: Default::default(),
             sql_diff_checks: false,
             max_sql_diff_checks: default_sql_diff_checks(),
             sql_timing_checks: false,
@@ -319,6 +396,7 @@ impl Default for Config {
             max_crlf_checks: default_crlf_checks(),
             redirect_checks: false,
             max_redirect_checks: default_redirect_checks(),
+            budget: ResourceBudget::default(),
         }
     }
 }
@@ -327,6 +405,9 @@ fn is_zero_usize(value: &usize) -> bool {
 }
 fn is_false(value: &bool) -> bool {
     !*value
+}
+fn is_default_oob(value: &sql_oob::OobConfig) -> bool {
+    value == &sql_oob::OobConfig::default()
 }
 fn default_reflection_checks() -> usize {
     verification::DEFAULT_MAX_REFLECTION_CHECKS
@@ -448,15 +529,42 @@ impl Config {
     }
     pub(super) fn deadline(&self) -> std::time::Instant {
         // A distant sentinel satisfies the transport APIs; each network operation
-        // has its own timeout and cancellation remains authoritative.
+        // has its own timeout and cancellation remains authoritative. Whole-site
+        // runs still stop at the mandatory execution-lifetime bound.
         std::time::Instant::now()
             + std::time::Duration::from_secs(if self.full_site {
-                u32::MAX as u64
+                self.budget.max_seconds
             } else {
                 self.max_seconds
             })
     }
+    fn validate_budget(&self) -> Result<(), String> {
+        let budget = &self.budget;
+        if budget.max_pages == 0
+            || budget.max_requests == 0
+            || budget.max_bytes == 0
+            || budget.max_surfaces == 0
+            || budget.max_frontier == 0
+            || budget.max_seconds == 0
+        {
+            return Err("Native web scanner resource budget fields must be non-zero".into());
+        }
+        if budget.max_pages > HARD_MAX_PAGES
+            || budget.max_requests > HARD_MAX_REQUESTS
+            || budget.max_bytes > HARD_MAX_BYTES
+            || budget.max_surfaces > HARD_MAX_SURFACES
+            || budget.max_frontier > HARD_MAX_FRONTIER
+            || budget.max_seconds > HARD_MAX_SECONDS
+        {
+            return Err(
+                "Native web scanner resource budget cannot exceed the compile-time hard limits"
+                    .into(),
+            );
+        }
+        Ok(())
+    }
     pub fn validate(&self) -> Result<(), String> {
+        self.validate_budget()?;
         if self.full_site {
             if self.resume.is_some() {
                 return Err("Whole-site scans cannot resume a bounded legacy checkpoint".into());
@@ -627,6 +735,27 @@ impl Config {
                 32768 * (self.max_sql_checks + 1)
             ));
         }
+        if self.waf_encoding && (!self.enabled || (!self.sql_checks && !self.markup_checks)) {
+            return Err(
+                "WAF encoding variants require enabled SQL error-signature or reflected-markup verification"
+                    .into(),
+            );
+        }
+        if (self.json_body_checks || self.header_checks || self.path_checks) && !self.enabled {
+            return Err("Typed input probing requires the native web scanner to be enabled".into());
+        }
+        if self.sql_union_checks && !self.enabled {
+            return Err(
+                "Union marker probing requires the native web scanner to be enabled".into(),
+            );
+        }
+        if self.nosql_mongo_checks && (!self.enabled || !self.json_body_checks) {
+            return Err(
+                "MongoDB differential probing requires the native web scanner and JSON body checks"
+                    .into(),
+            );
+        }
+        self.oob.validate().map_err(|error| error.to_string())?;
         for (enabled, limit, label) in [
             (
                 self.sql_diff_checks,
@@ -1019,6 +1148,10 @@ pub struct Report {
     pub sql: Option<sql::Sql>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sql_diff: Option<sql_diff::SqlDiff>,
+    /// Opt-in out-of-band callback evidence. Never contains payloads, request bodies or markers
+    /// themselves; only a bounded digest and static explanation.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub oob: Vec<sql_oob::OobRow>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub traversal: Option<traversal::Traversal>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1047,6 +1180,23 @@ pub struct Report {
     pub crlf: Option<crlf::Crlf>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub redirect: Option<redirect::Redirect>,
+    /// Bounded static source→sink hints observed while crawling. A hint is informational and
+    /// never confirms a vulnerability.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub dom_hints: Vec<dom_analysis::DomHint>,
+    /// A per-script or per-hint bound truncated static DOM analysis.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub dom_analysis_truncated: bool,
+    /// Bounded diagnostic rows for typed JSON-body, header and path input probes
+    /// derived from API catalogs. Rows are indicators, never exploitation claims.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub input_probes: Vec<input::InputProbeRow>,
+    /// Nonce-only union marker evidence. Never contains payloads or extracted data.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sql_union: Vec<input::InputProbeRow>,
+    /// MongoDB operator-differential evidence. Never contains payloads or documents.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub nosql_mongo: Vec<input::InputProbeRow>,
 }
 fn is_zero(value: &u64) -> bool {
     *value == 0
@@ -1331,6 +1481,42 @@ impl Report {
                 redirect.validate(in_scope)?;
             }
         }
+        if self.input_probes.len() > input::MAX_INPUT_PROBES
+            || self.input_probes.iter().any(|row| row.validate().is_err())
+        {
+            return Err("Invalid typed input-probe evidence".into());
+        }
+        if self.sql_union.len() > input::MAX_INPUT_PROBES
+            || self.sql_union.iter().any(|row| row.validate().is_err())
+        {
+            return Err("Invalid union marker evidence".into());
+        }
+        if self.nosql_mongo.len() > input::MAX_INPUT_PROBES
+            || self.nosql_mongo.iter().any(|row| row.validate().is_err())
+        {
+            return Err("Invalid MongoDB differential evidence".into());
+        }
+        if self.dom_hints.len() > dom_analysis::MAX_HINTS
+            || self.dom_hints.iter().any(|hint| {
+                hint.source.is_empty()
+                    || hint.source.len() > 64
+                    || !hint.source.is_ascii()
+                    || hint.sink.is_empty()
+                    || hint.sink.len() > 64
+                    || !hint.sink.is_ascii()
+                    || hint.block_index >= dom_analysis::MAX_SCRIPTS
+                    || hint.confidence != dom_analysis::HINT_CONFIDENCE
+            })
+        {
+            return Err("Invalid static DOM hint evidence".into());
+        }
+        if self.oob.len() > sql_oob::MAX_REPORT_ROWS
+            || self.oob.iter().any(|row| {
+                !valid_path(&row.location) || !scope::valid_name(&row.name) || !row.is_valid()
+            })
+        {
+            return Err("Invalid OOB callback evidence".into());
+        }
         if ![1, 2, 3, 4, 5].contains(&self.version)
             || (self.session.is_some() && (self.version != 5 || self.checkpoint.is_some()))
             || origin.scheme.is_none()
@@ -1348,6 +1534,10 @@ impl Report {
             || (!self.full_site && self.bytes > MAX_BYTES_CEILING)
             || (!self.full_site && self.pages.len() > MAX_PAGES_CEILING)
             || (!self.full_site && self.surfaces.len() > MAX_SURFACES_CEILING)
+            || self.requests > self.coverage.resource_budget.max_requests
+            || self.bytes > self.coverage.resource_budget.max_bytes
+            || self.pages.len() > self.coverage.resource_budget.max_pages
+            || self.surfaces.len() > self.coverage.resource_budget.max_surfaces
             || self.limitations.len() > 16
             || self
                 .limitations
@@ -1401,6 +1591,8 @@ impl Report {
                     && self.xxe.is_none()
                     && self.crlf.is_none()
                     && self.redirect.is_none()
+                    && self.input_probes.is_empty()
+                    && self.sql_union.is_empty()
                     && (self.coverage.maintenance_requests != 0
                         || self.coverage.maintenance_bytes != 0))
                     || self
@@ -1606,7 +1798,12 @@ fn record(report: &mut Report, surface: Surface) {
     if report.full_site && report.surfaces.contains(&surface) {
         return;
     }
-    if report.full_site || report.surfaces.len() < MAX_SURFACES_CEILING {
+    let ceiling = if report.full_site {
+        report.coverage.resource_budget.max_surfaces
+    } else {
+        MAX_SURFACES_CEILING
+    };
+    if report.surfaces.len() < ceiling {
         report.surfaces.push(surface);
     } else {
         report.coverage.omitted_surfaces += 1;
@@ -1980,7 +2177,7 @@ pub fn findings(host: &str, service: &crate::model::Service) -> Vec<crate::model
                 let digest = crate::operations::hash(key.as_bytes());
                 let channel = match row.outcome {
                     sql_diff::Outcome::TimingDifferential => {
-                        "both delay probes exceeded the measured baseline median by the documented threshold while both no-delay probes stayed within jitter, on two independent rounds"
+                        "both delay probes exceeded the measured baseline median by the documented threshold while both no-delay probes stayed within jitter, on at least three independent rounds with statistical comparator agreement"
                     }
                     _ => {
                         "both true-class probes shared one body hash and both false-class probes shared another, with true-class differing from baseline and false-class matching it, on two independent rounds"
@@ -2668,4 +2865,144 @@ mod xss_tests;
 mod xxe_tests;
 
 #[cfg(test)]
+mod local_target_tests;
+#[cfg(test)]
+mod oob_live_tests;
+
+#[cfg(test)]
 mod test_support;
+
+#[cfg(test)]
+mod input_live_tests;
+
+#[cfg(test)]
+mod mongo_live_tests;
+
+#[cfg(test)]
+mod union_live_tests;
+
+#[cfg(test)]
+mod dom_hint_report_tests {
+    use super::*;
+
+    fn minimal_report() -> serde_json::Value {
+        serde_json::json!({
+            "version": 3,
+            "assessed_at": 1,
+            "origin": "http://localhost:8080",
+            "root": "",
+            "status": "complete",
+            "requests": 0,
+            "bytes": 0,
+            "blocked": 0,
+            "pages": [],
+            "surfaces": [],
+            "limitations": [],
+            "coverage": {}
+        })
+    }
+
+    fn hint(source: &str, sink: &str, block_index: usize) -> serde_json::Value {
+        serde_json::json!({
+            "source": source,
+            "sink": sink,
+            "block_index": block_index,
+            "confidence": dom_analysis::HINT_CONFIDENCE
+        })
+    }
+
+    #[test]
+    fn report_with_hints_round_trips_and_validates() {
+        let mut value = minimal_report();
+        value["dom_hints"] = serde_json::json!([
+            hint("location.hash", "innerHTML", 0),
+            hint("window.name", "eval", 1)
+        ]);
+        value["dom_analysis_truncated"] = serde_json::json!(true);
+        let report: Report = serde_json::from_value(value).expect("report with hints");
+        report.validate().expect("bounded hints are valid");
+        assert_eq!(report.dom_hints.len(), 2);
+        assert!(report.dom_analysis_truncated);
+
+        let encoded = serde_json::to_value(&report).expect("serialize report");
+        assert_eq!(encoded["dom_hints"][0]["source"], "location.hash");
+        assert_eq!(
+            encoded["dom_hints"][0]["confidence"],
+            dom_analysis::HINT_CONFIDENCE
+        );
+        assert_eq!(encoded["dom_analysis_truncated"], true);
+        let restored: Report = serde_json::from_value(encoded).expect("restore report");
+        assert_eq!(restored.dom_hints, report.dom_hints);
+        assert!(restored.dom_analysis_truncated);
+    }
+
+    #[test]
+    fn over_bound_and_malformed_hints_are_rejected() {
+        let mut report: Report = serde_json::from_value(minimal_report()).expect("base report");
+        report.dom_hints = (0..=dom_analysis::MAX_HINTS)
+            .map(|index| dom_analysis::DomHint {
+                source: "location.hash".into(),
+                sink: "innerHTML".into(),
+                block_index: index,
+                confidence: dom_analysis::HINT_CONFIDENCE.into(),
+            })
+            .collect();
+        assert!(report.validate().is_err(), "over-bound hints must fail");
+
+        report.dom_hints = vec![dom_analysis::DomHint {
+            source: "location.hash".into(),
+            sink: "innerHTML".into(),
+            block_index: 0,
+            confidence: "confirmed".into(),
+        }];
+        assert!(report.validate().is_err(), "wrong confidence must fail");
+
+        report.dom_hints = vec![dom_analysis::DomHint {
+            source: "location.hash".into(),
+            sink: "innerHTML".into(),
+            block_index: dom_analysis::MAX_SCRIPTS,
+            confidence: dom_analysis::HINT_CONFIDENCE.into(),
+        }];
+        assert!(report.validate().is_err(), "out-of-range block must fail");
+
+        report.dom_hints = vec![dom_analysis::DomHint {
+            source: "l".repeat(65),
+            sink: "innerHTML".into(),
+            block_index: 0,
+            confidence: dom_analysis::HINT_CONFIDENCE.into(),
+        }];
+        assert!(report.validate().is_err(), "oversized label must fail");
+    }
+
+    #[test]
+    fn retention_preserves_bounded_hints() {
+        let mut previous: Report = serde_json::from_value(minimal_report()).expect("base report");
+        previous.origin = "http://localhost:8080".into();
+        previous.dom_hints = vec![dom_analysis::DomHint {
+            source: "location.hash".into(),
+            sink: "innerHTML".into(),
+            block_index: 0,
+            confidence: dom_analysis::HINT_CONFIDENCE.into(),
+        }];
+        previous.dom_analysis_truncated = true;
+
+        let mut current = vec![];
+        retain_previous(&mut current, &[previous]);
+        assert_eq!(current.len(), 1);
+        assert_eq!(current[0].dom_hints.len(), 1);
+        assert!(current[0].dom_analysis_truncated);
+        current[0]
+            .validate()
+            .expect("retained report remains valid");
+    }
+
+    #[test]
+    fn report_without_hint_fields_remains_deserializable() {
+        let report: Report = serde_json::from_value(minimal_report()).expect("legacy report");
+        assert!(report.dom_hints.is_empty());
+        assert!(!report.dom_analysis_truncated);
+        let encoded = serde_json::to_value(&report).expect("serialize legacy report");
+        assert!(encoded.get("dom_hints").is_none());
+        assert!(encoded.get("dom_analysis_truncated").is_none());
+    }
+}

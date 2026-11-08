@@ -492,6 +492,341 @@ fn digest(value: &str) -> bool {
     value.len() == 64 && value.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
+// ---------------------------------------------------------------------------
+// MongoDB operator differential matrix (Phase 3)
+// ---------------------------------------------------------------------------
+
+/// Maximum accepted length of one MongoDB operator value fragment.
+pub const MAX_MONGO_FRAGMENT: usize = 128;
+const MONGO_HEX_LEN: usize = 16;
+
+/// Server-side operators accepted by this matrix. `$where`, `$function`, `$accumulator`,
+/// `$expr` and every other JavaScript-capable shape are deliberately absent: probes must be
+/// pure JSON value comparisons and must never execute code on the backend.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Operator {
+    /// Not-equal comparison against a nonce that cannot match stored data.
+    Ne,
+    /// Greater-than comparison against a nonce.
+    Gt,
+    /// Anchored literal regular expression around a nonce.
+    Regex,
+}
+
+impl Operator {
+    /// MongoDB query key for this operator.
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::Ne => "$ne",
+            Self::Gt => "$gt",
+            Self::Regex => "$regex",
+        }
+    }
+
+    /// Stable, non-sensitive label used in evidence.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Ne => "ne",
+            Self::Gt => "gt",
+            Self::Regex => "regex",
+        }
+    }
+}
+
+/// One inert MongoDB operator probe. The fragment is a JSON *value* fragment, never a full
+/// request body, so the caller places it inside the observed document/field.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MongoProbe {
+    pub operator: Operator,
+    /// Per-probe marker (`cumo-mongo-<hex>`), unique per operator and round.
+    pub marker: String,
+    /// JSON-typed value fragment such as `{"$ne":"cumo-mongo-..."}`.
+    pub fragment: String,
+}
+
+/// Build the three independent operator probes for one round.
+///
+/// Each fragment is a single-key JSON object whose value is the probe's own nonce marker.
+/// `$regex` is anchored (`^...$`) and contains only the hex marker, so it cannot trigger
+/// expensive backtracking. Reruns are deterministic and a different `round` produces a
+/// different marker set.
+pub fn mongo_payloads(nonce: &str, round: usize) -> [MongoProbe; 3] {
+    let make = |operator: Operator| {
+        let digest = crate::operations::hash(
+            format!("{nonce}|{round}|mongo|{}", operator.label()).as_bytes(),
+        );
+        let marker = format!("cumo-mongo-{}", &digest[..MONGO_HEX_LEN]);
+        let fragment = match operator {
+            Operator::Ne => format!("{{\"{}\":\"{marker}\"}}", operator.key()),
+            Operator::Gt => format!("{{\"{}\":\"{marker}\"}}", operator.key()),
+            Operator::Regex => format!("{{\"{}\":\"^{marker}$\"}}", operator.key()),
+        };
+        MongoProbe {
+            operator,
+            marker,
+            fragment,
+        }
+    };
+    [
+        make(Operator::Ne),
+        make(Operator::Gt),
+        make(Operator::Regex),
+    ]
+}
+
+/// Operators that would execute code or evaluate server-side expressions. Rejected both by
+/// exact-key validation and by a defensive token scan.
+const FORBIDDEN_MONGO_TOKENS: &[&str] = &[
+    "$where",
+    "$function",
+    "$eval",
+    "$accumulator",
+    "$expr",
+    "$jsonschema",
+    "javascript",
+    "function(",
+    "eval(",
+];
+
+fn has_forbidden_token(text: &str) -> bool {
+    let lower = text.to_ascii_lowercase();
+    FORBIDDEN_MONGO_TOKENS
+        .iter()
+        .any(|token| lower.contains(token))
+}
+
+/// Validate that a probe fragment is bounded, parses as a single-key JSON object carrying the
+/// expected operator and its own marker, and contains no code-execution tokens.
+pub fn validate_fragment(probe: &MongoProbe) -> bool {
+    let prefix = "cumo-mongo-";
+    if probe.fragment.len() > MAX_MONGO_FRAGMENT
+        || !probe.marker.starts_with(prefix)
+        || probe.marker.len() != prefix.len() + MONGO_HEX_LEN
+        || !probe.marker[prefix.len()..]
+            .bytes()
+            .all(|byte| byte.is_ascii_hexdigit())
+        || has_forbidden_token(&probe.fragment)
+    {
+        return false;
+    }
+    let Ok(serde_json::Value::Object(map)) = serde_json::from_str(&probe.fragment) else {
+        return false;
+    };
+    if map.len() != 1 {
+        return false;
+    }
+    let Some(serde_json::Value::String(value)) = map.get(probe.operator.key()) else {
+        return false;
+    };
+    match probe.operator {
+        Operator::Ne | Operator::Gt => value == &probe.marker,
+        Operator::Regex => value == &format!("^{}$", probe.marker),
+    }
+}
+
+/// Response observation for the MongoDB differential. Only a digest is retained.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MongoResponse {
+    pub status: u16,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub body_hash: Option<String>,
+    pub length: usize,
+    pub complete: bool,
+    /// The response content type was JSON. Operator differentials are only meaningful in a
+    /// JSON context; a non-JSON response stays unassessed.
+    pub json: bool,
+    /// The probe's own marker was echoed. Echo is not a differential signal.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub marker_present: bool,
+}
+
+/// One operator probe paired with its response.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MongoTest {
+    pub operator: Operator,
+    pub response: MongoResponse,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct MongoCandidateObservation {
+    pub baseline: Option<MongoResponse>,
+    pub control: Option<MongoResponse>,
+    /// Exactly one complete observation per operator in [`Operator`].
+    pub tests: Vec<MongoTest>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MongoAssessment {
+    pub outcome: MongoOutcome,
+    pub confidence: Confidence,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MongoOutcome {
+    /// Every operator produced a stable JSON response differing from matched controls.
+    OperatorDifferential,
+    /// Some but not all operators produced a differential response.
+    PartialDifferential,
+    /// All operator responses matched the stable controls.
+    NoDifferential,
+    /// A probe marker was echoed; reflection is not a differential signal.
+    EchoWithoutSeparation,
+    /// A control or test response was not JSON, so the differential does not apply.
+    UnsupportedContext,
+    /// Stable context with a difference that does not establish an operator differential.
+    Inconclusive,
+    /// Baseline and control differed in status or body hash.
+    Unstable,
+    /// At least one observation is missing or incomplete.
+    Unassessed,
+}
+
+fn mongo_assessment(outcome: MongoOutcome, confidence: Confidence) -> MongoAssessment {
+    MongoAssessment {
+        outcome,
+        confidence,
+    }
+}
+
+fn mongo_complete(response: &MongoResponse) -> bool {
+    response.complete && response.body_hash.is_some()
+}
+
+fn mongo_operator_matrix(tests: &[MongoTest]) -> bool {
+    tests.len() == 3
+        && [Operator::Ne, Operator::Gt, Operator::Regex]
+            .iter()
+            .all(|operator| tests.iter().any(|test| test.operator == *operator))
+}
+
+/// Pure, conservative evaluation of the MongoDB operator differential.
+///
+/// A positive result requires every one of:
+/// 1. Baseline and control complete, JSON, and identical in status and body hash.
+/// 2. No marker echoed by either control or any test.
+/// 3. Exactly one complete JSON test per operator.
+/// 4. Every test status equal to the stable baseline status.
+/// 5. Every operator response hash differs from the control hash.
+///
+/// A missing/incomplete observation is [`MongoOutcome::Unassessed`]; a non-JSON context is
+/// [`MongoOutcome::UnsupportedContext`]; unstable controls are
+/// [`MongoOutcome::Unstable`]. Echo, zero or partial separation never confirms.
+///
+/// The engine calls this once per independent round and feeds the results to
+/// [`combine_mongo_rounds`]; a single round can never confirm on its own.
+pub fn evaluate_mongo(candidate: &MongoCandidateObservation) -> MongoAssessment {
+    let (Some(baseline), Some(control)) = (&candidate.baseline, &candidate.control) else {
+        return mongo_assessment(MongoOutcome::Unassessed, Confidence::Unassessed);
+    };
+    if !mongo_complete(baseline) || !mongo_complete(control) {
+        return mongo_assessment(MongoOutcome::Unassessed, Confidence::Unassessed);
+    }
+    if !baseline.json || !control.json {
+        return mongo_assessment(MongoOutcome::UnsupportedContext, Confidence::Unassessed);
+    }
+    if !mongo_operator_matrix(&candidate.tests) {
+        return mongo_assessment(MongoOutcome::Unassessed, Confidence::Unassessed);
+    }
+    if candidate
+        .tests
+        .iter()
+        .any(|test| !mongo_complete(&test.response))
+    {
+        return mongo_assessment(MongoOutcome::Unassessed, Confidence::Unassessed);
+    }
+    if candidate.tests.iter().any(|test| !test.response.json) {
+        return mongo_assessment(MongoOutcome::UnsupportedContext, Confidence::Unassessed);
+    }
+    if baseline.status != control.status || baseline.body_hash != control.body_hash {
+        return mongo_assessment(MongoOutcome::Unstable, Confidence::Inconclusive);
+    }
+    if baseline.marker_present
+        || control.marker_present
+        || candidate
+            .tests
+            .iter()
+            .any(|test| test.response.marker_present)
+    {
+        return mongo_assessment(
+            MongoOutcome::EchoWithoutSeparation,
+            Confidence::Inconclusive,
+        );
+    }
+    if candidate
+        .tests
+        .iter()
+        .any(|test| test.response.status != baseline.status)
+    {
+        return mongo_assessment(MongoOutcome::Inconclusive, Confidence::Inconclusive);
+    }
+    let differing = candidate
+        .tests
+        .iter()
+        .filter(|test| test.response.body_hash != baseline.body_hash)
+        .count();
+    match differing {
+        3 => mongo_assessment(MongoOutcome::OperatorDifferential, Confidence::Confirmed),
+        0 => mongo_assessment(MongoOutcome::NoDifferential, Confidence::Unconfirmed),
+        _ => mongo_assessment(MongoOutcome::PartialDifferential, Confidence::Unconfirmed),
+    }
+}
+
+/// Combine one or two independent operator-differential rounds into a single assessment.
+///
+/// A differential is only confirmed when both rounds independently show it. A round that
+/// produced no usable comparison (missing, non-JSON, unstable or echoed) keeps the result
+/// inconclusive or unassessed, and a single round is always downgraded to `Unconfirmed`.
+pub fn combine_mongo_rounds(rounds: &[MongoAssessment]) -> MongoAssessment {
+    match rounds {
+        [] => mongo_assessment(MongoOutcome::Unassessed, Confidence::Unassessed),
+        // One round is never enough to confirm a differential.
+        [single] => {
+            let confidence = if single.outcome == MongoOutcome::OperatorDifferential {
+                Confidence::Unconfirmed
+            } else {
+                single.confidence
+            };
+            mongo_assessment(single.outcome, confidence)
+        }
+        [first, second, ..] => {
+            if first.outcome == MongoOutcome::Unassessed
+                || second.outcome == MongoOutcome::Unassessed
+            {
+                return mongo_assessment(MongoOutcome::Unassessed, Confidence::Unassessed);
+            }
+            if first.outcome == MongoOutcome::UnsupportedContext
+                || second.outcome == MongoOutcome::UnsupportedContext
+            {
+                return mongo_assessment(MongoOutcome::UnsupportedContext, Confidence::Unassessed);
+            }
+            if first.outcome == MongoOutcome::Unstable || second.outcome == MongoOutcome::Unstable {
+                return mongo_assessment(MongoOutcome::Unstable, Confidence::Inconclusive);
+            }
+            if first.outcome == MongoOutcome::EchoWithoutSeparation
+                || second.outcome == MongoOutcome::EchoWithoutSeparation
+                || first.outcome == MongoOutcome::Inconclusive
+                || second.outcome == MongoOutcome::Inconclusive
+            {
+                return mongo_assessment(MongoOutcome::Inconclusive, Confidence::Inconclusive);
+            }
+            match (first.outcome, second.outcome) {
+                (MongoOutcome::OperatorDifferential, MongoOutcome::OperatorDifferential) => {
+                    mongo_assessment(MongoOutcome::OperatorDifferential, Confidence::Confirmed)
+                }
+                (MongoOutcome::NoDifferential, MongoOutcome::NoDifferential) => {
+                    mongo_assessment(MongoOutcome::NoDifferential, Confidence::Unconfirmed)
+                }
+                _ => mongo_assessment(MongoOutcome::PartialDifferential, Confidence::Unconfirmed),
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -745,5 +1080,256 @@ mod tests {
         assert!(encoded.contains("mongo"));
         let restored: Row = serde_json::from_str(&encoded).unwrap();
         assert_eq!(restored.outcome, row.outcome);
+    }
+
+    fn mongo_response(tag: &[u8], json: bool, marker_present: bool) -> MongoResponse {
+        MongoResponse {
+            status: 200,
+            body_hash: Some(crate::operations::hash(tag)),
+            length: tag.len(),
+            complete: true,
+            json,
+            marker_present,
+        }
+    }
+
+    fn mongo_candidate(hash: &[u8], tests: Vec<MongoTest>) -> MongoCandidateObservation {
+        MongoCandidateObservation {
+            baseline: Some(mongo_response(hash, true, false)),
+            control: Some(mongo_response(hash, true, false)),
+            tests,
+        }
+    }
+
+    fn mongo_tests(tags: &[&[u8]], json: bool) -> Vec<MongoTest> {
+        mongo_payloads("nonce", 1)
+            .into_iter()
+            .zip(tags)
+            .map(|(probe, tag)| MongoTest {
+                operator: probe.operator,
+                response: mongo_response(tag, json, false),
+            })
+            .collect()
+    }
+
+    #[test]
+    fn mongo_payloads_are_deterministic_distinct_and_inert() {
+        let first = mongo_payloads("nonce", 1);
+        assert_eq!(first, mongo_payloads("nonce", 1));
+        assert_ne!(first, mongo_payloads("nonce", 2));
+        let markers = first
+            .iter()
+            .map(|probe| probe.marker.clone())
+            .collect::<BTreeSet<_>>();
+        assert_eq!(markers.len(), 3);
+        for probe in &first {
+            assert!(validate_fragment(probe));
+            assert!(!probe.fragment.to_ascii_lowercase().contains("$where"));
+            assert!(!probe.fragment.contains(';'));
+            assert!(!probe.fragment.contains('\n'));
+            let parsed: serde_json::Value = serde_json::from_str(&probe.fragment).unwrap();
+            let object = parsed.as_object().expect("fragment is a JSON object");
+            assert_eq!(object.len(), 1);
+            assert!(object.contains_key(probe.operator.key()));
+            assert!(probe.fragment.contains(&probe.marker));
+        }
+        assert_eq!(first[0].operator, Operator::Ne);
+        assert_eq!(first[1].operator, Operator::Gt);
+        assert_eq!(first[2].operator, Operator::Regex);
+        assert_eq!(
+            first[0].fragment,
+            format!("{{\"$ne\":\"{}\"}}", first[0].marker)
+        );
+        assert_eq!(
+            first[2].fragment,
+            format!("{{\"$regex\":\"^{}$\"}}", first[2].marker)
+        );
+    }
+
+    #[test]
+    fn mongo_fragment_validation_rejects_code_execution_and_malformed_shapes() {
+        let mut probe = mongo_payloads("nonce", 1)[0].clone();
+        probe.fragment = r#"{"$where":"1==1"}"#.into();
+        assert!(!validate_fragment(&probe));
+        probe.fragment = format!(r#"{{"$ne":"{}","$function":"x"}}"#, probe.marker);
+        assert!(!validate_fragment(&probe));
+        probe.fragment = format!(r#"{{"$ne":"{}","$eval":"1==1"}}"#, probe.marker);
+        assert!(!validate_fragment(&probe));
+        probe.fragment = format!(r#"{{"$ne":"{}","$accumulator":"x"}}"#, probe.marker);
+        assert!(!validate_fragment(&probe));
+        probe.fragment = "not json".into();
+        assert!(!validate_fragment(&probe));
+        probe.fragment = format!(r#"{{"$ne":"{}"}}"#, "a".repeat(MAX_MONGO_FRAGMENT));
+        assert!(!validate_fragment(&probe));
+        probe.fragment = format!(r#"{{"$ne":"{}"}}"#, probe.marker);
+        assert!(validate_fragment(&probe));
+        let mut tampered = mongo_payloads("nonce", 1)[2].clone();
+        tampered.fragment = format!(r#"{{"$regex":"{}"}}"#, tampered.marker);
+        assert!(
+            !validate_fragment(&tampered),
+            "unanchored regex must be rejected"
+        );
+    }
+
+    #[test]
+    fn mongo_stable_operator_differential_confirms() {
+        let assessment = evaluate_mongo(&mongo_candidate(
+            b"plain-json",
+            mongo_tests(&[b"ne-diff", b"gt-diff", b"regex-diff"], true),
+        ));
+        assert_eq!(
+            assessment,
+            MongoAssessment {
+                outcome: MongoOutcome::OperatorDifferential,
+                confidence: Confidence::Confirmed
+            }
+        );
+    }
+
+    #[test]
+    fn mongo_non_differential_is_unconfirmed() {
+        let assessment = evaluate_mongo(&mongo_candidate(
+            b"plain-json",
+            mongo_tests(&[b"plain-json", b"plain-json", b"plain-json"], true),
+        ));
+        assert_eq!(assessment.outcome, MongoOutcome::NoDifferential);
+        assert_eq!(assessment.confidence, Confidence::Unconfirmed);
+    }
+
+    #[test]
+    fn mongo_partial_differential_is_unconfirmed() {
+        let assessment = evaluate_mongo(&mongo_candidate(
+            b"plain-json",
+            mongo_tests(&[b"ne-diff", b"plain-json", b"plain-json"], true),
+        ));
+        assert_eq!(assessment.outcome, MongoOutcome::PartialDifferential);
+        assert_eq!(assessment.confidence, Confidence::Unconfirmed);
+    }
+
+    #[test]
+    fn mongo_non_json_context_is_unassessed() {
+        let assessment = evaluate_mongo(&mongo_candidate(
+            b"plain-html",
+            mongo_tests(&[b"ne-diff", b"gt-diff", b"regex-diff"], false),
+        ));
+        assert_eq!(assessment.outcome, MongoOutcome::UnsupportedContext);
+        assert_eq!(assessment.confidence, Confidence::Unassessed);
+    }
+
+    #[test]
+    fn mongo_marker_echo_is_not_a_differential() {
+        let mut tests = mongo_tests(&[b"ne-diff", b"gt-diff", b"regex-diff"], true);
+        tests[1].response.marker_present = true;
+        let assessment = evaluate_mongo(&mongo_candidate(b"plain-json", tests));
+        assert_eq!(assessment.outcome, MongoOutcome::EchoWithoutSeparation);
+        assert_ne!(assessment.confidence, Confidence::Confirmed);
+    }
+
+    #[test]
+    fn mongo_unstable_or_missing_controls_never_confirm() {
+        let mut candidate = mongo_candidate(
+            b"plain-json",
+            mongo_tests(&[b"ne-diff", b"gt-diff", b"regex-diff"], true),
+        );
+        candidate.control = Some(mongo_response(b"other-json", true, false));
+        assert_eq!(evaluate_mongo(&candidate).outcome, MongoOutcome::Unstable);
+        let mut incomplete = mongo_candidate(
+            b"plain-json",
+            mongo_tests(&[b"ne-diff", b"gt-diff", b"regex-diff"], true),
+        );
+        incomplete.tests[0].response.complete = false;
+        incomplete.tests[0].response.body_hash = None;
+        assert_eq!(
+            evaluate_mongo(&incomplete).outcome,
+            MongoOutcome::Unassessed
+        );
+        let mut missing_operator = mongo_candidate(
+            b"plain-json",
+            mongo_tests(&[b"ne-diff", b"gt-diff", b"regex-diff"], true),
+        );
+        missing_operator.tests[2].operator = Operator::Ne;
+        assert_eq!(
+            evaluate_mongo(&missing_operator).outcome,
+            MongoOutcome::Unassessed
+        );
+    }
+
+    #[test]
+    fn mongo_round_combination_requires_two_independent_differentials() {
+        let differential = evaluate_mongo(&mongo_candidate(
+            b"plain-json",
+            mongo_tests(&[b"ne-diff", b"gt-diff", b"regex-diff"], true),
+        ));
+        let none = evaluate_mongo(&mongo_candidate(
+            b"plain-json",
+            mongo_tests(&[b"plain-json", b"plain-json", b"plain-json"], true),
+        ));
+        let partial = evaluate_mongo(&mongo_candidate(
+            b"plain-json",
+            mongo_tests(&[b"ne-diff", b"plain-json", b"plain-json"], true),
+        ));
+
+        let single = combine_mongo_rounds(&[differential]);
+        assert_eq!(single.outcome, MongoOutcome::OperatorDifferential);
+        assert_eq!(single.confidence, Confidence::Unconfirmed);
+
+        let both = combine_mongo_rounds(&[differential, differential]);
+        assert_eq!(both.outcome, MongoOutcome::OperatorDifferential);
+        assert_eq!(both.confidence, Confidence::Confirmed);
+
+        let mixed = combine_mongo_rounds(&[differential, none]);
+        assert_eq!(mixed.outcome, MongoOutcome::PartialDifferential);
+        assert_eq!(mixed.confidence, Confidence::Unconfirmed);
+
+        let only_partial = combine_mongo_rounds(&[partial, none]);
+        assert_eq!(only_partial.outcome, MongoOutcome::PartialDifferential);
+        assert_eq!(only_partial.confidence, Confidence::Unconfirmed);
+
+        let stable_none = combine_mongo_rounds(&[none, none]);
+        assert_eq!(stable_none.outcome, MongoOutcome::NoDifferential);
+        assert_eq!(stable_none.confidence, Confidence::Unconfirmed);
+
+        assert_eq!(
+            combine_mongo_rounds(&[]),
+            MongoAssessment {
+                outcome: MongoOutcome::Unassessed,
+                confidence: Confidence::Unassessed
+            }
+        );
+    }
+
+    #[test]
+    fn mongo_round_combination_keeps_unusable_contexts_inconclusive() {
+        let unsupported = evaluate_mongo(&mongo_candidate(
+            b"plain-html",
+            mongo_tests(&[b"ne-diff", b"gt-diff", b"regex-diff"], false),
+        ));
+        let differential = evaluate_mongo(&mongo_candidate(
+            b"plain-json",
+            mongo_tests(&[b"ne-diff", b"gt-diff", b"regex-diff"], true),
+        ));
+        let combined = combine_mongo_rounds(&[differential, unsupported]);
+        assert_eq!(combined.outcome, MongoOutcome::UnsupportedContext);
+        assert_eq!(combined.confidence, Confidence::Unassessed);
+
+        let mut unstable_candidate = mongo_candidate(
+            b"plain-json",
+            mongo_tests(&[b"ne-diff", b"gt-diff", b"regex-diff"], true),
+        );
+        unstable_candidate.control = Some(mongo_response(b"other-json", true, false));
+        let unstable = evaluate_mongo(&unstable_candidate);
+        let combined = combine_mongo_rounds(&[differential, unstable]);
+        assert_eq!(combined.outcome, MongoOutcome::Unstable);
+        assert_eq!(combined.confidence, Confidence::Inconclusive);
+
+        let mut echoed_candidate = mongo_candidate(
+            b"plain-json",
+            mongo_tests(&[b"ne-diff", b"gt-diff", b"regex-diff"], true),
+        );
+        echoed_candidate.tests[0].response.marker_present = true;
+        let echoed = evaluate_mongo(&echoed_candidate);
+        let combined = combine_mongo_rounds(&[differential, echoed]);
+        assert_eq!(combined.outcome, MongoOutcome::Inconclusive);
+        assert_ne!(combined.confidence, Confidence::Confirmed);
     }
 }

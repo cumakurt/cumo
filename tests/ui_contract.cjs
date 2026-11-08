@@ -54,6 +54,9 @@ assert.equal(nativeDefaults.afp_guest_inventory,false);
 assert.equal(nativeDefaults.dns_zone,'');
 assert.equal(nativeDefaults.ldap_search_base,'');
 assert.deepEqual(nativeDefaults.http_metadata_paths,[]);
+// UDP discovery must stay opt-in even though the port list keeps its default text.
+assert.equal(nativeDefaults.udp,false);
+assert.equal(nativeDefaults.udp_ports,'53,123,161');
 assert.deepEqual(nativeDefaults.http_virtual_hosts,[]);
 assert.equal(nativeDefaults.socks_echo_target,'');
 assert.equal(nativeDefaults.mms_identify,false);
@@ -458,6 +461,10 @@ assert.ok(!nodes.get('dialog-content').innerHTML.includes('<script>'));
 assert.ok(nodes.get('dialog-content').innerHTML.includes('&lt;img src=x&gt;'));
 assert.equal(run('discoveryResponded(udpAsset)'),true);
 assert.equal(run('discoveryResponded({services:[],discovery:{udp:[{status:"unknown"}]}})'),false);
+// User-requested stricter semantics: responded alone is not enough. Unverified
+// and generic UDP protocols must not count as a live/responding host.
+assert.equal(run('discoveryResponded({services:[],discovery:{udp:[{status:"responded",protocol:"UDP (unverified)"}]}})'),false);
+assert.equal(run('discoveryResponded({services:[],discovery:{udp:[{status:"responded",protocol:"UDP"}]}})'),false);
 run('exportCsv()');assert.ok(sandbox.downloaded.text.includes('"::1","UDP","1900","SSDP / UPnP","responded"'));
 sandbox.edgeFixture={fingerprint:{os_hints:[{family:'Linux',confidence:'banner_hint_unverified',evidence:'<script>bad</script>'}],edge_services:[{name:'Cloudflare',kind:'CDN',confidence:'observed_header_claim',evidence:'server: cloudflare'}],web_fids:{'http://[::1]:80/':'cumo-fid-v1:fixture'}}};
 const advancedIdentity=run('fingerprintPanel(edgeFixture)');

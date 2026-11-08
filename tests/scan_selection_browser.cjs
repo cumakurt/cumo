@@ -31,24 +31,26 @@ const root=path.resolve(__dirname,'..');
    await page.locator('[data-action=scan-step-next]').click();
    assert.equal(await page.locator('.preset.active').getAttribute('data-preset'),'Default');
    await page.locator('.advanced-options summary').click();
-   for(const name of ['advanced_tcp','advanced_udp']){assert(await input(name).isChecked());assert(await input(name).isDisabled());}
+   for(const name of ['advanced_tcp']){assert(await input(name).isChecked());assert(await input(name).isDisabled());}
+   // UDP discovery is an explicit opt-in; the Default TCP profile must not enable it.
+   assert(!(await input('advanced_udp').isChecked()));assert(await input('advanced_udp').isEnabled());
    for(const protocol of ['HTTP','HTTPS','RDP','VNC']){
     const locked=page.locator('[data-mandatory-detection="'+protocol+'"]');assert(await locked.isChecked());assert(await locked.isDisabled());
    }
    assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),'Expanded discovery settings overflow');
    await page.screenshot({path:`/tmp/cumo-scan-selection-${language}-${width}.png`,fullPage:true});
    const defaults=await page.evaluate(()=>({tcp:[...scanPortNumbers(presets.Default)],udp:[...scanPortNumbers(document.querySelector('[name=advanced_udp_ports]').value)]}));
-   assert.equal(defaults.tcp.length,1000);assert.equal(defaults.udp.length,64);
+   assert.equal(defaults.tcp.length,1000);assert.deepEqual([...defaults.udp].sort((a,b)=>a-b),[53,123,161]);
    for(const port of [80,443,3389,5900,8080,8443])assert(defaults.tcp.includes(port));
-   for(const port of [53,67,68,69,88,123,137,161,162,443,500,623,1434,1900,4500,5353,5355,5683,51820])assert(defaults.udp.includes(port));
    await page.locator('.native-preflight-refresh').click();
    await page.waitForFunction(()=>document.querySelector('.native-preflight-result').textContent.includes('SOCKET'));
-   const preview=posts.at(-1).body;assert(preview.advanced.tcp);assert(preview.advanced.udp);
+   const preview=posts.at(-1).body;assert(preview.advanced.tcp);assert(!preview.advanced.udp);
    assert.equal(preview.ports,await input('ports').inputValue());assert.equal(preview.advanced.udp_ports,await input('advanced_udp_ports').inputValue());
    assert(!preview.advanced.extended_checks);assert(!preview.advanced.execution_checks);assert(!preview.audit.enabled);
    const udpBefore=await input('advanced_udp_ports').inputValue();
    await page.locator('[data-preset=Minimal]').click();
-   assert.equal(await input('advanced_udp_ports').inputValue(),udpBefore);assert(await input('advanced_udp').isChecked());
+   assert.equal(await input('advanced_udp_ports').inputValue(),udpBefore);assert(!(await input('advanced_udp').isChecked()));
+   await input('advanced_udp').check();
    await input('advanced_tcp').uncheck();assert(await input('advanced_udp').isDisabled());assert(await input('advanced_afp_guest_inventory').isDisabled());
    await input('advanced_tcp').check();await input('advanced_extended_checks').check();
    await input('advanced_afp_guest_inventory').check();assert(await input('advanced_tcp').isDisabled());assert(await input('advanced_extended_checks').isDisabled());
@@ -60,13 +62,16 @@ const root=path.resolve(__dirname,'..');
    await input('advanced_discovery_profile').selectOption('sapcontrol');assert(await input('advanced_sap_control').isChecked());assert(await input('advanced_sap_control').isDisabled());
    const sap=await page.evaluate(()=>nativeScanOptions(scanFormData(document.getElementById('scan-form'))));assert(sap.sap_control);assert.equal(sap.discovery_profile,'sapcontrol');
    await input('advanced_discovery_profile').selectOption('');await input('advanced_sap_control').uncheck();
-   await input('advanced_udp_ports').fill('60000-60127');assert(await page.locator('[data-preset=Default]').isDisabled());assert.equal(await input('advanced_udp_ports').inputValue(),'60000-60127');
+   await input('advanced_udp_ports').fill('60000-60127');assert(await page.locator('[data-preset=Default]').isEnabled());assert.equal(await input('advanced_udp_ports').inputValue(),'60000-60127');
    await input('advanced_udp_ports').fill('53,123');assert(await page.locator('[data-preset=Default]').isEnabled());await page.locator('[data-preset=Default]').click();
+   // Switching back to the Default TCP profile keeps the explicit UDP opt-in intact;
+   // clear it here so the remaining steps start from the default scan shape.
+   assert(await input('advanced_udp').isChecked());await input('advanced_udp').uncheck();
    await input('advanced_host_liveness').check();await page.locator('[data-action=scan-step-next]').click();assert(await input('ad_discovery').isDisabled());
    await page.locator('[data-action=scan-step-back]').click();await input('advanced_host_liveness').uncheck();await page.locator('[data-action=scan-step-next]').click();
    await input('ad_discovery').check();
    await page.locator('[data-action=scan-step-back]').click();assert(await input('advanced_host_liveness').isDisabled());assert(!(await input('advanced_host_liveness').isChecked()));
-   const ad=await page.evaluate(()=>({advanced:nativeScanOptions(scanFormData(document.getElementById('scan-form'))),ad:scanFormData(document.getElementById('scan-form')).has('ad_discovery')}));assert(ad.ad);assert(ad.advanced.tcp);assert(ad.advanced.udp);assert(!ad.advanced.host_liveness);
+   const ad=await page.evaluate(()=>({advanced:nativeScanOptions(scanFormData(document.getElementById('scan-form'))),ad:scanFormData(document.getElementById('scan-form')).has('ad_discovery')}));assert(ad.ad);assert(ad.advanced.tcp);assert(!ad.advanced.udp);assert(!ad.advanced.host_liveness);
    await page.locator('[data-action=scan-step-next]').click();await input('ad_discovery').uncheck();
    await input('audit_enabled').check();await input('audit_factory_defaults').uncheck();
    await page.locator('[data-action=scan-step-back]').click();await input('advanced_smb_service_inventory').check();
@@ -76,7 +81,7 @@ const root=path.resolve(__dirname,'..');
    assert((await page.locator('#scan-review').textContent()).includes('HTTP · HTTPS · RDP · VNC'));
    assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
    await page.locator('#scan-form [type=submit]').click();await page.waitForFunction(()=>!dialog.open);
-   const submission=posts.at(-1);assert.equal(submission.path,'/api/tasks');assert(submission.body.advanced.tcp);assert(submission.body.advanced.udp);assert.equal(submission.body.advanced.udp_ports,udpBefore);
+   const submission=posts.at(-1);assert.equal(submission.path,'/api/tasks');assert(submission.body.advanced.tcp);assert(!submission.body.advanced.udp);assert.equal(submission.body.advanced.udp_ports,'53,123,161');
   }
   // The user-facing New scan action, rather than just newScan(), also selects Default.
   await page.evaluate(()=>{state.settings.language='en';render();});

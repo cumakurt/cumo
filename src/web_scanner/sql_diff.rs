@@ -8,6 +8,11 @@
 //! * **Time-based differential** (`sql_timing_checks`): two "delay" probes and two "no-delay"
 //!   probes with matched controls. Timing alone is never proof of injection.
 //!
+//! Payload selection is dialect-aware through [`Dialect`]. Boolean probes are inert and
+//! non-stacked for every dialect. Timing probes are only emitted where a delay primitive is
+//! valid in expression position (MySQL, PostgreSQL); dialects that would require a stacked
+//! statement return [`TimingUnsupported`] instead of a destructive payload.
+//!
 //! # Interleaved pair order
 //!
 //! One round sends six probes in a documented interleaved order:
@@ -20,9 +25,10 @@
 //! Each probe carries an independent hex marker so a mere echo of one value cannot look like
 //! a class separation: the same-class results must be byte-identical in body hash per class.
 //!
-//! Confirmation requires the whole pattern to reproduce on a second independent probe set
-//! (two rounds). A single differing response, one slow response, an echoed probe without class
-//! separation, truncation or encoding never confirms.
+//! Confirmation requires the whole pattern to reproduce on every independent probe set (two
+//! rounds for boolean, at least three and at most four for timing) and, for timing, the
+//! statistical [`timing_signal`] comparator to agree. A single differing response, one slow
+//! response, an echoed probe without class separation, truncation or encoding never confirms.
 //!
 //! This module never sends a request and never derives a vulnerability beyond a conservative
 //! differential ledger. No payload or response body is retained.
@@ -38,7 +44,13 @@ const MAX_CANDIDATES: usize = 128;
 const MAX_BODY_BYTES: usize = 1048576;
 const PROBE_HEX_LEN: usize = 16;
 /// Rounds required before a differential can be confirmed.
-const REQUIRED_ROUNDS: usize = 2;
+pub const REQUIRED_ROUNDS: usize = 2;
+/// Minimum independent timing rounds the live sampler must collect before the
+/// statistical comparator can confirm anything.
+pub const MIN_TIMING_ROUNDS: usize = MIN_TIMING_SAMPLES;
+/// Hard internal cap on timing rounds per candidate. The engine may run fewer when the
+/// request/time budget cannot complete another round.
+pub const MAX_TIMING_ROUNDS: usize = 4;
 /// Probes sent per interleaved round (T/F/B/C/T'/F' or D/N/B/C/D'/N').
 pub const PROBES_PER_ROUND: usize = 6;
 
@@ -53,8 +65,24 @@ pub const TIMING_DELAY_MS: u64 = 200;
 pub const TIMING_THRESHOLD_MS: u64 = 120;
 /// A no-delay observation must stay within this margin of the baseline median (milliseconds).
 pub const TIMING_JITTER_MS: u64 = 60;
-/// Hard per-candidate wall-clock ceiling across both timing rounds.
+/// Hard per-candidate wall-clock ceiling across all timing rounds.
 pub const PER_CANDIDATE_TIME_CEILING: Duration = Duration::from_secs(20);
+
+// The comparator below is the statistical seam consumed by the live sampler. It is bounded
+// to at most [`MAX_TIMING_SAMPLES`] observations per class, matching [`MAX_TIMING_ROUNDS`].
+/// Median-to-median margin a delay class must clear before [`timing_signal`] can confirm
+/// (milliseconds). This matches the per-round [`TIMING_THRESHOLD_MS`] and stays below the
+/// [`TIMING_DELAY_MS`] a probe requests, so a genuine delay remains observable while
+/// overlapping distributions do not confirm.
+pub const TIMING_SIGNAL_MARGIN_MS: f64 = TIMING_THRESHOLD_MS as f64;
+/// Minimum observations required per class by [`timing_signal`].
+pub const MIN_TIMING_SAMPLES: usize = 3;
+/// Upper bound for a caller-requested per-class sample minimum. Larger requests are clamped
+/// so the comparator stays deterministic and bounded by the execution plan.
+pub const MAX_TIMING_SAMPLES: usize = 5;
+/// Individual delay samples that must each exceed the control maximum. Two are required so a
+/// single slow response can never confirm.
+const MIN_EXCEEDING_DELAY_SAMPLES: usize = 2;
 
 /// Which differential family produced a row.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -65,6 +93,64 @@ pub enum Family {
     Boolean,
     /// Two delay and two no-delay probes measured against matched controls.
     Timing,
+}
+
+/// SQL dialect assumed by a probe set. The engine can select a table from fingerprinting or
+/// an operator override; an unknown dialect stays [`Dialect::Generic`], which only emits
+/// payloads that are valid without dialect-specific syntax.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Dialect {
+    Mysql,
+    Postgresql,
+    Mssql,
+    Oracle,
+    Sqlite,
+    #[serde(rename = "h2")]
+    H2,
+    #[default]
+    Generic,
+}
+
+/// Why a dialect has no timing probe in this diagnostic phase.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TimingUnsupported {
+    /// The dialect exposes no delay primitive in expression position, so a delay probe would
+    /// need a statement separator (`;`) or a separate statement. This phase never sends
+    /// stacked statements, so no payload is emitted.
+    RequiresStackedStatement,
+}
+
+impl TimingUnsupported {
+    /// Bounded, non-sensitive explanation suitable for evidence limitations.
+    pub fn reason(self) -> &'static str {
+        match self {
+            Self::RequiresStackedStatement => "timing requires stacked statements; not sent",
+        }
+    }
+}
+
+impl std::fmt::Display for TimingUnsupported {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(self.reason())
+    }
+}
+
+/// Outcome of the pure statistical timing comparator. Mirrors the vocabulary used by
+/// [`Outcome`]/[`Confidence`]: only [`Self::Confirmed`] is positive evidence.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TimingAssessment {
+    /// Delay median clears the margin and at least two delay samples exceed the control
+    /// maximum.
+    Confirmed,
+    /// Delay and control distributions are indistinguishable; no signal.
+    Unconfirmed,
+    /// Samples overlap or are too noisy to interpret, but a single sample never confirms.
+    Inconclusive,
+    /// Too few samples, or invalid measurements, to compare.
+    Unassessed,
 }
 
 /// One interleaved probe round. Field names map to the documented send order
@@ -236,37 +322,192 @@ pub enum Confidence {
     Unassessed,
 }
 
-/// Boolean-class probes. Two logically equivalent true variants and two logically equivalent
-/// false variants, each with an independent hex marker. Inert as query values: no stacked
-/// query, no DDL/DML, no sleep and no comment-only bypass.
-pub fn boolean_payloads(nonce: &str, round: usize) -> (String, String, String, String) {
+/// Boolean-class probes for a dialect. Two logically equivalent true variants and two
+/// logically equivalent false variants, each with an independent hex marker. Inert as query
+/// values: no stacked query, no DDL/DML, no sleep and no comment-only bypass.
+///
+/// The canonical tautology/contradiction shapes (`and 1=1`, `and 1=2`, `and 2=2`, `and 2=3`)
+/// are valid in every supported dialect, so no comment or whitespace trick is necessary.
+/// Dialect-specific alternations are deliberately omitted: they would add no detection value
+/// and every emitted byte must stay provably inert.
+pub fn boolean_payloads_for(
+    dialect: Dialect,
+    nonce: &str,
+    round: usize,
+) -> (String, String, String, String) {
+    let [true_a, false_a, true_b, false_b] = match dialect {
+        Dialect::Mysql
+        | Dialect::Postgresql
+        | Dialect::Mssql
+        | Dialect::Oracle
+        | Dialect::Sqlite
+        | Dialect::H2
+        | Dialect::Generic => [" and 1=1", " and 1=2", " and 2=2", " and 2=3"],
+    };
     let make = |kind: &str, fragment: &str| {
         let digest = crate::operations::hash(format!("{nonce}|{round}|sqld|{kind}").as_bytes());
         format!("cumo-sqld-{}{fragment}", &digest[..PROBE_HEX_LEN])
     };
     (
-        make("ta", " and 1=1"),
-        make("fa", " and 1=2"),
-        make("tb", " and 2=2"),
-        make("fb", " and 2=3"),
+        make("ta", true_a),
+        make("fa", false_a),
+        make("tb", true_b),
+        make("fb", false_b),
     )
 }
 
-/// Timing-class probes. Two delay variants request a bounded evaluation delay; two no-delay
-/// counterparts are plain tautologies with independent markers. Delay shapes stay
+/// Generic boolean probes retained for callers that have no dialect information.
+pub fn boolean_payloads(nonce: &str, round: usize) -> (String, String, String, String) {
+    boolean_payloads_for(Dialect::Generic, nonce, round)
+}
+
+/// Timing-class probes for a dialect. Two delay variants request a bounded evaluation delay;
+/// two no-delay counterparts are plain tautologies with independent markers. Delay shapes stay
 /// non-stacked and never issue DDL/DML. Timing alone is never proof of injection.
-pub fn timing_payloads(nonce: &str, round: usize) -> (String, String, String, String) {
+///
+/// MySQL and PostgreSQL expose a delay function in expression position, so no statement
+/// separator is needed. MSSQL (`WAITFOR DELAY`), Oracle (`DBMS_LOCK.SLEEP`), SQLite (no delay
+/// primitive), H2 and Generic would all require a separate or stacked statement, so they
+/// return [`TimingUnsupported`] and no payload is emitted.
+pub fn timing_payloads_for(
+    dialect: Dialect,
+    nonce: &str,
+    round: usize,
+) -> Result<(String, String, String, String), TimingUnsupported> {
     let make = |kind: &str, fragment: String| {
         let digest = crate::operations::hash(format!("{nonce}|{round}|sqlt|{kind}").as_bytes());
         format!("cumo-sqlt-{}{fragment}", &digest[..PROBE_HEX_LEN])
     };
     let delay_seconds = format!("{:.1}", TIMING_DELAY_MS as f64 / 1000.0);
-    (
-        make("da", format!(" and pg_sleep({delay_seconds})")),
-        make("na", " and 1=1".into()),
-        make("db", format!(" and (select pg_sleep({delay_seconds}))")),
-        make("nb", " and 2=2".into()),
-    )
+    match dialect {
+        Dialect::Mysql => Ok((
+            make("da", format!(" and sleep({delay_seconds})")),
+            make("na", " and 1=1".into()),
+            make("db", format!(" and (select sleep({delay_seconds}))")),
+            make("nb", " and 2=2".into()),
+        )),
+        Dialect::Postgresql => Ok((
+            make("da", format!(" and pg_sleep({delay_seconds})")),
+            make("na", " and 1=1".into()),
+            make("db", format!(" and (select pg_sleep({delay_seconds}))")),
+            make("nb", " and 2=2".into()),
+        )),
+        Dialect::Mssql | Dialect::Oracle | Dialect::Sqlite | Dialect::H2 | Dialect::Generic => {
+            Err(TimingUnsupported::RequiresStackedStatement)
+        }
+    }
+}
+
+/// PostgreSQL timing probes retained for callers that have no dialect information. This keeps
+/// the historical default while [`timing_payloads_for`] exposes the explicit matrix.
+pub fn timing_payloads(nonce: &str, round: usize) -> (String, String, String, String) {
+    timing_payloads_for(Dialect::Postgresql, nonce, round)
+        .expect("PostgreSQL timing probes are always supported")
+}
+
+/// Pure statistical timing comparator over matched delay and control classes.
+///
+/// Rules, all of which must hold before [`TimingAssessment::Confirmed`]:
+/// 1. `minimum_samples` is clamped to [`MIN_TIMING_SAMPLES`]..=[`MAX_TIMING_SAMPLES`], and
+///    both classes provide at least that many finite, non-negative observations.
+/// 2. The delay median exceeds the control median by more than [`TIMING_SIGNAL_MARGIN_MS`].
+/// 3. At least [`MIN_EXCEEDING_DELAY_SAMPLES`] individual delay samples exceed the largest
+///    control sample.
+///
+/// A single sample can therefore never confirm. Distributions that overlap or are too noisy
+/// return [`TimingAssessment::Inconclusive`]; a clean absence of separation returns
+/// [`TimingAssessment::Unconfirmed`]; insufficient or invalid input returns
+/// [`TimingAssessment::Unassessed`].
+///
+/// # Integration point
+///
+/// [`evaluate`] calls this for a timing candidate whose per-round stability gates all held,
+/// using samples produced by [`timing_samples`]. A timing row is only promoted to
+/// [`Confidence::Confirmed`] when this comparator also returns
+/// [`TimingAssessment::Confirmed`]; fewer than [`MIN_TIMING_SAMPLES`] rounds can never confirm.
+pub fn timing_signal(delays: &[f64], controls: &[f64], minimum_samples: usize) -> TimingAssessment {
+    let required = minimum_samples.clamp(MIN_TIMING_SAMPLES, MAX_TIMING_SAMPLES);
+    if delays.len() < required || controls.len() < required {
+        return TimingAssessment::Unassessed;
+    }
+    if delays
+        .iter()
+        .chain(controls)
+        .any(|sample| !sample.is_finite() || *sample < 0.0)
+    {
+        return TimingAssessment::Unassessed;
+    }
+    let (Some(delay_median), Some(control_median)) = (median(delays), median(controls)) else {
+        return TimingAssessment::Unassessed;
+    };
+    let control_max = controls.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+    let exceeding = delays
+        .iter()
+        .filter(|sample| **sample > control_max)
+        .count();
+    let median_clears_margin = delay_median > control_median + TIMING_SIGNAL_MARGIN_MS;
+    if median_clears_margin && exceeding >= MIN_EXCEEDING_DELAY_SAMPLES {
+        return TimingAssessment::Confirmed;
+    }
+    if !median_clears_margin && exceeding == 0 {
+        return TimingAssessment::Unconfirmed;
+    }
+    TimingAssessment::Inconclusive
+}
+
+/// Median of a non-empty sample set. An even count averages the two middle samples.
+fn median(samples: &[f64]) -> Option<f64> {
+    if samples.is_empty() {
+        return None;
+    }
+    let mut sorted = samples.to_vec();
+    sorted.sort_by(f64::total_cmp);
+    let middle = sorted.len() / 2;
+    Some(if sorted.len() % 2 == 1 {
+        sorted[middle]
+    } else {
+        (sorted[middle - 1] + sorted[middle]) / 2.0
+    })
+}
+
+/// Matched median of the two probes that form one timing class in a round.
+fn paired_median(a: Option<&Observation>, b: Option<&Observation>) -> Option<f64> {
+    let a = a?.elapsed_ms? as f64;
+    let b = b?.elapsed_ms? as f64;
+    Some((a + b) / 2.0)
+}
+
+/// Extract one delay and one control sample per round from completed observations.
+///
+/// The delay sample is the median of the two delay probes and the control sample is the
+/// median of the two matched no-delay probes. Averaging within a round keeps a single slow
+/// observation from dominating while still producing an independent sample per round. At
+/// most [`MAX_TIMING_ROUNDS`] rounds are inspected, so the result is bounded regardless of
+/// caller input. Malformed or incomplete pairs are skipped rather than guessed.
+pub fn timing_samples(rounds: &[Round]) -> (Vec<f64>, Vec<f64>) {
+    let mut delays = Vec::with_capacity(rounds.len().min(MAX_TIMING_ROUNDS));
+    let mut controls = Vec::with_capacity(rounds.len().min(MAX_TIMING_ROUNDS));
+    for round in rounds.iter().take(MAX_TIMING_ROUNDS) {
+        let delay = paired_median(round.positive_a.as_ref(), round.positive_b.as_ref());
+        let control = paired_median(round.negative_a.as_ref(), round.negative_b.as_ref());
+        if let (Some(delay), Some(control)) = (delay, control) {
+            delays.push(delay);
+            controls.push(control);
+        }
+    }
+    (delays, controls)
+}
+
+/// Bounded, non-sensitive timing summary for evidence text. It contains only aggregate
+/// timing values and the sample count; response bodies and payloads are never retained.
+pub fn timing_evidence(rounds: &[Round]) -> Option<String> {
+    let (delays, controls) = timing_samples(rounds);
+    let delay_median = median(&delays)?;
+    let control_median = median(&controls)?;
+    Some(format!(
+        "median delay {delay_median:.0} ms vs control {control_median:.0} ms; n={}",
+        delays.len().min(controls.len())
+    ))
 }
 
 /// Build the probe path for one observed query input. The route must stay canonical and
@@ -483,13 +724,20 @@ fn echo_without_separation(round: &Round) -> bool {
 /// 6. Positive-class differs from baseline.
 /// 7. Negative-class equals baseline.
 ///
-/// Timing confirmation additionally requires both delay probes to exceed the measured
-/// baseline median by [`TIMING_THRESHOLD_MS`] and both no-delay probes to stay within
-/// [`TIMING_JITTER_MS`] of that median, again in both rounds. Timing alone is never proof.
+/// Timing confirmation additionally requires, on every collected round, both delay probes to
+/// exceed the measured baseline median by [`TIMING_THRESHOLD_MS`] and both no-delay probes to
+/// stay within [`TIMING_JITTER_MS`] of that median, and then the statistical
+/// [`timing_signal`] comparator to agree over at least [`MIN_TIMING_SAMPLES`] rounds. Timing
+/// alone is never proof. Fewer than [`MIN_TIMING_SAMPLES`] rounds can never confirm even when
+/// every per-round gate held; the row stays unconfirmed and the engine records the limitation.
 ///
 /// Any instability, one differing response, echoed probe without class separation, truncation
 /// or encoding can never confirm. A single round is never enough.
 pub fn evaluate(candidate: &CandidateObservation) -> Assessment {
+    let maximum_rounds = match candidate.family {
+        Family::Boolean => REQUIRED_ROUNDS,
+        Family::Timing => MAX_TIMING_ROUNDS,
+    };
     if candidate.rounds.len() < REQUIRED_ROUNDS {
         return if candidate.rounds.iter().any(Round::any_incomplete) || candidate.rounds.is_empty()
         {
@@ -499,8 +747,7 @@ pub fn evaluate(candidate: &CandidateObservation) -> Assessment {
             assessment(Outcome::PartialDifferential, Confidence::Unconfirmed)
         };
     }
-    if candidate.rounds.len() > REQUIRED_ROUNDS
-        || candidate.rounds.iter().any(Round::any_incomplete)
+    if candidate.rounds.len() > maximum_rounds || candidate.rounds.iter().any(Round::any_incomplete)
     {
         return assessment(Outcome::Unassessed, Confidence::Unassessed);
     }
@@ -522,12 +769,30 @@ pub fn evaluate(candidate: &CandidateObservation) -> Assessment {
         .iter()
         .filter(|status| **status == RoundStatus::Pass)
         .count();
-    if passes == REQUIRED_ROUNDS {
-        let outcome = match candidate.family {
-            Family::Boolean => Outcome::BooleanDifferential,
-            Family::Timing => Outcome::TimingDifferential,
-        };
-        return assessment(outcome, Confidence::Confirmed);
+    // Every round must have passed its own stability gates; a partially separated candidate
+    // can never be promoted, regardless of the statistical comparator.
+    if passes == statuses.len() {
+        match candidate.family {
+            Family::Boolean => {
+                return assessment(Outcome::BooleanDifferential, Confidence::Confirmed);
+            }
+            Family::Timing => {
+                let (delays, controls) = timing_samples(&candidate.rounds);
+                return match timing_signal(&delays, &controls, MIN_TIMING_SAMPLES) {
+                    TimingAssessment::Confirmed => {
+                        assessment(Outcome::TimingDifferential, Confidence::Confirmed)
+                    }
+                    // Too few independent samples: keep the pre-comparator conservative
+                    // outcome rather than treating a two-sample result as evidence.
+                    TimingAssessment::Unassessed => {
+                        assessment(Outcome::PartialDifferential, Confidence::Unconfirmed)
+                    }
+                    TimingAssessment::Unconfirmed | TimingAssessment::Inconclusive => {
+                        assessment(Outcome::Inconclusive, Confidence::Inconclusive)
+                    }
+                };
+            }
+        }
     }
     if passes >= 1 {
         return assessment(Outcome::PartialDifferential, Confidence::Unconfirmed);
@@ -550,6 +815,9 @@ pub struct Row {
     pub confidence: Confidence,
     /// Class hashes and (for timing) elapsed milliseconds per interleaved round.
     pub rounds: Vec<Round>,
+    /// Aggregated timing summary for timing rows only. Never contains payloads or bodies.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timing_summary: Option<String>,
     pub evidence_hash: String,
 }
 
@@ -564,6 +832,9 @@ impl Row {
             outcome: assessment.outcome,
             confidence: assessment.confidence,
             rounds: candidate.rounds.clone(),
+            timing_summary: (candidate.family == Family::Timing)
+                .then(|| timing_evidence(&candidate.rounds))
+                .flatten(),
             evidence_hash: evidence(path, name, candidate, assessment),
         }
     }
@@ -636,7 +907,8 @@ fn evidence(
 pub struct SqlDiff {
     /// Eligible GET query insertion points observed in the retained inventory.
     pub candidates: usize,
-    /// Rows with complete observations on both interleaved rounds.
+    /// Rows with complete observations on every required interleaved round (two for
+    /// boolean, at least [`MIN_TIMING_ROUNDS`] for timing).
     pub evaluated: usize,
     /// Eligible candidates that were not probed because of limits or cancellation.
     pub omitted: usize,
@@ -676,8 +948,22 @@ fn valid_round(round: &Round, family: Family) -> bool {
     })
 }
 
+fn maximum_rounds(family: Family) -> usize {
+    match family {
+        Family::Boolean => REQUIRED_ROUNDS,
+        Family::Timing => MAX_TIMING_ROUNDS,
+    }
+}
+
 fn complete(candidate: &CandidateObservation) -> bool {
-    candidate.rounds.len() == REQUIRED_ROUNDS && candidate.rounds.iter().all(Round::is_complete)
+    let required = match candidate.family {
+        Family::Boolean => REQUIRED_ROUNDS,
+        Family::Timing => MIN_TIMING_ROUNDS,
+    };
+    let rounds = candidate.rounds.len();
+    rounds >= required
+        && rounds <= maximum_rounds(candidate.family)
+        && candidate.rounds.iter().all(Round::is_complete)
 }
 
 impl SqlDiff {
@@ -718,7 +1004,7 @@ impl SqlDiff {
                 || row.placement != Placement::Query
                 || !digest(&row.evidence_hash)
                 || !keys.insert((&row.path, &row.name))
-                || row.rounds.len() > REQUIRED_ROUNDS
+                || row.rounds.len() > maximum_rounds(row.family)
             {
                 return Err("Invalid SQL differential insertion point".into());
             }
@@ -732,8 +1018,14 @@ impl SqlDiff {
                 rounds: row.rounds.clone(),
             };
             let expected = evaluate(&candidate);
+            let expected_summary = (row.family == Family::Timing)
+                .then(|| timing_evidence(&candidate.rounds))
+                .flatten();
+            // Legacy rows predate `timing_summary`; an absent summary stays valid, but a
+            // present one must match the recomputed aggregate.
             if row.outcome != expected.outcome
                 || row.confidence != expected.confidence
+                || (row.timing_summary.is_some() && row.timing_summary != expected_summary)
                 || row.evidence_hash != evidence(&row.path, &row.name, &candidate, expected)
             {
                 return Err("SQL differential outcome differs from its observations".into());
@@ -843,6 +1135,181 @@ mod tests {
             probe_path("/search", "q", &ta)
                 .unwrap()
                 .starts_with("/search?q=cumo-sqld-")
+        );
+    }
+
+    const ALL_DIALECTS: [Dialect; 7] = [
+        Dialect::Mysql,
+        Dialect::Postgresql,
+        Dialect::Mssql,
+        Dialect::Oracle,
+        Dialect::Sqlite,
+        Dialect::H2,
+        Dialect::Generic,
+    ];
+
+    fn assert_inert(payload: &str) {
+        assert!(!payload.contains(';'), "stacked separator in {payload:?}");
+        assert!(!payload.contains("--"), "line comment in {payload:?}");
+        let lower = payload.to_ascii_lowercase();
+        for token in [
+            "drop",
+            "update",
+            "delete",
+            "insert",
+            "create",
+            "alter",
+            "exec",
+            "waitfor",
+            "dbms_lock",
+        ] {
+            assert!(
+                !lower.contains(token),
+                "destructive token {token:?} in {payload:?}"
+            );
+        }
+    }
+
+    fn marker(payload: &str, prefix: &str) -> String {
+        let start = prefix.len();
+        payload[start..start + PROBE_HEX_LEN].to_owned()
+    }
+
+    #[test]
+    fn dialect_boolean_payloads_are_deterministic_distinct_and_inert() {
+        for dialect in ALL_DIALECTS {
+            let payloads = boolean_payloads_for(dialect, "nonce", 1);
+            assert_eq!(payloads, boolean_payloads_for(dialect, "nonce", 1));
+            let (true_a, false_a, true_b, false_b) = &payloads;
+            let mut markers = BTreeSet::new();
+            for payload in [true_a, false_a, true_b, false_b] {
+                assert_inert(payload);
+                let lower = payload.to_ascii_lowercase();
+                assert!(!lower.contains("sleep"));
+                assert!(!lower.contains("benchmark"));
+                assert!(payload.starts_with("cumo-sqld-"));
+                markers.insert(marker(payload, "cumo-sqld-"));
+            }
+            assert_eq!(markers.len(), 4, "nonce markers must be independent");
+            assert!(true_a.ends_with(" and 1=1"));
+            assert!(false_a.ends_with(" and 1=2"));
+            assert!(true_b.ends_with(" and 2=2"));
+            assert!(false_b.ends_with(" and 2=3"));
+            // The marker depends on the nonce and the round.
+            assert_ne!(
+                boolean_payloads_for(dialect, "nonce", 2),
+                boolean_payloads_for(dialect, "nonce", 1)
+            );
+            assert_ne!(
+                boolean_payloads_for(dialect, "other", 1),
+                boolean_payloads_for(dialect, "nonce", 1)
+            );
+        }
+        assert_eq!(
+            boolean_payloads("nonce", 1),
+            boolean_payloads_for(Dialect::Generic, "nonce", 1),
+            "the legacy wrapper must keep the Generic matrix"
+        );
+    }
+
+    #[test]
+    fn dialect_timing_payloads_are_inert_or_typed_unsupported() {
+        let mysql = timing_payloads_for(Dialect::Mysql, "nonce", 1)
+            .expect("MySQL exposes sleep() in expression position");
+        let (delay_a, no_delay_a, delay_b, no_delay_b) = &mysql;
+        assert!(delay_a.contains("sleep(0.2)"));
+        assert!(delay_b.contains("sleep(0.2)"));
+        assert!(!delay_a.contains("pg_sleep"));
+        assert!(no_delay_a.ends_with(" and 1=1"));
+        assert!(no_delay_b.ends_with(" and 2=2"));
+        for payload in [delay_a, no_delay_a, delay_b, no_delay_b] {
+            assert_inert(payload);
+            assert!(!payload.to_ascii_lowercase().contains("benchmark"));
+        }
+
+        let postgres = timing_payloads_for(Dialect::Postgresql, "nonce", 1)
+            .expect("PostgreSQL exposes pg_sleep() in expression position");
+        let (delay_a, _, delay_b, _) = &postgres;
+        assert!(delay_a.contains("pg_sleep(0.2)"));
+        assert!(delay_b.contains("(select pg_sleep(0.2))"));
+        for payload in [delay_a, delay_b] {
+            assert_inert(payload);
+            // The MySQL expression form must never leak into the PostgreSQL matrix.
+            assert!(!payload.contains(" and sleep("));
+        }
+
+        for dialect in [
+            Dialect::Mssql,
+            Dialect::Oracle,
+            Dialect::Sqlite,
+            Dialect::H2,
+            Dialect::Generic,
+        ] {
+            let error = timing_payloads_for(dialect, "nonce", 1)
+                .expect_err("dialect requires a stacked statement for timing");
+            assert_eq!(error, TimingUnsupported::RequiresStackedStatement);
+            assert!(error.reason().contains("stacked statements"));
+        }
+
+        assert_eq!(
+            timing_payloads("nonce", 1),
+            timing_payloads_for(Dialect::Postgresql, "nonce", 1)
+                .expect("PostgreSQL timing probes are supported"),
+            "the legacy wrapper must keep the PostgreSQL matrix"
+        );
+    }
+
+    #[test]
+    fn timing_signal_requires_samples_and_rejects_overlap_or_noise() {
+        assert_eq!(
+            timing_signal(&[600.0, 650.0, 700.0], &[10.0, 12.0, 11.0], 3),
+            TimingAssessment::Confirmed
+        );
+        // Overlapping distributions: the median does not clear the margin.
+        assert_eq!(
+            timing_signal(&[500.0, 510.0, 520.0], &[490.0, 500.0, 505.0], 3),
+            TimingAssessment::Inconclusive
+        );
+        // A high control outlier leaves only one delay sample above the control maximum,
+        // so a median margin alone must not confirm.
+        assert_eq!(
+            timing_signal(&[1200.0, 600.0, 600.0], &[10.0, 20.0, 1000.0], 3),
+            TimingAssessment::Inconclusive
+        );
+        // No separation at all is a clean negative, not a confirmation.
+        assert_eq!(
+            timing_signal(&[10.0, 12.0, 11.0], &[10.0, 12.0, 11.0], 3),
+            TimingAssessment::Unconfirmed
+        );
+        // Fewer than three samples (even when the caller asks for fewer) is unassessed.
+        assert_eq!(
+            timing_signal(&[600.0, 650.0], &[10.0, 12.0, 11.0], 1),
+            TimingAssessment::Unassessed
+        );
+        // A single slow sample can never confirm.
+        assert_eq!(
+            timing_signal(&[5000.0], &[10.0], 1),
+            TimingAssessment::Unassessed
+        );
+        // Callers may raise the minimum up to five samples.
+        assert_eq!(
+            timing_signal(&[600.0, 650.0, 700.0, 620.0], &[10.0, 12.0, 11.0, 13.0], 5),
+            TimingAssessment::Unassessed
+        );
+        // Invalid measurements are unassessed rather than silently confirming.
+        assert_eq!(
+            timing_signal(&[600.0, f64::NAN, 700.0], &[10.0, 12.0, 11.0], 3),
+            TimingAssessment::Unassessed
+        );
+    }
+
+    #[test]
+    fn dialect_serde_names_are_stable() {
+        assert_eq!(Dialect::default(), Dialect::Generic);
+        assert_eq!(serde_json::to_string(&Dialect::H2).unwrap(), "\"h2\"");
+        assert_eq!(
+            serde_json::to_string(&Dialect::Postgresql).unwrap(),
+            "\"postgresql\""
         );
     }
 
@@ -1080,10 +1547,10 @@ mod tests {
     }
 
     #[test]
-    fn timing_differential_confirms_when_both_delay_pairs_clear_the_threshold() {
+    fn timing_differential_confirms_only_with_three_or_more_clean_samples() {
         // Baseline median is 5 ms; delays must clear 5+120 and no-delays stay within 5±60.
         let round = || timing_round((220, 250), (8, 3));
-        let assessment = evaluate(&candidate(Family::Timing, vec![round(), round()]));
+        let assessment = evaluate(&candidate(Family::Timing, vec![round(), round(), round()]));
         assert_eq!(
             assessment,
             Assessment {
@@ -1091,19 +1558,129 @@ mod tests {
                 confidence: Confidence::Confirmed
             }
         );
+
+        // A fourth independent clean round is still confirmable; the comparator is bounded.
+        let assessment = evaluate(&candidate(
+            Family::Timing,
+            vec![round(), round(), round(), round()],
+        ));
+        assert_eq!(assessment.confidence, Confidence::Confirmed);
+    }
+
+    #[test]
+    fn timing_fewer_than_three_samples_never_confirms() {
+        let round = || timing_round((220, 250), (8, 3));
+        // A single complete round was never enough and still is not.
+        let single = evaluate(&candidate(Family::Timing, vec![round()]));
+        assert_eq!(single.outcome, Outcome::PartialDifferential);
+        assert_eq!(single.confidence, Confidence::Unconfirmed);
+        // Two clean rounds pass every per-round stability gate, but two samples are below the
+        // comparator minimum and must stay conservatively unconfirmed.
+        let two = evaluate(&candidate(Family::Timing, vec![round(), round()]));
+        assert_eq!(two.outcome, Outcome::PartialDifferential);
+        assert_eq!(two.confidence, Confidence::Unconfirmed);
+        assert_ne!(two.confidence, Confidence::Confirmed);
     }
 
     #[test]
     fn timing_jitter_or_single_slow_response_never_confirms() {
         let jitter = || timing_round((220, 250), (200, 3));
-        let assessment = evaluate(&candidate(Family::Timing, vec![jitter(), jitter()]));
+        let assessment = evaluate(&candidate(
+            Family::Timing,
+            vec![jitter(), jitter(), jitter()],
+        ));
         assert_eq!(assessment.outcome, Outcome::Inconclusive);
         assert_ne!(assessment.confidence, Confidence::Confirmed);
 
         let one_slow = || timing_round((220, 8), (8, 3));
-        let assessment = evaluate(&candidate(Family::Timing, vec![one_slow(), one_slow()]));
+        let assessment = evaluate(&candidate(
+            Family::Timing,
+            vec![one_slow(), one_slow(), one_slow()],
+        ));
         assert_eq!(assessment.outcome, Outcome::Inconclusive);
         assert_ne!(assessment.confidence, Confidence::Confirmed);
+    }
+
+    #[test]
+    fn timing_uniform_small_delay_never_confirms() {
+        // Every probe, including the no-delay probes, carries the same small latency. There is
+        // no class separation, so three samples must stay inconclusive.
+        let uniform = || timing_round((10, 12), (10, 12));
+        let assessment = evaluate(&candidate(
+            Family::Timing,
+            vec![uniform(), uniform(), uniform()],
+        ));
+        assert_eq!(assessment.outcome, Outcome::Inconclusive);
+        assert_eq!(assessment.confidence, Confidence::Inconclusive);
+    }
+
+    #[test]
+    fn timing_samples_extract_one_matched_median_per_round_and_bound_volume() {
+        let rounds = vec![
+            timing_round((220, 250), (8, 3)),
+            timing_round((200, 260), (10, 4)),
+            timing_round((240, 240), (6, 8)),
+            timing_round((220, 250), (8, 3)),
+            timing_round((220, 250), (8, 3)),
+        ];
+        let (delays, controls) = timing_samples(&rounds);
+        assert_eq!(delays, vec![235.0, 230.0, 240.0, 235.0]);
+        assert_eq!(controls, vec![5.5, 7.0, 7.0, 5.5]);
+        // The hard cap bounds extraction even if more rounds are supplied.
+        assert_eq!(delays.len(), MAX_TIMING_ROUNDS);
+        assert_eq!(controls.len(), MAX_TIMING_ROUNDS);
+        assert_eq!(
+            timing_signal(&delays, &controls, MIN_TIMING_SAMPLES),
+            TimingAssessment::Confirmed
+        );
+
+        let summary = timing_evidence(&rounds).unwrap();
+        assert_eq!(summary, "median delay 235 ms vs control 6 ms; n=4");
+        assert!(!summary.contains("pg_sleep"));
+        assert!(!summary.contains("cumo-sqlt"));
+    }
+
+    #[test]
+    fn timing_comparator_rejects_overlap_and_noise_even_with_enough_samples() {
+        // Overlapping distributions with a control outlier: the median margin would pass,
+        // but fewer than two individual delay samples exceed the control maximum.
+        let (delays, controls) = timing_samples(&[
+            timing_round((220, 250), (8, 3)),
+            timing_round((130, 140), (290, 310)),
+            timing_round((220, 250), (8, 3)),
+        ]);
+        assert_eq!(delays, vec![235.0, 135.0, 235.0]);
+        assert_eq!(controls, vec![5.5, 300.0, 5.5]);
+        assert_eq!(
+            timing_signal(&delays, &controls, MIN_TIMING_SAMPLES),
+            TimingAssessment::Inconclusive
+        );
+    }
+
+    #[test]
+    fn two_round_timing_row_validates_as_unconfirmed() {
+        // A budget-limited timing candidate can stop with two complete rounds. It must stay
+        // unconfirmed and must not be counted as an evaluated row by the ledger.
+        let row = Row::assess(
+            "/search",
+            "q",
+            &candidate(
+                Family::Timing,
+                vec![
+                    timing_round((220, 250), (8, 3)),
+                    timing_round((220, 250), (8, 3)),
+                ],
+            ),
+        );
+        assert_eq!(row.confidence, Confidence::Unconfirmed);
+        let ledger = SqlDiff {
+            candidates: 1,
+            evaluated: 0,
+            omitted: 0,
+            confirmed: 0,
+            rows: vec![row],
+        };
+        ledger.validate(|_| true).unwrap();
     }
 
     #[test]

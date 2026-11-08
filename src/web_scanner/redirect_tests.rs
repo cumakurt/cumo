@@ -22,7 +22,6 @@ enum Mode {
 
 struct Server {
     address: std::net::SocketAddr,
-    requests: Arc<AtomicUsize>,
     done: Arc<AtomicBool>,
     worker: Option<thread::JoinHandle<Vec<String>>>,
 }
@@ -34,8 +33,7 @@ impl Server {
         let address = listener.local_addr().unwrap();
         let done = Arc::new(AtomicBool::new(false));
         let stop = done.clone();
-        let requests = Arc::new(AtomicUsize::new(0));
-        let count = requests.clone();
+        let count = Arc::new(AtomicUsize::new(0));
         let worker = thread::spawn(move || {
             let deadline = Instant::now() + Duration::from_secs(10);
             let mut paths = Vec::new();
@@ -98,7 +96,6 @@ impl Server {
         });
         Self {
             address,
-            requests,
             done,
             worker: Some(worker),
         }

@@ -7,7 +7,10 @@ use std::{
     fs::{self, File},
     io::Write,
     path::{Path, PathBuf},
-    sync::atomic::{AtomicBool, Ordering},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, AtomicUsize, Ordering},
+    },
     time::{SystemTime, UNIX_EPOCH},
 };
 
@@ -18,8 +21,59 @@ pub fn now() -> u64 {
         .as_secs()
 }
 
+/// Process-visible task activity counts for one workspace.
+///
+/// A multi-workspace engine must be able to report running/queued/paused task
+/// counts without taking the (potentially long-held) workspace mutex. The store
+/// refreshes these atomics whenever it commits a snapshot; readers only load
+/// them.
+#[derive(Debug, Default)]
+pub struct ActivityCounters {
+    running: AtomicUsize,
+    queued: AtomicUsize,
+    paused: AtomicUsize,
+}
+
+impl ActivityCounters {
+    /// Capture the current activity of `workspace`.
+    pub fn new(workspace: &Workspace) -> Self {
+        let counters = Self::default();
+        counters.refresh(workspace);
+        counters
+    }
+
+    /// Recompute counts from task statuses. This scans task metadata only.
+    pub fn refresh(&self, workspace: &Workspace) {
+        let mut running = 0usize;
+        let mut queued = 0usize;
+        let mut paused = 0usize;
+        for task in &workspace.tasks {
+            match task.status.as_str() {
+                "running" => running += 1,
+                "queued" => queued += 1,
+                "paused" => paused += 1,
+                _ => {}
+            }
+        }
+        self.running.store(running, Ordering::Release);
+        self.queued.store(queued, Ordering::Release);
+        self.paused.store(paused, Ordering::Release);
+    }
+
+    /// `(running, queued, paused)` counts.
+    pub fn snapshot(&self) -> (usize, usize, usize) {
+        (
+            self.running.load(Ordering::Acquire),
+            self.queued.load(Ordering::Acquire),
+            self.paused.load(Ordering::Acquire),
+        )
+    }
+}
+
 pub struct Store {
-    snapshot_writer: std::sync::Arc<persistence::Writer>,
+    snapshot_writer: Arc<persistence::Writer>,
+    /// Task activity shared with the owning engine; refreshed on commit.
+    pub activity: Arc<ActivityCounters>,
     last_progress_snapshot: Option<std::time::Instant>,
     pub restart_pending: BTreeSet<String>,
     pub scan_controls:
@@ -224,8 +278,10 @@ impl Store {
         crate::operations::validate(&workspace.operations)?;
         crate::assurance::validate(&workspace.assurance)?;
         crate::operations::bootstrap(&mut workspace);
+        let activity = Arc::new(ActivityCounters::new(&workspace));
         Ok(Self {
             snapshot_writer: Default::default(),
+            activity,
             last_progress_snapshot: None,
             web_sessions: Default::default(),
             workspace,
@@ -248,7 +304,18 @@ impl Store {
         }
         self.web_sessions.revoke_all();
         self.shutting_down.store(true, Ordering::SeqCst);
+        crate::scan_runtime::admission::release_workspace(&self.admission_key());
         self.snapshot_writer.stop();
+    }
+
+    /// Stable process-wide key for the scan admission layer. The workspace
+    /// directory is unique per workspace, unlike display names.
+    pub fn admission_key(&self) -> String {
+        self.path
+            .parent()
+            .unwrap_or(self.path.as_path())
+            .to_string_lossy()
+            .into_owned()
     }
 
     pub fn is_shutting_down(&self) -> bool {
@@ -268,12 +335,35 @@ impl Store {
     pub fn directory(&self) -> &Path {
         self.path.parent().expect("workspace directory")
     }
+    /// Monotonic committed-snapshot generation for this workspace instance.
+    pub fn revision(&self) -> u64 {
+        self.snapshot_writer.generation()
+    }
     pub fn save(&self) -> Result<(), String> {
         if self.is_shutting_down() {
             return Err("Workspace is shutting down".into());
         }
-        self.snapshot_writer
-            .write(&self.path, &self.workspace, self.snapshot_writer.revision())
+        let outcome = self.snapshot_writer.write(
+            &self.path,
+            &self.workspace,
+            self.snapshot_writer.revision(),
+        )?;
+        if let persistence::WriteOutcome::CommittedButUncertain(warning) = outcome {
+            eprintln!("Workspace snapshot committed but durability is unconfirmed: {warning}");
+        }
+        self.activity.refresh(&self.workspace);
+        Ok(())
+    }
+
+    /// Pause snapshot writes for a reversible operation such as deletion preflight.
+    /// Runtime state (sessions, scan controllers) remains untouched.
+    pub(crate) fn pause_persistence(&self) -> Result<(), String> {
+        self.snapshot_writer.pause()
+    }
+
+    /// Undo a pause after a reversible operation has been rolled back.
+    pub(crate) fn resume_persistence(&self) {
+        self.snapshot_writer.resume();
     }
     pub(crate) fn prepare_progress(
         &mut self,
@@ -412,19 +502,7 @@ impl Store {
     ) -> Result<T, String> {
         let snapshot = self.workspace.clone();
         match operation(self).and_then(|value| {
-            self.workspace
-                .ad_discoveries
-                .retain(|id, _| self.workspace.tasks.iter().any(|t| &t.id == id));
-            self.workspace
-                .safe_scans
-                .retain(|id, _| self.workspace.tasks.iter().any(|t| &t.id == id));
-            for task in &self.workspace.tasks {
-                if let Some(config) = &task.safe_discovery {
-                    self.workspace
-                        .safe_scans
-                        .insert(task.id.clone(), config.clone());
-                }
-            }
+            self.sync_transient_indexes();
             self.save().map(|_| value)
         }) {
             Ok(value) => Ok(value),
@@ -433,6 +511,127 @@ impl Store {
                 Err(error)
             }
         }
+    }
+
+    /// Commit a narrow task state transition without cloning the task inventory.
+    ///
+    /// `operation` must only mutate the fields captured by
+    /// [`TaskTransitionJournal`]: status, phase, scheduling/progress counters,
+    /// the terminal error, append mode, the Nuclei report and the transient
+    /// credential vector. Changes to assets, findings, logs or other workspace
+    /// state must keep using [`Store::change`], which snapshots the whole
+    /// workspace.
+    /// Narrow transition that also persists one workspace event in the same
+    /// snapshot, matching the event written by the full transactional path.
+    pub(crate) fn change_task_transition_with_event(
+        &mut self,
+        id: &str,
+        event: &str,
+        operation: impl FnOnce(&mut Task) -> Result<(), String>,
+    ) -> Result<(), String> {
+        self.change_task_transition_event(id, Some(event), operation)
+    }
+
+    fn change_task_transition_event(
+        &mut self,
+        id: &str,
+        event: Option<&str>,
+        operation: impl FnOnce(&mut Task) -> Result<(), String>,
+    ) -> Result<(), String> {
+        let task = self
+            .workspace
+            .tasks
+            .iter_mut()
+            .find(|task| task.id == id)
+            .ok_or_else(|| "Task not found".to_string())?;
+        let journal = TaskTransitionJournal::capture(task);
+        if let Err(error) = operation(task) {
+            journal.restore(task);
+            return Err(error);
+        }
+        let event_len = self.workspace.events.len();
+        if let Some(event) = event {
+            self.workspace.events.push(crate::model::Event {
+                timestamp: now(),
+                message: event.into(),
+            });
+        }
+        self.sync_transient_indexes();
+        if let Err(error) = self.save() {
+            self.workspace.events.truncate(event_len);
+            // The task still exists because the operation only received `&mut Task`.
+            let task = self
+                .workspace
+                .tasks
+                .iter_mut()
+                .find(|task| task.id == id)
+                .expect("a task transition cannot remove its task");
+            journal.restore(task);
+            return Err(error);
+        }
+        Ok(())
+    }
+
+    /// Keep the task-derived AD and safe-discovery indexes consistent with the
+    /// task list. Shared by the full and narrow transactional paths.
+    fn sync_transient_indexes(&mut self) {
+        self.workspace
+            .ad_discoveries
+            .retain(|id, _| self.workspace.tasks.iter().any(|t| &t.id == id));
+        self.workspace
+            .safe_scans
+            .retain(|id, _| self.workspace.tasks.iter().any(|t| &t.id == id));
+        for task in &self.workspace.tasks {
+            if let Some(config) = &task.safe_discovery {
+                self.workspace
+                    .safe_scans
+                    .insert(task.id.clone(), config.clone());
+            }
+        }
+    }
+}
+
+/// Rollback copy for [`Store::change_task_transition_with_event`].
+///
+/// Only fields that a task state transition may touch are copied, unlike the
+/// whole-workspace snapshot used by [`Store::change`].
+struct TaskTransitionJournal {
+    status: String,
+    phase: String,
+    finished_at: Option<u64>,
+    scheduled_at: u64,
+    checked: usize,
+    error: Option<String>,
+    append_mode: bool,
+    nuclei_report: crate::nuclei::Report,
+    passwords: Vec<String>,
+}
+
+impl TaskTransitionJournal {
+    fn capture(task: &Task) -> Self {
+        Self {
+            status: task.status.clone(),
+            phase: task.phase.clone(),
+            finished_at: task.finished_at,
+            scheduled_at: task.scheduled_at,
+            checked: task.checked,
+            error: task.error.clone(),
+            append_mode: task.append_mode,
+            nuclei_report: task.nuclei_report.clone(),
+            passwords: task.audit.passwords.clone(),
+        }
+    }
+
+    fn restore(self, task: &mut Task) {
+        task.status = self.status;
+        task.phase = self.phase;
+        task.finished_at = self.finished_at;
+        task.scheduled_at = self.scheduled_at;
+        task.checked = self.checked;
+        task.error = self.error;
+        task.append_mode = self.append_mode;
+        task.nuclei_report = self.nuclei_report;
+        task.audit.passwords = self.passwords;
     }
 }
 

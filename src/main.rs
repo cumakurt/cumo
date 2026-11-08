@@ -449,13 +449,17 @@ mod rules;
 mod safe_scan;
 mod sarif;
 mod scan_policy;
+mod scan_reconcile;
 mod scan_runtime;
 mod scanner;
 mod service_detect;
 mod service_probe;
+#[cfg(test)]
+mod state_benchmark_tests;
 mod store;
 mod surface_api;
 mod targets;
+mod task_commands;
 mod task_log;
 #[cfg(test)]
 mod test_peer;
@@ -474,10 +478,52 @@ use std::{
     io::{BufRead, Read, Write},
     net::{TcpListener, TcpStream},
     path::PathBuf,
-    sync::{Arc, Mutex, mpsc},
+    sync::{Arc, Condvar, Mutex, mpsc},
     thread,
-    time::Duration,
+    time::{Duration, Instant},
 };
+
+/// Absolute request-read budget. Per-I/O timeouts alone let a peer retain a
+/// worker by making steady slow progress; this bounds the whole request.
+const REQUEST_READ_DEADLINE: Duration = Duration::from_secs(15);
+
+/// Long report and verification requests may hold a connection worker for up to
+/// minutes. Capping them at two preserves workers for control/state traffic.
+const MAX_LONG_JOBS: usize = 2;
+static LONG_JOBS: Mutex<usize> = Mutex::new(0);
+static LONG_JOBS_CHANGED: Condvar = Condvar::new();
+
+struct LongJobSlot;
+
+impl LongJobSlot {
+    fn acquire() -> Result<Self, String> {
+        let mut active = LONG_JOBS
+            .lock()
+            .map_err(|_| "Long job lock was poisoned; restart Cumo")?;
+        while *active >= MAX_LONG_JOBS {
+            let (guard, outcome) = LONG_JOBS_CHANGED
+                .wait_timeout(active, Duration::from_secs(60))
+                .map_err(|_| "Long job lock was poisoned; restart Cumo")?;
+            active = guard;
+            if outcome.timed_out() && *active >= MAX_LONG_JOBS {
+                return Err(
+                    "Server is busy with report or verification work; retry shortly".into(),
+                );
+            }
+        }
+        *active += 1;
+        Ok(Self)
+    }
+}
+
+impl Drop for LongJobSlot {
+    fn drop(&mut self) {
+        if let Ok(mut active) = LONG_JOBS.lock() {
+            *active = active.saturating_sub(1);
+            LONG_JOBS_CHANGED.notify_one();
+        }
+    }
+}
 
 const MAX_BODY: usize = {
     let nvd = crate::vuln_intel::MAX_IMPORT_BYTES;
@@ -745,6 +791,8 @@ fn respond(stream: &mut TcpStream, status: u16, mime: &str, body: &[u8]) -> std:
         403 => "Forbidden",
         404 => "Not Found",
         413 => "Payload Too Large",
+        408 => "Request Timeout",
+        429 => "Too Many Requests",
         _ => "Internal Server Error",
     };
     write!(
@@ -802,9 +850,13 @@ fn serve(
 ) -> std::io::Result<()> {
     stream.set_read_timeout(Some(Duration::from_secs(5)))?;
     stream.set_write_timeout(Some(Duration::from_secs(5)))?;
+    let deadline = Instant::now() + REQUEST_READ_DEADLINE;
     let mut request = Vec::new();
     let mut buffer = [0u8; 8192];
     let header_end = loop {
+        if Instant::now() >= deadline {
+            return respond(stream, 408, "text/plain", b"Request timed out");
+        }
         let n = stream.read(&mut buffer)?;
         if n == 0 {
             return Ok(());
@@ -890,6 +942,9 @@ fn serve(
         );
     }
     while request.len() < header_end + length {
+        if Instant::now() >= deadline {
+            return respond(stream, 408, "text/plain", b"Request timed out");
+        }
         let n = stream.read(&mut buffer)?;
         if n == 0 {
             return respond(stream, 400, "text/plain", b"Incomplete body");
@@ -911,6 +966,12 @@ fn serve(
         && (path_base.starts_with("/api/report.html") || path_base.starts_with("/api/report.pdf"))
     {
         stream.set_write_timeout(Some(Duration::from_secs(180)))?;
+        let _slot = match LongJobSlot::acquire() {
+            Ok(slot) => slot,
+            Err(error) => {
+                return respond(stream, 429, "text/plain; charset=utf-8", error.as_bytes());
+            }
+        };
         let pdf = path_base.starts_with("/api/report.pdf");
         let store = match engine.resolve(workspace_header) {
             Ok((_, store)) => store,
@@ -955,6 +1016,17 @@ fn serve(
         };
     }
     if path_base.starts_with("/api/") {
+        let long_job = path_base.ends_with("/recheck") || path_base == "/api/detection/verify";
+        let _slot = if long_job {
+            match LongJobSlot::acquire() {
+                Ok(slot) => Some(slot),
+                Err(error) => {
+                    return respond(stream, 429, "text/plain; charset=utf-8", error.as_bytes());
+                }
+            }
+        } else {
+            None
+        };
         let (status, value) = match dispatch_request(
             engine,
             method,

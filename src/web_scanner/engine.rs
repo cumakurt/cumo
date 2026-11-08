@@ -5,14 +5,20 @@ use super::command::{
     CandidateObservation as CommandCandidate, Command, Observation as CommandObservation,
 };
 use super::crlf::{CandidateObservation as CrlfCandidate, Crlf, Observation as CrlfObservation};
+use super::encoding::{self, Encoding};
+use super::input::{
+    InputPoint, InputProbeConfidence, InputProbeFamily, InputProbeLocation, InputProbeOutcome,
+    InputProbeRow, Location, Mutation, ValueType,
+};
 use super::ldap::{
     CandidateObservation as LdapCandidate, Ldap, Observation as LdapObservation, Round as LdapRound,
 };
 use super::markup::{
-    CandidateObservation as MarkupCandidate, Markup, Observation as MarkupObservation,
+    CandidateObservation as MarkupCandidate, Context as MarkupContext, Markup,
+    Observation as MarkupObservation,
 };
 use super::nosql::{
-    CandidateObservation as NoSqlCandidate, NoSql, Observation as NoSqlObservation,
+    self, CandidateObservation as NoSqlCandidate, NoSql, Observation as NoSqlObservation,
 };
 use super::redirect::{
     CandidateObservation as RedirectCandidate, Observation as RedirectObservation, Redirect,
@@ -21,6 +27,11 @@ use super::sql::{CandidateObservation as SqlCandidate, Observation as SqlObserva
 use super::sql_diff::{
     CandidateObservation as SqlDiffCandidate, Family as SqlDiffFamily,
     Observation as SqlDiffObservation, Round as SqlDiffRound,
+};
+use super::sql_oob::{OobOutcome, OobRow};
+use super::sql_union::{
+    self, CandidateObservation as UnionCandidate, Confidence as UnionConfidence,
+    Observation as UnionObservation, Outcome as UnionOutcome,
 };
 use super::ssrf::{CandidateObservation as SsrfCandidate, Observation as SsrfObservation, Ssrf};
 use super::stored_xss::{
@@ -59,6 +70,39 @@ fn prefetch_candidate(job: &Job, robots: Option<&Robots>) -> bool {
         && robots.is_none_or(|policy| policy.allows(&job.path))
 }
 
+/// Media types whose complete bodies may be analysed for static DOM hints. Unknown or ambiguous
+/// content types are skipped so binary or mislabelled bodies never reach the text heuristic.
+fn is_dom_document(media: &str) -> bool {
+    matches!(
+        media,
+        "text/html"
+            | "application/javascript"
+            | "text/javascript"
+            | "application/ecmascript"
+            | "text/ecmascript"
+    )
+}
+
+/// Attach bounded static source→sink hints. Only short labels are retained; script bodies are
+/// dropped after analysis. Hints are informational and never confirm a vulnerability.
+fn record_dom_hints(report: &mut Report, body: &[u8]) {
+    let Ok(analysis) = super::dom_analysis::analyze_bytes(body) else {
+        return;
+    };
+    if analysis.truncated {
+        report.dom_analysis_truncated = true;
+    }
+    for hint in analysis.hints {
+        if report.dom_hints.len() == super::dom_analysis::MAX_HINTS {
+            report.dom_analysis_truncated = true;
+            break;
+        }
+        if !report.dom_hints.contains(&hint) {
+            report.dom_hints.push(hint);
+        }
+    }
+}
+
 #[cfg(test)]
 mod prefetch_selection_tests {
     use super::*;
@@ -95,6 +139,16 @@ fn fresh_candidates(
         .collect()
 }
 
+const MAX_INPUT_PROBES: usize = super::input::MAX_INPUT_PROBES;
+const MAX_INPUT_PROBE_POINTS: usize = super::input::MAX_INPUT_PROBES;
+/// Union probing is bounded separately from the SQL error detector: at most
+/// `min(max_sql_checks, 4)` inputs, each costing at most 16 discovery requests plus four
+/// baseline/control/test probes.
+const MAX_SQL_UNION_INPUTS: usize = 4;
+/// Maximum JSON-body inputs probed with the MongoDB operator differential per scan. This
+/// bounds the live cost to two rounds of baseline/control plus three operators per input.
+const MAX_MONGO_INPUTS: usize = 4;
+
 macro_rules! append_section {
     ($slot:expr, $next:expr $(, $confirmed:ident)?) => {{
         let next = $next;
@@ -108,6 +162,155 @@ macro_rules! append_section {
             $slot = Some(next);
         }
     }};
+}
+
+/// Probe families whose query payloads may receive an opt-in WAF encoding variant.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ProbeFamily {
+    SqlError,
+    XssReflection,
+}
+
+impl ProbeFamily {
+    fn context(self) -> Option<&'static str> {
+        match self {
+            Self::SqlError => Some("sql"),
+            Self::XssReflection => Some("html"),
+        }
+    }
+}
+
+/// Fixed, reproducible encoding chain per probe ordinal. Probe zero stays plain so
+/// every family always exercises its documented unencoded shape; later ordinals add
+/// exactly one whitelisted transform. The table is deterministic, so a rerun of the
+/// same scan emits the same probe sequence. Existing probe counts bound how many
+/// entries are ever selected (two for the current SQL/XSS families).
+fn waf_chain(family: ProbeFamily, probe_index: usize) -> &'static [Encoding] {
+    const SQL: [&[Encoding]; 4] = [
+        &[Encoding::Plain],
+        &[Encoding::Url],
+        &[Encoding::UrlDouble],
+        &[Encoding::CaseMix],
+    ];
+    const XSS: [&[Encoding]; 4] = [
+        &[Encoding::Plain],
+        &[Encoding::Url],
+        &[Encoding::UrlDouble],
+        &[Encoding::HtmlEntity],
+    ];
+    let chains = match family {
+        ProbeFamily::SqlError => &SQL,
+        ProbeFamily::XssReflection => &XSS,
+    };
+    chains[probe_index % chains.len()]
+}
+
+/// One probe payload ready for the wire, plus the form a once-decoding server sees.
+struct ProbeVariant {
+    wire: String,
+    decoded: String,
+}
+
+/// Percent-encode a variant value while preserving the uppercase `%XX` escapes the
+/// pipeline already produced. This keeps a `Url` transform at a single encoding; a
+/// plain value is encoded exactly like the canonical query builder.
+fn encode_variant_value(value: &str) -> String {
+    let bytes = value.as_bytes();
+    let mut out = String::with_capacity(value.len());
+    let mut index = 0;
+    while index < bytes.len() {
+        let byte = bytes[index];
+        if byte == b'%'
+            && index + 2 < bytes.len()
+            && bytes[index + 1].is_ascii_hexdigit()
+            && bytes[index + 2].is_ascii_hexdigit()
+        {
+            out.push('%');
+            out.push(char::from(bytes[index + 1]));
+            out.push(char::from(bytes[index + 2]));
+            index += 3;
+            continue;
+        }
+        if byte.is_ascii_alphanumeric() || b"-._~".contains(&byte) {
+            out.push(char::from(byte));
+        } else {
+            out.push_str(&format!("%{byte:02X}"));
+        }
+        index += 1;
+    }
+    out
+}
+
+/// Decode the `%XX` escapes a query parser consumes on the first pass. This is the
+/// form a once-decoding server observes and the form marker detection must search for.
+fn decode_once(value: &str) -> String {
+    let bytes = value.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut index = 0;
+    while index < bytes.len() {
+        if bytes[index] == b'%' && index + 2 < bytes.len() {
+            let hex = std::str::from_utf8(&bytes[index + 1..index + 3]).unwrap_or("");
+            if let Ok(byte) = u8::from_str_radix(hex, 16) {
+                out.push(byte);
+                index += 3;
+                continue;
+            }
+        }
+        out.push(bytes[index]);
+        index += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+/// Build the probe path for an already-encoded variant value. Route and input-name
+/// validation deliberately reuse the canonical query builder.
+fn encoded_probe_path(route: &str, name: &str, value: &str) -> Option<String> {
+    verification::probe_path(route, name, "x")?;
+    let path = format!("{route}?{name}={value}");
+    (path.len() <= 1024).then_some(path)
+}
+
+/// Select the path builder for a probe value. With WAF encoding disabled this is the
+/// canonical builder used before this feature existed, byte for byte.
+fn variant_probe_path(route: &str, name: &str, value: &str, encoded: bool) -> Option<String> {
+    if encoded {
+        encoded_probe_path(route, name, value)
+    } else {
+        verification::probe_path(route, name, value)
+    }
+}
+
+/// Apply the family's deterministic chain for one probe ordinal. A rejected chain
+/// never fails the scan: the plain payload is used and a bounded limitation is
+/// recorded instead.
+fn waf_probe_variant(
+    report: &mut Report,
+    family: ProbeFamily,
+    probe_index: usize,
+    payload: &str,
+) -> ProbeVariant {
+    match encoding::apply_chain(
+        waf_chain(family, probe_index),
+        payload,
+        Location::Query,
+        family.context(),
+    ) {
+        Ok(encoded) => {
+            let wire = encode_variant_value(&encoded);
+            let decoded = decode_once(&wire);
+            ProbeVariant { wire, decoded }
+        }
+        Err(_) => {
+            limit(
+                report,
+                "A WAF encoding variant was rejected; the plain probe payload was used",
+            );
+            ProbeVariant {
+                wire: verification::encode_query_value(payload),
+                decoded: payload.to_owned(),
+            }
+        }
+    }
 }
 
 struct State<'a> {
@@ -134,6 +337,39 @@ struct State<'a> {
     api: inventory::Tracker,
     transport: Option<&'a mut dyn Transport>,
 }
+
+/// Only a marker-free, complete and identical baseline/control pair is worth an additional
+/// renderer round; unstable controls can never confirm.
+fn xss_controls_stable(candidate: &XssCandidate) -> bool {
+    let (Some(baseline), Some(control)) = (&candidate.baseline, &candidate.control) else {
+        return false;
+    };
+    baseline.complete
+        && control.complete
+        && baseline.status == control.status
+        && baseline.body_hash == control.body_hash
+}
+
+/// The first executable position classified by the first round that has a dedicated
+/// payload family. Non-executable positions and the generic attribute label are ignored.
+fn targeted_xss_context(tests: &[XssObservation]) -> Option<MarkupContext> {
+    tests
+        .iter()
+        .filter(|test| test.complete)
+        .filter_map(|test| test.context)
+        .find(|context| context.is_executable() && xss::has_targeted_family(*context))
+}
+
+/// Result of sending one bounded pair of inert XSS payloads through the renderer.
+enum XssPair {
+    /// Both payload documents were observed (complete or not) in order.
+    Observed(Vec<XssObservation>),
+    /// A budget or renderer gate ended the pair; recorded limitations already apply.
+    Stopped,
+    /// The scan was cancelled while the pair ran.
+    Cancelled,
+}
+
 impl State<'_> {
     fn verify_discovered(
         &mut self,
@@ -179,6 +415,8 @@ impl State<'_> {
             deadline,
             active,
         );
+        self.verify_input_points(endpoint, deadline, active);
+        self.verify_sql_union(endpoint, deadline, active);
         self.live_check(None);
     }
 
@@ -502,6 +740,7 @@ impl State<'_> {
             return;
         }
         let before = self.frontier.queue.len();
+        let limited_before = self.report.coverage.frontier_limited;
         self.frontier.offer(
             next,
             depth,
@@ -510,6 +749,16 @@ impl State<'_> {
             self.config,
             &mut self.report.coverage,
         );
+        if self.config.full_site && self.report.coverage.frontier_limited > limited_before {
+            // A rejected offer can drain into an otherwise empty frontier, so the
+            // budget must be reported here rather than waiting for the loop check.
+            let reason = if self.frontier.seen.len() >= self.config.budget.max_pages {
+                "Process page budget reached; remaining work was omitted"
+            } else {
+                "Process frontier budget reached; remaining work was omitted"
+            };
+            limit(&mut self.report, reason);
+        }
         if kind == Kind::Sitemap && self.frontier.queue.len() > before {
             self.sitemap_jobs += 1;
         }
@@ -596,6 +845,17 @@ impl State<'_> {
                 &mut self.report,
                 "A response matched two missing-path controls; catch-all candidate, not proof of a missing or vulnerable route",
             );
+        }
+        // Static hints are gathered only from complete, in-scope HTML/JavaScript responses. The
+        // analysis is pure and bounded, and the body is not retained beyond this call.
+        if body_complete
+            && (200..300).contains(&response.status)
+            && !response.body.is_empty()
+            && !catch_all
+            && matches!(job.kind, Kind::Page | Kind::Asset)
+            && is_dom_document(&media)
+        {
+            record_dom_hints(&mut self.report, &response.body);
         }
         let mut checks = if job.kind == Kind::Page && !catch_all && response.status < 400 {
             crate::native_http_resources::passive_checks(
@@ -1264,7 +1524,11 @@ impl State<'_> {
 
     fn probe_budget(&self, deadline: Instant) -> Option<&'static str> {
         if Instant::now() >= deadline {
-            Some("Elapsed-time limit reached")
+            Some(if self.config.full_site {
+                "Scan lifetime limit reached; remaining work was omitted"
+            } else {
+                "Elapsed-time limit reached"
+            })
         } else if !self.config.full_site && self.report.requests >= self.config.max_requests {
             Some("Page/request limit reached")
         } else if !self.config.full_site
@@ -1343,16 +1607,61 @@ impl State<'_> {
             }
             let (baseline_marker, control_marker, _) = verification::markers(&nonce, index);
             let (first_payload, second_payload) = markup::payloads(&nonce, index);
+            let first_variant = self.config.waf_encoding.then(|| {
+                waf_probe_variant(
+                    &mut self.report,
+                    ProbeFamily::XssReflection,
+                    0,
+                    &first_payload,
+                )
+            });
+            let second_variant = self.config.waf_encoding.then(|| {
+                waf_probe_variant(
+                    &mut self.report,
+                    ProbeFamily::XssReflection,
+                    1,
+                    &second_payload,
+                )
+            });
+            // Baseline and control markers always stay plain; only the two independent
+            // test probes take the deterministic encoding chain.
+            let probe_values = [
+                baseline_marker.as_str(),
+                control_marker.as_str(),
+                first_variant
+                    .as_ref()
+                    .map_or(first_payload.as_str(), |variant| variant.wire.as_str()),
+                second_variant
+                    .as_ref()
+                    .map_or(second_payload.as_str(), |variant| variant.wire.as_str()),
+            ];
+            let decoded_values = [
+                baseline_marker.as_str(),
+                control_marker.as_str(),
+                first_variant
+                    .as_ref()
+                    .map_or(first_payload.as_str(), |variant| variant.decoded.as_str()),
+                second_variant
+                    .as_ref()
+                    .map_or(second_payload.as_str(), |variant| variant.decoded.as_str()),
+            ];
+            // Plain, wire and decoded forms all count as a probe echo when guarding the
+            // baseline/control pair.
+            let probe_markers = [
+                first_payload.as_str(),
+                second_payload.as_str(),
+                decoded_values[2],
+                decoded_values[3],
+                probe_values[2],
+                probe_values[3],
+            ];
             let mut candidate = MarkupCandidate::default();
             let mut stopped = false;
             let mut cancelled = false;
-            for (kind, value) in [
-                (0u8, &baseline_marker),
-                (1, &control_marker),
-                (2, &first_payload),
-                (3, &second_payload),
-            ] {
-                let Some(path) = markup::probe_path(route, name, value) else {
+            for (kind, value) in probe_values.into_iter().enumerate() {
+                let path =
+                    variant_probe_path(route, name, value, self.config.waf_encoding && kind >= 2);
+                let Some(path) = path else {
                     break;
                 };
                 if self
@@ -1424,8 +1733,16 @@ impl State<'_> {
                 if !complete {
                     self.report.coverage.unknown_body_reserve += response.body.len();
                 }
+                // Classify the decoded form a once-decoding server reflects. If only the
+                // wire form appears, classify it too; an unparsed encoded form stays
+                // `Other` and can never be confirmed.
                 let context = if kind >= 2 && complete {
-                    markup::classify(&response.body, value)
+                    let decoded = decoded_values[kind];
+                    markup::classify(&response.body, decoded).or_else(|| {
+                        (decoded != value)
+                            .then(|| markup::classify(&response.body, value))
+                            .flatten()
+                    })
                 } else {
                     None
                 };
@@ -1433,7 +1750,7 @@ impl State<'_> {
                     && if kind >= 2 {
                         context.is_some()
                     } else {
-                        [&first_payload, &second_payload].iter().any(|payload| {
+                        probe_markers.iter().any(|payload| {
                             response
                                 .body
                                 .windows(payload.len())
@@ -1572,16 +1889,37 @@ impl State<'_> {
             }
             let (baseline_marker, control_marker, _) = verification::markers(&nonce, index);
             let (first_payload, second_payload) = sql::payloads(&nonce, index);
+            let first_variant = self.config.waf_encoding.then(|| {
+                waf_probe_variant(&mut self.report, ProbeFamily::SqlError, 0, &first_payload)
+            });
+            let second_variant = self.config.waf_encoding.then(|| {
+                waf_probe_variant(&mut self.report, ProbeFamily::SqlError, 1, &second_payload)
+            });
+            // Baseline and control markers always stay plain; only the two independent
+            // test probes take the deterministic encoding chain.
+            let probe_values = [
+                baseline_marker.as_str(),
+                control_marker.as_str(),
+                first_variant
+                    .as_ref()
+                    .map_or(first_payload.as_str(), |variant| variant.wire.as_str()),
+                second_variant
+                    .as_ref()
+                    .map_or(second_payload.as_str(), |variant| variant.wire.as_str()),
+            ];
+            let probe_markers = [
+                first_payload.as_str(),
+                second_payload.as_str(),
+                probe_values[2],
+                probe_values[3],
+            ];
             let mut candidate = SqlCandidate::default();
             let mut stopped = false;
             let mut cancelled = false;
-            for (kind, value) in [
-                (0u8, &baseline_marker),
-                (1, &control_marker),
-                (2, &first_payload),
-                (3, &second_payload),
-            ] {
-                let Some(path) = sql::probe_path(route, name, value) else {
+            for (kind, value) in probe_values.into_iter().enumerate() {
+                let path =
+                    variant_probe_path(route, name, value, self.config.waf_encoding && kind >= 2);
+                let Some(path) = path else {
                     break;
                 };
                 if self
@@ -1654,7 +1992,7 @@ impl State<'_> {
                     self.report.coverage.unknown_body_reserve += response.body.len();
                 }
                 let payload_present = complete
-                    && [&first_payload, &second_payload].iter().any(|payload| {
+                    && probe_markers.iter().any(|payload| {
                         response
                             .body
                             .windows(payload.len())
@@ -1726,15 +2064,512 @@ impl State<'_> {
         {
             self.report.limitations.push(note.into());
         }
+        if self.config.oob.enabled {
+            self.verify_sql_oob(endpoint, deadline, active);
+        }
+    }
+
+    /// Bounded nonce-only UNION marker verification for eligible GET query inputs.
+    ///
+    /// This is a separate phase from the typed-input and SQL error detectors because it is
+    /// gated only by `sql_union_checks`. For each selected input it:
+    /// 1. fetches one matched benign baseline,
+    /// 2. walks at most 16 deterministic `ORDER BY` candidates and asks
+    ///    [`sql_union::choose_columns`] for the usable prefix boundary,
+    /// 3. sends one matched control plus two independent nonce-marked `UNION SELECT` payloads
+    ///    with the discovered column count, and
+    /// 4. records a bounded [`InputProbeRow`] from [`sql_union::evaluate`].
+    ///
+    /// No payload is ever stacked and no data, table, column or metadata value is selected.
+    /// The generic dialect is used because this diagnostic phase does not infer a DBMS; the
+    /// payload therefore relies on `NULL` padding and the comment terminator only. Discovery
+    /// that is truncated by the request budget or cannot establish a monotonic boundary
+    /// records `inconclusive`/`unassessed` and sends no union test. At most
+    /// `min(max_sql_checks, MAX_SQL_UNION_INPUTS)` inputs are selected, and each input uses at
+    /// most 16 discovery requests plus four baseline/control/test probes.
+    fn verify_sql_union(
+        &mut self,
+        endpoint: Endpoint<'_>,
+        deadline: Instant,
+        active: &mut dyn FnMut() -> bool,
+    ) {
+        if !self.config.sql_union_checks {
+            return;
+        }
+        if !self.config.enabled
+            || self.transport.is_some()
+            || !self.config.sessions.is_empty()
+            || self.config.resume.is_some()
+        {
+            limit(
+                &mut self.report,
+                "Union marker probing requires the enabled anonymous fresh native scan",
+            );
+            return;
+        }
+        let mut eligible = BTreeSet::new();
+        for surface in &self.report.surfaces {
+            if surface.method != "GET" || surface.source == "form" {
+                continue;
+            }
+            for insertion in &surface.insertions {
+                let name = &insertion.name;
+                if insertion.placement != Placement::Query
+                    || policy::sensitive(name, self.config)
+                    || !policy::allows(self.config, &surface.path)
+                    || !in_scope(&self.scope.root, &surface.path)
+                    || sql::probe_path(&surface.path, name, "x").is_none()
+                {
+                    continue;
+                }
+                eligible.insert((surface.path.clone(), name.clone()));
+            }
+        }
+        let eligible = if self.config.full_site {
+            fresh_candidates(
+                eligible,
+                self.checked_inputs.entry("verify_sql_union").or_default(),
+            )
+        } else {
+            eligible
+        };
+        let total = eligible.len();
+        let max_inputs = self.config.max_sql_checks.min(MAX_SQL_UNION_INPUTS);
+        let selected = eligible.into_iter().take(max_inputs).collect::<Vec<_>>();
+        let mut omitted = total.saturating_sub(selected.len());
+        let nonce = crate::operations::id("sql-union");
+        let mut rows = Vec::new();
+        let mut stopped = false;
+        for (index, (route, name)) in selected.iter().enumerate() {
+            if rows.len() >= MAX_INPUT_PROBES {
+                omitted += selected.len() - index;
+                break;
+            }
+            if self
+                .robots
+                .as_ref()
+                .is_some_and(|robots| !robots.allows(route))
+            {
+                omitted += selected.len() - index;
+                limit(
+                    &mut self.report,
+                    "Robots policy excluded remaining union marker requests",
+                );
+                break;
+            }
+            match self.verify_union_input(endpoint, deadline, active, route, name, index, &nonce) {
+                Ok(Some(row)) => rows.push(row),
+                Ok(None) => omitted += 1,
+                Err(ProbeFailure::Cancelled) => {
+                    stopped = true;
+                    omitted += selected.len() - index - 1;
+                    break;
+                }
+                Err(ProbeFailure::Stopped) => {
+                    stopped = true;
+                    omitted += selected.len() - index - 1;
+                    break;
+                }
+            }
+        }
+        self.report.sql_union.extend(rows);
+        if stopped {
+            limit(
+                &mut self.report,
+                "Union marker probing stopped at the request budget; remaining eligible inputs were omitted",
+            );
+        }
+        if omitted > 0 {
+            limit(
+                &mut self.report,
+                &format!(
+                    "Union marker probing omitted {omitted} eligible or unrepresentable query input(s)"
+                ),
+            );
+        }
+        let note = "Union probes are nonce-only: they confirm a stable marker row and column count, never extract data. A confirmed row does not establish injection, exploitation or data access";
+        if !self.report.limitations.iter().any(|text| text == note)
+            && self.report.limitations.len() < 16
+        {
+            self.report.limitations.push(note.into());
+        }
+    }
+
+    /// Probe one eligible query input. Returns `None` when the input cannot be represented as
+    /// a bounded request. Cancellation and budget stops after at least one response are
+    /// reported as `unassessed`/`inconclusive` rows instead of panicking or retrying.
+    #[allow(clippy::too_many_arguments)]
+    fn verify_union_input(
+        &mut self,
+        endpoint: Endpoint<'_>,
+        deadline: Instant,
+        active: &mut dyn FnMut() -> bool,
+        route: &str,
+        name: &str,
+        index: usize,
+        nonce: &str,
+    ) -> Result<Option<InputProbeRow>, ProbeFailure> {
+        let (baseline_value, control_value, _) = verification::markers(nonce, index);
+        let baseline = match self.fetch_union_value(
+            endpoint,
+            deadline,
+            active,
+            route,
+            name,
+            &baseline_value,
+        ) {
+            Ok(probe) => union_observation(&probe, baseline_value.as_bytes(), false),
+            Err(ProbeFailure::Cancelled) => return Err(ProbeFailure::Cancelled),
+            Err(ProbeFailure::Stopped) => {
+                return Ok(Some(union_unassessed_row(route, name, None)));
+            }
+        };
+        let mut discovery = Vec::new();
+        let mut discovery_stopped = false;
+        for columns in sql_union::DISCOVERY_COLUMN_COUNTS {
+            let payload = sql_union::discovery_payload(columns);
+            let probe =
+                match self.fetch_union_value(endpoint, deadline, active, route, name, &payload) {
+                    Ok(probe) => probe,
+                    Err(ProbeFailure::Cancelled) => return Err(ProbeFailure::Cancelled),
+                    Err(ProbeFailure::Stopped) => {
+                        discovery_stopped = true;
+                        break;
+                    }
+                };
+            discovery.push(sql_union::DiscoveryObservation {
+                columns,
+                status: probe.status,
+                complete: probe.complete,
+                error: probe.complete && sql::error_class(&probe.body).is_some(),
+            });
+        }
+        let columns = if discovery_stopped {
+            sql_union::ColumnDiscovery::Inconclusive
+        } else {
+            sql_union::choose_columns(baseline.status, &discovery)
+        };
+        let columns = match columns {
+            sql_union::ColumnDiscovery::Found(columns) => columns,
+            sql_union::ColumnDiscovery::Inconclusive => {
+                let candidate = UnionCandidate {
+                    baseline: Some(baseline),
+                    control: None,
+                    tests: Vec::new(),
+                };
+                let row = sql_union::Row::assess(route, name, None, &candidate);
+                let row = union_row(
+                    route,
+                    name,
+                    InputProbeOutcome::Inconclusive,
+                    InputProbeConfidence::Inconclusive,
+                    row.evidence_hash,
+                );
+                limit(
+                    &mut self.report,
+                    if discovery_stopped {
+                        "Union column discovery stopped at the request budget; no union tests were sent"
+                    } else {
+                        "Union column discovery was inconclusive; no union tests were sent"
+                    },
+                );
+                return Ok(Some(row));
+            }
+        };
+        let (first, second) =
+            sql_union::payloads(sql_diff::Dialect::Generic, nonce, index, columns);
+        let mut candidate = UnionCandidate {
+            baseline: Some(baseline),
+            control: None,
+            tests: Vec::new(),
+        };
+        match self.fetch_union_value(endpoint, deadline, active, route, name, &control_value) {
+            Ok(probe) => {
+                candidate.control = Some(union_observation(&probe, control_value.as_bytes(), true));
+            }
+            Err(ProbeFailure::Cancelled) => return Err(ProbeFailure::Cancelled),
+            Err(ProbeFailure::Stopped) => {
+                let row = sql_union::Row::assess(route, name, Some(columns), &candidate);
+                limit(
+                    &mut self.report,
+                    "Union marker probing stopped at the request budget; the matched control was not completed",
+                );
+                return Ok(Some(union_row(
+                    route,
+                    name,
+                    union_probe_outcome(row.outcome),
+                    union_probe_confidence(row.confidence),
+                    row.evidence_hash,
+                )));
+            }
+        }
+        let mut tests_stopped = false;
+        for probe in [&first, &second] {
+            match self.fetch_union_value(endpoint, deadline, active, route, name, &probe.payload) {
+                Ok(response) => candidate.tests.push(union_observation(
+                    &response,
+                    probe.marker.as_bytes(),
+                    false,
+                )),
+                Err(ProbeFailure::Cancelled) => return Err(ProbeFailure::Cancelled),
+                Err(ProbeFailure::Stopped) => {
+                    tests_stopped = true;
+                    break;
+                }
+            }
+        }
+        if tests_stopped {
+            limit(
+                &mut self.report,
+                "Union marker probing stopped at the request budget; the nonce pair was not completed",
+            );
+        }
+        let row = sql_union::Row::assess(route, name, Some(columns), &candidate);
+        Ok(Some(union_row(
+            route,
+            name,
+            union_probe_outcome(row.outcome),
+            union_probe_confidence(row.confidence),
+            row.evidence_hash,
+        )))
+    }
+
+    /// Send one matched union-phase value through the pinned transport and shared gates.
+    fn fetch_union_value(
+        &mut self,
+        endpoint: Endpoint<'_>,
+        deadline: Instant,
+        active: &mut dyn FnMut() -> bool,
+        route: &str,
+        name: &str,
+        value: &str,
+    ) -> Result<Probe, ProbeFailure> {
+        let Some(path) = verification::probe_path(route, name, value) else {
+            limit(
+                &mut self.report,
+                "Union probe path exceeded the bounded request shape and was omitted",
+            );
+            return Err(ProbeFailure::Stopped);
+        };
+        fetch_probe(
+            &mut self.report,
+            self.config,
+            endpoint,
+            self.robots.as_ref(),
+            deadline,
+            active,
+            &path,
+            "Robots policy excluded remaining union marker requests",
+            "Union marker request failed; transport errors were not blindly retried",
+        )
+    }
+
+    /// Opt-in expression-form OOB verification for eligible query inputs.
+    ///
+    /// One Oracle `UTL_HTTP.REQUEST` probe is sent per selected input through the same pinned
+    /// endpoint, robots/policy, budget, pacing and cancellation gates as discovery. The engine
+    /// then polls the built-in loopback HTTP collector for a bounded deadline. Only the exact
+    /// per-probe marker on a loopback callback confirms; absent, late, wrong or externally
+    /// managed callbacks stay inconclusive and never become a negative verdict. No payload,
+    /// response body or query string is retained.
+    fn verify_sql_oob(
+        &mut self,
+        endpoint: Endpoint<'_>,
+        deadline: Instant,
+        active: &mut dyn FnMut() -> bool,
+    ) {
+        let mut eligible = std::collections::BTreeSet::new();
+        for surface in &self.report.surfaces {
+            if surface.method != "GET" || surface.source == "form" {
+                continue;
+            }
+            for insertion in &surface.insertions {
+                let name = &insertion.name;
+                if insertion.placement != Placement::Query
+                    || policy::sensitive(name, self.config)
+                    || !policy::allows(self.config, &surface.path)
+                    || !in_scope(&self.scope.root, &surface.path)
+                    || sql::probe_path(&surface.path, name, "x").is_none()
+                {
+                    continue;
+                }
+                eligible.insert((surface.path.clone(), name.clone()));
+            }
+        }
+        let eligible = if self.config.full_site {
+            fresh_candidates(
+                eligible,
+                self.checked_inputs.entry("verify_sql_oob").or_default(),
+            )
+        } else {
+            eligible
+        };
+        let selected = eligible
+            .into_iter()
+            .take(
+                self.config
+                    .candidate_limit(self.config.max_sql_checks)
+                    .min(sql_oob::MAX_LIVE_PROBES),
+            )
+            .collect::<Vec<_>>();
+        if selected.is_empty() {
+            return;
+        }
+        let nonce = crate::operations::id("sql_oob");
+        let mut rows = Vec::new();
+        let mut unsupported_reported = false;
+        for (index, (route, name)) in selected.iter().enumerate() {
+            if self
+                .robots
+                .as_ref()
+                .is_some_and(|robots| !robots.allows(route))
+            {
+                limit(
+                    &mut self.report,
+                    "Robots policy excluded remaining OOB verification requests",
+                );
+                break;
+            }
+            let probe = match sql_oob::probes(
+                &self.config.oob,
+                super::sql_diff::Dialect::Oracle,
+                &nonce,
+                index,
+            ) {
+                Ok(probes) => probes.into_iter().next(),
+                Err(error) => {
+                    limit(
+                        &mut self.report,
+                        &format!("OOB probe configuration rejected: {error}"),
+                    );
+                    break;
+                }
+            };
+            let Some(probe) = probe else {
+                break;
+            };
+            if !probe.supported {
+                if !unsupported_reported {
+                    unsupported_reported = true;
+                    if let Some(reason) = &probe.reason {
+                        limit(
+                            &mut self.report,
+                            &format!("OOB dialect probe unavailable: {reason}"),
+                        );
+                    }
+                }
+                continue;
+            }
+            let Some(path) = sql::probe_path(route, name, &probe.payload) else {
+                continue;
+            };
+            if self
+                .robots
+                .as_ref()
+                .is_some_and(|robots| !robots.allows(&path))
+            {
+                limit(
+                    &mut self.report,
+                    "Robots policy excluded remaining OOB verification requests",
+                );
+                break;
+            }
+            if let Some(reason) = self.probe_budget(deadline) {
+                limit(&mut self.report, reason);
+                break;
+            }
+            if !active() {
+                self.report.status = "cancelled".into();
+                break;
+            }
+            self.report.requests += 1;
+            self.report.coverage.maintenance_requests += 1;
+            let since = Instant::now();
+            match fetch_probe_resource(
+                &mut self.report,
+                self.config,
+                endpoint,
+                &path,
+                deadline,
+                active,
+            ) {
+                Ok(response) => {
+                    let collected = if self.report.version >= 4 {
+                        response.collected_bytes
+                    } else {
+                        response.body.len()
+                    };
+                    self.report.bytes += collected;
+                    self.report.coverage.maintenance_bytes += collected;
+                }
+                Err(_) => {
+                    self.report.coverage.unknown_body_reserve += if self.config.full_site {
+                        1064960
+                    } else {
+                        32768
+                    };
+                    self.report.coverage.failures += 1;
+                    if !active() {
+                        self.report.status = "cancelled".into();
+                        break;
+                    }
+                    limit(
+                        &mut self.report,
+                        "OOB verification request failed; transport errors were not blindly retried",
+                    );
+                    break;
+                }
+            }
+            let outcome = self.await_oob_marker(&probe, since, deadline, active);
+            rows.push(OobRow::new(route, name, &probe.marker, outcome));
+        }
+        let note = "OOB verification uses a loopback-only HTTP collector and per-probe nonces; an absent callback is inconclusive and never a negative verdict";
+        if !self.report.limitations.iter().any(|text| text == note)
+            && self.report.limitations.len() < 16
+        {
+            self.report.limitations.push(note.into());
+        }
+        let available = sql_oob::MAX_REPORT_ROWS.saturating_sub(self.report.oob.len());
+        self.report.oob.extend(rows.into_iter().take(available));
+    }
+
+    /// Poll the built-in collector for one exact marker within the bounded callback deadline.
+    ///
+    /// An explicit operator-managed callback origin is never observed by the built-in collector,
+    /// so it returns inconclusive without waiting. Cancellation and the scan deadline shorten
+    /// the wait.
+    fn await_oob_marker(
+        &self,
+        probe: &sql_oob::OobProbe,
+        since: Instant,
+        deadline: Instant,
+        active: &mut dyn FnMut() -> bool,
+    ) -> OobOutcome {
+        if !self.config.oob.callback_origin.trim().is_empty() {
+            return OobOutcome::Inconclusive;
+        }
+        let poll_deadline = (Instant::now() + sql_oob::CALLBACK_DEADLINE).min(deadline);
+        loop {
+            if sql_oob::correlate_since(probe, since, sql_oob::CALLBACK_DEADLINE)
+                == OobOutcome::Confirmed
+            {
+                return OobOutcome::Confirmed;
+            }
+            if Instant::now() >= poll_deadline || !active() {
+                return OobOutcome::Inconclusive;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
     }
 
     /// Bounded differential SQL verification (boolean or time-based). Each eligible typed GET
-    /// query input receives two interleaved rounds of six probes in the documented order
-    /// T, F, B, C, T', F' (boolean) or D, N, B, C, D', N' (timing), with independent hex
-    /// markers and matched baseline/control markers. Requests reuse the pinned endpoint and
-    /// the same policy/robots/budget/cancellation gates as discovery; redirects are never
-    /// followed. Confirmation is a differential ledger only and never establishes injection,
-    /// exploitation or data extraction.
+    /// query input receives interleaved rounds of six probes in the documented order
+    /// T, F, B, C, T', F' (boolean, two rounds) or D, N, B, C, D', N' (timing, three to four
+    /// rounds), with independent hex markers and matched baseline/control markers. Timing
+    /// confirmation additionally requires the statistical comparator to agree. Requests reuse
+    /// the pinned endpoint and the same policy/robots/budget/cancellation gates as discovery;
+    /// redirects are never followed. Confirmation is a differential ledger only and never
+    /// establishes injection, exploitation or data extraction.
     fn verify_sql_diff_family(
         &mut self,
         endpoint: Endpoint<'_>,
@@ -1745,6 +2580,20 @@ impl State<'_> {
         let candidate_limit = match family {
             SqlDiffFamily::Boolean => self.config.max_sql_diff_checks,
             SqlDiffFamily::Timing => self.config.max_sql_timing_checks,
+        };
+        let timing = family == SqlDiffFamily::Timing;
+        // Boolean keeps its fixed two-round schedule. Timing needs at least three independent
+        // rounds for the statistical comparator, with one optional extra round when the
+        // per-candidate ceiling and request budget clearly leave room for it.
+        let minimum_rounds = if timing {
+            sql_diff::MIN_TIMING_ROUNDS
+        } else {
+            sql_diff::REQUIRED_ROUNDS
+        };
+        let maximum_rounds = if timing {
+            sql_diff::MAX_TIMING_ROUNDS
+        } else {
+            sql_diff::REQUIRED_ROUNDS
         };
         let mut eligible = std::collections::BTreeSet::new();
         for surface in &self.report.surfaces {
@@ -1808,7 +2657,33 @@ impl State<'_> {
             };
             let mut stopped = false;
             let mut cancelled = false;
-            for round_index in 0..2 {
+            for round_index in 0..maximum_rounds {
+                if timing {
+                    let remaining_requests = self
+                        .config
+                        .max_requests
+                        .saturating_sub(self.report.requests);
+                    let can_complete_round = (self.config.full_site
+                        || remaining_requests >= sql_diff::PROBES_PER_ROUND)
+                        && self.probe_budget(deadline).is_none();
+                    if !can_complete_round {
+                        if round_index < minimum_rounds {
+                            limit(
+                                &mut self.report,
+                                "SQL time-based differential budget allowed fewer than three independent rounds; timing confirmation was withheld",
+                            );
+                            stopped = true;
+                        }
+                        break;
+                    }
+                    if round_index >= minimum_rounds
+                        && candidate_start.elapsed() >= sql_diff::PER_CANDIDATE_TIME_CEILING
+                    {
+                        // The extra round is optional; never spend its budget when the
+                        // per-candidate ceiling is already at risk.
+                        break;
+                    }
+                }
                 let mut round = SqlDiffRound::default();
                 let (baseline_marker, control_marker, _) =
                     verification::markers(&nonce, index * 2 + round_index);
@@ -1954,7 +2829,12 @@ impl State<'_> {
             }) {
                 omitted += 1;
             } else {
-                if candidate.rounds.len() == 2
+                let required_complete_rounds = if timing {
+                    sql_diff::MIN_TIMING_ROUNDS
+                } else {
+                    sql_diff::REQUIRED_ROUNDS
+                };
+                if candidate.rounds.len() >= required_complete_rounds
                     && candidate.rounds.iter().all(|round| {
                         [
                             round.positive_a.as_ref(),
@@ -1974,6 +2854,16 @@ impl State<'_> {
                     let row = sql_diff::Row::assess(route, name, &candidate);
                     if row.confidence == sql_diff::Confidence::Confirmed {
                         confirmed += 1;
+                    }
+                    if timing
+                        && row.confidence != sql_diff::Confidence::Confirmed
+                        && sql_diff::timing_samples(&candidate.rounds).0.len()
+                            < sql_diff::MIN_TIMING_SAMPLES
+                    {
+                        limit(
+                            &mut self.report,
+                            "SQL time-based differential collected fewer than three independent rounds; timing confirmation was withheld",
+                        );
                     }
                     rows.push(row);
                 } else {
@@ -1997,7 +2887,7 @@ impl State<'_> {
                 "SQL boolean differential probes use inert tautology/contradiction values with independent markers; a confirmed row means a true/false class separation reproduced on two independent rounds and does not establish SQL injection, exploitation, data extraction or any other vulnerability"
             }
             SqlDiffFamily::Timing => {
-                "SQL time-based differential probes use bounded delay and no-delay values; a confirmed row means both delay pairs exceeded the baseline median while both no-delay pairs stayed within jitter on two independent rounds. Timing alone is never proof of injection, exploitation or data extraction"
+                "SQL time-based differential probes use bounded delay and no-delay values; a confirmed row means both delay pairs exceeded the baseline median while both no-delay pairs stayed within jitter on at least three independent rounds and the statistical comparator agreed; timing alone is never proof"
             }
         };
         if !self.report.limitations.iter().any(|text| text == note)
@@ -2872,6 +3762,82 @@ impl State<'_> {
         }
     }
 
+    /// Send one independent pair of inert payloads through one isolated renderer each.
+    ///
+    /// The renderer loads only the scoped probe URL and the oracle records the exact marker,
+    /// so reflection alone never confirms. Budget, deadline and cancellation gates match the
+    /// legacy round; the caller keeps its per-candidate accounting unchanged.
+    fn execute_xss_pair(
+        &mut self,
+        endpoint: Endpoint<'_>,
+        deadline: Instant,
+        active: &mut dyn FnMut() -> bool,
+        route: &str,
+        name: &str,
+        payloads: [&xss::Payload; 2],
+    ) -> XssPair {
+        let mut observations = Vec::with_capacity(2);
+        for payload in payloads {
+            let Some(path) = xss::probe_path(route, name, &payload.text) else {
+                return XssPair::Stopped;
+            };
+            if let Some(reason) = self.probe_budget(deadline) {
+                limit(&mut self.report, reason);
+                return XssPair::Stopped;
+            }
+            if !active() {
+                self.report.status = "cancelled".into();
+                return XssPair::Cancelled;
+            }
+            let requests_left = self
+                .config
+                .max_requests
+                .saturating_sub(self.report.requests);
+            let bytes_left = self
+                .config
+                .max_bytes
+                .saturating_sub(self.report.bytes + self.report.coverage.unknown_body_reserve);
+            if requests_left == 0 || bytes_left < 32768 {
+                limit(
+                    &mut self.report,
+                    "XSS execution requires a fresh document and response-body budget",
+                );
+                return XssPair::Stopped;
+            }
+            let execution = xss::execute(
+                endpoint,
+                self.config,
+                &self.scope.origin,
+                &self.scope.root,
+                &path,
+                payload,
+                deadline,
+                active,
+                requests_left,
+                bytes_left,
+            );
+            self.report.requests += execution.usage.requests;
+            self.report.coverage.maintenance_requests += execution.usage.requests;
+            self.report.bytes += execution.usage.bytes;
+            self.report.coverage.maintenance_bytes += execution.usage.bytes;
+            self.report.coverage.unknown_body_reserve += execution.usage.unknown;
+            self.report.coverage.failures += execution.usage.failures;
+            if execution.stop == Some("cancelled") || !active() {
+                self.report.status = "cancelled".into();
+                return XssPair::Cancelled;
+            }
+            if execution.usage.requests == 0 {
+                limit(
+                    &mut self.report,
+                    "Isolated XSS execution renderer could not load the probe; the renderer, Chromium or remaining time was unavailable",
+                );
+                return XssPair::Stopped;
+            }
+            observations.push(execution.observation);
+        }
+        XssPair::Observed(observations)
+    }
+
     /// Bounded execution-backed XSS confirmation. Matched baseline/control pages are fetched
     /// through the pinned native transport, then each independent inert payload is executed
     /// in one freshly launched isolated renderer that may load only the scoped same-origin
@@ -2921,6 +3887,8 @@ impl State<'_> {
             .collect::<Vec<_>>();
         let mut omitted = total.saturating_sub(selected.len());
         let nonce = crate::operations::id("xss");
+        // Additional payloads for the context-targeted round, shared by the run.
+        let mut targeted_remaining = self.config.max_xss_execution_checks;
         let mut rows = Vec::new();
         let mut evaluated = 0;
         let mut confirmed = 0;
@@ -3022,68 +3990,75 @@ impl State<'_> {
                 }
             }
             if !stopped && !cancelled {
-                for payload in [&first, &second] {
-                    let Some(path) = xss::probe_path(route, name, &payload.text) else {
-                        stopped = true;
-                        break;
-                    };
-                    if let Some(reason) = self.probe_budget(deadline) {
-                        limit(&mut self.report, reason);
-                        stopped = true;
-                        break;
-                    }
-                    if !active() {
-                        self.report.status = "cancelled".into();
-                        cancelled = true;
-                        break;
-                    }
-                    let requests_left = self
-                        .config
-                        .max_requests
-                        .saturating_sub(self.report.requests);
-                    let bytes_left = self.config.max_bytes.saturating_sub(
-                        self.report.bytes + self.report.coverage.unknown_body_reserve,
-                    );
-                    if requests_left == 0 || bytes_left < 32768 {
-                        limit(
-                            &mut self.report,
-                            "XSS execution requires a fresh document and response-body budget",
-                        );
-                        stopped = true;
-                        break;
-                    }
-                    let execution = xss::execute(
+                // First reflection round: the legacy independent pair, retained whenever
+                // the targeted round is disabled or cannot classify an executable position.
+                match self.execute_xss_pair(
+                    endpoint,
+                    deadline,
+                    &mut *active,
+                    route,
+                    name,
+                    [&first, &second],
+                ) {
+                    XssPair::Observed(observations) => candidate.tests = observations,
+                    XssPair::Stopped => stopped = true,
+                    XssPair::Cancelled => cancelled = true,
+                }
+            }
+            if !stopped
+                && !cancelled
+                && self.config.xss_execution_checks
+                && targeted_remaining >= 2
+                && xss_controls_stable(&candidate)
+            {
+                if let Some(context) = targeted_xss_context(&candidate.tests) {
+                    // The additional context-targeted budget is shared by the whole run so
+                    // the extra renderer launches stay bounded.
+                    targeted_remaining = targeted_remaining.saturating_sub(2);
+                    let (first, second) = xss::payloads_for(Some(context), &nonce, index);
+                    match self.execute_xss_pair(
                         endpoint,
-                        self.config,
-                        &self.scope.origin,
-                        &self.scope.root,
-                        &path,
-                        payload,
                         deadline,
-                        active,
-                        requests_left,
-                        bytes_left,
-                    );
-                    self.report.requests += execution.usage.requests;
-                    self.report.coverage.maintenance_requests += execution.usage.requests;
-                    self.report.bytes += execution.usage.bytes;
-                    self.report.coverage.maintenance_bytes += execution.usage.bytes;
-                    self.report.coverage.unknown_body_reserve += execution.usage.unknown;
-                    self.report.coverage.failures += execution.usage.failures;
-                    if execution.stop == Some("cancelled") || !active() {
-                        self.report.status = "cancelled".into();
-                        cancelled = true;
-                        break;
-                    }
-                    if execution.usage.requests == 0 {
-                        limit(
+                        &mut *active,
+                        route,
+                        name,
+                        [&first, &second],
+                    ) {
+                        XssPair::Observed(observations)
+                            if observations.len() == 2
+                                && observations.iter().all(|observation| observation.complete)
+                                && observations.iter().any(|observation| {
+                                    observation.payload_present || observation.oracle_fired
+                                }) =>
+                        {
+                            // Only replace the legacy pair when the targeted pair produced
+                            // its own observable evidence; the first round still supplied
+                            // the classified context.
+                            candidate.tests = observations;
+                        }
+                        XssPair::Observed(_) => limit(
                             &mut self.report,
-                            "Isolated XSS execution renderer could not load the probe; the renderer, Chromium or remaining time was unavailable",
-                        );
-                        stopped = true;
-                        break;
+                            "Context-targeted XSS payloads produced no complete execution evidence; first-round observations were retained",
+                        ),
+                        XssPair::Stopped => limit(
+                            &mut self.report,
+                            "Context-targeted XSS execution was unavailable; first-round observations were retained",
+                        ),
+                        XssPair::Cancelled => cancelled = true,
                     }
-                    candidate.tests.push(execution.observation);
+                } else if candidate.tests.iter().any(|test| {
+                    test.complete
+                        && test
+                            .context
+                            .is_some_and(|context| !xss::has_targeted_family(context))
+                }) {
+                    // Reflection was classified, but only in a position without a
+                    // dedicated family (raw text, comment, CDATA or a generic attribute
+                    // label). The legacy pair remains the complete evidence.
+                    limit(
+                        &mut self.report,
+                        "XSS reflection was classified in a non-targetable context; the legacy payload pair was retained",
+                    );
                 }
             }
             if candidate.baseline.is_none()
@@ -3889,6 +4864,487 @@ impl State<'_> {
         }
     }
 
+    /// Bounded live probing of typed JSON-body, header and path inputs declared by API
+    /// catalogs. Discovery is pure and capped; probing reuses the existing SQL
+    /// error-signature and reflected-markup payload/evaluation semantics through the same
+    /// pinned transport, robots/policy, budget and cancellation gates. Rows are diagnostic
+    /// indicators only and never establish injection or script execution.
+    fn verify_input_points(
+        &mut self,
+        endpoint: Endpoint<'_>,
+        deadline: Instant,
+        active: &mut dyn FnMut() -> bool,
+    ) {
+        if !(self.config.json_body_checks || self.config.header_checks || self.config.path_checks) {
+            return;
+        }
+        if !self.config.enabled
+            || self.transport.is_some()
+            || !self.config.sessions.is_empty()
+            || self.config.resume.is_some()
+        {
+            limit(
+                &mut self.report,
+                "Typed input probing requires the enabled anonymous fresh native scan",
+            );
+            return;
+        }
+        let (points, mut omitted) = derive_input_probes(self.config, &self.scope);
+        let total = points.len();
+        let selected = points
+            .into_iter()
+            .take(self.config.candidate_limit(MAX_INPUT_PROBE_POINTS))
+            .collect::<Vec<_>>();
+        omitted += total.saturating_sub(selected.len());
+        let mongo_budget = self.config.max_sql_checks.min(MAX_MONGO_INPUTS);
+        let mut mongo_probed = 0usize;
+        let mut mongo_omitted = 0usize;
+        let mut stopped = false;
+        for (index, probe) in selected.iter().enumerate() {
+            if self.report.input_probes.len() >= MAX_INPUT_PROBES {
+                omitted += selected.len() - index;
+                break;
+            }
+            for family in [
+                InputProbeFamily::SqlError,
+                InputProbeFamily::Markup,
+                InputProbeFamily::NoSqlMongo,
+            ] {
+                if family == InputProbeFamily::NoSqlMongo {
+                    if !self.config.nosql_mongo_checks
+                        || probe.point.location != Location::Json
+                        || probe.body_field.is_none()
+                    {
+                        continue;
+                    }
+                    if mongo_probed >= mongo_budget {
+                        mongo_omitted += 1;
+                        continue;
+                    }
+                    mongo_probed += 1;
+                }
+                match self.verify_input_family(endpoint, deadline, active, probe, index, family) {
+                    Ok(Some(row)) => {
+                        if family == InputProbeFamily::NoSqlMongo {
+                            if self.report.nosql_mongo.len() < mongo_budget {
+                                self.report.nosql_mongo.push(row);
+                            } else {
+                                mongo_omitted += 1;
+                            }
+                        } else if self.report.input_probes.len() < MAX_INPUT_PROBES {
+                            self.report.input_probes.push(row);
+                        } else {
+                            omitted += 1;
+                        }
+                    }
+                    Ok(None) => omitted += 1,
+                    Err(ProbeFailure::Cancelled) => {
+                        stopped = true;
+                        break;
+                    }
+                    Err(ProbeFailure::Stopped) => {
+                        stopped = true;
+                        break;
+                    }
+                }
+            }
+            if stopped {
+                omitted += selected.len() - index - 1;
+                break;
+            }
+        }
+        if omitted > 0 {
+            limit(
+                &mut self.report,
+                &format!(
+                    "Typed input probing omitted {omitted} declared or unrepresentable candidate(s)"
+                ),
+            );
+        }
+        if mongo_omitted > 0 {
+            limit(
+                &mut self.report,
+                &format!(
+                    "MongoDB differential probing omitted {mongo_omitted} JSON-body candidate(s) beyond the bounded per-scan input budget"
+                ),
+            );
+        }
+        if self.config.nosql_mongo_checks {
+            let non_json = "MongoDB operator differential probes only run on declared application/json JSON-body inputs; other typed inputs and non-JSON catalog bodies were skipped";
+            if !self.report.limitations.iter().any(|text| text == non_json)
+                && self.report.limitations.len() < 16
+            {
+                self.report.limitations.push(non_json.into());
+            }
+        }
+        let note = "Typed input probes use inert diagnostic values on declared API inputs; a confirmed row means the same stable SQL error signature or reflected element markup reproduced on two independent probes and controls did not. Injection, script execution, disclosure and data access are not established";
+        if !self.report.limitations.iter().any(|text| text == note)
+            && self.report.limitations.len() < 16
+        {
+            self.report.limitations.push(note.into());
+        }
+        let report_only = "Typed input-probe rows remain report-only: the diagnostic family label does not establish a vulnerability, and the query-input finding builders describe discovery-based surfaces";
+        if !self
+            .report
+            .limitations
+            .iter()
+            .any(|text| text == report_only)
+            && self.report.limitations.len() < 16
+        {
+            self.report.limitations.push(report_only.into());
+        }
+    }
+
+    /// Send one typed input probe through the pinned transport and shared gates.
+    fn send_input_probe(
+        &mut self,
+        endpoint: Endpoint<'_>,
+        deadline: Instant,
+        active: &mut dyn FnMut() -> bool,
+        request: InputProbeRequest,
+    ) -> Result<Probe, ProbeFailure> {
+        if self
+            .robots
+            .as_ref()
+            .is_some_and(|robots| !robots.allows(&request.path))
+        {
+            limit(
+                &mut self.report,
+                "Robots policy excluded remaining typed input-probe requests",
+            );
+            return Err(ProbeFailure::Stopped);
+        }
+        if let Some((name, value)) = request.header {
+            header_probe(
+                &mut self.report,
+                self.config,
+                endpoint,
+                deadline,
+                active,
+                &request.path,
+                &request.method,
+                &name,
+                &value,
+                "Typed header probe failed; transport errors were not blindly retried",
+            )
+        } else if let Some((body, content_type)) = request.body {
+            post_probe(
+                &mut self.report,
+                self.config,
+                endpoint,
+                deadline,
+                active,
+                &request.path,
+                content_type,
+                &body,
+                "Typed body probe failed; transport errors were not blindly retried",
+            )
+        } else {
+            fetch_probe(
+                &mut self.report,
+                self.config,
+                endpoint,
+                self.robots.as_ref(),
+                deadline,
+                active,
+                &request.path,
+                "Robots policy excluded remaining typed input-probe requests",
+                "Typed path probe failed; transport errors were not blindly retried",
+            )
+        }
+    }
+
+    fn verify_input_family(
+        &mut self,
+        endpoint: Endpoint<'_>,
+        deadline: Instant,
+        active: &mut dyn FnMut() -> bool,
+        probe: &DerivedInputProbe,
+        index: usize,
+        family: InputProbeFamily,
+    ) -> Result<Option<InputProbeRow>, ProbeFailure> {
+        if family == InputProbeFamily::NoSqlMongo {
+            return self.verify_input_mongo(endpoint, deadline, active, probe, index);
+        }
+        let nonce = crate::operations::id(match family {
+            InputProbeFamily::SqlError => "input-sql",
+            InputProbeFamily::Markup => "input-markup",
+            InputProbeFamily::SqlUnion => "input-union",
+            InputProbeFamily::NoSqlMongo => unreachable!("MongoDB differential uses its own path"),
+        });
+        let (first_payload, second_payload) = match family {
+            InputProbeFamily::SqlError => sql::payloads(&nonce, index),
+            InputProbeFamily::Markup => markup::payloads(&nonce, index),
+            InputProbeFamily::SqlUnion => return Ok(None),
+            InputProbeFamily::NoSqlMongo => unreachable!("MongoDB differential uses its own path"),
+        };
+        let (baseline_marker, control_marker, _) = verification::markers(&nonce, index);
+        let values = [
+            baseline_marker,
+            control_marker,
+            first_payload.clone(),
+            second_payload.clone(),
+        ];
+        let payloads = [&first_payload, &second_payload];
+        let mut sql_candidate = SqlCandidate::default();
+        let mut markup_candidate = MarkupCandidate::default();
+        let mut evidence_parts = Vec::with_capacity(4);
+        for (slot, value) in values.iter().enumerate() {
+            let request = match input_probe_request(probe, value) {
+                Ok(request) => request,
+                Err(_) => return Ok(None),
+            };
+            let response = self.send_input_probe(endpoint, deadline, active, request)?;
+            let payload_present = response.complete
+                && payloads.iter().any(|payload| {
+                    response
+                        .body
+                        .windows(payload.len())
+                        .any(|window| window == payload.as_bytes())
+                });
+            let body_hash = response
+                .complete
+                .then(|| crate::operations::hash(&response.body));
+            let observation_part = match family {
+                InputProbeFamily::SqlError => {
+                    let error_class = response
+                        .complete
+                        .then(|| sql::error_class(&response.body))
+                        .flatten();
+                    let observation = SqlObservation {
+                        status: response.status,
+                        body_hash: body_hash.clone(),
+                        length: response.body.len(),
+                        complete: response.complete,
+                        payload_present,
+                        error_class,
+                    };
+                    let label = error_class
+                        .map(sql::error_class_label)
+                        .unwrap_or("none")
+                        .to_owned();
+                    match slot {
+                        0 => sql_candidate.baseline = Some(observation),
+                        1 => sql_candidate.control = Some(observation),
+                        _ => sql_candidate.tests.push(observation),
+                    }
+                    label
+                }
+                InputProbeFamily::Markup => {
+                    let context = (response.complete && slot >= 2)
+                        .then(|| markup::classify(&response.body, value))
+                        .flatten();
+                    let observation = MarkupObservation {
+                        status: response.status,
+                        body_hash: body_hash.clone(),
+                        length: response.body.len(),
+                        complete: response.complete,
+                        payload_present,
+                        context,
+                    };
+                    let label = context.map(|context| context.key()).unwrap_or("none");
+                    match slot {
+                        0 => markup_candidate.baseline = Some(observation),
+                        1 => markup_candidate.control = Some(observation),
+                        _ => markup_candidate.tests.push(observation),
+                    }
+                    label.to_owned()
+                }
+                InputProbeFamily::SqlUnion => "pending".to_owned(),
+                InputProbeFamily::NoSqlMongo => {
+                    unreachable!("MongoDB differential uses its own path")
+                }
+            };
+            evidence_parts.push(format!(
+                "{}:{}:{}:{}:{}:{}",
+                response.status,
+                body_hash.as_deref().unwrap_or(""),
+                response.body.len(),
+                u8::from(response.complete),
+                u8::from(payload_present),
+                observation_part
+            ));
+        }
+        let (outcome, confidence) = match family {
+            InputProbeFamily::SqlError => {
+                let assessment = sql::evaluate(&sql_candidate);
+                (
+                    sql_probe_outcome(assessment.outcome),
+                    sql_probe_confidence(assessment.confidence),
+                )
+            }
+            InputProbeFamily::Markup => {
+                let assessment = markup::evaluate(&markup_candidate);
+                (
+                    markup_probe_outcome(assessment.outcome),
+                    markup_probe_confidence(assessment.confidence),
+                )
+            }
+            InputProbeFamily::SqlUnion => (
+                InputProbeOutcome::Unassessed,
+                InputProbeConfidence::Unassessed,
+            ),
+            InputProbeFamily::NoSqlMongo => {
+                unreachable!("MongoDB differential uses its own path")
+            }
+        };
+        let evidence = crate::operations::hash(
+            format!(
+                "{}\0{}\0{:?}\0{}\0{:?}\0{:?}\0{}\0{:?}\0{:?}",
+                probe.point.method,
+                probe.base_path,
+                probe.point.location,
+                probe.point.name,
+                family,
+                outcome,
+                evidence_parts.join(","),
+                confidence,
+                probe.point.value_type
+            )
+            .as_bytes(),
+        );
+        Ok(Some(InputProbeRow {
+            location: input_probe_location(probe.point.location),
+            name: probe.point.name.clone(),
+            family,
+            method: probe.point.method.clone(),
+            path: probe.base_path.clone(),
+            outcome,
+            confidence,
+            evidence,
+        }))
+    }
+
+    /// Live MongoDB operator differential for one declared JSON-body field.
+    ///
+    /// Each round sends a matched baseline/control pair and one probe per inert operator
+    /// (`$ne`, `$gt`, `$regex`). Two independent rounds are required for confirmation; when
+    /// the remaining budget cannot fund the second round, the first round is reported as
+    /// unconfirmed. The document keeps its declared shape and never carries `$where` or any
+    /// other code-capable operator.
+    fn verify_input_mongo(
+        &mut self,
+        endpoint: Endpoint<'_>,
+        deadline: Instant,
+        active: &mut dyn FnMut() -> bool,
+        probe: &DerivedInputProbe,
+        index: usize,
+    ) -> Result<Option<InputProbeRow>, ProbeFailure> {
+        let (Location::Json, Some(field), ValueType::String) = (
+            probe.point.location,
+            probe.body_field.as_deref(),
+            probe.point.value_type,
+        ) else {
+            return Ok(None);
+        };
+        let nonce = crate::operations::id("input-mongo");
+        let mut rounds: Vec<nosql::MongoAssessment> = Vec::with_capacity(2);
+        let mut evidence_parts: Vec<String> = Vec::with_capacity(2);
+        for round in 0..2usize {
+            if round > 0
+                && let Some(reason) = probe_budget_static(&self.report, self.config, deadline)
+            {
+                limit(&mut self.report, reason);
+                limit(
+                    &mut self.report,
+                    "MongoDB differential probing stopped after one round; the second independent round exceeded the remaining request or byte budget",
+                );
+                break;
+            }
+            let payloads = nosql::mongo_payloads(&nonce, round);
+            if payloads
+                .iter()
+                .any(|payload| !nosql::validate_fragment(payload))
+            {
+                limit(
+                    &mut self.report,
+                    "MongoDB differential refused a probe that failed inert-operator validation",
+                );
+                return Ok(None);
+            }
+            let candidate = self.send_mongo_round(
+                endpoint, deadline, active, probe, field, index, &nonce, round, &payloads,
+            )?;
+            let assessment = nosql::evaluate_mongo(&candidate);
+            evidence_parts.push(mongo_evidence_part(&candidate, assessment));
+            rounds.push(assessment);
+        }
+        let assessment = nosql::combine_mongo_rounds(&rounds);
+        let outcome = mongo_probe_outcome(assessment.outcome);
+        let confidence = mongo_probe_confidence(assessment.confidence);
+        let evidence = crate::operations::hash(
+            format!(
+                "{}\0{}\0{:?}\0{}\0{:?}\0{:?}\0{}\0{:?}\0{:?}",
+                probe.point.method,
+                probe.base_path,
+                probe.point.location,
+                probe.point.name,
+                InputProbeFamily::NoSqlMongo,
+                outcome,
+                evidence_parts.join("|"),
+                confidence,
+                probe.point.value_type
+            )
+            .as_bytes(),
+        );
+        Ok(Some(InputProbeRow {
+            location: InputProbeLocation::Body,
+            name: probe.point.name.clone(),
+            family: InputProbeFamily::NoSqlMongo,
+            method: probe.point.method.clone(),
+            path: probe.base_path.clone(),
+            outcome,
+            confidence,
+            evidence,
+        }))
+    }
+
+    /// Send the five requests of one MongoDB differential round through the pinned transport
+    /// and shared policy, pacing, budget and cancellation gates.
+    #[allow(clippy::too_many_arguments)]
+    fn send_mongo_round(
+        &mut self,
+        endpoint: Endpoint<'_>,
+        deadline: Instant,
+        active: &mut dyn FnMut() -> bool,
+        probe: &DerivedInputProbe,
+        field: &str,
+        index: usize,
+        nonce: &str,
+        round: usize,
+        payloads: &[nosql::MongoProbe; 3],
+    ) -> Result<nosql::MongoCandidateObservation, ProbeFailure> {
+        let (baseline_value, control_value, _) =
+            verification::markers(&format!("{nonce}-r{round}"), index);
+        let markers = payloads
+            .iter()
+            .map(|payload| payload.marker.as_str())
+            .collect::<Vec<_>>();
+        let baseline_request = mongo_plain_request(probe, field, &baseline_value)
+            .map_err(|_| ProbeFailure::Stopped)?;
+        let baseline_response =
+            self.send_input_probe(endpoint, deadline, active, baseline_request)?;
+        let control_request =
+            mongo_plain_request(probe, field, &control_value).map_err(|_| ProbeFailure::Stopped)?;
+        let control_response =
+            self.send_input_probe(endpoint, deadline, active, control_request)?;
+        let mut tests = Vec::with_capacity(payloads.len());
+        for payload in payloads {
+            let request = mongo_operator_request(probe, field, &payload.fragment)
+                .map_err(|_| ProbeFailure::Stopped)?;
+            let response = self.send_input_probe(endpoint, deadline, active, request)?;
+            tests.push(nosql::MongoTest {
+                operator: payload.operator,
+                response: mongo_response(&response, &markers),
+            });
+        }
+        Ok(nosql::MongoCandidateObservation {
+            baseline: Some(mongo_response(&baseline_response, &markers)),
+            control: Some(mongo_response(&control_response, &markers)),
+            tests,
+        })
+    }
+
     /// Bounded XML entity-expansion verification behind the declared fixtures. See
     /// `xxe::evaluate`. No external entity, network request or file path is ever sent.
     fn verify_xxe(
@@ -4404,6 +5860,615 @@ enum ProbeFailure {
     Cancelled,
 }
 
+/// One declared typed input point derived from an API catalog. `base_path` is the
+/// concrete route with every template segment filled by a benign value, so a path
+/// mutation can only replace the selected segment.
+struct DerivedInputProbe {
+    point: InputPoint,
+    base_path: String,
+    path_segment: Option<usize>,
+    body_field: Option<String>,
+}
+
+/// Request material for one typed input probe value.
+struct InputProbeRequest {
+    path: String,
+    method: String,
+    header: Option<(String, String)>,
+    body: Option<(Vec<u8>, &'static str)>,
+}
+
+fn input_probe_location(location: Location) -> InputProbeLocation {
+    match location {
+        Location::Query => InputProbeLocation::Query,
+        Location::Json => InputProbeLocation::Body,
+        Location::Header => InputProbeLocation::Header,
+        _ => InputProbeLocation::Path,
+    }
+}
+
+fn input_probe_value_type(kind: &str) -> ValueType {
+    match kind {
+        "integer" | "number" => ValueType::Number,
+        "boolean" => ValueType::Boolean,
+        "array" => ValueType::Array,
+        "object" => ValueType::Object,
+        _ => ValueType::String,
+    }
+}
+
+fn body_contains(body: &[u8], needle: &[u8]) -> bool {
+    !needle.is_empty()
+        && needle.len() <= body.len()
+        && body.windows(needle.len()).any(|window| window == needle)
+}
+
+/// Convert one probe response into the bounded union observation. Controls additionally treat
+/// any `cumo-union-` marker as taint so an already-marked control can never confirm.
+fn union_observation(probe: &Probe, value: &[u8], control: bool) -> UnionObservation {
+    let marker_present = probe.complete
+        && (body_contains(&probe.body, value)
+            || (control && body_contains(&probe.body, b"cumo-union-")));
+    UnionObservation {
+        status: probe.status,
+        body_hash: probe.complete.then(|| crate::operations::hash(&probe.body)),
+        length: probe.body.len(),
+        complete: probe.complete,
+        marker_present,
+    }
+}
+
+fn union_row(
+    route: &str,
+    name: &str,
+    outcome: InputProbeOutcome,
+    confidence: InputProbeConfidence,
+    evidence: String,
+) -> InputProbeRow {
+    InputProbeRow {
+        location: InputProbeLocation::Query,
+        name: name.into(),
+        family: InputProbeFamily::SqlUnion,
+        method: "GET".into(),
+        path: route.into(),
+        outcome,
+        confidence,
+        evidence,
+    }
+}
+
+fn union_unassessed_row(route: &str, name: &str, columns: Option<usize>) -> InputProbeRow {
+    let candidate = UnionCandidate::default();
+    let row = sql_union::Row::assess(route, name, columns, &candidate);
+    union_row(
+        route,
+        name,
+        InputProbeOutcome::Unassessed,
+        InputProbeConfidence::Unassessed,
+        row.evidence_hash,
+    )
+}
+
+fn union_probe_outcome(outcome: UnionOutcome) -> InputProbeOutcome {
+    match outcome {
+        UnionOutcome::UnionMarker => InputProbeOutcome::UnionMarker,
+        UnionOutcome::PartialMarker => InputProbeOutcome::UnionPartial,
+        UnionOutcome::NoMarker => InputProbeOutcome::UnionNoMarker,
+        UnionOutcome::Inconclusive => InputProbeOutcome::Inconclusive,
+        UnionOutcome::Unstable => InputProbeOutcome::Unstable,
+        UnionOutcome::Unassessed => InputProbeOutcome::Unassessed,
+    }
+}
+
+fn union_probe_confidence(confidence: UnionConfidence) -> InputProbeConfidence {
+    match confidence {
+        UnionConfidence::Confirmed => InputProbeConfidence::Confirmed,
+        UnionConfidence::Unconfirmed => InputProbeConfidence::Unconfirmed,
+        UnionConfidence::Inconclusive => InputProbeConfidence::Inconclusive,
+        UnionConfidence::Unassessed => InputProbeConfidence::Unassessed,
+    }
+}
+
+fn sql_probe_outcome(outcome: sql::Outcome) -> InputProbeOutcome {
+    match outcome {
+        sql::Outcome::SqlErrorSignature => InputProbeOutcome::SqlErrorSignature,
+        sql::Outcome::ErrorSignature => InputProbeOutcome::ErrorSignature,
+        sql::Outcome::NoErrorSignature => InputProbeOutcome::NoErrorSignature,
+        sql::Outcome::Inconclusive => InputProbeOutcome::Inconclusive,
+        sql::Outcome::Unstable => InputProbeOutcome::Unstable,
+        sql::Outcome::Unassessed => InputProbeOutcome::Unassessed,
+    }
+}
+
+fn sql_probe_confidence(confidence: sql::Confidence) -> InputProbeConfidence {
+    match confidence {
+        sql::Confidence::Confirmed => InputProbeConfidence::Confirmed,
+        sql::Confidence::Unconfirmed => InputProbeConfidence::Unconfirmed,
+        sql::Confidence::Inconclusive => InputProbeConfidence::Inconclusive,
+        sql::Confidence::Unassessed => InputProbeConfidence::Unassessed,
+    }
+}
+
+fn markup_probe_outcome(outcome: markup::Outcome) -> InputProbeOutcome {
+    match outcome {
+        markup::Outcome::ReflectedMarkup => InputProbeOutcome::ReflectedMarkup,
+        markup::Outcome::Reflected => InputProbeOutcome::Reflected,
+        markup::Outcome::NotReflected => InputProbeOutcome::NotReflected,
+        markup::Outcome::Inconclusive => InputProbeOutcome::Inconclusive,
+        markup::Outcome::Unstable => InputProbeOutcome::Unstable,
+        markup::Outcome::Unassessed => InputProbeOutcome::Unassessed,
+    }
+}
+
+fn markup_probe_confidence(confidence: markup::Confidence) -> InputProbeConfidence {
+    match confidence {
+        markup::Confidence::Confirmed => InputProbeConfidence::Confirmed,
+        markup::Confidence::Unconfirmed => InputProbeConfidence::Unconfirmed,
+        markup::Confidence::Inconclusive => InputProbeConfidence::Inconclusive,
+        markup::Confidence::Unassessed => InputProbeConfidence::Unassessed,
+    }
+}
+
+fn mongo_probe_outcome(outcome: nosql::MongoOutcome) -> InputProbeOutcome {
+    match outcome {
+        nosql::MongoOutcome::OperatorDifferential => InputProbeOutcome::NoSqlDifferential,
+        nosql::MongoOutcome::PartialDifferential => InputProbeOutcome::NoSqlPartial,
+        nosql::MongoOutcome::NoDifferential => InputProbeOutcome::NoSqlNoDifferential,
+        // Unstable, echoed and non-JSON contexts are all reportable only as inconclusive.
+        nosql::MongoOutcome::EchoWithoutSeparation
+        | nosql::MongoOutcome::UnsupportedContext
+        | nosql::MongoOutcome::Inconclusive
+        | nosql::MongoOutcome::Unstable => InputProbeOutcome::Inconclusive,
+        nosql::MongoOutcome::Unassessed => InputProbeOutcome::Unassessed,
+    }
+}
+
+fn mongo_probe_confidence(confidence: nosql::Confidence) -> InputProbeConfidence {
+    match confidence {
+        nosql::Confidence::Confirmed => InputProbeConfidence::Confirmed,
+        nosql::Confidence::Unconfirmed => InputProbeConfidence::Unconfirmed,
+        nosql::Confidence::Inconclusive => InputProbeConfidence::Inconclusive,
+        nosql::Confidence::Unassessed => InputProbeConfidence::Unassessed,
+    }
+}
+
+/// A JSON response context requires a declared JSON media type, an unambiguous complete body
+/// and a body that actually parses as JSON. Anything else is unassessed for the differential.
+fn mongo_json_response(response: &Probe) -> bool {
+    if !response.complete {
+        return false;
+    }
+    let Some(content_type) = response.headers.get("content-type") else {
+        return false;
+    };
+    let media = content_type
+        .split(';')
+        .next()
+        .unwrap_or("")
+        .trim()
+        .to_ascii_lowercase();
+    (media == "application/json" || media.ends_with("+json"))
+        && serde_json::from_slice::<serde_json::Value>(&response.body).is_ok()
+}
+
+fn body_contains_marker(body: &[u8], marker: &str) -> bool {
+    !body.is_empty()
+        && !marker.is_empty()
+        && body
+            .windows(marker.len())
+            .any(|window| window == marker.as_bytes())
+}
+
+fn mongo_response(response: &Probe, markers: &[&str]) -> nosql::MongoResponse {
+    nosql::MongoResponse {
+        status: response.status,
+        body_hash: response
+            .complete
+            .then(|| crate::operations::hash(&response.body)),
+        length: response.body.len(),
+        complete: response.complete,
+        json: mongo_json_response(response),
+        marker_present: response.complete
+            && markers
+                .iter()
+                .any(|marker| body_contains_marker(&response.body, marker)),
+    }
+}
+
+/// Build the plain baseline/control JSON body for a Mongo differential round. The declared
+/// document shape is unchanged; only the observed field's value differs.
+fn mongo_plain_request(
+    probe: &DerivedInputProbe,
+    field: &str,
+    value: &str,
+) -> Result<InputProbeRequest, String> {
+    let document = input_probe_document(field, ValueType::String, value)?;
+    Ok(InputProbeRequest {
+        path: probe.base_path.clone(),
+        method: "POST".into(),
+        header: None,
+        body: Some((document.into_bytes(), "application/json")),
+    })
+}
+
+/// Build one operator probe body by replacing the observed field value with the validated
+/// JSON operator object. The rest of the document keeps its original structure and the body
+/// stays valid JSON.
+fn mongo_operator_request(
+    probe: &DerivedInputProbe,
+    field: &str,
+    fragment: &str,
+) -> Result<InputProbeRequest, String> {
+    let operator: serde_json::Value = serde_json::from_str(fragment)
+        .map_err(|error| format!("MongoDB operator fragment is not JSON: {error}"))?;
+    if !operator.is_object() {
+        return Err("MongoDB operator fragment must be a JSON object".into());
+    }
+    let document = input_probe_document(field, ValueType::String, "")?;
+    let mut root: serde_json::Value = serde_json::from_str(&document)
+        .map_err(|error| format!("failed to parse JSON probe body: {error}"))?;
+    match &mut root {
+        serde_json::Value::Object(map) => {
+            map.insert(field.to_owned(), operator);
+        }
+        _ => return Err("JSON probe document must be an object".into()),
+    }
+    let body = serde_json::to_vec(&root)
+        .map_err(|error| format!("failed to serialize JSON probe body: {error}"))?;
+    Ok(InputProbeRequest {
+        path: probe.base_path.clone(),
+        method: "POST".into(),
+        header: None,
+        body: Some((body, "application/json")),
+    })
+}
+
+fn mongo_response_part(response: &nosql::MongoResponse) -> String {
+    format!(
+        "{}:{}:{}:{}:{}:{}",
+        response.status,
+        response.body_hash.as_deref().unwrap_or(""),
+        response.length,
+        u8::from(response.complete),
+        u8::from(response.json),
+        u8::from(response.marker_present)
+    )
+}
+
+fn mongo_evidence_part(
+    candidate: &nosql::MongoCandidateObservation,
+    assessment: nosql::MongoAssessment,
+) -> String {
+    let baseline = candidate
+        .baseline
+        .as_ref()
+        .map(mongo_response_part)
+        .unwrap_or_else(|| "-".into());
+    let control = candidate
+        .control
+        .as_ref()
+        .map(mongo_response_part)
+        .unwrap_or_else(|| "-".into());
+    let tests = candidate
+        .tests
+        .iter()
+        .map(|test| {
+            format!(
+                "{}:{}",
+                test.operator.label(),
+                mongo_response_part(&test.response)
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(",");
+    format!(
+        "{baseline}\0{control}\0{tests}\0{:?}\0{:?}",
+        assessment.outcome, assessment.confidence
+    )
+}
+
+/// Build the concrete base route and the ordered placeholder names for one declared
+/// operation path. Both `{name}` and `:name` placeholders are accepted. Any template
+/// shape that cannot be resolved to a canonical path is rejected, never repaired.
+fn concrete_route(template: &str) -> Option<(String, Vec<Option<String>>)> {
+    if !template.starts_with('/')
+        || template.starts_with("//")
+        || template.len() > 900
+        || template.contains(['?', '#', '\\'])
+    {
+        return None;
+    }
+    let mut segments = Vec::new();
+    let mut names = Vec::new();
+    for (index, segment) in template.split('/').enumerate() {
+        if index == 0 {
+            if !segment.is_empty() {
+                return None;
+            }
+            segments.push(String::new());
+            names.push(None);
+            continue;
+        }
+        if segment.is_empty() {
+            segments.push(String::new());
+            names.push(None);
+            continue;
+        }
+        let placeholder = segment
+            .strip_prefix('{')
+            .and_then(|inner| inner.strip_suffix('}'))
+            .or_else(|| segment.strip_prefix(':'));
+        if let Some(name) = placeholder {
+            if !scope::valid_name(name) {
+                return None;
+            }
+            segments.push("1".into());
+            names.push(Some(name.to_owned()));
+        } else {
+            if segment.contains(['{', '}']) {
+                return None;
+            }
+            segments.push(segment.to_owned());
+            names.push(None);
+        }
+    }
+    Some((segments.join("/"), names))
+}
+
+fn input_probe_id(method: &str, base_path: &str, location: Location, name: &str) -> String {
+    let digest =
+        crate::operations::hash(format!("{method}|{base_path}|{location:?}|{name}").as_bytes());
+    format!("cumo-input-{}", &digest[..24])
+}
+
+/// Pure discovery of the three supported typed vectors. Cookie, multipart and XML
+/// declarations are ignored in this phase. Every point must validate before it can
+/// receive a request.
+fn derive_input_probes(config: &Config, scope: &scope::Scope) -> (Vec<DerivedInputProbe>, usize) {
+    let mut points = Vec::new();
+    let mut omitted = 0usize;
+    let mut seen = BTreeSet::new();
+    'catalogs: for catalog in &config.api_catalogs {
+        for operation in &catalog.operations {
+            if operation.protocol != "openapi"
+                || !operation.complete
+                || operation.security == "protected"
+                || !matches!(operation.method.as_str(), "GET" | "POST")
+            {
+                continue;
+            }
+            let Some((base_path, placeholders)) = concrete_route(&operation.path) else {
+                continue;
+            };
+            if scope.resolve("/", &base_path).as_deref() != Some(base_path.as_str())
+                || !policy::allows(config, &base_path)
+                || !scope::navigable(&base_path)
+            {
+                continue;
+            }
+            let mut operation_points = Vec::new();
+            if config.path_checks {
+                for input in &operation.inputs {
+                    if input.location != "path" {
+                        continue;
+                    }
+                    // The credential transport only accepts canonical query-free paths;
+                    // percent-encoded path payloads are therefore GET-only.
+                    if operation.method != "GET" {
+                        omitted += 1;
+                        continue;
+                    }
+                    let Some(position) = placeholders
+                        .iter()
+                        .position(|name| name.as_deref() == Some(input.name.as_str()))
+                    else {
+                        omitted += 1;
+                        continue;
+                    };
+                    let point = InputPoint {
+                        id: input_probe_id(
+                            &operation.method,
+                            &base_path,
+                            Location::Path,
+                            &input.name,
+                        ),
+                        location: Location::Path,
+                        name: input.name.clone(),
+                        json_pointer: None,
+                        value_type: ValueType::String,
+                        writable: true,
+                        method: operation.method.clone(),
+                    };
+                    let segment = position.checked_sub(1);
+                    if point.validate().is_err()
+                        || segment.is_none()
+                        || Mutation::for_point(&point, segment).is_err()
+                    {
+                        omitted += 1;
+                        continue;
+                    }
+                    operation_points.push(DerivedInputProbe {
+                        point,
+                        base_path: base_path.clone(),
+                        path_segment: segment,
+                        body_field: None,
+                    });
+                }
+            }
+            if config.header_checks {
+                for input in &operation.inputs {
+                    if input.location != "header" {
+                        continue;
+                    }
+                    let wire_name = input.name.to_ascii_lowercase();
+                    let point = InputPoint {
+                        id: input_probe_id(
+                            &operation.method,
+                            &base_path,
+                            Location::Header,
+                            &input.name,
+                        ),
+                        location: Location::Header,
+                        name: input.name.clone(),
+                        json_pointer: None,
+                        value_type: ValueType::String,
+                        writable: true,
+                        method: operation.method.clone(),
+                    };
+                    if point.validate().is_err()
+                        || !crate::native_http::credential_header_name(&wire_name)
+                        || policy::sensitive(&input.name, config)
+                    {
+                        omitted += 1;
+                        continue;
+                    }
+                    operation_points.push(DerivedInputProbe {
+                        point,
+                        base_path: base_path.clone(),
+                        path_segment: None,
+                        body_field: None,
+                    });
+                }
+            }
+            if config.json_body_checks {
+                for input in &operation.inputs {
+                    if input.location != "body" {
+                        continue;
+                    }
+                    if operation.method != "POST"
+                        || (!operation.content_types.is_empty()
+                            && !operation.content_types.iter().any(|media| {
+                                media == "application/json" || media.ends_with("+json")
+                            }))
+                    {
+                        omitted += 1;
+                        continue;
+                    }
+                    let value_type = input_probe_value_type(&input.schema.kind);
+                    // Diagnostic payloads are string-valued; a declared number, boolean,
+                    // array or object cannot carry them without changing the type shape.
+                    if value_type != ValueType::String {
+                        omitted += 1;
+                        continue;
+                    }
+                    let point = InputPoint {
+                        id: input_probe_id(
+                            &operation.method,
+                            &base_path,
+                            Location::Json,
+                            &input.name,
+                        ),
+                        location: Location::Json,
+                        name: input.name.clone(),
+                        json_pointer: Some(format!("/{}", input.name)),
+                        value_type,
+                        writable: true,
+                        method: operation.method.clone(),
+                    };
+                    if point.validate().is_err() {
+                        omitted += 1;
+                        continue;
+                    }
+                    operation_points.push(DerivedInputProbe {
+                        point,
+                        base_path: base_path.clone(),
+                        path_segment: None,
+                        body_field: Some(input.name.clone()),
+                    });
+                }
+            }
+            for candidate in operation_points {
+                let key = format!(
+                    "{:?}|{}|{}|{}",
+                    candidate.point.location,
+                    candidate.point.method,
+                    candidate.base_path,
+                    candidate.point.name
+                );
+                if !seen.insert(key) {
+                    continue;
+                }
+                if points.len() >= MAX_INPUT_PROBE_POINTS {
+                    omitted += 1;
+                    break 'catalogs;
+                }
+                points.push(candidate);
+            }
+        }
+    }
+    (points, omitted)
+}
+
+/// Build a JSON object containing only the declared field and the typed benign or
+/// probe value. The document is then mutated through [`Mutation`] so the declared
+/// type is preserved and the wire body is always valid JSON.
+fn input_probe_document(field: &str, value_type: ValueType, value: &str) -> Result<String, String> {
+    let value = match value_type {
+        ValueType::String => serde_json::Value::String(value.to_owned()),
+        _ => {
+            return Err(
+                "typed diagnostic payloads are string-valued; non-string JSON inputs are skipped"
+                    .into(),
+            );
+        }
+    };
+    let mut object = serde_json::Map::new();
+    object.insert(field.to_owned(), value);
+    serde_json::to_string(&serde_json::Value::Object(object))
+        .map_err(|error| format!("failed to serialize JSON probe body: {error}"))
+}
+
+fn input_probe_request(
+    probe: &DerivedInputProbe,
+    value: &str,
+) -> Result<InputProbeRequest, String> {
+    match probe.point.location {
+        Location::Json => {
+            let field = probe
+                .body_field
+                .as_deref()
+                .ok_or_else(|| "JSON body probe is missing its field".to_owned())?;
+            let mutation = Mutation::for_point(&probe.point, None)?;
+            let document = input_probe_document(field, probe.point.value_type, value)?;
+            let body = mutation.apply(&document, value)?;
+            Ok(InputProbeRequest {
+                path: probe.base_path.clone(),
+                method: "POST".into(),
+                header: None,
+                body: Some((body.into_bytes(), "application/json")),
+            })
+        }
+        Location::Header => {
+            let mutation = Mutation::for_point(&probe.point, None)?;
+            let value = mutation.apply("", value)?;
+            let name = probe.point.name.to_ascii_lowercase();
+            if !crate::native_http::credential_header_name(&name) {
+                return Err("header is not writable by the pinning transport".into());
+            }
+            Ok(InputProbeRequest {
+                path: probe.base_path.clone(),
+                method: probe.point.method.clone(),
+                header: Some((name, value)),
+                body: None,
+            })
+        }
+        Location::Path => {
+            let mutation = Mutation::for_point(&probe.point, probe.path_segment)?;
+            let path = mutation.apply_path_encoded(&probe.base_path, value)?;
+            if path.len() > 1024 {
+                return Err("path probe exceeds the request path limit".into());
+            }
+            Ok(InputProbeRequest {
+                path,
+                method: probe.point.method.clone(),
+                header: None,
+                body: None,
+            })
+        }
+        _ => Err("unsupported input location".into()),
+    }
+}
+
 /// One bounded GET probe through the pinned native transport with the shared policy gates,
 /// budget and maintenance accounting. Redirects are never followed.
 #[allow(clippy::too_many_arguments)]
@@ -4555,6 +6620,81 @@ fn post_probe(
     body: &[u8],
     failure_reason: &'static str,
 ) -> Result<Probe, ProbeFailure> {
+    credential_probe(
+        report,
+        config,
+        endpoint,
+        deadline,
+        active,
+        path,
+        "POST",
+        &[],
+        body,
+        content_type,
+        failure_reason,
+    )
+}
+
+/// Send one header-mutated GET or POST probe. The only request difference from the
+/// matched baseline/control is the allow-listed header value; `Host`, framing and
+/// authentication headers never enter this helper. POST carries the minimal empty
+/// JSON body so the pinned transport can frame the request.
+#[allow(clippy::too_many_arguments)]
+fn header_probe(
+    report: &mut Report,
+    config: &Config,
+    endpoint: Endpoint<'_>,
+    deadline: Instant,
+    active: &mut dyn FnMut() -> bool,
+    path: &str,
+    method: &str,
+    name: &str,
+    value: &str,
+    failure_reason: &'static str,
+) -> Result<Probe, ProbeFailure> {
+    if !matches!(method, "GET" | "POST") {
+        limit(
+            report,
+            "Typed header probing supports only GET and POST requests",
+        );
+        return Err(ProbeFailure::Stopped);
+    }
+    let headers = [(name.to_owned(), value.to_owned())];
+    let empty_json = b"{}";
+    let (body, content_type) = if method == "POST" {
+        (&empty_json[..], "application/json")
+    } else {
+        (&[][..], "")
+    };
+    credential_probe(
+        report,
+        config,
+        endpoint,
+        deadline,
+        active,
+        path,
+        method,
+        &headers,
+        body,
+        content_type,
+        failure_reason,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn credential_probe(
+    report: &mut Report,
+    config: &Config,
+    endpoint: Endpoint<'_>,
+    deadline: Instant,
+    active: &mut dyn FnMut() -> bool,
+    path: &str,
+    method: &str,
+    headers: &[(String, String)],
+    body: &[u8],
+    content_type: &str,
+    failure_reason: &'static str,
+) -> Result<Probe, ProbeFailure> {
     if let Some(reason) = probe_budget_static(report, config, deadline) {
         limit(report, reason);
         return Err(ProbeFailure::Stopped);
@@ -4567,8 +6707,8 @@ fn post_probe(
     report.coverage.maintenance_requests += 1;
     let request = crate::native_http::CredentialRequest {
         path,
-        method: "POST",
-        headers: &[],
+        method,
+        headers,
         body,
         content_type,
     };
@@ -4617,7 +6757,11 @@ fn probe_budget_static(
     deadline: Instant,
 ) -> Option<&'static str> {
     if Instant::now() >= deadline {
-        Some("Elapsed-time limit reached")
+        Some(if config.full_site {
+            "Scan lifetime limit reached; remaining work was omitted"
+        } else {
+            "Elapsed-time limit reached"
+        })
     } else if !config.full_site && report.requests >= config.max_requests {
         Some("Page/request limit reached")
     } else if !config.full_site
@@ -4661,7 +6805,7 @@ pub(super) fn initial_report(
         endpoint.address.port(),
         "/",
     );
-    Report {exchanges:vec![],suggestions:vec![],full_site:config.full_site,version:if config.browser.enabled {4}else{3},assessed_at:crate::store::now(),origin:scope.as_ref().map(|s|s.origin.clone()).unwrap_or_else(||fallback.trim_end_matches('/').into()),root:scope.as_ref().map(|s|policy::display(&s.root,config,false)).unwrap_or_default(),status:"complete".into(),requests:0,bytes:0,blocked:0,pages:vec![],surfaces:vec![],limitations:vec!["Bounded unauthenticated GET discovery; no form submission, authenticated journey replay or injection verification".into()],coverage:Coverage::default(),templates:Default::default(),checkpoint:None,api:Default::default(),browser:None,session:None,verification:None,markup:None,sql:None,sql_diff:None,traversal:None,template:None,nosql:None,ssrf:None,xss:None,authorization:None,bfla:None,stored_xss:None,command:None,ldap:None,xpath:None,xxe:None,crlf:None,redirect:None}
+    Report {exchanges:vec![],suggestions:vec![],full_site:config.full_site,version:if config.browser.enabled {4}else{3},assessed_at:crate::store::now(),origin:scope.as_ref().map(|s|s.origin.clone()).unwrap_or_else(||fallback.trim_end_matches('/').into()),root:scope.as_ref().map(|s|policy::display(&s.root,config,false)).unwrap_or_default(),status:"complete".into(),requests:0,bytes:0,blocked:0,pages:vec![],surfaces:vec![],limitations:vec!["Bounded unauthenticated GET discovery; no form submission, authenticated journey replay or injection verification".into()],coverage:Coverage{resource_budget:config.budget,..Default::default()},templates:Default::default(),checkpoint:None,api:Default::default(),browser:None,session:None,verification:None,markup:None,sql:None,sql_diff:None,traversal:None,template:None,nosql:None,ssrf:None,xss:None,authorization:None,bfla:None,stored_xss:None,command:None,ldap:None,xpath:None,xxe:None,crlf:None,redirect:None,dom_hints:vec![],dom_analysis_truncated:false,oob:vec![],input_probes:vec![],sql_union:vec![],nosql_mongo:vec![]}
 }
 pub fn run(
     endpoint: Endpoint<'_>,
@@ -4887,10 +7031,44 @@ pub(super) fn run_with_runtime<'a>(
             state.frontier.queue.push_front(job);
             break;
         }
+        let budget = &config.budget;
         let reason = if state.robots_blocked {
             Some("Robots policy blocked the remaining frontier")
         } else if Instant::now() >= deadline {
-            Some("Elapsed-time limit reached")
+            Some(if config.full_site {
+                "Scan lifetime limit reached; remaining work was omitted"
+            } else {
+                "Elapsed-time limit reached"
+            })
+        } else if config.full_site && state.report.requests >= budget.max_requests {
+            Some("Process request budget reached; remaining work was omitted")
+        } else if config.full_site && state.report.pages.len() >= budget.max_pages {
+            Some("Process page budget reached; remaining work was omitted")
+        } else if config.full_site && state.report.surfaces.len() >= budget.max_surfaces {
+            Some("Process surface budget reached; additional advertisements were omitted")
+        } else if config.full_site && state.frontier.queue.len() >= budget.max_frontier {
+            Some("Process frontier budget reached; remaining work was omitted")
+        } else if config.full_site
+            && state
+                .report
+                .bytes
+                .saturating_add(state.report.coverage.unknown_body_reserve)
+                .saturating_add(32768)
+                > budget.max_bytes
+        {
+            Some("Process response-body budget reached")
+        } else if state.report.requests >= super::HARD_MAX_REQUESTS
+            || state.report.pages.len() >= super::HARD_MAX_PAGES
+            || state.report.surfaces.len() >= super::HARD_MAX_SURFACES
+            || state.frontier.queue.len() >= super::HARD_MAX_FRONTIER
+            || state
+                .report
+                .bytes
+                .saturating_add(state.report.coverage.unknown_body_reserve)
+                .saturating_add(32768)
+                > super::HARD_MAX_BYTES
+        {
+            Some("Process resource limit reached; remaining work was omitted")
         } else if !config.full_site
             && (state.report.requests >= config.max_requests
                 || state.report.pages.len() >= config.max_pages)
@@ -4952,7 +7130,14 @@ pub(super) fn run_with_runtime<'a>(
         }
         if Instant::now() >= deadline {
             state.frontier.queue.push_front(job);
-            limit(&mut state.report, "Elapsed-time limit reached");
+            limit(
+                &mut state.report,
+                if config.full_site {
+                    "Scan lifetime limit reached; remaining work was omitted"
+                } else {
+                    "Elapsed-time limit reached"
+                },
+            );
             break;
         }
         if job.attempt > 0 {
@@ -5238,6 +7423,405 @@ mod discovery_order_tests {
                 .iter()
                 .any(|surface| surface.insertions.iter().any(|i| i.name == "id"))
         );
+    }
+}
+
+#[cfg(test)]
+mod dom_hint_engine_tests {
+    use super::*;
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+    use std::sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    };
+    use std::thread;
+
+    /// Serve one fixed HTML body for every request so the live engine's hint wiring is measured
+    /// without depending on any external service.
+    fn scan_fixed(body: &'static str) -> Report {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let address = listener.local_addr().unwrap();
+        let done = Arc::new(AtomicBool::new(false));
+        let stop = done.clone();
+        let worker = thread::spawn(move || {
+            let deadline = Instant::now() + Duration::from_secs(10);
+            while !stop.load(Ordering::Acquire) && Instant::now() < deadline {
+                let Ok((mut stream, _)) = listener.accept() else {
+                    thread::sleep(Duration::from_millis(2));
+                    continue;
+                };
+                stream
+                    .set_read_timeout(Some(Duration::from_secs(1)))
+                    .unwrap();
+                let mut bytes = Vec::new();
+                while bytes.len() < 8192 && !bytes.ends_with(b"\r\n\r\n") {
+                    let mut chunk = [0u8; 512];
+                    let read = stream.read(&mut chunk).unwrap_or(0);
+                    if read == 0 {
+                        break;
+                    }
+                    bytes.extend_from_slice(&chunk[..read]);
+                }
+                let response = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = stream.write_all(response.as_bytes());
+            }
+        });
+        let endpoint = Endpoint {
+            address,
+            host: "127.0.0.1",
+            interface: "",
+            tls: false,
+        };
+        let config = Config {
+            enabled: true,
+            max_pages: 1,
+            max_requests: 8,
+            max_bytes: 65536,
+            ..Default::default()
+        };
+        let report = run(endpoint, "/", false, "", &config, &mut || true);
+        done.store(true, Ordering::Release);
+        let _ = worker.join();
+        report
+    }
+
+    #[test]
+    fn live_engine_attaches_location_hash_to_innerhtml_hint() {
+        let report = scan_fixed(
+            "<html><body><div id='out'></div><script>document.getElementById('out').innerHTML = location.hash.slice(1);</script></body></html>",
+        );
+        report.validate().expect("report contract");
+        assert!(
+            report.dom_hints.iter().any(|hint| {
+                hint.source == "location.hash"
+                    && hint.sink == "innerHTML"
+                    && hint.confidence == super::super::dom_analysis::HINT_CONFIDENCE
+            }),
+            "live engine did not attach the static DOM hint: {:?}",
+            report.dom_hints
+        );
+        assert!(!report.dom_analysis_truncated);
+    }
+
+    #[test]
+    fn live_engine_attaches_no_hint_for_constant_sinks() {
+        let report = scan_fixed(
+            "<html><body><div id='out'></div><script>document.getElementById('out').innerHTML = '<b>static</b>';</script></body></html>",
+        );
+        report.validate().expect("report contract");
+        assert!(
+            report.dom_hints.is_empty(),
+            "a constant assignment must not yield a hint: {:?}",
+            report.dom_hints
+        );
+        assert!(!report.dom_analysis_truncated);
+    }
+}
+
+#[cfg(test)]
+mod waf_encoding_tests {
+    use super::*;
+    use std::io::{Read, Write};
+    use std::net::{SocketAddr, TcpListener, TcpStream};
+    use std::sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    };
+    use std::thread;
+
+    const STABLE_BODY: &str = "<html><body>stable page</body></html>";
+
+    #[test]
+    fn chains_are_fixed_deterministic_and_bounded() {
+        assert_eq!(waf_chain(ProbeFamily::SqlError, 0), &[Encoding::Plain]);
+        assert_eq!(waf_chain(ProbeFamily::SqlError, 1), &[Encoding::Url]);
+        assert_eq!(waf_chain(ProbeFamily::SqlError, 2), &[Encoding::UrlDouble]);
+        assert_eq!(waf_chain(ProbeFamily::SqlError, 3), &[Encoding::CaseMix]);
+        // Fixed table: the same ordinal always selects the same chain.
+        assert_eq!(
+            waf_chain(ProbeFamily::SqlError, 4),
+            waf_chain(ProbeFamily::SqlError, 0)
+        );
+        assert_eq!(waf_chain(ProbeFamily::XssReflection, 0), &[Encoding::Plain]);
+        assert_eq!(waf_chain(ProbeFamily::XssReflection, 1), &[Encoding::Url]);
+        assert!(
+            waf_chain(ProbeFamily::SqlError, 3).len() <= encoding::MAX_CHAIN,
+            "the fixed table must stay inside the chain bound"
+        );
+    }
+
+    #[test]
+    fn variant_encoding_preserves_single_percent_escapes() {
+        let payload = "cumo-sql-abc'\"";
+        assert_eq!(
+            encode_variant_value(payload),
+            verification::encode_query_value(payload)
+        );
+
+        let url = encoding::apply_chain(&[Encoding::Url], payload, Location::Query, None).unwrap();
+        assert_eq!(url, "cumo-sql-abc%27%22");
+        assert_eq!(encode_variant_value(&url), url);
+
+        // A double URL transform must keep its `%25` prefix rather than re-encoding it.
+        let double =
+            encoding::apply_chain(&[Encoding::UrlDouble], payload, Location::Query, None).unwrap();
+        assert!(double.contains("%2527"));
+        assert_eq!(encode_variant_value(&double), double);
+    }
+
+    #[test]
+    fn rejected_variant_falls_back_to_plain_and_records_a_limitation() {
+        let config = Config::default();
+        let endpoint = Endpoint {
+            address: "127.0.0.1:8080".parse().unwrap(),
+            host: "127.0.0.1",
+            interface: "",
+            tls: false,
+        };
+        let mut report = initial_report(endpoint, "/", false, &config);
+        let oversized = "a".repeat(encoding::MAX_OUTPUT + 1);
+        let variant = waf_probe_variant(&mut report, ProbeFamily::SqlError, 2, &oversized);
+        assert_eq!(variant.decoded, oversized);
+        assert_eq!(variant.wire, verification::encode_query_value(&oversized));
+        assert!(
+            report
+                .limitations
+                .iter()
+                .any(|text| text.contains("WAF encoding variant was rejected")),
+            "the fallback must leave a bounded limitation: {:?}",
+            report.limitations
+        );
+        assert_eq!(report.status, "limited");
+    }
+
+    #[test]
+    fn disabled_encoding_uses_the_canonical_query_builder() {
+        let payload = "cumo-sql-abc123'\"";
+        let canonical = sql::probe_path("/sql", "q", payload).expect("canonical path");
+        assert_eq!(
+            variant_probe_path("/sql", "q", payload, false).as_deref(),
+            Some(canonical.as_str())
+        );
+        assert_eq!(
+            variant_probe_path("/sql", "q", payload, false),
+            markup::probe_path("/sql", "q", payload)
+        );
+        assert!(!canonical.contains("%25"));
+    }
+
+    #[test]
+    fn loopback_once_decoding_route_confirms_sql_and_reflection_probes() {
+        let fixture = Fixture::new();
+        let config = Config {
+            enabled: true,
+            max_pages: 1,
+            max_requests: 64,
+            max_bytes: 262144,
+            markup_checks: true,
+            max_markup_checks: 1,
+            sql_checks: true,
+            max_sql_checks: 1,
+            waf_encoding: true,
+            ..Default::default()
+        };
+        config.validate().expect("WAF encoding test configuration");
+        let report = run(
+            fixture.endpoint(),
+            "/sql?q=seed",
+            false,
+            "",
+            &config,
+            &mut || true,
+        );
+        report.validate().expect("report contract");
+
+        let sql = report.sql.as_ref().expect("sql ledger");
+        assert_eq!(sql.confirmed, 1);
+        let sql_row = sql.rows.first().expect("one sql row");
+        assert_eq!(sql_row.tests.len(), 2);
+        assert!(
+            sql_row
+                .tests
+                .iter()
+                .all(|test| test.error_class == Some(sql::ErrorClass::Mysql))
+        );
+
+        let markup = report.markup.as_ref().expect("markup ledger");
+        assert_eq!(markup.confirmed, 1, "markup ledger: {markup:?}");
+
+        let paths = fixture.paths();
+        assert!(
+            paths.iter().any(|path| path.contains("%27")),
+            "the encoded probe must reach the wire: {paths:?}"
+        );
+        assert!(
+            !paths.iter().any(|path| path.contains("%25")),
+            "the URL variant must not be double-encoded: {paths:?}"
+        );
+
+        // Disabling the feature must reproduce the pre-existing plain probe paths.
+        let fixture = Fixture::new();
+        let config = Config {
+            waf_encoding: false,
+            ..config
+        };
+        let report = run(
+            fixture.endpoint(),
+            "/sql?q=seed",
+            false,
+            "",
+            &config,
+            &mut || true,
+        );
+        report.validate().expect("report contract");
+        assert_eq!(report.sql.as_ref().expect("sql ledger").confirmed, 1);
+        assert_eq!(report.markup.as_ref().expect("markup ledger").confirmed, 1);
+        let paths = fixture.paths();
+        assert!(!paths.iter().any(|path| path.contains("%25")));
+    }
+
+    struct Fixture {
+        address: SocketAddr,
+        paths: Arc<Mutex<Vec<String>>>,
+        done: Arc<AtomicBool>,
+        worker: Option<thread::JoinHandle<()>>,
+    }
+
+    impl Fixture {
+        fn new() -> Self {
+            let listener = TcpListener::bind("127.0.0.1:0").expect("loopback bind");
+            listener
+                .set_nonblocking(true)
+                .expect("nonblocking listener");
+            let address = listener.local_addr().expect("fixture address");
+            let done = Arc::new(AtomicBool::new(false));
+            let stop = done.clone();
+            let paths = Arc::new(Mutex::new(Vec::new()));
+            let recorded = paths.clone();
+            let worker = thread::spawn(move || {
+                let deadline = Instant::now() + Duration::from_secs(10);
+                while !stop.load(Ordering::Acquire) && Instant::now() < deadline {
+                    let Ok((mut stream, _)) = listener.accept() else {
+                        thread::sleep(Duration::from_millis(2));
+                        continue;
+                    };
+                    let Some(target) = read_target(&mut stream) else {
+                        continue;
+                    };
+                    recorded.lock().expect("path log").push(target.clone());
+                    let (status, body) = fixture_response(&target);
+                    let reason = if status == 200 {
+                        "OK"
+                    } else {
+                        "Internal Server Error"
+                    };
+                    let response = format!(
+                        "HTTP/1.1 {status} {reason}\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    );
+                    let _ = stream.write_all(response.as_bytes());
+                }
+            });
+            Self {
+                address,
+                paths,
+                done,
+                worker: Some(worker),
+            }
+        }
+
+        fn endpoint(&self) -> Endpoint<'static> {
+            Endpoint {
+                address: self.address,
+                host: "127.0.0.1",
+                interface: "",
+                tls: false,
+            }
+        }
+
+        fn paths(&self) -> Vec<String> {
+            self.paths.lock().expect("path log").clone()
+        }
+    }
+
+    impl Drop for Fixture {
+        fn drop(&mut self) {
+            self.done.store(true, Ordering::Release);
+            if let Some(worker) = self.worker.take() {
+                let _ = worker.join();
+            }
+        }
+    }
+
+    fn read_target(stream: &mut TcpStream) -> Option<String> {
+        stream.set_read_timeout(Some(Duration::from_secs(2))).ok()?;
+        let mut buffer = Vec::new();
+        let mut chunk = [0u8; 512];
+        while buffer.len() < 8192 && !buffer.windows(4).any(|window| window == b"\r\n\r\n") {
+            let read = stream.read(&mut chunk).ok()?;
+            if read == 0 {
+                break;
+            }
+            buffer.extend_from_slice(&chunk[..read]);
+        }
+        let head = String::from_utf8_lossy(&buffer);
+        head.lines()
+            .next()?
+            .split_whitespace()
+            .nth(1)
+            .map(str::to_owned)
+    }
+
+    fn fixture_response(target: &str) -> (u16, String) {
+        let (route, query) = target.split_once('?').unwrap_or((target, ""));
+        if route != "/sql" {
+            return (404, "not found".into());
+        }
+        let value = query_value(query, "q").unwrap_or_default();
+        if value.starts_with("cumo-b-") || value.starts_with("cumo-c-") {
+            (200, STABLE_BODY.into())
+        } else if value.contains('\'') {
+            (
+                500,
+                "<html>You have an error in your SQL syntax; mariadb fixture</html>".into(),
+            )
+        } else if value.starts_with("<cumo-probe-") {
+            (200, format!("<html><div>{value}</div></html>"))
+        } else {
+            (200, "ok".into())
+        }
+    }
+
+    fn query_value(query: &str, name: &str) -> Option<String> {
+        query
+            .split('&')
+            .filter_map(|pair| pair.split_once('='))
+            .find(|(key, _)| *key == name)
+            .map(|(_, value)| decode_component(value))
+    }
+
+    fn decode_component(value: &str) -> String {
+        let bytes = value.as_bytes();
+        let mut out = Vec::with_capacity(bytes.len());
+        let mut index = 0;
+        while index < bytes.len() {
+            if bytes[index] == b'%' && index + 2 < bytes.len() {
+                let hex = std::str::from_utf8(&bytes[index + 1..index + 3]).unwrap_or("");
+                if let Ok(byte) = u8::from_str_radix(hex, 16) {
+                    out.push(byte);
+                    index += 3;
+                    continue;
+                }
+            }
+            out.push(bytes[index]);
+            index += 1;
+        }
+        String::from_utf8_lossy(&out).into_owned()
     }
 }
 

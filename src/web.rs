@@ -16,6 +16,11 @@ use std::{
 
 const PNG_SIGNATURE: &[u8] = b"\x89PNG\r\n\x1a\n";
 
+/// Maximum web endpoints retained for one service: the anonymous HTTP/HTTPS
+/// probe plus the authenticated same-origin follow-up pages. Shared by
+/// discovery, persistence load and JSON import so a valid export round-trips.
+pub const MAX_WEB_PAGES: usize = 2 + AUTH_FOLLOWUP_MAX_PAGES;
+
 pub fn valid_page(page: &WebPage, host: &str, port: u16) -> bool {
     let Ok(target) = crate::targets::Target::parse(host) else {
         return false;
@@ -74,6 +79,32 @@ pub fn safe_filename(name: &str) -> bool {
         && name[..name.len() - 4]
             .bytes()
             .all(|c| c.is_ascii_alphanumeric() || c == b'-' || c == b'_')
+}
+
+/// Stable capture identity derived from the task, host, port, scheme and page
+/// URL. Asset vector indexes change when concurrent discovery inserts or sorts
+/// entries, so they cannot identify a screenshot safely.
+pub(crate) fn screenshot_name(
+    task_id: &str,
+    host: &str,
+    port: u16,
+    scheme: &str,
+    url: &str,
+) -> String {
+    let mut seed = Vec::with_capacity(host.len() + url.len() + 24);
+    seed.extend_from_slice(host.as_bytes());
+    seed.push(0);
+    seed.extend_from_slice(&port.to_be_bytes());
+    seed.push(0);
+    seed.extend_from_slice(scheme.as_bytes());
+    seed.push(0);
+    seed.extend_from_slice(url.as_bytes());
+    let digest = crate::digest::sha256(&seed);
+    let tag: String = digest[..12]
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    format!("{task_id}-{tag}.png")
 }
 
 fn response_headers(text: &str) -> Option<(u16, String, String)> {
@@ -1609,6 +1640,23 @@ fn capture_aborted(status: &str) -> bool {
     matches!(status, "stopped" | "failed")
 }
 
+/// Persist capture progress through the coalesced writer. The clone and periodic
+/// throttle are owned by `prepare_progress`; the file write happens after the
+/// workspace lock is released. Crash loss is bounded by the progress cadence and
+/// the task finalizer always performs a durable save.
+fn save_capture_progress(store: &SharedStore) -> Result<(), String> {
+    let snapshot = {
+        let mut db = store
+            .lock()
+            .map_err(|_| "Workspace lock was poisoned; restart Cumo")?;
+        db.prepare_progress()?
+    };
+    if let Some(snapshot) = snapshot {
+        snapshot.commit()?;
+    }
+    Ok(())
+}
+
 fn stopped(store: &SharedStore, id: &str) -> bool {
     store
         .lock()
@@ -1744,7 +1792,7 @@ pub fn capture_service_pages(
                     .map(|p| {
                         (
                             p.url.clone(),
-                            format!("{id}-{asset_index}-{port}-{}.png", p.scheme),
+                            screenshot_name(id, host, port, &p.scheme, &p.url),
                         )
                     })
                     .collect()
@@ -1761,12 +1809,14 @@ pub fn capture_service_pages(
         db.save()?;
         (directory, pages)
     };
-    with_browser_worker(|worker| {
-        for (url, filename) in jobs {
-            if !wait_while_paused(store, id) {
-                return Ok(());
-            }
-            let output = directory.join(&filename);
+    for (url, filename) in jobs {
+        if !wait_while_paused(store, id) {
+            return Ok(());
+        }
+        let output = directory.join(&filename);
+        // Take the process-wide browser slot per capture, never across the batch,
+        // so a paused task cannot block captures in other workspaces.
+        with_browser_worker(|worker| {
             let result = match worker {
                 Ok(browser) => browser.capture(
                     &CaptureJob {
@@ -1793,10 +1843,10 @@ pub fn capture_service_pages(
                 result,
                 worker,
             )?;
-            store.lock().unwrap().save()?;
-        }
-        Ok(())
-    })
+            save_capture_progress(store)
+        })?;
+    }
+    Ok(())
 }
 
 /// Gap-fill remaining pages and re-capture when HTTP(S) Basic credentials were accepted.
@@ -1814,8 +1864,7 @@ pub fn capture_task(store: &SharedStore, id: &str) -> Result<(), String> {
         let jobs = task
             .assets
             .iter()
-            .enumerate()
-            .flat_map(|(index, a)| {
+            .flat_map(|a| {
                 a.services.iter().flat_map(move |s| {
                     s.web_pages.iter().filter_map(move |p| {
                         let expected = if p.url.starts_with("https:") {
@@ -1832,7 +1881,7 @@ pub fn capture_task(store: &SharedStore, id: &str) -> Result<(), String> {
                             a.host.clone(),
                             s.port,
                             p.url.clone(),
-                            format!("{id}-{index}-{}-{}.png", s.port, p.scheme),
+                            screenshot_name(id, &a.host, s.port, &p.scheme, &p.url),
                         ))
                     })
                 })
@@ -1849,53 +1898,55 @@ pub fn capture_task(store: &SharedStore, id: &str) -> Result<(), String> {
         return Ok(());
     }
     let total = jobs.len();
-    with_browser_worker(|worker| {
-        for (index, (host, port, url, filename)) in jobs.into_iter().enumerate() {
-            {
-                let mut db = store.lock().map_err(|_| "Workspace lock failed")?;
-                if let Some(task) = db.workspace.tasks.iter_mut().find(|task| task.id == id) {
-                    task.phase = format!("screenshots · {}/{total}", index + 1);
-                }
-                db.task_progress(id);
+    for (index, (host, port, url, filename)) in jobs.into_iter().enumerate() {
+        {
+            let mut db = store.lock().map_err(|_| "Workspace lock failed")?;
+            if let Some(task) = db.workspace.tasks.iter_mut().find(|task| task.id == id) {
+                task.phase = format!("screenshots · {}/{total}", index + 1);
             }
-            if !wait_while_paused(store, id) {
-                return Ok(());
-            }
-            let output = directory.join(&filename);
-            let credentials = {
-                let db = store.lock().unwrap();
-                let dictionaries = db.workspace.dictionary_overrides.clone();
-                db.workspace
-                    .tasks
-                    .iter()
-                    .find(|t| t.id == id)
-                    .and_then(|task| {
-                        let expected = if url.starts_with("https:") {
-                            "https-basic"
-                        } else {
-                            "http-basic"
-                        };
-                        let matched = task
-                            .assets
-                            .iter()
-                            .find(|a| a.host == host)?
-                            .services
-                            .iter()
-                            .find(|s| s.port == port)?
-                            .audit
-                            .matches
-                            .iter()
-                            .find(|m| m.protocol == expected)?;
-                        Some(BrowserCredentials {
-                            username: matched.username.clone(),
-                            password: crate::auth::matched_password(
-                                &task.audit,
-                                matched,
-                                &dictionaries,
-                            )?,
-                        })
+            db.task_progress(id);
+        }
+        if !wait_while_paused(store, id) {
+            return Ok(());
+        }
+        let output = directory.join(&filename);
+        let credentials = {
+            let db = store.lock().unwrap();
+            let dictionaries = db.workspace.dictionary_overrides.clone();
+            db.workspace
+                .tasks
+                .iter()
+                .find(|t| t.id == id)
+                .and_then(|task| {
+                    let expected = if url.starts_with("https:") {
+                        "https-basic"
+                    } else {
+                        "http-basic"
+                    };
+                    let matched = task
+                        .assets
+                        .iter()
+                        .find(|a| a.host == host)?
+                        .services
+                        .iter()
+                        .find(|s| s.port == port)?
+                        .audit
+                        .matches
+                        .iter()
+                        .find(|m| m.protocol == expected)?;
+                    Some(BrowserCredentials {
+                        username: matched.username.clone(),
+                        password: crate::auth::matched_password(
+                            &task.audit,
+                            matched,
+                            &dictionaries,
+                        )?,
                     })
-            };
+                })
+        };
+        // Per-capture slot ownership keeps paused or stopped tasks from holding
+        // the shared browser while other workspaces have pending captures.
+        let capture_status = with_browser_worker(|worker| {
             let result = match worker {
                 Ok(browser) => browser.capture(
                     &CaptureJob {
@@ -1926,15 +1977,18 @@ pub fn capture_task(store: &SharedStore, id: &str) -> Result<(), String> {
                 result,
                 worker,
             )?;
+            Ok(capture_status)
+        })?;
+        {
             let mut db = store.lock().unwrap();
             db.event(format!(
                 "Task {id}: web capture {}/{total} · port {port} · {capture_status}",
                 index + 1
             ));
-            db.save()?;
         }
-        Ok(())
-    })
+        save_capture_progress(store)?;
+    }
+    Ok(())
 }
 
 fn validate_png(path: &Path) -> Result<(), String> {
@@ -2112,6 +2166,29 @@ pub(crate) mod auth_test_fixture {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn screenshot_names_are_stable_and_distinct_per_host_and_page() {
+        let first = screenshot_name("t1", "a.example", 443, "https", "https://a.example/");
+        assert_eq!(
+            first,
+            screenshot_name("t1", "a.example", 443, "https", "https://a.example/")
+        );
+        assert_ne!(
+            first,
+            screenshot_name("t1", "b.example", 443, "https", "https://b.example/")
+        );
+        assert_ne!(
+            first,
+            screenshot_name(
+                "t1",
+                "a.example",
+                443,
+                "https",
+                "https://a.example/dashboard"
+            )
+        );
+        assert!(safe_filename(&first), "{first}");
+    }
     #[test]
     fn management_metadata_requires_actual_success_markers_without_retaining_values() {
         let fixtures: [(&str, &[u8]); 2] = [

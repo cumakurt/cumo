@@ -11,46 +11,130 @@ use std::{
     },
 };
 
+#[derive(Clone, Copy, PartialEq, Eq, Default)]
+enum WriterMode {
+    #[default]
+    Accepting,
+    /// Persistence is temporarily paused for a reversible metadata operation such
+    /// as workspace deletion preflight. Callers must resume or stop explicitly.
+    Paused,
+    /// Persistence is permanently stopped for this workspace instance.
+    Stopped,
+}
+
+#[derive(Default)]
+struct WriterState {
+    committed: u64,
+    mode: WriterMode,
+}
+
+/// Outcome of a snapshot write. Only pre-commit failures are reported as errors;
+/// a directory sync failure happens after the rename and therefore cannot be
+/// rolled back in memory.
+pub(super) enum WriteOutcome {
+    Durable,
+    CommittedButUncertain(String),
+    Skipped,
+}
+
 #[derive(Default)]
 pub(super) struct Writer {
     next: AtomicU64,
     progress_pending: AtomicBool,
-    committed: Mutex<(u64, bool)>,
+    /// Monotonic count of committed snapshot writes in this process. Workspace
+    /// polling uses it to avoid resynchronizing an unchanged document.
+    generation: AtomicU64,
+    state: Mutex<WriterState>,
 }
 impl Writer {
+    pub(super) fn generation(&self) -> u64 {
+        self.generation.load(Ordering::Acquire)
+    }
     pub(super) fn reserve_progress(&self) -> bool {
         self.progress_pending
             .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
             .is_ok()
     }
 
+    /// Permanently stop writer activity, waiting for an in-progress rename.
     pub(super) fn stop(&self) {
-        // Wait for an in-progress rename before workspace deletion can proceed.
-        let mut state = self
-            .committed
-            .lock()
-            .unwrap_or_else(|error| error.into_inner());
-        state.1 = true;
+        let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
+        state.mode = WriterMode::Stopped;
     }
+
+    /// Suspend writes for a reversible operation without revoking runtime state.
+    pub(super) fn pause(&self) -> Result<(), String> {
+        let mut state = self
+            .state
+            .lock()
+            .map_err(|_| "Snapshot writer lock poisoned")?;
+        if state.mode == WriterMode::Stopped {
+            return Err("Workspace snapshot writer is stopped".into());
+        }
+        state.mode = WriterMode::Paused;
+        Ok(())
+    }
+
+    pub(super) fn resume(&self) {
+        let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
+        if state.mode == WriterMode::Paused {
+            state.mode = WriterMode::Accepting;
+        }
+    }
+
     pub(super) fn revision(&self) -> u64 {
         self.next.fetch_add(1, Ordering::Relaxed) + 1
     }
+
+    /// Foreground snapshot write. Fails explicitly when persistence is paused or
+    /// stopped so a successful mutation cannot be silently discarded.
     pub(super) fn write(
         &self,
         path: &Path,
         workspace: &Workspace,
         revision: u64,
-    ) -> Result<(), String> {
-        let mut committed = self
-            .committed
+    ) -> Result<WriteOutcome, String> {
+        let mut state = self
+            .state
             .lock()
             .map_err(|_| "Snapshot writer lock poisoned")?;
-        if committed.1 || revision <= committed.0 {
-            return Ok(());
+        if state.mode != WriterMode::Accepting {
+            return Err("Workspace persistence is temporarily unavailable".into());
+        }
+        self.write_locked(&mut state, path, workspace, revision)
+    }
+
+    /// Progress snapshot write. A paused or stopped writer intentionally discards
+    /// the update because a terminal snapshot already owns the durable state.
+    pub(super) fn write_progress(
+        &self,
+        path: &Path,
+        workspace: &Workspace,
+        revision: u64,
+    ) -> Result<WriteOutcome, String> {
+        let mut state = self
+            .state
+            .lock()
+            .map_err(|_| "Snapshot writer lock poisoned")?;
+        if state.mode != WriterMode::Accepting {
+            return Ok(WriteOutcome::Skipped);
+        }
+        self.write_locked(&mut state, path, workspace, revision)
+    }
+
+    fn write_locked(
+        &self,
+        state: &mut WriterState,
+        path: &Path,
+        workspace: &Workspace,
+        revision: u64,
+    ) -> Result<WriteOutcome, String> {
+        if revision <= state.committed {
+            return Ok(WriteOutcome::Skipped);
         }
         // Also reject stale snapshots after a failed newer transaction. Its caller
         // owns error recovery; a delayed worker must not silently undo that state.
-        committed.0 = revision;
+        state.committed = revision;
         let temporary = path.with_extension("json.tmp");
         let mut options = fs::OpenOptions::new();
         options.write(true).create(true).truncate(true);
@@ -73,12 +157,18 @@ impl Writer {
         file.sync_all()
             .map_err(|e| format!("Sync workspace: {e}"))?;
         fs::rename(&temporary, path).map_err(|e| format!("Commit workspace snapshot: {e}"))?;
-        if let Some(parent) = path.parent() {
-            File::open(parent)
-                .and_then(|file| file.sync_all())
-                .map_err(|e| format!("Sync workspace directory: {e}"))?;
+        self.generation.fetch_add(1, Ordering::AcqRel);
+        // The rename is the commit point. A failing parent-directory sync leaves the
+        // new snapshot visible but its durability unconfirmed, so it must not be
+        // reported as a transaction failure that the caller could roll back.
+        if let Some(parent) = path.parent()
+            && let Err(error) = File::open(parent).and_then(|file| file.sync_all())
+        {
+            return Ok(WriteOutcome::CommittedButUncertain(format!(
+                "Sync workspace directory: {error}"
+            )));
         }
-        Ok(())
+        Ok(WriteOutcome::Durable)
     }
 }
 
@@ -96,7 +186,8 @@ impl Drop for ProgressSnapshot {
 impl ProgressSnapshot {
     pub(crate) fn commit(self) -> Result<(), String> {
         self.writer
-            .write(&self.path, &self.workspace, self.revision)
+            .write_progress(&self.path, &self.workspace, self.revision)
+            .map(|_| ())
     }
 }
 
@@ -165,6 +256,57 @@ mod progress_tests {
         store.request_shutdown();
         snapshot.commit().unwrap();
         assert!(!directory.join("workspace.json").exists());
+        drop(store);
+        fs::remove_dir_all(directory).unwrap();
+    }
+    #[test]
+    fn revision_advances_on_committed_snapshots() {
+        let directory = std::env::temp_dir().join(crate::operations::id("progress-revision"));
+        let mut store = Store::open(&directory).unwrap();
+        let before = store.revision();
+        store.save().unwrap();
+        let after_save = store.revision();
+        assert!(
+            after_save > before,
+            "a durable save must advance the revision"
+        );
+        store.pause_persistence().unwrap();
+        store.workspace.version = 99;
+        assert!(store.save().is_err());
+        assert_eq!(
+            store.revision(),
+            after_save,
+            "a rejected save must not advance the revision"
+        );
+        store.resume_persistence();
+        store.save().unwrap();
+        assert!(store.revision() > after_save);
+        drop(store);
+        fs::remove_dir_all(directory).unwrap();
+    }
+    #[test]
+    fn paused_writer_rejects_foreground_saves_until_resumed() {
+        let directory = std::env::temp_dir().join(crate::operations::id("progress-pause"));
+        let mut store = Store::open(&directory).unwrap();
+        store.pause_persistence().unwrap();
+        store.workspace.events.push(crate::model::Event {
+            timestamp: 1,
+            message: "While paused".into(),
+        });
+        assert!(
+            store.save().is_err(),
+            "a foreground save against a paused writer must fail explicitly"
+        );
+        store.resume_persistence();
+        store.save().unwrap();
+        let workspace: Workspace =
+            serde_json::from_slice(&fs::read(directory.join("workspace.json")).unwrap()).unwrap();
+        assert!(
+            workspace
+                .events
+                .iter()
+                .any(|event| event.message == "While paused")
+        );
         drop(store);
         fs::remove_dir_all(directory).unwrap();
     }

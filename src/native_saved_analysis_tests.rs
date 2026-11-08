@@ -171,7 +171,14 @@ fn saved_analysis_never_emits_credentials_private_certificate_fields_or_unconfir
     assert_eq!(result["credential_summary"]["attempt_records"], 7);
     assert_eq!(result["credential_summary"]["accepted_records"], 1);
     assert_eq!(result["credential_summary"]["error_records"], 1);
-    let json = serde_json::to_string(&result).unwrap();
+    // The wall-clock field can legitimately contain "777" at this epoch, so the
+    // index-leak check must inspect the deterministic payload only.
+    let mut payload = result.clone();
+    payload
+        .as_object_mut()
+        .expect("analysis object")
+        .remove("calculated_at");
+    let json = serde_json::to_string(&payload).unwrap();
     assert!(!json.contains("PRIVATE"));
     assert!(!json.contains("777"));
     assert!(!json.contains("password_index"));

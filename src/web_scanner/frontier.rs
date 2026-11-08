@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-use super::{Config, MAX_DEPTH_CEILING, MAX_PAGES_CEILING, policy, scope};
+use super::{Config, MAX_DEPTH_CEILING, MAX_PAGES_CEILING, ResourceBudget, policy, scope};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -32,6 +32,10 @@ pub struct Coverage {
     pub maintenance_requests: usize,
     #[serde(skip_serializing_if = "is_zero")]
     pub maintenance_bytes: usize,
+    /// Effective whole-site resource envelope for report validation and surface
+    /// recording; kept out of the serialized report so the wire format is stable.
+    #[serde(skip)]
+    pub(crate) resource_budget: ResourceBudget,
 }
 fn is_zero(value: &usize) -> bool {
     *value == 0
@@ -225,7 +229,21 @@ impl Frontier {
             return;
         }
         let known = self.seen.contains(&key);
-        if !config.full_site && !known && self.seen.len() >= MAX_PAGES_CEILING {
+        let seen_limit = if config.full_site {
+            config.budget.max_pages
+        } else {
+            MAX_PAGES_CEILING
+        };
+        if !known && self.seen.len() >= seen_limit {
+            coverage.frontier_limited += 1;
+            return;
+        }
+        let queue_limit = if config.full_site {
+            config.budget.max_frontier
+        } else {
+            super::HARD_MAX_FRONTIER
+        };
+        if self.queue.len() >= queue_limit {
             coverage.frontier_limited += 1;
             return;
         }

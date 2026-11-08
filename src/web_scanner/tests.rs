@@ -825,3 +825,193 @@ fn opted_in_wire_evidence_round_trips_with_separate_request_and_response() {
     assert_eq!(restored.exchanges[0].response_body, exchange.response_body);
     assert_eq!(server.finish(), ["/json"]);
 }
+
+#[test]
+fn whole_site_mode_keeps_mandatory_resource_bounds() {
+    let config = Config {
+        full_site: true,
+        ..Default::default()
+    };
+    assert!(config.validate().is_ok());
+    let remaining = config.deadline().saturating_duration_since(Instant::now());
+    assert!(
+        remaining <= Duration::from_secs(HARD_MAX_SECONDS),
+        "whole-site mode must still have an execution-lifetime bound"
+    );
+    assert!(remaining > Duration::from_secs(MAX_SECONDS_CEILING));
+    // The injectable envelope must stay inside the compile-time hard bounds.
+    for budget in [
+        ResourceBudget {
+            max_pages: 0,
+            ..Default::default()
+        },
+        ResourceBudget {
+            max_requests: 0,
+            ..Default::default()
+        },
+        ResourceBudget {
+            max_pages: HARD_MAX_PAGES + 1,
+            ..Default::default()
+        },
+        ResourceBudget {
+            max_requests: HARD_MAX_REQUESTS + 1,
+            ..Default::default()
+        },
+        ResourceBudget {
+            max_frontier: HARD_MAX_FRONTIER + 1,
+            ..Default::default()
+        },
+        ResourceBudget {
+            max_seconds: 0,
+            ..Default::default()
+        },
+    ] {
+        let config = Config {
+            full_site: true,
+            budget,
+            ..Default::default()
+        };
+        assert!(config.validate().is_err(), "{budget:?}");
+    }
+    let config = Config {
+        full_site: true,
+        budget: ResourceBudget {
+            max_seconds: 2,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    assert!(config.validate().is_ok());
+    let remaining = config.deadline().saturating_duration_since(Instant::now());
+    assert!(remaining <= Duration::from_secs(2));
+}
+
+/// Fixture origin whose every page advertises a fresh, unbounded set of
+/// same-origin links, so an unconstrained whole-site crawl never drains.
+struct PlateauServer {
+    address: std::net::SocketAddr,
+    done: Arc<AtomicBool>,
+    worker: Option<thread::JoinHandle<()>>,
+}
+impl PlateauServer {
+    fn new(links_per_page: usize) -> Self {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let address = listener.local_addr().unwrap();
+        let done = Arc::new(AtomicBool::new(false));
+        let stop = done.clone();
+        let worker = thread::spawn(move || {
+            let deadline = Instant::now() + Duration::from_secs(60);
+            let mut page = 0usize;
+            while !stop.load(Ordering::Acquire) && Instant::now() < deadline {
+                let Ok((mut stream, _)) = listener.accept() else {
+                    thread::sleep(Duration::from_millis(1));
+                    continue;
+                };
+                stream
+                    .set_read_timeout(Some(Duration::from_secs(1)))
+                    .unwrap();
+                let mut bytes = Vec::new();
+                while bytes.len() < 8192 && !bytes.ends_with(b"\r\n\r\n") {
+                    let mut chunk = [0u8; 1024];
+                    let read = stream.read(&mut chunk).unwrap_or(0);
+                    if read == 0 {
+                        break;
+                    }
+                    bytes.extend_from_slice(&chunk[..read]);
+                }
+                let links = (0..links_per_page)
+                    .map(|index| format!("<a href='/p{page}-{index}'>n</a>"))
+                    .collect::<String>();
+                let body = format!("<html><body>{links}</body></html>");
+                let response = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = stream.write_all(response.as_bytes());
+                page += 1;
+            }
+        });
+        Self {
+            address,
+            done,
+            worker: Some(worker),
+        }
+    }
+    fn endpoint(&self) -> Endpoint<'static> {
+        Endpoint {
+            address: self.address,
+            host: "localhost",
+            interface: "",
+            tls: false,
+        }
+    }
+    fn finish(mut self) {
+        self.done.store(true, Ordering::Release);
+        if let Some(worker) = self.worker.take() {
+            worker.join().unwrap();
+        }
+    }
+}
+impl Drop for PlateauServer {
+    fn drop(&mut self) {
+        self.done.store(true, Ordering::Release);
+        if let Some(worker) = self.worker.take() {
+            let _ = worker.join();
+        }
+    }
+}
+
+#[test]
+fn whole_site_budget_plateau_terminates_limited_and_retains_pages() {
+    let server = PlateauServer::new(40);
+    let budget = ResourceBudget {
+        max_pages: 50,
+        max_requests: 200,
+        max_bytes: 32 * 1024 * 1024,
+        max_surfaces: 100,
+        max_frontier: 100,
+        max_seconds: 2,
+    };
+    let config = Config {
+        enabled: true,
+        full_site: true,
+        budget,
+        ..Default::default()
+    };
+    config.validate().unwrap();
+    let started = Instant::now();
+    let report = run(server.endpoint(), "/", true, "", &config, &mut || true);
+    let elapsed = started.elapsed();
+    assert!(
+        elapsed < Duration::from_secs(30),
+        "budget plateau did not terminate promptly: {elapsed:?}"
+    );
+    assert_eq!(report.status, "limited");
+    assert!(!report.pages.is_empty(), "collected pages were discarded");
+    assert!(report.requests <= budget.max_requests);
+    assert!(report.pages.len() <= budget.max_pages);
+    assert!(report.surfaces.len() <= budget.max_surfaces);
+    assert!(
+        report.coverage.frontier_limited > 0,
+        "the frontier cap was never engaged: {:?}",
+        report.coverage
+    );
+    let exhausted = report
+        .limitations
+        .iter()
+        .find(|text| {
+            let text = text.to_ascii_lowercase();
+            ["page", "request", "byte", "surface", "frontier", "lifetime"]
+                .iter()
+                .any(|class| text.contains(class))
+        })
+        .unwrap_or_else(|| panic!("no exhausted resource named: {:?}", report.limitations));
+    assert!(
+        exhausted.contains("budget") || exhausted.contains("limit"),
+        "unexpected limitation text: {exhausted}"
+    );
+    // The effective envelope travels with the report so validation accepts it.
+    report.validate().unwrap();
+    server.finish();
+}

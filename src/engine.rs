@@ -1,6 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 //! Multi-workspace registry under `--data-dir` with shared NVD and Nuclei runtime.
-use crate::{nuclei, nvd_mirror::Mirror, scanner::SharedStore, store::Store, store::now};
+use crate::{
+    nuclei,
+    nvd_mirror::Mirror,
+    scanner::SharedStore,
+    store::{ActivityCounters, Store, now},
+};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
@@ -8,7 +13,7 @@ use std::{
     fs::{self},
     io::Write,
     path::{Path, PathBuf},
-    sync::{Arc, Mutex, atomic::Ordering},
+    sync::{Arc, Mutex},
     thread,
     time::Duration,
 };
@@ -35,6 +40,9 @@ pub struct Engine {
     root: PathBuf,
     catalog: Mutex<Catalog>,
     stores: Mutex<HashMap<String, SharedStore>>,
+    /// Activity counters shared with each store. Kept outside `stores` so
+    /// `list()` never has to lock a busy workspace.
+    activity: Mutex<HashMap<String, Arc<ActivityCounters>>>,
     nvd: Mirror,
     nuclei: nuclei::Runtime,
     background_workers: std::sync::atomic::AtomicBool,
@@ -81,15 +89,18 @@ impl Engine {
         let nvd = Mirror::application(root);
         let nuclei = nuclei::Runtime::default();
         let mut stores = HashMap::new();
+        let mut activity = HashMap::new();
         for entry in &catalog.entries {
-            let store = open_workspace_store(root, entry, &nvd, &nuclei)?;
+            let (store, counters) = open_workspace_store(root, entry, &nvd, &nuclei)?;
             stores.insert(entry.id.clone(), store);
+            activity.insert(entry.id.clone(), counters);
         }
 
         let engine = Arc::new(Self {
             root: root.to_path_buf(),
             catalog: Mutex::new(catalog),
             stores: Mutex::new(stores),
+            activity: Mutex::new(activity),
             nvd,
             nuclei,
             background_workers: std::sync::atomic::AtomicBool::new(false),
@@ -146,29 +157,17 @@ impl Engine {
             .catalog
             .lock()
             .map_err(|_| "Workspace catalog lock failed")?;
-        let stores = self
-            .stores
+        let activity = self
+            .activity
             .lock()
-            .map_err(|_| "Workspace map lock failed")?;
+            .map_err(|_| "Workspace activity lock failed")?;
         let mut entries = Vec::new();
         for entry in &catalog.entries {
-            let (running, queued, paused) = stores
+            // Read shared atomics only: a busy workspace must never block the
+            // catalog listing. Missing counters (legacy/test stores) report zero.
+            let (running, queued, paused) = activity
                 .get(&entry.id)
-                .and_then(|store| store.lock().ok())
-                .map(|db| {
-                    let mut running = 0usize;
-                    let mut queued = 0usize;
-                    let mut paused = 0usize;
-                    for task in &db.workspace.tasks {
-                        match task.status.as_str() {
-                            "running" => running += 1,
-                            "queued" => queued += 1,
-                            "paused" => paused += 1,
-                            _ => {}
-                        }
-                    }
-                    (running, queued, paused)
-                })
+                .map(|counters| counters.snapshot())
                 .unwrap_or((0, 0, 0));
             entries.push(json!({
                 "id": entry.id,
@@ -220,13 +219,14 @@ impl Engine {
         };
         let dir = self.root.join("workspaces").join(&entry.slug);
         fs::create_dir_all(&dir).map_err(|e| format!("Create workspace directory: {e}"))?;
-        let store = match open_workspace_store(&self.root, &entry, &self.nvd, &self.nuclei) {
-            Ok(store) => store,
-            Err(error) => {
-                let _ = fs::remove_dir_all(&dir);
-                return Err(error);
-            }
-        };
+        let (store, counters) =
+            match open_workspace_store(&self.root, &entry, &self.nvd, &self.nuclei) {
+                Ok(opened) => opened,
+                Err(error) => {
+                    let _ = fs::remove_dir_all(&dir);
+                    return Err(error);
+                }
+            };
         if self
             .background_workers
             .load(std::sync::atomic::Ordering::SeqCst)
@@ -241,6 +241,11 @@ impl Engine {
                 .lock()
                 .map_err(|_| "Workspace map lock failed")?;
             stores.insert(entry.id.clone(), store);
+            let mut activity = self
+                .activity
+                .lock()
+                .map_err(|_| "Workspace activity lock failed")?;
+            activity.insert(entry.id.clone(), counters);
         }
         catalog.entries.push(entry.clone());
         if let Err(error) = save_catalog(&self.root, &catalog) {
@@ -251,6 +256,9 @@ impl Engine {
                     && let Ok(db) = store.lock()
                 {
                     db.request_shutdown();
+                }
+                if let Ok(mut activity) = self.activity.lock() {
+                    activity.remove(&entry.id);
                 }
             }
             let _ = fs::remove_dir_all(&dir);
@@ -330,25 +338,25 @@ impl Engine {
                 .ok_or("Workspace store is unavailable")?
         };
         let previous = catalog.clone();
+        // Reversible preflight: pause persistence and move the directory aside
+        // before any irreversible runtime shutdown. Every failure up to the
+        // removal attempt can restore both the catalog and the writer state.
         {
             let db = store.lock().map_err(|_| "Workspace lock failed")?;
             if let Some(reason) = Self::delete_block_reason(&db) {
                 return Err(reason.into());
             }
-            // Stop writers before the directory moves. The catalog commit is rolled
-            // back when the files cannot be removed, so a failed delete stays usable.
-            db.request_shutdown();
             if pending.exists() {
-                db.shutting_down.store(false, Ordering::SeqCst);
                 return Err(format!(
                     "A previous delete left {} in place; move it aside before retrying",
                     pending.display()
                 ));
             }
+            db.pause_persistence()?;
             if dir.exists()
                 && let Err(error) = fs::rename(&dir, &pending)
             {
-                db.shutting_down.store(false, Ordering::SeqCst);
+                db.resume_persistence();
                 return Err(format!("Prepare workspace removal: {error}"));
             }
             let mut next = catalog.clone();
@@ -357,17 +365,19 @@ impl Engine {
                 next.active_id = next.entries[0].id.clone();
             }
             if let Err(error) = save_catalog(&self.root, &next) {
-                if pending.exists() {
-                    let _ = fs::rename(&pending, &dir);
+                db.resume_persistence();
+                if pending.exists()
+                    && let Err(restore) = fs::rename(&pending, &dir)
+                {
+                    return Err(format!("{error}; restore workspace directory: {restore}"));
                 }
-                db.shutting_down.store(false, Ordering::SeqCst);
                 return Err(error);
             }
             *catalog = next;
         }
         drop(catalog);
-        // Workers poll about once per second; give them a moment to observe shutdown.
-        thread::sleep(Duration::from_millis(250));
+        // The directory removal is the first irreversible step. If it fails the
+        // catalog and directory are restored so the workspace stays usable.
         if pending.exists()
             && let Err(error) = fs::remove_dir_all(&pending)
         {
@@ -376,18 +386,56 @@ impl Engine {
                 .lock()
                 .map_err(|_| "Workspace catalog lock failed")?;
             let db = store.lock().map_err(|_| "Workspace lock failed")?;
-            if pending.exists() {
-                let _ = fs::rename(&pending, &dir);
+            let restore_error = if pending.exists() {
+                fs::rename(&pending, &dir).err().map(|e| e.to_string())
+            } else {
+                None
+            };
+            if let Some(restore) = restore_error {
+                // The catalog entry stays removed: it must not point at a missing
+                // directory. The runtime cannot be reconstructed reliably here.
+                db.request_shutdown();
+                drop(db);
+                drop(catalog);
+                if let Ok(mut stores) = self.stores.lock() {
+                    stores.remove(id);
+                }
+                if let Ok(mut activity) = self.activity.lock() {
+                    activity.remove(id);
+                }
+                return Err(format!(
+                    "Remove workspace directory: {error}; deletion is committed but the original directory could not be restored: {restore}"
+                ));
             }
+            db.resume_persistence();
             if let Err(restore) = save_catalog(&self.root, &previous) {
                 return Err(format!(
                     "Remove workspace directory: {error}; catalog rollback failed: {restore}"
                 ));
             }
             *catalog = previous;
-            db.shutting_down.store(false, Ordering::SeqCst);
             return Err(format!(
                 "Remove workspace directory: {error}; deletion was rolled back"
+            ));
+        }
+        // Commit: stop workers and remove any path a straggling worker recreated.
+        {
+            let db = store.lock().map_err(|_| "Workspace lock failed")?;
+            db.request_shutdown();
+        }
+        thread::sleep(Duration::from_millis(250));
+        if pending.exists()
+            && let Err(error) = fs::remove_dir_all(&pending)
+        {
+            if let Ok(mut stores) = self.stores.lock() {
+                stores.remove(id);
+            }
+            if let Ok(mut activity) = self.activity.lock() {
+                activity.remove(id);
+            }
+            return Err(format!(
+                "Workspace deletion is committed but leftover files could not be removed: {error}; remove {} manually",
+                pending.display()
             ));
         }
         {
@@ -396,6 +444,9 @@ impl Engine {
                 .lock()
                 .map_err(|_| "Workspace map lock failed")?;
             stores.remove(id);
+            if let Ok(mut activity) = self.activity.lock() {
+                activity.remove(id);
+            }
         }
         Ok(
             json!({"ok": true, "active_id": self.catalog.lock().map_err(|_| "Workspace catalog lock failed")?.active_id}),
@@ -408,10 +459,11 @@ fn open_workspace_store(
     entry: &WorkspaceEntry,
     nvd: &Mirror,
     nuclei: &nuclei::Runtime,
-) -> Result<SharedStore, String> {
+) -> Result<(SharedStore, Arc<ActivityCounters>), String> {
     let dir = root.join("workspaces").join(&entry.slug);
     let store = Store::open_with(dir.as_path(), Some(nvd.clone()), Some(nuclei.clone()))?;
-    Ok(Arc::new(Mutex::new(store)))
+    let counters = store.activity.clone();
+    Ok((Arc::new(Mutex::new(store)), counters))
 }
 
 fn save_catalog(root: &Path, catalog: &Catalog) -> Result<(), String> {
@@ -504,6 +556,74 @@ fn new_id() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn failed_deletion_does_not_disable_later_persistence() {
+        let root = std::env::temp_dir().join(crate::operations::id("cumo-delete-persistence"));
+        let engine = Engine::open(&root).unwrap();
+        let created = engine.create("Persistence after failed delete").unwrap();
+        let id = created["id"].as_str().unwrap().to_owned();
+        let slug = engine.list().unwrap()["workspaces"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|entry| entry["id"] == id)
+            .unwrap()["slug"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let fixture: serde_json::Value =
+            serde_json::from_str(include_str!("../examples/sample-tasks.json")).unwrap();
+        let template: crate::model::Task =
+            serde_json::from_value(fixture["tasks"][0].clone()).unwrap();
+        let store = engine.resolve(Some(&id)).unwrap().1;
+        let task = |task_id: &str| {
+            let mut task = template.clone();
+            task.id = task_id.into();
+            task.status = "stopped".into();
+            task
+        };
+        store
+            .lock()
+            .unwrap()
+            .change(|db| {
+                db.workspace.tasks.push(task("first"));
+                Ok(())
+            })
+            .unwrap();
+        fs::write(
+            root.join("workspaces").join(format!("{slug}.deleting")),
+            b"pending",
+        )
+        .unwrap();
+        assert!(engine.delete(&id).is_err());
+        store
+            .lock()
+            .unwrap()
+            .change(|db| {
+                db.workspace.tasks.push(task("second"));
+                Ok(())
+            })
+            .unwrap();
+        drop(store);
+        drop(engine);
+        // A rejected deletion must leave a writer that still commits new mutations.
+        let engine = Engine::open(&root).unwrap();
+        let reopened = engine.resolve(Some(&id)).unwrap().1;
+        assert!(
+            reopened
+                .lock()
+                .unwrap()
+                .workspace
+                .tasks
+                .iter()
+                .any(|task| task.id == "second"),
+            "a mutation after a recoverable deletion failure must reach disk"
+        );
+        drop(reopened);
+        drop(engine);
+        fs::remove_dir_all(root).unwrap();
+    }
 
     #[test]
     fn failed_catalog_commit_does_not_remove_or_shutdown_a_workspace() {
@@ -757,5 +877,94 @@ mod tests {
         engine.delete(&id).unwrap();
         let _ = fs::remove_dir_all(&root);
         let _ = fs::remove_dir_all(&directory);
+    }
+
+    fn activity_counts(listed: &Value, id: &str) -> (u64, u64, u64) {
+        let entry = listed["workspaces"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|entry| entry["id"] == id)
+            .expect("workspace entry");
+        (
+            entry["running"].as_u64().unwrap(),
+            entry["queued"].as_u64().unwrap(),
+            entry["paused"].as_u64().unwrap(),
+        )
+    }
+
+    #[test]
+    fn workspace_activity_counts_follow_committed_status_without_locking_the_store() {
+        let root = std::env::temp_dir().join(crate::operations::id("cumo-engine-activity"));
+        let engine = Engine::open(&root).unwrap();
+        let (entry, store) = engine.resolve(None).unwrap();
+        let fixture: serde_json::Value =
+            serde_json::from_str(include_str!("../examples/sample-tasks.json")).unwrap();
+        let mut template: crate::model::Task =
+            serde_json::from_value(fixture["tasks"][0].clone()).unwrap();
+        template.id = "activity-fixture".into();
+        template.status = "running".into();
+        store
+            .lock()
+            .unwrap()
+            .change(|db| {
+                db.workspace.tasks.push(template);
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(
+            activity_counts(&engine.list().unwrap(), &entry.id),
+            (1, 0, 0)
+        );
+        let set_status = |status: &str| {
+            store
+                .lock()
+                .unwrap()
+                .change(|db| {
+                    db.workspace
+                        .tasks
+                        .iter_mut()
+                        .find(|task| task.id == "activity-fixture")
+                        .unwrap()
+                        .status = status.into();
+                    Ok(())
+                })
+                .unwrap();
+        };
+        set_status("paused");
+        assert_eq!(
+            activity_counts(&engine.list().unwrap(), &entry.id),
+            (0, 0, 1)
+        );
+        set_status("queued");
+        assert_eq!(
+            activity_counts(&engine.list().unwrap(), &entry.id),
+            (0, 1, 0)
+        );
+        set_status("stopped");
+        assert_eq!(
+            activity_counts(&engine.list().unwrap(), &entry.id),
+            (0, 0, 0)
+        );
+
+        // A locked store must not block listing: counters are read from atomics.
+        set_status("running");
+        let guard = store.lock().unwrap();
+        let listing_engine = engine.clone();
+        let workspace_id = entry.id.clone();
+        let (sender, receiver) = std::sync::mpsc::channel();
+        let worker = thread::spawn(move || {
+            sender.send(listing_engine.list()).unwrap();
+        });
+        let reply = receiver
+            .recv_timeout(Duration::from_secs(2))
+            .expect("Engine::list must not wait for a locked workspace");
+        drop(guard);
+        worker.join().unwrap();
+        assert_eq!(activity_counts(&reply.unwrap(), &workspace_id), (1, 0, 0));
+
+        drop(store);
+        drop(engine);
+        fs::remove_dir_all(root).unwrap();
     }
 }

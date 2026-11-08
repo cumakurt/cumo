@@ -1,17 +1,65 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 //! Self-contained assessment report. Passwords and dictionary rows are never included.
 use crate::{
-    model::{Finding, Task},
+    model::{Finding, Task, Workspace},
     scanner::SharedStore,
     store::Store,
 };
 use std::collections::{BTreeMap, BTreeSet};
+use std::path::PathBuf;
+
+/// Lock-free report input: an owned workspace copy plus the screenshot directory.
+///
+/// Reports are assembled outside the workspace mutex so a render cannot block
+/// scan and API traffic. Screenshot validation and I/O mirror `Store` exactly so
+/// the rendered bytes stay identical.
+struct ReportSnapshot {
+    workspace: Workspace,
+    screenshot_dir: PathBuf,
+}
+
+impl ReportSnapshot {
+    fn from_store(db: &Store) -> Self {
+        Self {
+            workspace: db.workspace.clone(),
+            screenshot_dir: db.directory().join("screenshots"),
+        }
+    }
+
+    fn read_screenshot(&self, name: &str) -> Result<Vec<u8>, String> {
+        if !crate::web::safe_filename(name)
+            || !self
+                .workspace
+                .tasks
+                .iter()
+                .flat_map(|task| &task.assets)
+                .flat_map(|asset| &asset.services)
+                .flat_map(|service| service.screenshot_names())
+                .any(|stored| stored == name)
+        {
+            return Err("Screenshot is not referenced by this workspace".into());
+        }
+        let path = self.screenshot_dir.join(name);
+        let metadata = std::fs::symlink_metadata(&path).map_err(|e| e.to_string())?;
+        if !metadata.is_file() || metadata.len() > 5 * 1024 * 1024 {
+            return Err("Invalid screenshot file".into());
+        }
+        let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
+        if !bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+            return Err("Invalid PNG screenshot".into());
+        }
+        Ok(bytes)
+    }
+}
 
 pub fn html_report(store: &SharedStore, path: &str) -> Result<String, String> {
-    let db = store
-        .lock()
-        .map_err(|_| "Workspace lock failed".to_string())?;
-    render_html(&db, path)
+    let snapshot = {
+        let db = store
+            .lock()
+            .map_err(|_| "Workspace lock failed".to_string())?;
+        ReportSnapshot::from_store(&db)
+    };
+    render_html(&snapshot, path)
 }
 
 pub fn pdf_report(store: &SharedStore, path: &str) -> Result<Vec<u8>, String> {
@@ -108,7 +156,7 @@ pub fn render_scope(
         return Err("Baseline comparison requires one current task".into());
     }
     let mut document = String::from(STYLE);
-    document.push_str(&scope_cover(db, scope, &tasks));
+    document.push_str(&scope_cover(&db.workspace, scope, &tasks));
     match scope {
         ReportScope::Executive => document.push_str(&executive_pack(&tasks, baseline)),
         ReportScope::Developer => document.push_str(&developer_pack(&tasks)),
@@ -118,8 +166,8 @@ pub fn render_scope(
     Ok(document)
 }
 
-fn scope_cover(db: &Store, scope: ReportScope, tasks: &[&Task]) -> String {
-    let settings = &db.workspace.settings;
+fn scope_cover(workspace: &Workspace, scope: ReportScope, tasks: &[&Task]) -> String {
+    let settings = &workspace.settings;
     let org = if settings.report_org_name.trim().is_empty() {
         String::new()
     } else {
@@ -802,7 +850,7 @@ fn report_template(path: &str) -> &'static str {
     "technical"
 }
 
-fn render_html(db: &Store, path: &str) -> Result<String, String> {
+fn render_html(db: &ReportSnapshot, path: &str) -> Result<String, String> {
     let tasks = selected_tasks(db, path)?;
     let template = report_template(path);
     if template == "web" {
@@ -890,7 +938,7 @@ fn advanced_report_config(options: &crate::advanced::Options) -> String {
 
 /// Deterministic web scan cover. It never reads a clock, so the web template
 /// renders byte-identically for an unchanged workspace.
-fn web_cover(db: &Store, tasks: &[&Task]) -> String {
+fn web_cover(db: &ReportSnapshot, tasks: &[&Task]) -> String {
     let settings = &db.workspace.settings;
     let org = if settings.report_org_name.trim().is_empty() {
         String::new()
@@ -1301,7 +1349,7 @@ fn remediation_chapter(tasks: &[&Task]) -> String {
     )
 }
 
-fn selected_tasks<'a>(db: &'a Store, path: &str) -> Result<Vec<&'a Task>, String> {
+fn selected_tasks<'a>(db: &'a ReportSnapshot, path: &str) -> Result<Vec<&'a Task>, String> {
     let ids = task_ids(path)?;
     if ids.is_empty() {
         return Ok(db.workspace.tasks.iter().collect());
@@ -1378,7 +1426,7 @@ fn percent_decode(value: &str) -> Result<String, String> {
     String::from_utf8(decoded).map_err(|_| "Task selection is invalid".into())
 }
 
-fn cover(db: &Store, tasks: &[&Task]) -> String {
+fn cover(db: &ReportSnapshot, tasks: &[&Task]) -> String {
     let settings = &db.workspace.settings;
     let heading = if settings.report_cover_title.trim().is_empty() {
         "Penetration testing assessment".to_owned()
@@ -1421,11 +1469,11 @@ fn cover(db: &Store, tasks: &[&Task]) -> String {
     )
 }
 
-fn summary(db: &Store, tasks: &[&Task]) -> String {
+fn summary(db: &ReportSnapshot, tasks: &[&Task]) -> String {
     assessment_summary(db, tasks, false)
 }
 
-fn assessment_summary(_db: &Store, tasks: &[&Task], web_only: bool) -> String {
+fn assessment_summary(_db: &ReportSnapshot, tasks: &[&Task], web_only: bool) -> String {
     let hosts: usize = tasks
         .iter()
         .map(|task| {
@@ -1545,7 +1593,7 @@ fn method(tasks: &[&Task]) -> String {
     )
 }
 
-fn task_section(db: &Store, task: &Task) -> String {
+fn task_section(db: &ReportSnapshot, task: &Task) -> String {
     let rules = match &task.rule_ids {
         Some(ids) if ids.is_empty() => "No exposure rules selected".to_owned(),
         Some(ids) => esc(&ids.join(", ")),
@@ -1702,7 +1750,7 @@ fn task_section(db: &Store, task: &Task) -> String {
     )
 }
 
-fn service_detail(db: &Store, service: &crate::model::Service) -> String {
+fn service_detail(db: &ReportSnapshot, service: &crate::model::Service) -> String {
     let fingerprint = &service.fingerprint;
     let product = [
         fingerprint.vendor.as_deref().unwrap_or(""),
@@ -1854,7 +1902,7 @@ fn service_detail(db: &Store, service: &crate::model::Service) -> String {
     )
 }
 
-fn activity(db: &Store, tasks: Option<&[&Task]>) -> String {
+fn activity(db: &ReportSnapshot, tasks: Option<&[&Task]>) -> String {
     if db.workspace.events.is_empty() {
         return "<section class=\"chapter\"><h2>Activity appendix</h2><p>No workspace events were recorded.</p></section>".into();
     }
@@ -1972,6 +2020,10 @@ mod tests {
     use std::fs;
     use std::sync::{Arc, Mutex};
 
+    fn snapshot(db: &Store) -> ReportSnapshot {
+        ReportSnapshot::from_store(db)
+    }
+
     #[test]
     fn report_includes_evidence_and_omits_passwords() {
         let directory =
@@ -2059,6 +2111,53 @@ mod tests {
     }
 
     #[test]
+    fn report_snapshot_renders_referenced_screenshots_without_the_store() {
+        let directory = std::env::temp_dir().join(crate::operations::id("cumo-report-snapshot"));
+        let _ = fs::remove_dir_all(&directory);
+        let store = Arc::new(Mutex::new(Store::open(&directory).unwrap()));
+        {
+            let mut db = store.lock().unwrap();
+            let mut task = web_task();
+            task.assets[0].services[0].web_pages[0].screenshot = Some("shot.png".into());
+            db.workspace.tasks.push(task);
+        }
+        fs::create_dir_all(directory.join("screenshots")).unwrap();
+        // Minimal fixture bytes: only the PNG signature is validated.
+        fs::write(
+            directory.join("screenshots").join("shot.png"),
+            b"\x89PNG\r\n\x1a\nfixture",
+        )
+        .unwrap();
+        fs::write(
+            directory.join("screenshots").join("unreferenced.png"),
+            b"\x89PNG\r\n\x1a\nfixture",
+        )
+        .unwrap();
+        // The technical template renders per-service details, including screenshots.
+        let path = "/api/report.html?tasks=task-1";
+
+        let frozen = {
+            let db = store.lock().unwrap();
+            ReportSnapshot::from_store(&db)
+        };
+        let rendered = render_html(&frozen, path).unwrap();
+        // The public path now renders from a snapshot; both must stay byte-identical.
+        assert_eq!(html_report(&store, path).unwrap(), rendered);
+        assert!(rendered.contains("data:image/png;base64,"));
+        assert!(frozen.read_screenshot("unreferenced.png").is_err());
+
+        // The snapshot is independent of later workspace changes.
+        {
+            let mut db = store.lock().unwrap();
+            db.workspace.tasks.clear();
+        }
+        assert_eq!(render_html(&frozen, path).unwrap(), rendered);
+
+        drop(store);
+        fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
     fn remediation_report_escapes_recheck_summary_and_omits_secrets() {
         let directory =
             std::env::temp_dir().join(format!("cumo-report-recheck-{}", std::process::id()));
@@ -2117,12 +2216,12 @@ mod tests {
         db.event("Task task-10: unrelated-task-event".into());
         db.event("Unrelated workspace configuration event".into());
         let path = "/api/report.html?tasks=task-1,task-1&tasks=task-1";
-        assert_eq!(selected_tasks(&db, path).unwrap().len(), 1);
-        let scoped = render_html(&db, path).unwrap();
+        assert_eq!(selected_tasks(&snapshot(&db), path).unwrap().len(), 1);
+        let scoped = render_html(&snapshot(&db), path).unwrap();
         assert!(scoped.contains("selected-task-event"));
         assert!(!scoped.contains("unrelated-task-event"));
         assert!(!scoped.contains("Unrelated workspace configuration event"));
-        let full = render_html(&db, "/api/report.html").unwrap();
+        let full = render_html(&snapshot(&db), "/api/report.html").unwrap();
         assert!(full.contains("unrelated-task-event"));
         assert!(full.contains("Unrelated workspace configuration event"));
         drop(db);
@@ -2235,8 +2334,8 @@ mod tests {
             assert_eq!(first, second);
             assert!(!first.contains("Generated "));
         }
-        let default_first = render_html(&db, "/api/report.html").unwrap();
-        let default_second = render_html(&db, "/api/report.html").unwrap();
+        let default_first = render_html(&snapshot(&db), "/api/report.html").unwrap();
+        let default_second = render_html(&snapshot(&db), "/api/report.html").unwrap();
         assert_eq!(default_first, default_second);
         assert!(default_first.contains("Penetration testing assessment"));
         assert!(!default_first.contains("Developer pack"));
@@ -2430,7 +2529,8 @@ mod tests {
             std::env::temp_dir().join(crate::operations::id("cumo-report-web-template"));
         let mut db = Store::open(&directory).unwrap();
         db.workspace.tasks.push(web_task());
-        let html = render_html(&db, "/api/report.html?tasks=task-1&template=web").unwrap();
+        let html =
+            render_html(&snapshot(&db), "/api/report.html?tasks=task-1&template=web").unwrap();
 
         assert!(html.starts_with("<!doctype html>"));
         assert!(html.contains("Web scan report"));
@@ -2463,19 +2563,27 @@ mod tests {
         assert!(!html.contains("tls banner"));
 
         // Deterministic: no clock, no unstable ordering.
-        let second = render_html(&db, "/api/report.html?tasks=task-1&template=web").unwrap();
+        let second =
+            render_html(&snapshot(&db), "/api/report.html?tasks=task-1&template=web").unwrap();
         assert_eq!(html, second);
         assert!(!html.contains("Generated "));
 
         // Existing templates keep their previous output.
-        let technical =
-            render_html(&db, "/api/report.html?tasks=task-1&template=technical").unwrap();
-        let default_template = render_html(&db, "/api/report.html?tasks=task-1").unwrap();
+        let technical = render_html(
+            &snapshot(&db),
+            "/api/report.html?tasks=task-1&template=technical",
+        )
+        .unwrap();
+        let default_template =
+            render_html(&snapshot(&db), "/api/report.html?tasks=task-1").unwrap();
         assert_eq!(technical, default_template);
         assert!(technical.contains("Penetration testing assessment"));
         assert!(!technical.contains("Web scan report ·"));
-        let executive =
-            render_html(&db, "/api/report.html?tasks=task-1&template=executive").unwrap();
+        let executive = render_html(
+            &snapshot(&db),
+            "/api/report.html?tasks=task-1&template=executive",
+        )
+        .unwrap();
         assert!(executive.contains("Executive summary"));
         assert!(!executive.contains("Web scan report ·"));
         drop(db);
@@ -2509,7 +2617,7 @@ mod tests {
                 body_note: "Fixture HTTP response.".into(),
             });
         db.workspace.tasks.push(task);
-        let html = render_html(&db, "/api/report.html?template=web").unwrap();
+        let html = render_html(&snapshot(&db), "/api/report.html?template=web").unwrap();
         assert!(html.contains("Report contents"));
         assert!(html.contains("Executive summary"));
         assert!(html.contains("Sent request"));
@@ -2553,7 +2661,7 @@ mod tests {
             ));
         }
         db.workspace.tasks.push(task);
-        let html = render_html(&db, "/api/report.html?template=web").unwrap();
+        let html = render_html(&snapshot(&db), "/api/report.html?template=web").unwrap();
         assert!(html.contains(&format!(
             "limited to the first {WEB_FINDING_LIMIT} of {} findings",
             WEB_FINDING_LIMIT + 1

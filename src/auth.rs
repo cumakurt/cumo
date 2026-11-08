@@ -61,6 +61,11 @@ pub struct AuditConfig {
     pub form_password_field: String,
     pub max_attempts: usize,
     pub delay_ms: u64,
+    /// Non-secret record of how credential inputs were resolved when the task was
+    /// accepted. `passwords` is never serialized and is cleared when a scan stops,
+    /// so the intended source must not be inferred from the secret vector later.
+    #[serde(default)]
+    pub credential_mode: String,
 }
 fn default_form_username_field() -> String {
     "username".into()
@@ -105,6 +110,7 @@ impl Default for AuditConfig {
             form_password_field: default_form_password_field(),
             max_attempts: 3,
             delay_ms: 2000,
+            credential_mode: String::new(),
         }
     }
 }
@@ -215,10 +221,44 @@ pub fn validate_stored_dictionaries(overrides: &BTreeMap<String, String>) -> Res
 }
 
 pub fn uses_bundled_dictionary(config: &AuditConfig) -> bool {
+    if !config.credential_mode.is_empty() {
+        return config.credential_mode == "bundled";
+    }
     config.dictionary_source == "bundled"
         || (config.dictionary_source == "auto"
             && config.usernames.is_empty()
             && config.passwords.is_empty())
+}
+
+/// Resolve the credential workflow while the secret vector is still available.
+pub fn classify_credential_mode(config: &AuditConfig) -> &'static str {
+    if !config.enabled {
+        return "";
+    }
+    if config.usernames.is_empty() && config.passwords.len() == 1 {
+        return "password_only";
+    }
+    if config.dictionary_source == "bundled"
+        || (config.dictionary_source == "auto"
+            && config.usernames.is_empty()
+            && config.passwords.is_empty())
+    {
+        return "bundled";
+    }
+    "supplied"
+}
+
+/// Imported documents never carry secrets, so only an explicit dictionary source
+/// can be trusted there. Everything else requires fresh credentials on rerun.
+pub fn classify_imported_credential_mode(config: &AuditConfig) -> &'static str {
+    if !config.enabled {
+        return "";
+    }
+    if config.dictionary_source == "bundled" {
+        "bundled"
+    } else {
+        "supplied"
+    }
 }
 
 pub fn matched_password(
@@ -259,6 +299,9 @@ pub fn validate_netbus_inventory(config: &AuditConfig) -> Result<(), String> {
     validate_config(config, password_only_netbus(config))
 }
 pub fn password_only_netbus(config: &AuditConfig) -> bool {
+    if !config.credential_mode.is_empty() {
+        return config.enabled && config.credential_mode == "password_only";
+    }
     config.enabled && config.usernames.is_empty() && config.passwords.len() == 1
 }
 fn validate_config(config: &AuditConfig, password_only: bool) -> Result<(), String> {
@@ -1240,6 +1283,45 @@ mod http_factory_analysis_tests {
 
 #[cfg(test)]
 mod password_inventory_tests {
+    #[test]
+    fn cleared_secrets_keep_the_original_credential_workflow() {
+        let mut config = super::AuditConfig {
+            enabled: true,
+            usernames: vec!["operator".into()],
+            passwords: vec!["isolated-fixture-password".into()],
+            ..Default::default()
+        };
+        config.credential_mode = super::classify_credential_mode(&config).into();
+        assert_eq!(config.credential_mode, "supplied");
+        // A stop clears the in-memory secrets; the task still means "supplied".
+        config.passwords.clear();
+        assert!(!super::uses_bundled_dictionary(&config));
+        assert!(!super::password_only_netbus(&config));
+    }
+    #[test]
+    fn bundled_dictionary_metadata_survives_secret_clearing() {
+        let config = super::AuditConfig {
+            enabled: true,
+            dictionary_source: "bundled".into(),
+            credential_mode: "bundled".into(),
+            ..Default::default()
+        };
+        assert!(super::uses_bundled_dictionary(&config));
+        assert!(!super::password_only_netbus(&config));
+    }
+    #[test]
+    fn password_only_mode_is_not_inferred_after_secrets_clear() {
+        let mut config = super::AuditConfig {
+            enabled: true,
+            passwords: vec!["isolated-fixture-password".into()],
+            ..Default::default()
+        };
+        config.credential_mode = super::classify_credential_mode(&config).into();
+        assert_eq!(config.credential_mode, "password_only");
+        config.passwords.clear();
+        assert!(super::password_only_netbus(&config));
+        assert!(!super::uses_bundled_dictionary(&config));
+    }
     #[test]
     fn password_only_inventory_does_not_relax_ordinary_credential_auditing() {
         let mut config = super::AuditConfig {

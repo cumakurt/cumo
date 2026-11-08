@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+#![recursion_limit = "256"]
 //! Offline development commands and private fixtures for Cumo.
 mod arp_lab;
+mod bench_state;
 mod catalog;
 mod generate;
 mod installer;
@@ -23,6 +25,7 @@ fn run() -> Result<(), String> {
     let args = args.collect::<Vec<_>>();
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     match command.as_str() {
+        "bench-state" => bench_state::run(&args),
         "process-contract" => process::contract(),
         "fixture-arp" => arp_lab::run(&args),
         "nuclei-smoke" => nuclei_smoke::run(&args),
@@ -65,6 +68,15 @@ Usage: cargo run --offline --bin cumo-dev -- COMMAND [OPTIONS]
                                    Read the reviewed 619 scripts as inert metadata
   build-work-plan [--output FILE] [--ledger FILE]
                                    Preserve manual checks and notes atomically
+  bench-state [--services N[,N...]] [--samples N] [--warmups N]
+                                   Synthetic workspace state/persistence timings
+    --services  sizes to measure (default 1000,5000,10000; repeatable)
+    --samples   timed samples after warmups (default 20)
+    --warmups   untimed warmups before samples (default 3)
+                                   Builds fixed hosts/ports and one task with N
+                                   services and findings. Prints one JSON object
+                                   per metric with median/p95 milliseconds and
+                                   byte sizes. No network access; temp removed.
   validate-native [OPTIONS]          Run Rust, UI and optional private fixture gates
     --no-release --target-dir DIR --logs DIR
     --tls --desktop --ssh --rmi --smb --webdav --ipp --autoindex --snmp --mqtt --mysql

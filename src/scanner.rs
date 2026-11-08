@@ -7,16 +7,20 @@ use std::{
     io::Read,
     net::{IpAddr, Ipv4Addr, SocketAddr, ToSocketAddrs},
     sync::{
-        Arc, Mutex, MutexGuard,
+        Arc, Mutex, MutexGuard, OnceLock,
         atomic::{AtomicUsize, Ordering},
     },
     thread,
-    time::Duration,
+    time::{Duration, Instant},
 };
 pub type SharedStore = Arc<Mutex<Store>>;
 
 /// Upper bound on simultaneous running/paused scan workers inside one workspace.
 pub const MAX_ACTIVE_TASKS: usize = 8;
+/// Caller-visible and queued-request deadline. A lookup already running cannot be
+/// interrupted because `getaddrinfo` is blocking, but expired queued work is
+/// discarded before it starts so unrelated names keep their own budget.
+const DNS_TIMEOUT: Duration = Duration::from_secs(5);
 
 fn lock_store(store: &SharedStore) -> Result<MutexGuard<'_, Store>, String> {
     store
@@ -26,25 +30,69 @@ fn lock_store(store: &SharedStore) -> Result<MutexGuard<'_, Store>, String> {
 
 type ResolvedHosts = Vec<(String, IpAddr)>;
 
-type DnsRequest = (String, u16, std::sync::mpsc::Sender<Result<IpAddr, String>>);
+/// Deduplicate resolved addresses while putting IPv4 before IPv6.
+///
+/// Resolver order is preserved within each family so callers still probe the
+/// preferred OS answer first. Duplicates (a common `getaddrinfo` result) are
+/// dropped to bound the number of verification attempts.
+fn order_candidates(addresses: impl IntoIterator<Item = IpAddr>) -> Vec<IpAddr> {
+    let mut seen = std::collections::HashSet::new();
+    let mut ipv4 = Vec::new();
+    let mut ipv6 = Vec::new();
+    for address in addresses {
+        if !seen.insert(address) {
+            continue;
+        }
+        if address.is_ipv4() {
+            ipv4.push(address);
+        } else {
+            ipv6.push(address);
+        }
+    }
+    ipv4.extend(ipv6);
+    ipv4
+}
+
+type DnsRequest = (
+    String,
+    u16,
+    Instant,
+    std::sync::mpsc::Sender<Result<Vec<IpAddr>, String>>,
+);
 #[derive(Clone)]
 struct Resolver(std::sync::mpsc::SyncSender<DnsRequest>);
+
+/// Process-wide DNS queue. A single blocking thread is enough because
+/// `getaddrinfo` serializes at the OS level anyway, and sharing it removes the
+/// thread leak from starting a resolver per verification recheck.
+static RESOLVER: OnceLock<Resolver> = OnceLock::new();
+
+fn shared_resolver() -> &'static Resolver {
+    RESOLVER.get_or_init(Resolver::start)
+}
+
 impl Resolver {
     fn start() -> Self {
         let (sender, receiver) = std::sync::mpsc::sync_channel::<DnsRequest>(64);
         thread::spawn(move || {
-            while let Ok((host, port, reply)) = receiver.recv() {
+            while let Ok((host, port, queued_at, reply)) = receiver.recv() {
+                if queued_at.elapsed() >= DNS_TIMEOUT {
+                    let _ = reply.send(Err(format!(
+                        "DNS resolution timed out for {host} after {} seconds",
+                        DNS_TIMEOUT.as_secs()
+                    )));
+                    continue;
+                }
                 let result = (host.as_str(), port)
                     .to_socket_addrs()
                     .map_err(|e| format!("Resolve {host}: {e}"))
                     .and_then(|addresses| {
-                        let addresses = addresses.collect::<Vec<_>>();
-                        addresses
-                            .iter()
-                            .find(|a| a.is_ipv4())
-                            .or_else(|| addresses.first())
-                            .map(|a| a.ip())
-                            .ok_or_else(|| format!("No IP address for {host}"))
+                        let ordered = order_candidates(addresses.map(|a| a.ip()));
+                        if ordered.is_empty() {
+                            Err(format!("No IP address for {host}"))
+                        } else {
+                            Ok(ordered)
+                        }
                     });
                 if reply.send(result).is_err() {
                     eprintln!("Discarding DNS result after the task deadline");
@@ -53,17 +101,32 @@ impl Resolver {
         });
         Self(sender)
     }
-    fn resolve(&self, host: &str, port: u16) -> Result<IpAddr, String> {
+    /// Resolve every distinct address, IPv4 candidates first.
+    fn resolve_all(&self, host: &str, port: u16) -> Result<Vec<IpAddr>, String> {
         if let Ok(address) = host.parse::<IpAddr>() {
-            return Ok(address);
+            return Ok(vec![address]);
         }
         let (sender, receiver) = std::sync::mpsc::channel();
-        self.0.try_send((host.into(), port, sender)).map_err(|_| {
-            "DNS resolver is busy; retry later or use a literal IP address".to_string()
-        })?;
-        receiver
-            .recv_timeout(Duration::from_secs(5))
-            .map_err(|_| format!("DNS resolution timed out for {host} after 5 seconds"))?
+        self.0
+            .try_send((host.into(), port, Instant::now(), sender))
+            .map_err(|_| {
+                "DNS resolver is busy; retry later or use a literal IP address".to_string()
+            })?;
+        receiver.recv_timeout(DNS_TIMEOUT).map_err(|_| {
+            format!(
+                "DNS resolution timed out for {host} after {} seconds",
+                DNS_TIMEOUT.as_secs()
+            )
+        })?
+    }
+    /// Single-address accessor retained for callers that only need the preferred
+    /// candidate and for tests; production scans use `resolve_all` for fallback.
+    #[cfg_attr(not(test), allow(dead_code))]
+    fn resolve(&self, host: &str, port: u16) -> Result<IpAddr, String> {
+        self.resolve_all(host, port)?
+            .into_iter()
+            .next()
+            .ok_or_else(|| format!("No IP address for {host}"))
     }
 }
 
@@ -74,24 +137,63 @@ pub fn assessment(host: &str, service: &Service) -> Option<Finding> {
         .find(|finding| finding.rule_id.starts_with("exposure-"))
 }
 
+fn excluded_candidate_error(ip: IpAddr) -> String {
+    format!(
+        "Resolved address {ip} is excluded; revise the hostname target or exclusions before retrying"
+    )
+}
+
+/// Keep only permitted addresses, preserving resolver order.
+///
+/// Returns the exclusion message class when nothing remains so
+/// `resolution_failure_aborts_task` still aborts the task.
+fn permitted_candidates(
+    candidates: Vec<IpAddr>,
+    excluded: &crate::targets::NetworkScope,
+) -> Result<Vec<IpAddr>, String> {
+    let Some(&first) = candidates.first() else {
+        return Err("No IP address was resolved for the target".into());
+    };
+    let permitted: Vec<_> = candidates
+        .into_iter()
+        .filter(|ip| !excluded.contains(&ip.to_string()))
+        .collect();
+    if permitted.is_empty() {
+        return Err(excluded_candidate_error(first));
+    }
+    Ok(permitted)
+}
+
 fn resolve_scoped(
     target: &crate::targets::Target,
     ports: &[u16],
     excluded: &crate::targets::NetworkScope,
-    resolve: impl FnOnce(&str, u16) -> Result<IpAddr, String>,
+    resolve: impl FnOnce(&str, u16) -> Result<Vec<IpAddr>, String>,
 ) -> Result<IpAddr, String> {
-    let ip = resolve(
+    let candidates = resolve(
         &target.host,
         target
             .port
             .unwrap_or_else(|| ports.first().copied().unwrap_or(80)),
     )?;
-    if excluded.contains(&ip.to_string()) {
-        return Err(format!(
-            "Resolved address {ip} is excluded; revise the hostname target or exclusions before retrying"
-        ));
+    select_candidate(&candidates, excluded)
+}
+
+/// Select the first permitted candidate, failing only when all are excluded.
+fn select_candidate(
+    candidates: &[IpAddr],
+    excluded: &crate::targets::NetworkScope,
+) -> Result<IpAddr, String> {
+    if candidates.is_empty() {
+        return Err("No IP address was resolved for the target".into());
     }
-    Ok(ip)
+    if let Some(candidate) = candidates
+        .iter()
+        .find(|ip| !excluded.contains(&ip.to_string()))
+    {
+        return Ok(*candidate);
+    }
+    Err(excluded_candidate_error(candidates[0]))
 }
 
 /// An excluded resolved address fails the task. Other resolution errors skip that
@@ -297,7 +399,14 @@ fn needs_nvd_catalog(task: &Task) -> bool {
 
 pub fn start_scheduler(store: SharedStore) {
     thread::spawn(move || {
-        let resolver = Arc::new(Resolver::start());
+        let workspace_id = match lock_store(&store) {
+            Ok(db) => db.admission_key(),
+            Err(error) => {
+                eprintln!("Scheduler stopped: {error}");
+                return;
+            }
+        };
+        let resolver = Arc::new(shared_resolver().clone());
         loop {
             let next = {
                 let mut db = match lock_store(&store) {
@@ -308,9 +417,14 @@ pub fn start_scheduler(store: SharedStore) {
                     }
                 };
                 if db.is_shutting_down() {
+                    drop(db);
+                    crate::scan_runtime::admission::release_workspace(&workspace_id);
                     return;
                 }
                 if db.detection_busy || db.active_tasks.len() >= MAX_ACTIVE_TASKS {
+                    // No admission attempt this tick; do not keep a fair-queue
+                    // entry that could block other workspaces.
+                    crate::scan_runtime::admission::withdraw(&workspace_id);
                     None
                 } else {
                     let next = db
@@ -336,64 +450,104 @@ pub fn start_scheduler(store: SharedStore) {
                                 && (t.nuclei.is_none() || !db.nuclei.running())
                         })
                         .map(|t| t.id.clone());
-                    if let Some(id) = &next {
-                        let result = db.change(|db| {
-                            let task = db.workspace.tasks.iter_mut().find(|t| &t.id == id).unwrap();
-                            task.status = "running".into();
-                            db.event(format!("Scan started: {id}"));
-                            Ok(())
-                        });
-                        if let Err(error) = result {
-                            eprintln!("Start scan: {error}");
-                            // Persist failure must be durable; do not leave memory-only
-                            // "failed" while disk still says queued, and do not clear
-                            // passwords unless the failed state is saved.
-                            let mark = db.change(|db| {
-                                if let Some(task) =
-                                    db.workspace.tasks.iter_mut().find(|t| &t.id == id)
-                                    && task.status == "queued"
-                                {
-                                    task.status = "failed".into();
-                                    task.audit.passwords.clear();
-                                    task.error =
-                                        Some(format!("Could not persist task startup: {error}"));
-                                    db.event(format!(
-                                        "Task {id}: could not persist startup · {error}"
-                                    ));
-                                }
+                    if let Some(id) = next {
+                        // Reserve the process-wide worker slot before persisting
+                        // "running" so a task can never be marked running without a
+                        // worker. The slot is held by the spawned worker guard.
+                        let permit = crate::scan_runtime::admission::try_admit(&workspace_id);
+                        if let Some(permit) = permit {
+                            let result = db.change(|db| {
+                                let task =
+                                    db.workspace.tasks.iter_mut().find(|t| t.id == id).unwrap();
+                                task.status = "running".into();
+                                db.event(format!("Scan started: {id}"));
                                 Ok(())
                             });
-                            if let Err(persist_error) = mark {
-                                eprintln!(
-                                    "Could not persist failed startup for {id}: {persist_error}"
-                                );
+                            if let Err(error) = result {
+                                eprintln!("Start scan: {error}");
+                                // Persist failure must be durable; do not leave memory-only
+                                // "failed" while disk still says queued, and do not clear
+                                // passwords unless the failed state is saved.
+                                let mark = db.change(|db| {
+                                    if let Some(task) =
+                                        db.workspace.tasks.iter_mut().find(|t| t.id == id)
+                                        && task.status == "queued"
+                                    {
+                                        task.status = "failed".into();
+                                        task.audit.passwords.clear();
+                                        task.error = Some(format!(
+                                            "Could not persist task startup: {error}"
+                                        ));
+                                        db.event(format!(
+                                            "Task {id}: could not persist startup · {error}"
+                                        ));
+                                    }
+                                    Ok(())
+                                });
+                                if let Err(persist_error) = mark {
+                                    eprintln!(
+                                        "Could not persist failed startup for {id}: {persist_error}"
+                                    );
+                                }
                             }
-                        }
-                        if db
-                            .workspace
-                            .tasks
-                            .iter()
-                            .find(|t| &t.id == id)
-                            .is_some_and(|t| t.status != "running")
-                        {
-                            None
+                            if db
+                                .workspace
+                                .tasks
+                                .iter()
+                                .find(|t| t.id == id)
+                                .is_some_and(|t| t.status != "running")
+                            {
+                                None
+                            } else {
+                                db.active_tasks.insert(id.clone());
+                                Some((id, permit))
+                            }
                         } else {
-                            db.active_tasks.insert(id.clone());
-                            next
+                            // Not admitted this tick; leave the task queued.
+                            None
                         }
                     } else {
+                        crate::scan_runtime::admission::withdraw(&workspace_id);
                         None
                     }
                 }
             };
-            if let Some(id) = next {
-                let store = store.clone();
-                let resolver = resolver.clone();
-                thread::spawn(move || run_task(store, id, &resolver));
+            if let Some((id, permit)) = next {
+                let thread_store = store.clone();
+                let thread_id = id.clone();
+                let thread_resolver = resolver.clone();
+                let spawn = thread::Builder::new()
+                    .name(format!("scan-{id}"))
+                    .spawn(move || {
+                        run_task(thread_store, thread_id, &thread_resolver, Some(permit))
+                    });
+                if let Err(error) = spawn {
+                    // A failed spawn drops the closure and its admission permit.
+                    record_spawn_failure(&store, &id, &error);
+                }
             }
             thread::sleep(Duration::from_millis(500));
         }
     });
+}
+
+fn record_spawn_failure(store: &SharedStore, id: &str, error: &std::io::Error) {
+    let Ok(mut db) = lock_store(store) else {
+        return;
+    };
+    db.active_tasks.remove(id);
+    let result = db.change(|db| {
+        if let Some(task) = db.workspace.tasks.iter_mut().find(|task| task.id == id) {
+            task.status = "failed".into();
+            task.audit.passwords.clear();
+            task.error = Some(format!("Could not start scan worker: {error}"));
+        }
+        db.event(format!("Task {id}: could not start scan worker · {error}"));
+        Ok(())
+    });
+    if let Err(persist_error) = result {
+        eprintln!("Could not persist worker startup failure for {id}: {persist_error}");
+    }
 }
 
 struct OpenPort {
@@ -2190,6 +2344,39 @@ fn analyze_open(
                             }
                         }
                     }
+                    // Network work (including vendor catalog probes) runs before the
+                    // workspace lock is taken, so pacing/peer waits never serialize
+                    // other workers or API access. Results are merged afterwards.
+                    let mut vendor_observation = None;
+                    if assessments
+                        && let Some(service) = service.as_ref()
+                    {
+                        let printer_skip = task.advanced.exclude_printers
+                            && (crate::net_policy::is_printer_port(service.port)
+                                || crate::net_policy::is_printer_device(
+                                    service.fingerprint.device_class.as_deref(),
+                                    &service.name,
+                                ));
+                        if !printer_skip && crate::vendor_catalog::probe::eligible(service) {
+                            let tls = service
+                                .web_pages
+                                .iter()
+                                .any(|page| page.scheme == "https")
+                                || (service.name.eq_ignore_ascii_case("HTTPS"))
+                                || matches!(service.port, 443 | 8443 | 9443);
+                            vendor_observation = crate::vendor_catalog::probe::run(
+                                crate::native_wire::Endpoint {
+                                    address,
+                                    host: &endpoint.host,
+                                    interface: &task.network_interface,
+                                    tls,
+                                },
+                                service,
+                                settings.timeout_ms,
+                                &mut || wait_until_runnable(store, id),
+                            );
+                        }
+                    }
                     let mut db = match lock_store(store) {
                         Ok(db) => db,
                         Err(error) => {
@@ -2199,6 +2386,7 @@ fn analyze_open(
                             return;
                         }
                     };
+                    let detectors_complete = osv_error.is_none();
                     if let Some(error) = osv_error {
                         db.event(format!("Task {id}: OSV package lookup skipped: {error}"));
                     }
@@ -2207,8 +2395,10 @@ fn analyze_open(
                         return;
                     };
                     let finished = done.fetch_add(1, Ordering::Relaxed) + 1;
-                    // Stop/failed must not keep mutating assets or findings.
-                    if task.status != "running" {
+                    // Stop/failed must not keep mutating assets or findings. A pause
+                    // keeps the already-collected endpoint result instead of discarding
+                    // transport work that completed before the pause took effect.
+                    if !matches!(task.status.as_str(), "running" | "paused") {
                         return;
                     }
                     task.phase = format!("{phase_name} · {finished}/{}", open.len());
@@ -2222,33 +2412,17 @@ fn analyze_open(
                                 ));
                         if assessments && !printer_skip {
                             // Corroborate an already named application version through
-                            // catalog digests. Bodies are hashed and discarded; the scan
-                            // holds the workspace lock, so this stays bounded and short.
+                            // catalog digests that were collected outside the lock.
                             let mut vendor_hashes = std::collections::BTreeMap::new();
-                            if crate::vendor_catalog::probe::eligible(&service) {
-                                let tls = service.web_pages.iter().any(|page| page.scheme == "https")
-                                    || (service.name.eq_ignore_ascii_case("HTTPS"))
-                                    || matches!(port, 443 | 8443 | 9443);
-                                if let Some(observation) = crate::vendor_catalog::probe::run(
-                                    crate::native_wire::Endpoint {
-                                        address,
-                                        host: &endpoint.host,
-                                        interface: &task.network_interface,
-                                        tls,
-                                    },
-                                    &service,
-                                    settings.timeout_ms,
-                                    &mut || true,
-                                ) {
-                                    vendor_hashes = observation.hashes;
-                                    if !service
-                                        .fingerprint
-                                        .protocol_checks
-                                        .iter()
-                                        .any(|row| row.id == crate::vendor_catalog::probe::ROW_ID)
-                                    {
-                                        service.fingerprint.protocol_checks.push(observation.row);
-                                    }
+                            if let Some(observation) = vendor_observation {
+                                vendor_hashes = observation.hashes;
+                                if !service
+                                    .fingerprint
+                                    .protocol_checks
+                                    .iter()
+                                    .any(|row| row.id == crate::vendor_catalog::probe::ROW_ID)
+                                {
+                                    service.fingerprint.protocol_checks.push(observation.row);
                                 }
                             }
                             let regenerated = {
@@ -2272,11 +2446,12 @@ fn analyze_open(
                                 next
                             };
                             if task.append_mode {
-                                merge_append_findings(
+                                crate::scan_reconcile::merge_append_findings(
                                     &mut task.findings,
                                     &endpoint.host,
                                     port,
                                     regenerated,
+                                    detectors_complete,
                                 );
                             } else {
                                 task.findings.extend(regenerated);
@@ -2410,7 +2585,9 @@ fn upsert_service(
     let Some(task) = db.workspace.tasks.iter_mut().find(|task| task.id == id) else {
         return Ok(());
     };
-    if task.status != "running" {
+    // A paused task still accepts an endpoint result that was already collected;
+    // pausing must not discard completed work or duplicate it on resume.
+    if !matches!(task.status.as_str(), "running" | "paused") {
         return Ok(());
     }
     let port = service.port;
@@ -2450,7 +2627,14 @@ fn upsert_service(
         task.assets
             .sort_by(|left, right| left.host.cmp(&right.host));
     }
-    db.save()
+    // Discovery upserts are high-frequency progress: use the coalesced writer so
+    // each service does not serialize the whole workspace under the lock.
+    let snapshot = db.prepare_progress()?;
+    drop(db);
+    if let Some(snapshot) = snapshot {
+        snapshot.commit()?;
+    }
+    Ok(())
 }
 
 fn audit_discovered_udp_snmp(
@@ -2707,6 +2891,9 @@ fn audit_discovered_services(
                         .and_then(|a| a.services.iter_mut().find(|s| s.port == service.port))
                 {
                     for page in pages {
+                        if saved.web_pages.len() >= crate::web::MAX_WEB_PAGES {
+                            break;
+                        }
                         if !saved
                             .web_pages
                             .iter()
@@ -2880,7 +3067,12 @@ fn discover_network(
                             })
                         .min(task.total);
                         task.phase = "network path and neighbor evidence".into();
-                        db.save()
+                        let snapshot = db.prepare_progress()?;
+                        drop(db);
+                        if let Some(snapshot) = snapshot {
+                            snapshot.commit()?;
+                        }
+                        Ok(())
                     })();
                     if let Err(error) = result {
                         *failure.lock().unwrap() = Some(error);
@@ -2912,16 +3104,20 @@ fn retain_datagram(
     }
 }
 
+/// A datagram confirms a host only when a protocol classifier correlated it.
+/// Opaque replies stay visible as `unknown` observations but never create assets.
+fn udp_confirms_host(probe: &crate::advanced::UdpObservation) -> bool {
+    probe.status == "responded"
+        && !probe.protocol.to_ascii_lowercase().contains("unverified")
+        && probe.protocol != "UDP"
+}
+
 fn report_has_host_response(report: &crate::advanced::Report) -> bool {
     report
         .ping
         .as_ref()
         .is_some_and(|ping| ping.status == "responded")
-        || report.udp.iter().any(|probe| {
-            probe.status == "responded"
-                && !probe.protocol.to_ascii_lowercase().contains("unverified")
-                && probe.protocol != "UDP"
-        })
+        || report.udp.iter().any(udp_confirms_host)
 }
 
 fn discover_advanced(
@@ -3147,7 +3343,7 @@ fn discover_advanced(
                         if !report.identity_evidence.iter().any(|old| old.source == identity.source && old.hostname == identity.hostname && old.mac_address == identity.mac_address) { report.identity_evidence.push(identity); }
                     }
                     report.identity_evidence.truncate(16);
-                    let responded = report.udp.iter().filter(|probe| probe.status == "responded").count();
+                    let responded = report.udp.iter().filter(|probe| udp_confirms_host(probe)).count();
                     let unknown = report.udp.iter().filter(|probe| probe.status == "unknown").count();
                     let ping_status = report.ping.as_ref().map(|ping| ping.status.as_str()).unwrap_or("not requested");
                     let log = format!("Task {id}: advanced probes for {host} · {responded} UDP replies · {unknown} unknown · ICMP {ping_status}");
@@ -3160,13 +3356,13 @@ fn discover_advanced(
                             return;
                         }
                     };
-                    if !db.workspace.tasks.iter().any(|task|task.id == id && task.status == "running") { return; }
+                    if !db.workspace.tasks.iter().any(|task|task.id == id && matches!(task.status.as_str(), "running" | "paused")) { return; }
                     crate::coverage::record_udp(&mut db.workspace, id, host, &ip.to_string(), &report.udp);
                     let Some(task) = db.workspace.tasks.iter_mut().find(|task| task.id == id) else {
                         return;
                     };
                     // Stop/fail can win after the last probe; never invent assets after the gate.
-                    if task.status != "running" {
+                    if !matches!(task.status.as_str(), "running" | "paused") {
                         return;
                     }
                     task.phase = "advanced discovery".into();
@@ -3192,7 +3388,17 @@ fn discover_advanced(
                         });
                     }
                     db.event(log);
-                    if let Err(error) = db.save() {
+                    let snapshot = match db.prepare_progress() {
+                        Ok(snapshot) => snapshot,
+                        Err(error) => {
+                            *failure.lock().unwrap() = Some(error);
+                            return;
+                        }
+                    };
+                    drop(db);
+                    if let Some(snapshot) = snapshot
+                        && let Err(error) = snapshot.commit()
+                    {
                         *failure.lock().unwrap() = Some(error);
                         return;
                     }
@@ -3221,125 +3427,18 @@ fn merge_web_page_screenshots(pages: &mut [WebPage], prior: &[WebPage]) {
     }
 }
 
-fn push_finding_history(
-    finding: &mut Finding,
-    stamp: u64,
-    status: &str,
-    evidence: impl Into<String>,
-) {
-    finding.history.push(FindingEvent {
-        timestamp: stamp,
-        action: "status_changed".into(),
-        status: status.into(),
-        evidence: evidence.into(),
-    });
-    if finding.history.len() > 64 {
-        finding.history.drain(..finding.history.len() - 64);
-    }
-}
-
-/// After append rediscovery, drop closed services and resolve stale open findings.
-fn retire_closed_append_endpoints(task: &mut Task, open: &[OpenPort], scanned_hosts: &[String]) {
-    use std::collections::HashSet;
-    let scanned: HashSet<&str> = scanned_hosts.iter().map(String::as_str).collect();
-    let open_keys: HashSet<(&str, u16)> = open
-        .iter()
-        .map(|endpoint| (endpoint.host.as_str(), endpoint.port))
-        .collect();
-    for asset in &mut task.assets {
-        if !scanned.contains(asset.host.as_str()) {
-            continue;
-        }
-        asset
-            .services
-            .retain(|service| open_keys.contains(&(asset.host.as_str(), service.port)));
-    }
-    let stamp = now();
-    for finding in &mut task.findings {
-        if finding.finding_type == "web_policy_indicator" {
-            continue;
-        }
-        if !scanned.contains(finding.host.as_str()) {
-            continue;
-        }
-        if open_keys.contains(&(finding.host.as_str(), finding.port)) {
-            continue;
-        }
-        if !matches!(finding.status.as_str(), "open" | "reviewed") {
-            continue;
-        }
-        finding.status = "resolved".into();
-        push_finding_history(
-            finding,
-            stamp,
-            "resolved",
-            "Endpoint not observed open during append rediscovery",
-        );
-    }
-}
-
-/// Replace regenerable findings for an endpoint while preserving triage and Nuclei hits.
-fn merge_append_findings(
-    findings: &mut Vec<Finding>,
-    host: &str,
-    port: u16,
-    regenerated: Vec<Finding>,
-) {
-    let mut prior = std::collections::HashMap::new();
-    findings.retain(|finding| {
-        if finding.host == host
-            && finding.port == port
-            && finding.finding_type != "nuclei_template_match"
-        {
-            prior.insert(finding.rule_id.clone(), finding.clone());
-            false
-        } else {
-            true
-        }
-    });
-    for mut finding in regenerated {
-        if let Some(old) = prior.remove(&finding.rule_id) {
-            finding.id = old.id;
-            finding.status = old.status;
-            finding.history = old.history;
-        }
-        findings.push(finding);
-    }
-    // Rules that no longer match must not erase operator triage.
-    let stamp = now();
-    for mut leftover in prior.into_values() {
-        if leftover.finding_type == "web_policy_indicator" {
-            findings.push(leftover);
-            continue;
-        }
-        match leftover.status.as_str() {
-            "accepted" | "not_applicable" => findings.push(leftover),
-            "open" | "reviewed" => {
-                leftover.status = "resolved".into();
-                push_finding_history(
-                    &mut leftover,
-                    stamp,
-                    "resolved",
-                    "Observation no longer matched during append rediscovery",
-                );
-                findings.push(leftover);
-            }
-            _ => {
-                // Already resolved/closed decisions stay visible for audit.
-                findings.push(leftover);
-            }
-        }
-    }
-}
-
-/// Ensures `active_tasks` is cleared even when `run_task` returns early.
+/// Ensures `active_tasks` and the process-wide admission slot are cleared even
+/// when `run_task` returns early.
 struct ActiveTaskGuard {
     store: SharedStore,
     id: String,
+    /// Released last, after the workspace bookkeeping above.
+    admission: Option<crate::scan_runtime::admission::Permit>,
 }
 
 impl Drop for ActiveTaskGuard {
     fn drop(&mut self) {
+        let _admission = self.admission.take();
         let Ok(mut db) = lock_store(&self.store) else {
             return;
         };
@@ -3413,7 +3512,13 @@ fn analyze_safe(
         if let Some(t) = db.workspace.tasks.iter_mut().find(|t| t.id == id)
             && t.status == "running"
         {
-            merge_append_findings(&mut t.findings, &endpoint.host, endpoint.port, findings);
+            crate::scan_reconcile::merge_append_findings(
+                &mut t.findings,
+                &endpoint.host,
+                endpoint.port,
+                findings,
+                true,
+            );
             t.phase = format!(
                 "Read-only protocol assessment · {}/{}",
                 index + 1,
@@ -3479,10 +3584,16 @@ fn analyze_safe(
     Ok(())
 }
 
-fn run_task(store: SharedStore, id: String, resolver: &Resolver) {
+fn run_task(
+    store: SharedStore,
+    id: String,
+    resolver: &Resolver,
+    admission: Option<crate::scan_runtime::admission::Permit>,
+) {
     let _guard = ActiveTaskGuard {
         store: store.clone(),
         id: id.clone(),
+        admission,
     };
     let (task, mut settings, vulnerability_intel) = {
         let db = match lock_store(&store) {
@@ -3624,7 +3735,7 @@ fn run_task(store: SharedStore, id: String, resolver: &Resolver) {
             }
             let target = crate::targets::Target::parse(&host)?;
             let resolved = resolve_scoped(&target, &ports, &excluded, |host, port| {
-                resolver.resolve(host, port)
+                resolver.resolve_all(host, port)
             });
             let ip = match resolved {
                 Ok(ip) => ip,
@@ -3732,10 +3843,14 @@ fn run_task(store: SharedStore, id: String, resolver: &Resolver) {
         if task.append_mode && task.advanced.tcp {
             let scanned: Vec<String> = scan_hosts.iter().map(|(host, _)| host.clone()).collect();
             let mut db = lock_store(&store)?;
+            let refused = {
+                let run = db.workspace.assurance.coverage.get(&id);
+                crate::scan_reconcile::append_refused_endpoints(run)
+            };
             if let Some(active) = db.workspace.tasks.iter_mut().find(|entry| entry.id == id)
                 && active.status == "running"
             {
-                retire_closed_append_endpoints(active, &open, &scanned);
+                crate::scan_reconcile::retire_closed_append_endpoints(active, &refused, &scanned);
                 db.save()?;
             }
         }
@@ -3793,7 +3908,12 @@ fn run_task(store: SharedStore, id: String, resolver: &Resolver) {
         let Some(task) = db.workspace.tasks.iter_mut().find(|t| t.id == id) else {
             return Ok(());
         };
-        if task.status != "stopped" && task.status != "failed" {
+        // A pause is not completion. Leave the task paused so resume can finish the
+        // remaining work instead of finalizing coverage and operations prematurely.
+        if task.status == "paused" {
+            return Ok(());
+        }
+        if !["stopped", "failed"].contains(&task.status.as_str()) {
             task.status = if result.is_ok() {
                 "completed"
             } else {
@@ -3874,12 +3994,64 @@ fn randomize_hosts(hosts: &mut [(String, IpAddr)]) {
     shuffle_hosts(hosts, seed);
 }
 
-/// Explicit operations check: one recorded host/port, no authentication or screenshots.
-pub fn verify_endpoint(
+/// Immutable transport/scope binding for a fresh verification. Recheck must use
+/// the configuration recorded with the task instead of re-resolving the hostname
+/// with empty interface/proxy values or ignoring original exclusions.
+pub struct VerificationBinding {
+    pub host: String,
+    pub port: u16,
+    pub interface: String,
+    pub proxy: String,
+    pub exclusions: String,
+}
+
+impl VerificationBinding {
+    pub fn from_task(task: &Task, host: &str, port: u16) -> Self {
+        Self {
+            host: host.into(),
+            port,
+            interface: task.network_interface.clone(),
+            proxy: task.http_proxy.clone(),
+            exclusions: task.exclusions.clone(),
+        }
+    }
+}
+
+/// Try each candidate address in order and stop at the first usable connection.
+///
+/// The recorded host string is passed through unchanged so SNI and the HTTP
+/// Host header keep referring to the original target, not the resolved address.
+fn probe_first_candidate(
+    candidates: Vec<IpAddr>,
     host: &str,
     port: u16,
+    interface: &str,
+    proxy: &str,
+) -> Result<Option<(Service, SocketAddr)>, String> {
+    for ip in candidates {
+        let address = SocketAddr::new(ip, port);
+        if let Some(mut service) = probe(
+            address,
+            host,
+            Duration::from_secs(2),
+            interface,
+            proxy,
+            &mut || true,
+        )? {
+            service.fingerprint = crate::fingerprint::enrich(host, address, &service);
+            return Ok(Some((service, address)));
+        }
+    }
+    Ok(None)
+}
+
+/// Explicit operations check: one recorded host/port, no authentication or screenshots.
+pub fn verify_endpoint(
+    binding: &VerificationBinding,
     rule: &crate::vulnerability::ExposureRule,
 ) -> Result<(bool, String), String> {
+    let host = binding.host.as_str();
+    let port = binding.port;
     if matches!(
         rule.matcher,
         crate::vulnerability::Matcher::HttpExposure { .. }
@@ -3893,12 +4065,14 @@ pub fn verify_endpoint(
         );
     }
     let target = crate::targets::Target::parse(host)?;
-    let resolver = Resolver::start();
-    let ip = resolver.resolve(&target.host, port)?;
-    let address = SocketAddr::new(ip, port);
-    let mut service = probe(address, host, Duration::from_secs(2), "", "", &mut || true)?
-        .ok_or("Service did not accept a connection; absence is inconclusive")?;
-    service.fingerprint = crate::fingerprint::enrich(host, address, &service);
+    let excluded = crate::targets::NetworkScope::from_exclusions(&binding.exclusions)?;
+    let candidates = shared_resolver().resolve_all(&target.host, port)?;
+    let permitted = permitted_candidates(candidates, &excluded)?;
+    let Some((mut service, address)) =
+        probe_first_candidate(permitted, host, port, &binding.interface, &binding.proxy)?
+    else {
+        return Err("Service did not accept a connection; absence is inconclusive".into());
+    };
     let selected = vec![rule.id.clone()];
     crate::web::probe_exposures(
         &mut service,
@@ -3906,7 +4080,7 @@ pub fn verify_endpoint(
         &target.host,
         Duration::from_secs(2),
         Some(&selected),
-        "",
+        &binding.proxy,
     );
     verification_evidence(host, &service, rule)
 }
@@ -3937,19 +4111,12 @@ pub fn verify_version_candidate(
     finding: &Finding,
 ) -> Result<(bool, String), String> {
     let target = crate::targets::Target::parse(&finding.host)?;
-    let resolver = Resolver::start();
-    let ip = resolver.resolve(&target.host, finding.port)?;
-    let address = SocketAddr::new(ip, finding.port);
-    let mut service = probe(
-        address,
-        &finding.host,
-        Duration::from_secs(2),
-        "",
-        "",
-        &mut || true,
-    )?
-    .ok_or("Service unavailable; version verification is inconclusive")?;
-    service.fingerprint = crate::fingerprint::enrich(&finding.host, address, &service);
+    let candidates = shared_resolver().resolve_all(&target.host, finding.port)?;
+    let Some((service, _)) =
+        probe_first_candidate(candidates, &finding.host, finding.port, "", "")?
+    else {
+        return Err("Service unavailable; version verification is inconclusive".into());
+    };
     if service.fingerprint.product.is_none()
         || service.fingerprint.version.is_none()
         || !service.fingerprint.errors.is_empty()
@@ -3985,19 +4152,12 @@ pub fn verify_vendor_candidate(
     finding: &Finding,
 ) -> Result<(bool, String), String> {
     let target = crate::targets::Target::parse(&finding.host)?;
-    let resolver = Resolver::start();
-    let ip = resolver.resolve(&target.host, finding.port)?;
-    let address = SocketAddr::new(ip, finding.port);
-    let mut service = probe(
-        address,
-        &finding.host,
-        Duration::from_secs(2),
-        "",
-        "",
-        &mut || true,
-    )?
-    .ok_or("Service unavailable; candidate verification is inconclusive")?;
-    service.fingerprint = crate::fingerprint::enrich(&finding.host, address, &service);
+    let candidates = shared_resolver().resolve_all(&target.host, finding.port)?;
+    let Some((service, address)) =
+        probe_first_candidate(candidates, &finding.host, finding.port, "", "")?
+    else {
+        return Err("Service unavailable; candidate verification is inconclusive".into());
+    };
     if service
         .fingerprint
         .errors
@@ -4039,6 +4199,41 @@ pub fn verify_vendor_candidate(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn unverified_udp_datagrams_do_not_mark_a_host_alive() {
+        // User-requested stricter semantics: an opaque UDP reply is retained as
+        // evidence but must not create an asset or confirm liveness on its own.
+        let observation = |status: &str, protocol: &str| crate::advanced::Report {
+            udp: vec![crate::advanced::UdpObservation {
+                port: 9999,
+                status: status.into(),
+                protocol: protocol.into(),
+                evidence: "fixture".into(),
+                records: vec![],
+            }],
+            ..Default::default()
+        };
+        assert!(!super::report_has_host_response(&observation(
+            "unknown",
+            "UDP (unverified)"
+        )));
+        assert!(!super::report_has_host_response(&observation(
+            "responded",
+            "UDP (unverified)"
+        )));
+        assert!(!super::report_has_host_response(&observation(
+            "responded",
+            "UDP"
+        )));
+        assert!(!super::report_has_host_response(&observation(
+            "closed", "UDP"
+        )));
+        assert!(super::report_has_host_response(&observation(
+            "responded",
+            "DNS"
+        )));
+    }
+
     #[test]
     fn liveness_retry_does_not_drop_targets_without_neighbor_cache_entries() {
         let hosts = vec![
@@ -4082,7 +4277,7 @@ mod tests {
         // Only the final round narrows to neighbor evidence.
         assert!(super::retry_gate(2, &neighbors).is_some());
         assert_eq!(super::LIVENESS_BROAD_RETRY_ROUNDS, 2);
-        assert!(super::LIVENESS_RETRY_ROUNDS > super::LIVENESS_BROAD_RETRY_ROUNDS);
+        const { assert!(super::LIVENESS_RETRY_ROUNDS > super::LIVENESS_BROAD_RETRY_ROUNDS) };
 
         let hosts = vec![("sleepy".into(), "127.0.0.4".parse().unwrap())];
         let confirmed = std::collections::BTreeSet::new();
@@ -4121,10 +4316,12 @@ mod tests {
         let id = task.id.clone();
         db.workspace.tasks.push(task);
         let store = Arc::new(Mutex::new(db));
-        let mut settings = Settings::default();
-        settings.scan_mode = "socket".into();
-        settings.timeout_ms = 100;
-        settings.deep_analysis = false;
+        let settings = Settings {
+            scan_mode: "socket".into(),
+            timeout_ms: 100,
+            deep_analysis: false,
+            ..Default::default()
+        };
         let host = format!("http://127.0.0.1:{port}/");
         let hosts = vec![
             (host.clone(), "127.0.0.1".parse().unwrap()),
@@ -4325,7 +4522,7 @@ mod tests {
         let id = task.id.clone();
         db.workspace.tasks.push(task);
         let store = Arc::new(Mutex::new(db));
-        run_task(store.clone(), id.clone(), &Resolver::start());
+        run_task(store.clone(), id.clone(), &Resolver::start(), None);
         responder.join().unwrap();
         {
             let db = store.lock().unwrap();
@@ -4346,7 +4543,7 @@ mod tests {
             task.status = "running".into();
             task.assets.clear();
         }
-        run_task(store.clone(), id.clone(), &Resolver::start());
+        run_task(store.clone(), id.clone(), &Resolver::start(), None);
         {
             let db = store.lock().unwrap();
             let task = db.workspace.tasks.iter().find(|t| t.id == id).unwrap();
@@ -4481,9 +4678,9 @@ mod tests {
             crate::targets::NetworkScope::from_exclusions("192.0.2.0/24 blocked.example.test")
                 .unwrap();
         assert!(
-            resolve_scoped(&target, &[389], &denied, |_, _| Ok("192.0.2.10"
-                .parse()
-                .unwrap()))
+            resolve_scoped(&target, &[389], &denied, |_, _| Ok(vec![
+                "192.0.2.10".parse().unwrap()
+            ]))
             .unwrap_err()
             .contains("excluded")
         );
@@ -4494,9 +4691,9 @@ mod tests {
             "Could not resolve blocked.example.test"
         ));
         assert_eq!(
-            resolve_scoped(&target, &[389], &denied, |_, _| Ok("198.51.100.10"
-                .parse()
-                .unwrap()))
+            resolve_scoped(&target, &[389], &denied, |_, _| Ok(vec![
+                "198.51.100.10".parse().unwrap()
+            ]))
             .unwrap()
             .to_string(),
             "198.51.100.10"
@@ -4509,6 +4706,59 @@ mod tests {
             "Synthetic DNS timeout"
         );
     }
+    #[test]
+    fn candidates_put_ipv4_first_and_preserve_family_order_without_duplicates() {
+        let ipv6_a: IpAddr = "2001:db8::1".parse().unwrap();
+        let ipv6_b: IpAddr = "2001:db8::2".parse().unwrap();
+        let ipv4_a: IpAddr = "192.0.2.1".parse().unwrap();
+        let ipv4_b: IpAddr = "192.0.2.2".parse().unwrap();
+        assert_eq!(
+            order_candidates([ipv6_a, ipv4_a, ipv6_b, ipv4_a, ipv4_b, ipv6_a]),
+            vec![ipv4_a, ipv4_b, ipv6_a, ipv6_b]
+        );
+        assert!(order_candidates(std::iter::empty()).is_empty());
+    }
+
+    #[test]
+    fn excluded_first_candidate_falls_back_to_the_next_permitted_one() {
+        let denied = crate::targets::NetworkScope::from_exclusions("192.0.2.0/24").unwrap();
+        let candidates: Vec<IpAddr> = ["192.0.2.10", "2001:db8::10"]
+            .into_iter()
+            .map(|ip| ip.parse().unwrap())
+            .collect();
+        assert_eq!(
+            select_candidate(&candidates, &denied).unwrap(),
+            candidates[1]
+        );
+        let only_excluded = &candidates[..1];
+        let error = select_candidate(only_excluded, &denied).unwrap_err();
+        assert!(error.contains("is excluded"), "{error}");
+        assert!(resolution_failure_aborts_task(&error));
+        assert_eq!(
+            select_candidate(&[], &denied).unwrap_err(),
+            "No IP address was resolved for the target"
+        );
+        assert!(!resolution_failure_aborts_task(
+            "No IP address was resolved for the target"
+        ));
+    }
+
+    #[test]
+    fn shared_resolver_is_one_process_wide_instance() {
+        let first = shared_resolver();
+        let second = shared_resolver();
+        assert!(std::ptr::eq(first, second));
+        // Literal addresses bypass DNS but still exercise the shared entry point.
+        assert_eq!(
+            first.resolve("127.0.0.1", 80).unwrap(),
+            "127.0.0.1".parse::<IpAddr>().unwrap()
+        );
+        assert_eq!(
+            first.resolve_all("127.0.0.1", 80).unwrap(),
+            vec!["127.0.0.1".parse::<IpAddr>().unwrap()]
+        );
+    }
+
     #[test]
     fn adaptive_cadence_slows_on_loss_and_recovers_under_ceiling() {
         let cadence = DiscoveryCadence::new(1000);
@@ -4715,6 +4965,19 @@ mod tests {
     }
 
     #[test]
+    fn admission_key_is_stable_and_unique_per_workspace() {
+        let first_dir = std::env::temp_dir().join(crate::operations::id("cumo-admission-first"));
+        let second_dir = std::env::temp_dir().join(crate::operations::id("cumo-admission-second"));
+        let first = Store::open(&first_dir).unwrap();
+        let second = Store::open(&second_dir).unwrap();
+        assert_eq!(first.admission_key(), first.admission_key());
+        assert_ne!(first.admission_key(), second.admission_key());
+        drop((first, second));
+        std::fs::remove_dir_all(first_dir).unwrap();
+        std::fs::remove_dir_all(second_dir).unwrap();
+    }
+
+    #[test]
     fn active_task_guard_clears_slot_and_fails_running_task() {
         let directory = std::env::temp_dir().join(format!(
             "cumo-active-guard-{}-{}",
@@ -4734,6 +4997,7 @@ mod tests {
             let _guard = ActiveTaskGuard {
                 store: store.clone(),
                 id: id.clone(),
+                admission: None,
             };
         }
         let db = store.lock().unwrap();
@@ -4831,7 +5095,13 @@ mod tests {
         web.finding_type = "web_policy_indicator".into();
         web.status = "open".into();
         findings.push(web);
-        merge_append_findings(&mut findings, "192.0.2.1", 80, regenerated);
+        crate::scan_reconcile::merge_append_findings(
+            &mut findings,
+            "192.0.2.1",
+            80,
+            regenerated,
+            true,
+        );
         assert_eq!(findings.len(), 3);
         assert_eq!(
             findings
@@ -4900,7 +5170,13 @@ mod tests {
                 references: vec![],
             },
         ];
-        merge_append_findings(&mut findings, "192.0.2.1", 80, Vec::new());
+        crate::scan_reconcile::merge_append_findings(
+            &mut findings,
+            "192.0.2.1",
+            80,
+            Vec::new(),
+            true,
+        );
         assert_eq!(findings.len(), 2);
         let accepted = findings
             .iter()
@@ -5028,13 +5304,12 @@ mod tests {
         web.id = "web-no-coverage".into();
         web.finding_type = "web_policy_indicator".into();
         task.findings.push(web);
-        let open = vec![OpenPort {
-            host: "192.0.2.1".into(),
-            ip: IpAddr::V4(Ipv4Addr::new(192, 0, 2, 1)),
-            port: 80,
-            tcp_stack: None,
-        }];
-        retire_closed_append_endpoints(&mut task, &open, &["192.0.2.1".into()]);
+        let refused = std::collections::HashSet::from([("192.0.2.1".to_string(), 443u16)]);
+        crate::scan_reconcile::retire_closed_append_endpoints(
+            &mut task,
+            &refused,
+            &["192.0.2.1".into()],
+        );
         assert_eq!(
             task.findings
                 .iter()
@@ -5070,6 +5345,95 @@ mod tests {
                 .status,
             "open"
         );
+    }
+
+    #[test]
+    fn silent_or_incomplete_append_evidence_keeps_services_and_findings() {
+        let fixture: serde_json::Value =
+            serde_json::from_str(include_str!("../examples/sample-tasks.json")).unwrap();
+        let mut task: Task = serde_json::from_value(fixture["tasks"][0].clone()).unwrap();
+        task.assets = vec![Asset {
+            host: "192.0.2.1".into(),
+            services: vec![Service {
+                port: 443,
+                protocol: "tcp".into(),
+                name: "https".into(),
+                evidence: String::new(),
+                basis: "fixture".into(),
+                web_pages: Vec::new(),
+                web_probe_error: None,
+                desktop_captures: Vec::new(),
+                fingerprint: Default::default(),
+                audit: Default::default(),
+                exposure_observations: Vec::new(),
+            }],
+            notes: String::new(),
+            tags: String::new(),
+            discovery: Default::default(),
+        }];
+        task.findings = vec![Finding {
+            id: "f-timeout".into(),
+            host: "192.0.2.1".into(),
+            port: 443,
+            title: "Timed out".into(),
+            severity: "info".into(),
+            evidence: "old".into(),
+            recommendation: "review".into(),
+            rule_id: "exposure-https".into(),
+            status: "open".into(),
+            history: vec![],
+            finding_type: "exposure_observation".into(),
+            confidence: "observed".into(),
+            vulnerability_id: None,
+            cvss_score: None,
+            known_exploited: false,
+            epss_score: None,
+            epss_percentile: None,
+            references: vec![],
+        }];
+        let refused = std::collections::HashSet::new();
+        crate::scan_reconcile::retire_closed_append_endpoints(
+            &mut task,
+            &refused,
+            &["192.0.2.1".into()],
+        );
+        assert_eq!(task.assets[0].services.len(), 1);
+        assert_eq!(task.findings[0].status, "open");
+        assert!(task.findings[0].history.is_empty());
+    }
+
+    #[test]
+    fn failed_detector_does_not_resolve_unmatched_append_findings() {
+        let mut findings = vec![Finding {
+            id: "f-osv".into(),
+            host: "192.0.2.1".into(),
+            port: 80,
+            title: "Package finding".into(),
+            severity: "medium".into(),
+            evidence: "old".into(),
+            recommendation: "review".into(),
+            rule_id: "osv-package".into(),
+            status: "open".into(),
+            history: vec![],
+            finding_type: "vulnerability".into(),
+            confidence: "observed".into(),
+            vulnerability_id: None,
+            cvss_score: None,
+            known_exploited: false,
+            epss_score: None,
+            epss_percentile: None,
+            references: vec![],
+        }];
+        crate::scan_reconcile::merge_append_findings(
+            &mut findings,
+            "192.0.2.1",
+            80,
+            Vec::new(),
+            false,
+        );
+        assert_eq!(findings.len(), 1);
+        assert_eq!(findings[0].status, "open");
+        assert!(findings[0].history.is_empty());
     }
 
     #[test]

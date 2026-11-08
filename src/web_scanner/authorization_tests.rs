@@ -461,7 +461,7 @@ fn forged_violation_import_is_rejected() {
     );
     assert_eq!(row.outcome, authorization::Outcome::UnexpectedlyAllowed);
     let mut report = Report {
-            exchanges: vec![],
+        exchanges: vec![],
         suggestions: vec![],
         full_site: false,
         version: 5,
@@ -509,6 +509,12 @@ fn forged_violation_import_is_rejected() {
         xxe: None,
         crlf: None,
         redirect: None,
+        dom_hints: vec![],
+        dom_analysis_truncated: false,
+        input_probes: vec![],
+        sql_union: vec![],
+        nosql_mongo: vec![],
+        oob: vec![],
     };
     // A forged row whose observations do not support the violation is rejected.
     let mut forged = row.clone();
@@ -555,7 +561,7 @@ fn finding_identity_and_triage_are_stable() {
         true,
     );
     let report = Report {
-            exchanges: vec![],
+        exchanges: vec![],
         suggestions: vec![],
         full_site: false,
         version: 5,
@@ -609,6 +615,12 @@ fn finding_identity_and_triage_are_stable() {
         crlf: None,
         redirect: None,
         bfla: None,
+        dom_hints: vec![],
+        dom_analysis_truncated: false,
+        input_probes: vec![],
+        sql_union: vec![],
+        nosql_mongo: vec![],
+        oob: vec![],
     };
     report.validate().unwrap();
     let mut service: crate::model::Service = serde_json::from_value(json!({
@@ -1045,7 +1057,7 @@ fn bola_forged_violation_import_is_rejected() {
     );
     assert_eq!(row.outcome, authorization::Outcome::UnexpectedlyAllowed);
     let report = Report {
-            exchanges: vec![],
+        exchanges: vec![],
         suggestions: vec![],
         full_site: false,
         version: 5,
@@ -1099,6 +1111,12 @@ fn bola_forged_violation_import_is_rejected() {
         crlf: None,
         redirect: None,
         bfla: None,
+        dom_hints: vec![],
+        dom_analysis_truncated: false,
+        input_probes: vec![],
+        sql_union: vec![],
+        nosql_mongo: vec![],
+        oob: vec![],
     };
     report.validate().unwrap();
 

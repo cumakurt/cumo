@@ -139,6 +139,8 @@ impl Probe {
     }
 }
 
+pub mod admission;
+
 pub mod live;
 
 pub mod web_progress;

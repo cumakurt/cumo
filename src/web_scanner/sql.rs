@@ -31,6 +31,8 @@ pub enum ErrorClass {
     UnclosedQuotation,
     /// SQLite driver/engine error text.
     Sqlite,
+    /// H2 database driver/engine error text.
+    H2,
     /// Oracle `ORA-` family.
     Oracle,
     /// PostgreSQL / libpq / psycopg family.
@@ -67,6 +69,17 @@ const ERROR_TOKENS: &[(ErrorClass, &[&str])] = &[
         ],
     ),
     (
+        ErrorClass::H2,
+        &[
+            "org.h2.jdbc",
+            "H2 JDBC",
+            // H2's statement parser emits exactly this prefix. It is listed before the
+            // generic syntax class so an H2 body is attributed to the engine that produced
+            // it; the token is bounded and ASCII-boundary matched.
+            "Syntax error in SQL statement",
+        ],
+    ),
+    (
         ErrorClass::Oracle,
         &[
             "ORA-",
@@ -91,6 +104,10 @@ const ERROR_TOKENS: &[(ErrorClass, &[&str])] = &[
             "warning: mysql_",
             "you have an error in your sql",
             "mariadb",
+            // Driver-qualified tokens classify MySQL error bodies independently of any
+            // time-based probe, so the boolean matrix does not depend on SLEEP/BENCHMARK.
+            "com.mysql.jdbc",
+            "com.mysql.cj",
         ],
     ),
     (
@@ -99,14 +116,15 @@ const ERROR_TOKENS: &[(ErrorClass, &[&str])] = &[
             "SQLException",
             "SQLServerException",
             "System.Data.SqlClient",
+            "Microsoft.Data.SqlClient",
+            "com.microsoft.sqlserver.jdbc",
             "Npgsql.",
             "Microsoft OLE DB Provider for SQL Server",
         ],
     ),
-    (
-        ErrorClass::SqlSyntax,
-        &["sql syntax", "syntax error in sql statement"],
-    ),
+    // The H2-specific "Syntax error in SQL statement" token is owned by `ErrorClass::H2`
+    // above, so this class keeps only the generic parse-error token.
+    (ErrorClass::SqlSyntax, &["sql syntax"]),
     (ErrorClass::Odbc, &["ODBC", "ODBC SQL Server Driver"]),
 ];
 
@@ -391,6 +409,7 @@ pub fn error_class_label(class: ErrorClass) -> &'static str {
         ErrorClass::SqlSyntax => "sql_syntax",
         ErrorClass::UnclosedQuotation => "unclosed_quotation",
         ErrorClass::Sqlite => "sqlite",
+        ErrorClass::H2 => "h2",
         ErrorClass::Oracle => "oracle",
         ErrorClass::Postgres => "postgres",
         ErrorClass::Mysql => "mysql",
@@ -632,6 +651,64 @@ mod tests {
         assert_eq!(error_class(b"SQL syntax"), Some(ErrorClass::SqlSyntax));
         assert_eq!(error_class(b"stable page"), None);
         assert_eq!(error_class(b""), None);
+    }
+
+    #[test]
+    fn h2_and_mysql_error_bodies_classify_to_the_right_class() {
+        assert_eq!(
+            error_class(
+                b"org.h2.jdbc.JdbcSQLSyntaxErrorException: Syntax error in SQL statement \"SELECT\""
+            ),
+            Some(ErrorClass::H2)
+        );
+        assert_eq!(error_class(b"H2 JDBC Driver"), Some(ErrorClass::H2));
+        assert_eq!(
+            error_class(b"Syntax error in SQL statement \"SELECT * FROM T\""),
+            Some(ErrorClass::H2)
+        );
+        assert_eq!(
+            error_class(b"You have an error in your SQL syntax near '''"),
+            Some(ErrorClass::Mysql)
+        );
+        // Driver-qualified MySQL bodies classify without relying on SLEEP/BENCHMARK text.
+        assert_eq!(
+            error_class(b"com.mysql.cj.jdbc.exceptions.MysqlDataTruncation"),
+            Some(ErrorClass::Mysql)
+        );
+        assert_eq!(
+            error_class(b"com.mysql.jdbc.exceptions.jdbc4.MySQLSyntaxErrorException"),
+            Some(ErrorClass::Mysql)
+        );
+        assert_eq!(error_class_label(ErrorClass::H2), "h2");
+    }
+
+    #[test]
+    fn cross_dialect_control_bodies_do_not_misclassify() {
+        assert_eq!(error_class(b"stable page"), None);
+        assert_eq!(error_class(b"H2O is not a database"), None);
+        assert_eq!(error_class(b"XH2 JDBC Driver"), None);
+        assert_eq!(error_class(b"notorg.h2.jdbc.Driver"), None);
+        assert_eq!(
+            error_class(b"PostgreSQL query failed"),
+            Some(ErrorClass::Postgres)
+        );
+        assert_eq!(
+            error_class(b"sqlite3.OperationalError: unrecognized token"),
+            Some(ErrorClass::Sqlite)
+        );
+        assert_eq!(
+            error_class(b"System.Data.SqlClient.SqlException"),
+            Some(ErrorClass::SqlClient)
+        );
+        // An H2 body must never be attributed to MySQL and vice versa.
+        assert_ne!(
+            error_class(b"org.h2.jdbc.JdbcSQLSyntaxErrorException"),
+            Some(ErrorClass::Mysql)
+        );
+        assert_ne!(
+            error_class(b"You have an error in your SQL syntax"),
+            Some(ErrorClass::H2)
+        );
     }
 
     #[test]

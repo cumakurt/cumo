@@ -11,6 +11,16 @@ pub fn validate_workspace(w: &crate::model::Workspace) -> Result<(), String> {
     if w.safe_scans.len() > 200 {
         return Err("Safe scan profile limit exceeded".into());
     }
+    if w.tasks.iter().any(|task| {
+        task.assets.iter().any(|asset| {
+            asset
+                .services
+                .iter()
+                .any(|service| service.web_pages.len() > crate::web::MAX_WEB_PAGES)
+        })
+    }) {
+        return Err("A service contains more web endpoints than the supported limit".into());
+    }
     if w.tasks.iter().any(|t| {
         t.safe_discovery
             .as_ref()

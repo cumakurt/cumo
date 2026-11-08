@@ -25,9 +25,27 @@ pub enum Context {
     /// Data state outside tags, comments, CDATA and raw-text elements: the payload parses
     /// as two balanced start/end tags with no attributes.
     ElementMarkup,
-    /// Inside a start/end tag (including quoted and unquoted attribute values).
+    /// Inside a start/end tag that is not a recognised value position. Kept as a generic
+    /// label for legacy reports and for positions such as attribute names.
     Attribute,
-    /// Inside a script, style, textarea, title or another raw-text element.
+    /// Inside a double-quoted attribute value of an attribute that is neither an event
+    /// handler nor a URL attribute.
+    AttributeDoubleQuoted,
+    /// Inside a single-quoted attribute value of an attribute that is neither an event
+    /// handler nor a URL attribute.
+    AttributeSingleQuoted,
+    /// Inside an unquoted attribute value of an attribute that is neither an event handler
+    /// nor a URL attribute.
+    AttributeUnquoted,
+    /// Inside a quoted string literal in a `<script>` element. Detected from the parsed
+    /// raw-text position and the script's quote/comment state, not from the payload text.
+    ScriptString,
+    /// Inside the value of an attribute whose name starts with `on`.
+    EventHandler,
+    /// Inside the value of a navigation attribute (`href`, `src`, `action`, `formaction`).
+    Url,
+    /// Inside a script, style, textarea, title or another raw-text element outside a
+    /// JavaScript string.
     RawText,
     /// Inside an HTML comment.
     Comment,
@@ -35,6 +53,42 @@ pub enum Context {
     Cdata,
     /// A declaration, processing instruction or otherwise unclassified construct.
     Other,
+}
+
+impl Context {
+    /// Stable snake-case label used by labels and evidence hashes.
+    pub(crate) fn key(self) -> &'static str {
+        match self {
+            Context::ElementMarkup => "element_markup",
+            Context::Attribute => "attribute",
+            Context::AttributeDoubleQuoted => "attribute_double_quoted",
+            Context::AttributeSingleQuoted => "attribute_single_quoted",
+            Context::AttributeUnquoted => "attribute_unquoted",
+            Context::ScriptString => "script_string",
+            Context::EventHandler => "event_handler",
+            Context::Url => "url",
+            Context::RawText => "raw_text",
+            Context::Comment => "comment",
+            Context::Cdata => "cdata",
+            Context::Other => "other",
+        }
+    }
+
+    /// Whether any diagnostic payload family can execute from this position. This is a
+    /// label-level predicate only; confirmation still requires the browser oracle.
+    pub(crate) fn is_executable(self) -> bool {
+        matches!(
+            self,
+            Context::ElementMarkup
+                | Context::Attribute
+                | Context::AttributeDoubleQuoted
+                | Context::AttributeSingleQuoted
+                | Context::AttributeUnquoted
+                | Context::ScriptString
+                | Context::EventHandler
+                | Context::Url
+        )
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -133,7 +187,7 @@ pub fn classify(body: &[u8], payload: &str) -> Option<Context> {
         if body[index..].starts_with(needle) {
             found = true;
             let context = if well_formed(payload) {
-                Scan::context(state_at(body, index))
+                context_at(body, index)
             } else {
                 Context::Other
             };
@@ -178,54 +232,38 @@ fn well_formed(payload: &str) -> bool {
     rest == expected.as_slice()
 }
 
-enum Scan {
-    Data,
-    Tag,
-    RawText,
-    Comment,
-    Cdata,
-    Other,
-}
-
-impl Scan {
-    fn context(self) -> Context {
-        match self {
-            Scan::Data => Context::ElementMarkup,
-            Scan::Tag => Context::Attribute,
-            Scan::RawText => Context::RawText,
-            Scan::Comment => Context::Comment,
-            Scan::Cdata => Context::Cdata,
-            Scan::Other => Context::Other,
-        }
-    }
-}
-
 struct TagInfo {
     end: usize,
     name: Vec<u8>,
     closing: bool,
 }
 
+/// Scan position at `offset` in the complete response body. Used by both the markup ledger
+/// and the execution classifier so that reflected and executable contexts agree.
+pub(crate) fn context_at(body: &[u8], offset: usize) -> Context {
+    state_at(body, offset.min(body.len()))
+}
+
 /// State of a deliberately small HTML scanner at `offset`. Raw-text elements and
 /// unterminated constructs are treated conservatively: without a proven data-state
 /// boundary, the payload is not markup.
-fn state_at(body: &[u8], offset: usize) -> Scan {
+fn state_at(body: &[u8], offset: usize) -> Context {
     let mut index = 0;
-    let mut raw: Option<&'static [u8]> = None;
+    let mut raw: Option<(&'static [u8], usize)> = None;
     while index < offset {
-        if let Some(end_name) = raw {
+        if let Some((end_name, content_start)) = raw {
             match find_raw_close(body, index, end_name) {
                 Some(start) => match find_byte(body, start, b'>') {
                     Some(end) => {
                         if offset <= end {
-                            return Scan::RawText;
+                            return raw_context(body, end_name, content_start, offset);
                         }
                         index = end + 1;
                         raw = None;
                     }
-                    None => return Scan::RawText,
+                    None => return raw_context(body, end_name, content_start, offset),
                 },
-                None => return Scan::RawText,
+                None => return raw_context(body, end_name, content_start, offset),
             }
             continue;
         }
@@ -238,11 +276,11 @@ fn state_at(body: &[u8], offset: usize) -> Scan {
                 Some(end) => {
                     let close = end + 3;
                     if offset < close {
-                        return Scan::Comment;
+                        return Context::Comment;
                     }
                     index = close;
                 }
-                None => return Scan::Comment,
+                None => return Context::Comment,
             }
             continue;
         }
@@ -251,11 +289,11 @@ fn state_at(body: &[u8], offset: usize) -> Scan {
                 Some(end) => {
                     let close = end + 3;
                     if offset < close {
-                        return Scan::Cdata;
+                        return Context::Cdata;
                     }
                     index = close;
                 }
-                None => return Scan::Cdata,
+                None => return Context::Cdata,
             }
             continue;
         }
@@ -263,28 +301,100 @@ fn state_at(body: &[u8], offset: usize) -> Scan {
             match find_byte(body, index, b'>') {
                 Some(end) => {
                     if offset <= end {
-                        return Scan::Other;
+                        return Context::Other;
                     }
                     index = end + 1;
                 }
-                None => return Scan::Other,
+                None => return Context::Other,
             }
             continue;
         }
         match parse_tag(body, index) {
             Some(tag) => {
                 if offset <= tag.end {
-                    return Scan::Tag;
+                    return attribute_context(body, index, offset).unwrap_or(Context::Attribute);
                 }
                 index = tag.end + 1;
-                if !tag.closing {
-                    raw = raw_end_name(&tag.name);
+                if !tag.closing
+                    && let Some(name) = raw_end_name(&tag.name)
+                {
+                    raw = Some((name, tag.end + 1));
                 }
             }
             None => index += 1,
         }
     }
-    Scan::Data
+    if let Some((end_name, content_start)) = raw {
+        return raw_context(body, end_name, content_start, offset);
+    }
+    Context::ElementMarkup
+}
+
+/// Raw-text elements are generally non-executable, but a `<script>` string literal is the
+/// documented script-string breakout position.
+fn raw_context(body: &[u8], end_name: &[u8], content_start: usize, offset: usize) -> Context {
+    if end_name == b"script" && inside_script_string(body, content_start, offset) {
+        Context::ScriptString
+    } else {
+        Context::RawText
+    }
+}
+
+/// Deliberately small JavaScript lexical scan: enough to know whether `offset` sits inside a
+/// single-quoted, double-quoted or template literal, ignoring escaped quotes and comments.
+/// Regular-expression literals are not modelled; the result is only used as a context label.
+fn inside_script_string(body: &[u8], start: usize, offset: usize) -> bool {
+    let mut index = start;
+    let mut quote: Option<u8> = None;
+    let mut escaped = false;
+    let mut line_comment = false;
+    let mut block_comment = false;
+    while index < offset {
+        let byte = body[index];
+        if line_comment {
+            if byte == b'\n' {
+                line_comment = false;
+            }
+            index += 1;
+            continue;
+        }
+        if block_comment {
+            if byte == b'*' && body.get(index + 1) == Some(&b'/') {
+                block_comment = false;
+                index += 2;
+                continue;
+            }
+            index += 1;
+            continue;
+        }
+        if let Some(open) = quote {
+            if escaped {
+                escaped = false;
+            } else if byte == b'\\' {
+                escaped = true;
+            } else if byte == open {
+                quote = None;
+            }
+            index += 1;
+            continue;
+        }
+        match byte {
+            b'"' | b'\'' | b'`' => quote = Some(byte),
+            b'/' if body.get(index + 1) == Some(&b'/') => {
+                line_comment = true;
+                index += 2;
+                continue;
+            }
+            b'/' if body.get(index + 1) == Some(&b'*') => {
+                block_comment = true;
+                index += 2;
+                continue;
+            }
+            _ => {}
+        }
+        index += 1;
+    }
+    quote.is_some()
 }
 
 fn parse_tag(body: &[u8], start: usize) -> Option<TagInfo> {
@@ -323,6 +433,130 @@ fn parse_tag(body: &[u8], start: usize) -> Option<TagInfo> {
         index += 1;
     }
     None
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum QuoteStyle {
+    Double,
+    Single,
+    Unquoted,
+}
+
+/// Classify the position of `offset` inside the tag starting at `start` from the parsed
+/// attribute structure and the attribute name. Returns `None` when the span cannot be parsed
+/// and the caller should fall back to the generic [`Context::Attribute`] label.
+fn attribute_context(body: &[u8], start: usize, offset: usize) -> Option<Context> {
+    let mut index = start + 1;
+    if body.get(index) == Some(&b'/') {
+        index += 1;
+    }
+    if !body.get(index).is_some_and(u8::is_ascii_alphabetic) {
+        return None;
+    }
+    index += 1;
+    while body.get(index).is_some_and(is_name_byte) {
+        index += 1;
+    }
+    loop {
+        while body.get(index).is_some_and(u8::is_ascii_whitespace) {
+            index += 1;
+        }
+        if index >= offset {
+            // Tag name, inter-attribute whitespace or attribute-name position.
+            return Some(Context::Attribute);
+        }
+        match body.get(index).copied() {
+            None | Some(b'>') => return Some(Context::Attribute),
+            Some(b'/') => {
+                index += 1;
+                continue;
+            }
+            Some(_) => {}
+        }
+        let name_start = index;
+        while body
+            .get(index)
+            .is_some_and(|byte| !byte.is_ascii_whitespace() && !b"=/>".contains(byte))
+        {
+            index += 1;
+        }
+        if index == name_start {
+            index += 1;
+            continue;
+        }
+        let name = &body[name_start..index];
+        if offset <= index {
+            return Some(Context::Attribute);
+        }
+        while body.get(index).is_some_and(u8::is_ascii_whitespace) {
+            index += 1;
+        }
+        if body.get(index) != Some(&b'=') {
+            // Boolean attribute: continue with the next one.
+            continue;
+        }
+        index += 1;
+        while body.get(index).is_some_and(u8::is_ascii_whitespace) {
+            index += 1;
+        }
+        match body.get(index).copied() {
+            Some(quote @ (b'"' | b'\'')) => {
+                let style = if quote == b'"' {
+                    QuoteStyle::Double
+                } else {
+                    QuoteStyle::Single
+                };
+                let value_start = index + 1;
+                let close = find_byte(body, value_start, quote).unwrap_or(body.len());
+                // A payload that begins with the closing quote starts exactly at `close`,
+                // but its insertion point is still inside the value.
+                if offset >= value_start && offset <= close {
+                    return Some(value_context(name, style));
+                }
+                index = close + 1;
+            }
+            Some(_) => {
+                let value_start = index;
+                let mut end = value_start;
+                while body
+                    .get(end)
+                    .is_some_and(|byte| !byte.is_ascii_whitespace() && *byte != b'>')
+                {
+                    end += 1;
+                }
+                if offset >= value_start && offset < end {
+                    return Some(value_context(name, QuoteStyle::Unquoted));
+                }
+                if offset <= end {
+                    return Some(Context::Attribute);
+                }
+                index = end;
+            }
+            None => return Some(Context::Attribute),
+        }
+    }
+}
+
+fn value_context(name: &[u8], style: QuoteStyle) -> Context {
+    let lower = name.to_ascii_lowercase();
+    if lower.len() > 2 && lower.starts_with(b"on") {
+        return Context::EventHandler;
+    }
+    if matches!(
+        lower.as_slice(),
+        b"href" | b"src" | b"action" | b"formaction"
+    ) {
+        return Context::Url;
+    }
+    match style {
+        QuoteStyle::Double => Context::AttributeDoubleQuoted,
+        QuoteStyle::Single => Context::AttributeSingleQuoted,
+        QuoteStyle::Unquoted => Context::AttributeUnquoted,
+    }
+}
+
+fn is_name_byte(byte: &u8) -> bool {
+    byte.is_ascii_alphanumeric() || b"-:_".contains(byte)
 }
 
 fn raw_end_name(name: &[u8]) -> Option<&'static [u8]> {
@@ -503,14 +737,7 @@ fn observation_part_value(observation: &Observation) -> String {
 }
 
 fn context_label(context: Context) -> &'static str {
-    match context {
-        Context::ElementMarkup => "element_markup",
-        Context::Attribute => "attribute",
-        Context::RawText => "raw_text",
-        Context::Comment => "comment",
-        Context::Cdata => "cdata",
-        Context::Other => "other",
-    }
+    context.key()
 }
 
 fn evidence(
@@ -728,11 +955,21 @@ mod tests {
                 format!("<html><div class=\"{payload}\"></div></html>").as_bytes(),
                 payload
             ),
-            Some(Context::Attribute)
+            // Added quote detail: the previous generic label was `attribute`.
+            Some(Context::AttributeDoubleQuoted)
         );
         assert_eq!(
             classify(
                 format!("<html><script>let value=\"{payload}\";</script></html>").as_bytes(),
+                payload
+            ),
+            // The added script-string detail now distinguishes a JavaScript string literal
+            // from other raw-text elements; the previous label was the generic raw_text.
+            Some(Context::ScriptString)
+        );
+        assert_eq!(
+            classify(
+                format!("<html><textarea>{payload}</textarea></html>").as_bytes(),
                 payload
             ),
             Some(Context::RawText)
@@ -747,8 +984,90 @@ mod tests {
         );
         assert_eq!(
             classify(format!("<div data={payload}></div>").as_bytes(), payload),
-            Some(Context::Attribute)
+            Some(Context::AttributeUnquoted)
         );
+    }
+
+    #[test]
+    fn classifier_reports_quote_event_and_url_positions() {
+        let payload = "<cumo-probe-0123456789abcdef></cumo-probe-0123456789abcdef>";
+        let cases = [
+            (
+                format!("<div class=\"{payload}\"></div>"),
+                Context::AttributeDoubleQuoted,
+            ),
+            (
+                format!("<div class='{payload}'></div>"),
+                Context::AttributeSingleQuoted,
+            ),
+            (
+                format!("<div class={payload}></div>"),
+                Context::AttributeUnquoted,
+            ),
+            (
+                format!("<button onclick=\"{payload}\"></button>"),
+                Context::EventHandler,
+            ),
+            (format!("<a href=\"{payload}\"></a>"), Context::Url),
+            (format!("<img src='{payload}'>"), Context::Url),
+            (format!("<form action=\"{payload}\"></form>"), Context::Url),
+            (
+                format!("<button formaction='{payload}'></button>"),
+                Context::Url,
+            ),
+            (
+                format!("<script>let value=\"{payload}\";</script>"),
+                Context::ScriptString,
+            ),
+            (
+                format!("<script>let value=`{payload}`;</script>"),
+                Context::ScriptString,
+            ),
+            (
+                format!("<script>// \"unterminated comment\nconst x=\"{payload}\";</script>"),
+                Context::ScriptString,
+            ),
+            (format!("<!-- {payload} -->"), Context::Comment),
+            (format!("<![CDATA[{payload}]]>"), Context::Cdata),
+        ];
+        for (body, expected) in cases {
+            assert_eq!(classify(body.as_bytes(), payload), Some(expected), "{body}");
+            assert_eq!(
+                context_at(body.as_bytes(), body.find(payload).unwrap()),
+                expected
+            );
+        }
+    }
+
+    #[test]
+    fn script_code_outside_a_string_stays_raw_text() {
+        let payload = "<cumo-probe-0123456789abcdef></cumo-probe-0123456789abcdef>";
+        let body = format!("<script>let value = 1; {payload}</script>");
+        assert_eq!(classify(body.as_bytes(), payload), Some(Context::RawText));
+    }
+
+    #[test]
+    fn non_executable_contexts_are_explicit() {
+        for context in [
+            Context::RawText,
+            Context::Comment,
+            Context::Cdata,
+            Context::Other,
+        ] {
+            assert!(!context.is_executable());
+        }
+        for context in [
+            Context::ElementMarkup,
+            Context::Attribute,
+            Context::AttributeDoubleQuoted,
+            Context::AttributeSingleQuoted,
+            Context::AttributeUnquoted,
+            Context::ScriptString,
+            Context::EventHandler,
+            Context::Url,
+        ] {
+            assert!(context.is_executable());
+        }
     }
 
     #[test]

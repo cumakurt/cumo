@@ -15,7 +15,7 @@
 //! one-of-two markers, unstable controls, truncated/encoded bodies, oracle timeouts and
 //! renderer failures are never confirmed.
 
-use super::markup::Context;
+use super::markup::{Context, context_at};
 use super::{Config, Endpoint, Placement, policy, scope, verification};
 use crate::chromium::{Driver, Fulfillment, Handler, Limits, Snapshot, Stop};
 use serde::{Deserialize, Serialize};
@@ -38,10 +38,18 @@ pub const ORACLE_GLOBAL: &str = "cumoXss";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PayloadKind {
-    /// Breaks out of a quoted or unquoted attribute before creating the image element.
+    /// Breaks out of a quoted or unquoted attribute before creating an element.
     AttributeBreak,
     /// Creates an image element directly from a data-state reflection.
     TagContext,
+    /// Closes a JavaScript string literal and comments out the remainder.
+    ScriptStringBreakout,
+    /// Injects a call into an existing or declared inline event handler.
+    EventHandlerInjection,
+    /// Injects a `javascript:` navigation scheme into a URL attribute.
+    UrlScheme,
+    /// Creates an alternative inert element (svg/details/math/video/audio) from data state.
+    AlternativeTag,
 }
 
 /// One inert execution payload. Only the derived marker may appear in evidence; the payload
@@ -76,6 +84,8 @@ pub fn payloads(nonce: &str, index: usize) -> (Payload, Payload) {
             PayloadKind::TagContext => {
                 format!("<img src=x onerror=\"{ORACLE_GLOBAL}('{marker}')\">")
             }
+            // The legacy pair only ever builds the two kinds above.
+            _ => unreachable!("legacy payloads use element and attribute kinds only"),
         },
         kind,
         marker,
@@ -85,6 +95,169 @@ pub fn payloads(nonce: &str, index: usize) -> (Payload, Payload) {
     debug_assert_eq!(first.kind, PayloadKind::AttributeBreak);
     debug_assert_eq!(second.kind, PayloadKind::TagContext);
     (first, second)
+}
+
+/// Alternative element names with an auto-firing trigger where the browser provides one.
+const ALTERNATIVE_TAGS: [&str; 5] = ["svg", "details", "math", "video", "audio"];
+
+fn marker_for(nonce: &str, index: usize, context: &str, slot: usize) -> String {
+    crate::operations::hash(format!("{nonce}|{index}|xss|{context}|{slot}").as_bytes())
+        [..MARKER_HEX_LEN]
+        .to_owned()
+}
+
+fn unique_markers(nonce: &str, index: usize, context: &str) -> (String, String) {
+    let first = marker_for(nonce, index, context, 0);
+    let mut second = marker_for(nonce, index, context, 1);
+    if first == second {
+        // Independent markers are a hard confirmation rule; derive a distinct value
+        // deterministically in the practically impossible collision case.
+        second = crate::operations::hash(format!("{second}|distinct").as_bytes())[..MARKER_HEX_LEN]
+            .to_owned();
+    }
+    (first, second)
+}
+
+fn alternative_payload(tag: &str, marker: &str) -> String {
+    match tag {
+        "svg" => format!("<svg onload=\"{ORACLE_GLOBAL}('{marker}')\"></svg>"),
+        "details" => format!("<details open ontoggle=\"{ORACLE_GLOBAL}('{marker}')\"></details>"),
+        "math" => {
+            format!(
+                "<math><mtext><svg onload=\"{ORACLE_GLOBAL}('{marker}')\"></svg></mtext></math>"
+            )
+        }
+        "video" => {
+            format!("<video tabindex=0 autofocus onfocus=\"{ORACLE_GLOBAL}('{marker}')\"></video>")
+        }
+        _ => {
+            format!("<audio tabindex=0 autofocus onfocus=\"{ORACLE_GLOBAL}('{marker}')\"></audio>")
+        }
+    }
+}
+
+/// Two independent nonce-marked payloads selected for the classified context.
+///
+/// Every payload only calls the inert [`ORACLE_GLOBAL`] with its own marker. The
+/// `javascript:` scheme and event-handler forms perform no network I/O, read no cookies,
+/// storage or DOM text, and modify nothing beyond the minimal execution trigger.
+/// `None` keeps the legacy attribute/tag pair from [`payloads`].
+pub fn payloads_for(context: Option<Context>, nonce: &str, index: usize) -> (Payload, Payload) {
+    let Some(context) = context else {
+        return payloads(nonce, index);
+    };
+    let key = context.key();
+    let (first_marker, second_marker) = unique_markers(nonce, index, key);
+    let make = |kind: PayloadKind, marker: String, text: String| Payload { kind, text, marker };
+    match context {
+        Context::ScriptString => (
+            make(
+                PayloadKind::ScriptStringBreakout,
+                first_marker.clone(),
+                format!("\";{ORACLE_GLOBAL}('{first_marker}');//"),
+            ),
+            make(
+                PayloadKind::ScriptStringBreakout,
+                second_marker.clone(),
+                format!("';{ORACLE_GLOBAL}('{second_marker}');//"),
+            ),
+        ),
+        Context::EventHandler => (
+            make(
+                PayloadKind::EventHandlerInjection,
+                first_marker.clone(),
+                format!("{ORACLE_GLOBAL}('{first_marker}')"),
+            ),
+            make(
+                PayloadKind::EventHandlerInjection,
+                second_marker.clone(),
+                format!(";{ORACLE_GLOBAL}('{second_marker}')"),
+            ),
+        ),
+        Context::Url => (
+            make(
+                PayloadKind::UrlScheme,
+                first_marker.clone(),
+                format!("javascript:{ORACLE_GLOBAL}('{first_marker}')"),
+            ),
+            make(
+                PayloadKind::UrlScheme,
+                second_marker.clone(),
+                format!("javascript:{ORACLE_GLOBAL}('{second_marker}')"),
+            ),
+        ),
+        Context::AttributeDoubleQuoted | Context::AttributeSingleQuoted => {
+            let quote = if context == Context::AttributeDoubleQuoted {
+                '"'
+            } else {
+                '\''
+            };
+            (
+                make(
+                    PayloadKind::AttributeBreak,
+                    first_marker.clone(),
+                    format!("{quote}><svg onload=\"{ORACLE_GLOBAL}('{first_marker}')\"></svg>"),
+                ),
+                make(
+                    PayloadKind::AttributeBreak,
+                    second_marker.clone(),
+                    format!(
+                        "{quote}><details open ontoggle=\"{ORACLE_GLOBAL}('{second_marker}')\"></details>"
+                    ),
+                ),
+            )
+        }
+        Context::AttributeUnquoted => (
+            make(
+                PayloadKind::AttributeBreak,
+                first_marker.clone(),
+                format!(" autofocus onfocus=\"{ORACLE_GLOBAL}('{first_marker}')\" "),
+            ),
+            make(
+                PayloadKind::AttributeBreak,
+                second_marker.clone(),
+                format!(" x onmouseover=\"{ORACLE_GLOBAL}('{second_marker}')\" "),
+            ),
+        ),
+        Context::ElementMarkup => {
+            let first_tag = ALTERNATIVE_TAGS[index % ALTERNATIVE_TAGS.len()];
+            let second_tag = ALTERNATIVE_TAGS[(index + 1) % ALTERNATIVE_TAGS.len()];
+            (
+                make(
+                    PayloadKind::AlternativeTag,
+                    first_marker.clone(),
+                    alternative_payload(first_tag, &first_marker),
+                ),
+                make(
+                    PayloadKind::AlternativeTag,
+                    second_marker.clone(),
+                    alternative_payload(second_tag, &second_marker),
+                ),
+            )
+        }
+        Context::Attribute
+        | Context::RawText
+        | Context::Comment
+        | Context::Cdata
+        | Context::Other => payloads(nonce, index),
+    }
+}
+
+/// Whether [`payloads_for`] selects a family specialized for this executable context.
+///
+/// The generic [`Context::Attribute`] label carries no quote state, so it keeps the legacy
+/// pair and is deliberately excluded. Non-executable positions are excluded as well.
+pub fn has_targeted_family(context: Context) -> bool {
+    matches!(
+        context,
+        Context::ElementMarkup
+            | Context::AttributeDoubleQuoted
+            | Context::AttributeSingleQuoted
+            | Context::AttributeUnquoted
+            | Context::ScriptString
+            | Context::EventHandler
+            | Context::Url
+    )
 }
 
 /// Build the probe path for one observed query input. The route must stay canonical and
@@ -108,7 +281,7 @@ pub fn classify(body: &[u8], payload: &str) -> Option<Context> {
     let mut index = 0;
     while index + needle.len() <= body.len() {
         if body[index..].starts_with(needle) {
-            contexts.push(state_at(body, index));
+            contexts.push(context_at(body, index));
             index += needle.len();
         } else {
             index += 1;
@@ -118,25 +291,36 @@ pub fn classify(body: &[u8], payload: &str) -> Option<Context> {
         return None;
     }
     if contexts.contains(&Context::ElementMarkup) {
-        Some(Context::ElementMarkup)
-    } else if contexts.contains(&Context::Attribute) {
-        Some(Context::Attribute)
-    } else {
-        contexts.first().copied()
+        return Some(Context::ElementMarkup);
     }
+    if let Some(context) = contexts
+        .iter()
+        .copied()
+        .find(|context| context.is_executable())
+    {
+        return Some(context);
+    }
+    contexts.first().copied()
 }
 
 /// Whether the payload kind can execute when the exact bytes start in `context`.
 ///
-/// The attribute-break form creates an element from both data and attribute positions; the
-/// tag-context form only creates an element from a data position. Raw-text, comment, CDATA
-/// and unclassified positions are never executable.
+/// Each family is only accepted in the position it is generated for. Raw-text (outside a
+/// script string), comment, CDATA and unclassified positions are never executable.
 pub fn executable(kind: PayloadKind, context: Context) -> bool {
     match kind {
-        PayloadKind::AttributeBreak => {
-            matches!(context, Context::ElementMarkup | Context::Attribute)
-        }
-        PayloadKind::TagContext => context == Context::ElementMarkup,
+        PayloadKind::AttributeBreak => matches!(
+            context,
+            Context::ElementMarkup
+                | Context::Attribute
+                | Context::AttributeDoubleQuoted
+                | Context::AttributeSingleQuoted
+                | Context::AttributeUnquoted
+        ),
+        PayloadKind::TagContext | PayloadKind::AlternativeTag => context == Context::ElementMarkup,
+        PayloadKind::ScriptStringBreakout => context == Context::ScriptString,
+        PayloadKind::EventHandlerInjection => context == Context::EventHandler,
+        PayloadKind::UrlScheme => context == Context::Url,
     }
 }
 
@@ -148,182 +332,18 @@ fn kind_at(index: usize) -> PayloadKind {
     }
 }
 
-fn state_at(body: &[u8], offset: usize) -> Context {
-    let mut index = 0;
-    let mut raw: Option<&'static [u8]> = None;
-    while index < offset {
-        if let Some(end_name) = raw {
-            match find_raw_close(body, index, end_name) {
-                Some(start) => match find_byte(body, start, b'>') {
-                    Some(end) => {
-                        if offset <= end {
-                            return Context::RawText;
-                        }
-                        index = end + 1;
-                        raw = None;
-                    }
-                    None => return Context::RawText,
-                },
-                None => return Context::RawText,
-            }
-            continue;
-        }
-        if body[index] != b'<' {
-            index += 1;
-            continue;
-        }
-        if body[index..].starts_with(b"<!--") {
-            match find(body, index + 4, b"-->") {
-                Some(end) => {
-                    let close = end + 3;
-                    if offset < close {
-                        return Context::Comment;
-                    }
-                    index = close;
-                }
-                None => return Context::Comment,
-            }
-            continue;
-        }
-        if body[index..].starts_with(b"<![CDATA[") {
-            match find(body, index + 9, b"]]>") {
-                Some(end) => {
-                    let close = end + 3;
-                    if offset < close {
-                        return Context::Cdata;
-                    }
-                    index = close;
-                }
-                None => return Context::Cdata,
-            }
-            continue;
-        }
-        if body[index..].starts_with(b"<!") || body[index..].starts_with(b"<?") {
-            match find_byte(body, index, b'>') {
-                Some(end) => {
-                    if offset <= end {
-                        return Context::Other;
-                    }
-                    index = end + 1;
-                }
-                None => return Context::Other,
-            }
-            continue;
-        }
-        match parse_tag(body, index) {
-            Some(tag) => {
-                if offset <= tag.end {
-                    return Context::Attribute;
-                }
-                index = tag.end + 1;
-                if !tag.closing {
-                    raw = raw_end_name(&tag.name);
-                }
-            }
-            None => index += 1,
-        }
+/// The kind a diagnostic generation would have used for this position. Detailed contexts
+/// map to their family; the legacy generic labels keep the historical index-based pair.
+fn expected_kind(index: usize, context: Context) -> PayloadKind {
+    match context {
+        Context::ScriptString => PayloadKind::ScriptStringBreakout,
+        Context::EventHandler => PayloadKind::EventHandlerInjection,
+        Context::Url => PayloadKind::UrlScheme,
+        Context::AttributeDoubleQuoted
+        | Context::AttributeSingleQuoted
+        | Context::AttributeUnquoted => PayloadKind::AttributeBreak,
+        _ => kind_at(index),
     }
-    Context::ElementMarkup
-}
-
-struct TagInfo {
-    end: usize,
-    name: Vec<u8>,
-    closing: bool,
-}
-
-fn parse_tag(body: &[u8], start: usize) -> Option<TagInfo> {
-    let mut index = start + 1;
-    let closing = body.get(index) == Some(&b'/');
-    if closing {
-        index += 1;
-    }
-    let name_start = index;
-    if !body.get(index).is_some_and(u8::is_ascii_alphabetic) {
-        return None;
-    }
-    while body
-        .get(index)
-        .is_some_and(|byte| byte.is_ascii_alphanumeric() || b"-:_".contains(byte))
-    {
-        index += 1;
-    }
-    let name = body[name_start..index].to_ascii_lowercase();
-    let mut quote = None;
-    while index < body.len() {
-        let byte = body[index];
-        match quote {
-            Some(open) if byte == open => quote = None,
-            Some(_) => {}
-            None if byte == b'"' || byte == b'\'' => quote = Some(byte),
-            None if byte == b'>' => {
-                return Some(TagInfo {
-                    end: index,
-                    name,
-                    closing,
-                });
-            }
-            None => {}
-        }
-        index += 1;
-    }
-    None
-}
-
-fn raw_end_name(name: &[u8]) -> Option<&'static [u8]> {
-    match name {
-        b"script" => Some(b"script"),
-        b"style" => Some(b"style"),
-        b"textarea" => Some(b"textarea"),
-        b"title" => Some(b"title"),
-        b"xmp" => Some(b"xmp"),
-        b"iframe" => Some(b"iframe"),
-        b"noembed" => Some(b"noembed"),
-        b"noframes" => Some(b"noframes"),
-        b"plaintext" => Some(b"plaintext"),
-        _ => None,
-    }
-}
-
-fn find_raw_close(body: &[u8], from: usize, name: &[u8]) -> Option<usize> {
-    let mut index = from;
-    while index + name.len() + 1 < body.len() {
-        if body[index] == b'<'
-            && body.get(index + 1) == Some(&b'/')
-            && body[index + 2..].starts_with(name)
-        {
-            let after = index + 2 + name.len();
-            if body
-                .get(after)
-                .is_some_and(|byte| byte.is_ascii_whitespace() || *byte == b'>' || *byte == b'/')
-            {
-                return Some(index);
-            }
-        }
-        index += 1;
-    }
-    None
-}
-
-fn find(body: &[u8], from: usize, needle: &[u8]) -> Option<usize> {
-    if needle.is_empty() || from >= body.len() {
-        return None;
-    }
-    let mut index = from;
-    while index + needle.len() <= body.len() {
-        if body[index..].starts_with(needle) {
-            return Some(index);
-        }
-        index += 1;
-    }
-    None
-}
-
-fn find_byte(body: &[u8], from: usize, byte: u8) -> Option<usize> {
-    body.get(from..)?
-        .iter()
-        .position(|value| *value == byte)
-        .map(|offset| from + offset)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -476,7 +496,7 @@ pub fn evaluate(candidate: &CandidateObservation) -> Assessment {
         test.payload_present
             && test
                 .context
-                .is_some_and(|context| executable(kind_at(index), context))
+                .is_some_and(|context| executable(expected_kind(index, context), context))
     });
     if present == 2 && executable {
         return match fired {
@@ -575,15 +595,7 @@ fn observation_part(observation: &Option<Observation>) -> String {
 }
 
 fn context_label_name(context: Option<Context>) -> &'static str {
-    match context {
-        Some(Context::ElementMarkup) => "element_markup",
-        Some(Context::Attribute) => "attribute",
-        Some(Context::RawText) => "raw_text",
-        Some(Context::Comment) => "comment",
-        Some(Context::Cdata) => "cdata",
-        Some(Context::Other) => "other",
-        None => "",
-    }
+    context.map(Context::key).unwrap_or("")
 }
 
 fn observation_part_value(observation: &Observation) -> String {
@@ -1241,21 +1253,24 @@ mod tests {
                 format!("<input value=\"{}\">", attribute.text).as_bytes(),
                 &attribute.text
             ),
-            Some(Context::Attribute)
+            // The added quote detail now labels the enclosing double-quoted value; the
+            // previous generic label was `attribute`.
+            Some(Context::AttributeDoubleQuoted)
         );
         assert_eq!(
             classify(
                 format!("<input value=\"{}\">", tag.text).as_bytes(),
                 &tag.text
             ),
-            Some(Context::Attribute)
+            Some(Context::AttributeDoubleQuoted)
         );
         assert_eq!(
             classify(
                 format!("<script>var v=\"{}\";</script>", tag.text).as_bytes(),
                 &tag.text
             ),
-            Some(Context::RawText)
+            // A script string literal is now distinguished from other raw-text elements.
+            Some(Context::ScriptString)
         );
         assert_eq!(
             classify(format!("<!-- {} -->", tag.text).as_bytes(), &tag.text),
@@ -1278,6 +1293,254 @@ mod tests {
         assert!(!executable(PayloadKind::TagContext, Context::Comment));
         assert!(!executable(PayloadKind::TagContext, Context::Cdata));
         assert!(!executable(PayloadKind::TagContext, Context::Other));
+    }
+
+    #[test]
+    fn payload_context_matrix_positives_and_negatives() {
+        for context in [
+            Context::AttributeDoubleQuoted,
+            Context::AttributeSingleQuoted,
+            Context::AttributeUnquoted,
+        ] {
+            assert!(executable(PayloadKind::AttributeBreak, context));
+            assert!(!executable(PayloadKind::TagContext, context));
+            assert!(!executable(PayloadKind::AlternativeTag, context));
+            assert!(!executable(PayloadKind::ScriptStringBreakout, context));
+            assert!(!executable(PayloadKind::EventHandlerInjection, context));
+            assert!(!executable(PayloadKind::UrlScheme, context));
+        }
+        assert!(executable(
+            PayloadKind::ScriptStringBreakout,
+            Context::ScriptString
+        ));
+        assert!(!executable(
+            PayloadKind::ScriptStringBreakout,
+            Context::RawText
+        ));
+        assert!(!executable(
+            PayloadKind::ScriptStringBreakout,
+            Context::ElementMarkup
+        ));
+        assert!(executable(
+            PayloadKind::EventHandlerInjection,
+            Context::EventHandler
+        ));
+        assert!(!executable(
+            PayloadKind::EventHandlerInjection,
+            Context::ElementMarkup
+        ));
+        assert!(executable(PayloadKind::UrlScheme, Context::Url));
+        assert!(!executable(PayloadKind::UrlScheme, Context::Attribute));
+        assert!(executable(
+            PayloadKind::AlternativeTag,
+            Context::ElementMarkup
+        ));
+        assert!(!executable(PayloadKind::AlternativeTag, Context::Url));
+        for context in [
+            Context::ElementMarkup,
+            Context::Attribute,
+            Context::AttributeDoubleQuoted,
+            Context::AttributeSingleQuoted,
+            Context::AttributeUnquoted,
+            Context::ScriptString,
+            Context::EventHandler,
+            Context::Url,
+        ] {
+            for kind in [
+                PayloadKind::AttributeBreak,
+                PayloadKind::TagContext,
+                PayloadKind::ScriptStringBreakout,
+                PayloadKind::EventHandlerInjection,
+                PayloadKind::UrlScheme,
+                PayloadKind::AlternativeTag,
+            ] {
+                // The family/context mapping is exact: no payload is accepted outside the
+                // position it was generated for.
+                assert_eq!(
+                    executable(kind, context),
+                    match kind {
+                        PayloadKind::AttributeBreak => matches!(
+                            context,
+                            Context::ElementMarkup
+                                | Context::Attribute
+                                | Context::AttributeDoubleQuoted
+                                | Context::AttributeSingleQuoted
+                                | Context::AttributeUnquoted
+                        ),
+                        PayloadKind::TagContext | PayloadKind::AlternativeTag =>
+                            context == Context::ElementMarkup,
+                        PayloadKind::ScriptStringBreakout => context == Context::ScriptString,
+                        PayloadKind::EventHandlerInjection => context == Context::EventHandler,
+                        PayloadKind::UrlScheme => context == Context::Url,
+                    }
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn context_payloads_are_deterministic_distinct_and_inert() {
+        let contexts = [
+            None,
+            Some(Context::ElementMarkup),
+            Some(Context::Attribute),
+            Some(Context::AttributeDoubleQuoted),
+            Some(Context::AttributeSingleQuoted),
+            Some(Context::AttributeUnquoted),
+            Some(Context::ScriptString),
+            Some(Context::EventHandler),
+            Some(Context::Url),
+            Some(Context::RawText),
+            Some(Context::Comment),
+            Some(Context::Cdata),
+            Some(Context::Other),
+        ];
+        for context in contexts {
+            let (first, second) = payloads_for(context, "nonce", 2);
+            let (first_again, second_again) = payloads_for(context, "nonce", 2);
+            assert_eq!(first.text, first_again.text);
+            assert_eq!(second.text, second_again.text);
+            assert_eq!(first.marker, first_again.marker);
+            assert_eq!(second.marker, second_again.marker);
+            assert_ne!(first.marker, second.marker);
+            assert_ne!(first.text, second.text);
+            for payload in [&first, &second] {
+                assert_eq!(payload.marker.len(), MARKER_HEX_LEN);
+                assert!(payload.marker.bytes().all(|b| b.is_ascii_hexdigit()));
+                assert!(
+                    payload
+                        .text
+                        .contains(&format!("cumoXss('{}')", payload.marker)),
+                    "{}",
+                    payload.text
+                );
+                for forbidden in [
+                    "http://",
+                    "https://",
+                    "document.cookie",
+                    "fetch(",
+                    "XMLHttpRequest",
+                    "localStorage",
+                    "sessionStorage",
+                    "sendBeacon",
+                ] {
+                    assert!(
+                        !payload.text.contains(forbidden),
+                        "{}: {}",
+                        forbidden,
+                        payload.text
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn detailed_context_payloads_use_the_expected_family() {
+        let (first, second) = payloads_for(Some(Context::ScriptString), "n", 0);
+        assert!(first.text.starts_with("\";"));
+        assert!(first.text.ends_with(";//"));
+        assert!(second.text.starts_with("';"));
+        assert_eq!(first.kind, PayloadKind::ScriptStringBreakout);
+
+        let (first, _) = payloads_for(Some(Context::EventHandler), "n", 0);
+        assert_eq!(first.kind, PayloadKind::EventHandlerInjection);
+        assert!(!first.text.contains('<'));
+        assert!(!first.text.contains('>'));
+
+        let (first, _) = payloads_for(Some(Context::Url), "n", 0);
+        assert_eq!(first.kind, PayloadKind::UrlScheme);
+        assert!(first.text.starts_with("javascript:"));
+
+        let (first, second) = payloads_for(Some(Context::AttributeSingleQuoted), "n", 0);
+        assert_eq!(first.kind, PayloadKind::AttributeBreak);
+        assert!(first.text.starts_with("'><"));
+        assert!(second.text.starts_with("'><"));
+
+        let (first, second) = payloads_for(Some(Context::AttributeUnquoted), "n", 0);
+        assert_eq!(first.kind, PayloadKind::AttributeBreak);
+        assert!(first.text.starts_with(' '));
+        assert!(second.text.starts_with(' '));
+
+        let (first, second) = payloads_for(Some(Context::ElementMarkup), "n", 0);
+        assert_eq!(first.kind, PayloadKind::AlternativeTag);
+        assert_eq!(second.kind, PayloadKind::AlternativeTag);
+        assert!(first.text.starts_with("<svg"));
+        assert!(second.text.starts_with("<details"));
+        for tag in ["<svg", "<details", "<math", "<video", "<audio"] {
+            let generated = (0..ALTERNATIVE_TAGS.len())
+                .map(|index| payloads_for(Some(Context::ElementMarkup), "n", index))
+                .any(|(first, second)| first.text.starts_with(tag) || second.text.starts_with(tag));
+            assert!(generated, "missing alternative tag {tag}");
+        }
+    }
+
+    #[test]
+    fn targeted_families_cover_executable_contexts_only() {
+        for context in [
+            Context::ElementMarkup,
+            Context::AttributeDoubleQuoted,
+            Context::AttributeSingleQuoted,
+            Context::AttributeUnquoted,
+            Context::ScriptString,
+            Context::EventHandler,
+            Context::Url,
+        ] {
+            assert!(has_targeted_family(context), "{context:?}");
+        }
+        for context in [
+            // Executable as a label but without a trustworthy quote state.
+            Context::Attribute,
+            Context::RawText,
+            Context::Comment,
+            Context::Cdata,
+            Context::Other,
+        ] {
+            assert!(!has_targeted_family(context), "{context:?}");
+            let (first, second) = payloads_for(Some(context), "nonce", 2);
+            let (legacy_first, legacy_second) = payloads("nonce", 2);
+            // No targeted family means the exact legacy pair is preserved.
+            assert_eq!(first.text, legacy_first.text);
+            assert_eq!(second.text, legacy_second.text);
+            assert_eq!(first.marker, legacy_first.marker);
+            assert_eq!(second.marker, legacy_second.marker);
+        }
+    }
+
+    #[test]
+    fn script_string_oracle_execution_confirms_only_when_classified() {
+        let plain = observation(200, true);
+        let confirmed = evaluate(&CandidateObservation {
+            baseline: Some(plain.clone()),
+            control: Some(plain.clone()),
+            tests: vec![
+                test_observation(Context::ScriptString, true, false),
+                test_observation(Context::ScriptString, true, false),
+            ],
+        });
+        assert_eq!(confirmed.outcome, Outcome::Executed);
+        assert_eq!(confirmed.confidence, Confidence::Confirmed);
+        let wrong_context = evaluate(&CandidateObservation {
+            baseline: Some(plain.clone()),
+            control: Some(plain.clone()),
+            tests: vec![
+                test_observation(Context::ScriptString, true, false),
+                test_observation(Context::Comment, true, false),
+            ],
+        });
+        // Both markers fired but one payload was classified in a non-executable comment
+        // position, so the conjunctive confirmation rule keeps the row unconfirmed.
+        assert_eq!(wrong_context.confidence, Confidence::Unconfirmed);
+        let reflected_only = evaluate(&CandidateObservation {
+            baseline: Some(plain.clone()),
+            control: Some(plain),
+            tests: vec![
+                test_observation(Context::ScriptString, false, false),
+                test_observation(Context::ScriptString, false, false),
+            ],
+        });
+        assert_eq!(reflected_only.outcome, Outcome::ReflectedUnexecuted);
+        assert_eq!(reflected_only.confidence, Confidence::Unconfirmed);
     }
 
     #[test]

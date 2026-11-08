@@ -88,34 +88,6 @@ fn atomic_write_with(
     }
     result
 }
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn failed_replace_keeps_notes_and_cleans_temporary() {
-        let directory = std::env::temp_dir().join(format!("cumo-atomic-{}", std::process::id()));
-        fs::create_dir_all(&directory).unwrap();
-        let path = directory.join("plan.md");
-        fs::write(&path, "Türkçe ✓\n").unwrap();
-        let result = atomic_write_with(&path, "new\n", |_, _| {
-            Err(std::io::Error::other("controlled rename failure"))
-        });
-        assert!(result.is_err());
-        assert_eq!(fs::read_to_string(&path).unwrap(), "Türkçe ✓\n");
-        assert_eq!(fs::read_dir(&directory).unwrap().count(), 1);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
-            atomic_write(&path, "new\n").unwrap();
-            assert_eq!(
-                fs::metadata(&path).unwrap().permissions().mode() & 0o777,
-                0o600
-            );
-        }
-        fs::remove_dir_all(directory).unwrap();
-    }
-}
 pub fn nonce() -> Result<String, String> {
     use std::io::Read;
     let mut bytes = [0; 20];
@@ -159,4 +131,32 @@ pub fn capture(
         stdout: fs::read(directory.0.join("stdout")).map_err(|e| e.to_string())?,
         stderr: fs::read(directory.0.join("stderr")).map_err(|e| e.to_string())?,
     })
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn failed_replace_keeps_notes_and_cleans_temporary() {
+        let directory = std::env::temp_dir().join(format!("cumo-atomic-{}", std::process::id()));
+        fs::create_dir_all(&directory).unwrap();
+        let path = directory.join("plan.md");
+        fs::write(&path, "Türkçe ✓\n").unwrap();
+        let result = atomic_write_with(&path, "new\n", |_, _| {
+            Err(std::io::Error::other("controlled rename failure"))
+        });
+        assert!(result.is_err());
+        assert_eq!(fs::read_to_string(&path).unwrap(), "Türkçe ✓\n");
+        assert_eq!(fs::read_dir(&directory).unwrap().count(), 1);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+            atomic_write(&path, "new\n").unwrap();
+            assert_eq!(
+                fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+                0o600
+            );
+        }
+        fs::remove_dir_all(directory).unwrap();
+    }
 }

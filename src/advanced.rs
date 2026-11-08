@@ -1534,12 +1534,15 @@ fn classify(port: u16, query: &[u8], reply: &[u8]) -> UdpObservation {
     if let Some(observation) = crate::datagram_discovery::classify(port, query, reply) {
         return observation;
     }
+    // An opaque datagram is an observation, not a liveness signal. Only a
+    // protocol-specific classifier that correlates the reply with the sent query
+    // may promote the status to `responded`; everything else stays `unknown`.
     let mut observation = UdpObservation {
         port,
-        status: "responded".into(),
+        status: "unknown".into(),
         protocol: "UDP (unverified)".into(),
         evidence: format!(
-            "Received {} bytes from the selected UDP endpoint",
+            "Received {} bytes that did not match a correlated protocol response; liveness unconfirmed",
             reply.len()
         ),
         records: vec![],
@@ -1551,10 +1554,12 @@ fn classify(port: u16, query: &[u8], reply: &[u8]) -> UdpObservation {
                 && reply[..2] == query[..2]
                 && reply[2] & 0x80 != 0 =>
         {
+            // The transaction ID echo plus the response bit correlates the reply.
+            // A metadata parsing failure does not erase that correlation.
+            observation.status = "responded".into();
+            observation.protocol = if port == 5353 { "mDNS / DNS-SD" } else { "DNS" }.into();
             match dns_records(reply) {
                 Ok(records) => {
-                    observation.protocol =
-                        if port == 5353 { "mDNS / DNS-SD" } else { "DNS" }.into();
                     observation.evidence = format!(
                         "Correlated DNS-format response; RCODE {}; directed unicast query only",
                         reply[3] & 15
@@ -1563,12 +1568,13 @@ fn classify(port: u16, query: &[u8], reply: &[u8]) -> UdpObservation {
                 }
                 Err(error) => {
                     observation.evidence =
-                        format!("UDP response received; DNS metadata rejected: {error}")
+                        format!("Correlated DNS-format response; metadata rejected: {error}")
                 }
             }
         }
         123 => {
             if let Some(records) = crate::native_ntp::time_records(query, reply) {
+                observation.status = "responded".into();
                 observation.protocol = "NTP".into();
                 observation.records = records;
                 observation.evidence = "Correlated NTP server response with bounded typed clock metadata; timestamps retain era ambiguity and do not verify clock accuracy or synchronization".into();
@@ -1576,6 +1582,7 @@ fn classify(port: u16, query: &[u8], reply: &[u8]) -> UdpObservation {
         }
         1900 => {
             if let Ok(records) = ssdp_records(reply) {
+                observation.status = "responded".into();
                 observation.protocol = "SSDP / UPnP".into();
                 observation.evidence =
                     "Received directed SSDP response; advertised locations were not fetched".into();
@@ -2042,7 +2049,7 @@ mod tests {
             elapsed < timeout + Duration::from_millis(600),
             "echo budget exceeded its window: {elapsed:?}"
         );
-        assert!(super::ICMP_ECHO_ATTEMPTS >= 2);
+        const { assert!(super::ICMP_ECHO_ATTEMPTS >= 2) };
     }
     #[test]
     fn echo_attempt_budget_is_small_and_documented() {
@@ -2251,12 +2258,18 @@ mod tests {
         let mut reply = vec![0; 48];
         reply[0] = 0x24;
         reply[24..32].copy_from_slice(&request[40..48]);
-        assert_eq!(classify(123, &request, &reply).protocol, "NTP");
+        let correlated = classify(123, &request, &reply);
+        assert_eq!(correlated.protocol, "NTP");
+        assert_eq!(correlated.status, "responded");
         reply[24] ^= 1;
-        assert_eq!(classify(123, &request, &reply).protocol, "UDP (unverified)");
+        let uncorrelated = classify(123, &request, &reply);
+        assert_eq!(uncorrelated.protocol, "UDP (unverified)");
+        assert_eq!(uncorrelated.status, "unknown");
+        assert!(uncorrelated.evidence.contains("liveness unconfirmed"));
         let reply=b"HTTP/1.1 200 OK\r\nST: upnp:rootdevice\r\nUSN: uuid:fixture\r\nLOCATION: http://external.invalid/device.xml\r\nSERVER: Linux/1 UPnP/1.1 Fixture/1\r\n\r\n";
         let result = classify(1900, &query(1900), reply);
         assert_eq!(result.protocol, "SSDP / UPnP");
+        assert_eq!(result.status, "responded");
         assert_eq!(result.records.len(), 4);
     }
     #[test]
@@ -2301,8 +2314,39 @@ mod tests {
         });
         let result = udp_probe(address, Duration::from_secs(1));
         handle.join().unwrap();
-        assert_eq!(result.status, "responded");
+        // User-requested stricter semantics: an opaque reply is recorded, but it
+        // does not confirm a correlated protocol and must not mark the host live.
+        assert_eq!(result.status, "unknown");
+        assert_eq!(result.protocol, "UDP (unverified)");
         assert!(result.evidence.contains("7 bytes"));
+        assert!(result.evidence.contains("liveness unconfirmed"));
+    }
+    #[test]
+    fn correlated_loopback_reply_is_confirmed_while_opaque_and_closed_are_not() {
+        let server = UdpSocket::bind("127.0.0.1:0").unwrap();
+        let address = server.local_addr().unwrap();
+        let thread = std::thread::spawn(move || {
+            let mut request = [0; 64];
+            let (length, peer) = server.recv_from(&mut request).unwrap();
+            assert_eq!(length, 48);
+            let mut response = vec![0; 48];
+            response[0] = 0x24;
+            // Echo the client transmit timestamp so the NTP reply is correlated.
+            response[24..32].copy_from_slice(&request[40..48]);
+            server.send_to(&response, peer).unwrap();
+        });
+        let request = query(123);
+        let response = udp_exchange_on(address, &request, Duration::from_secs(1), "").unwrap();
+        thread.join().unwrap();
+        let correlated = classify(123, &request, &response);
+        assert_eq!(correlated.status, "responded");
+        assert_eq!(correlated.protocol, "NTP");
+
+        let closed_socket = UdpSocket::bind("127.0.0.1:0").unwrap();
+        let closed_address = closed_socket.local_addr().unwrap();
+        drop(closed_socket);
+        let closed = udp_probe(closed_address, Duration::from_millis(500));
+        assert_eq!(closed.status, "closed", "{}", closed.evidence);
     }
     #[test]
     fn native_stun_query_and_classifier_use_the_actual_udp_transaction() {
@@ -2323,13 +2367,13 @@ mod tests {
         thread.join().unwrap();
         let result = classify(3478, &request, &response);
         assert_eq!(result.protocol, "STUN");
+        assert_eq!(result.status, "responded");
         assert_eq!(result.records[0].value, "192.0.2.44:3478");
         let mut unrelated = response;
         unrelated[19] ^= 1;
-        assert_eq!(
-            classify(3478, &request, &unrelated).protocol,
-            "UDP (unverified)"
-        );
+        let uncorrelated = classify(3478, &request, &unrelated);
+        assert_eq!(uncorrelated.protocol, "UDP (unverified)");
+        assert_eq!(uncorrelated.status, "unknown");
     }
 }
 

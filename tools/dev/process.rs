@@ -98,60 +98,6 @@ impl Drop for OwnedChild {
         self.stop();
     }
 }
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use std::fs;
-    #[test]
-    fn status_and_output_are_preserved() {
-        let path = std::env::temp_dir().join(format!("cumo-stage-{}.log", std::process::id()));
-        let file = fs::File::create(&path).unwrap();
-        let mut command = Command::new("sh");
-        command
-            .args(["-c", "printf fixture-output; exit 7"])
-            .stdout(file);
-        let mut child = OwnedChild::spawn(&mut command).unwrap();
-        assert_eq!(child.wait(Duration::from_secs(3)).unwrap().code(), Some(7));
-        assert_eq!(fs::read_to_string(&path).unwrap(), "fixture-output");
-        fs::remove_file(path).unwrap();
-    }
-    #[test]
-    fn timeout_kills_term_ignoring_descendant() {
-        let path = std::env::temp_dir().join(format!("cumo-descendant-{}", std::process::id()));
-        let mut command = Command::new("sh");
-        command
-            .args([
-                "-c",
-                "sh -c 'trap \"\" TERM; while :; do sleep 1; done' & echo $! > \"$1\"; wait",
-                "cumo-fixture",
-            ])
-            .arg(&path);
-        let mut child = OwnedChild::spawn(&mut command).unwrap();
-        let error = child.wait(Duration::from_millis(300)).unwrap_err();
-        assert_eq!(error.kind(), io::ErrorKind::TimedOut);
-        let pid = fs::read_to_string(&path)
-            .unwrap()
-            .trim()
-            .parse::<i32>()
-            .unwrap();
-        let end = Instant::now() + Duration::from_secs(2);
-        loop {
-            let status = fs::read_to_string(format!("/proc/{pid}/stat")).unwrap_or_default();
-            if status.is_empty()
-                || status
-                    .split(") ")
-                    .nth(1)
-                    .and_then(|v| v.split_whitespace().next())
-                    == Some("Z")
-            {
-                break;
-            }
-            assert!(Instant::now() < end, "descendant survived: {status}");
-            std::thread::sleep(Duration::from_millis(10));
-        }
-        fs::remove_file(path).unwrap();
-    }
-}
 /// Exercise the actual validation CLI's SIGTERM handling with an inert Cargo double.
 pub fn contract() -> Result<(), String> {
     use std::{fs, os::unix::fs::PermissionsExt, process::Stdio};
@@ -218,4 +164,58 @@ pub fn contract() -> Result<(), String> {
     }
     println!("Passed validation CLI SIGTERM ownership and exit-code contract");
     Ok(())
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+    #[test]
+    fn status_and_output_are_preserved() {
+        let path = std::env::temp_dir().join(format!("cumo-stage-{}.log", std::process::id()));
+        let file = fs::File::create(&path).unwrap();
+        let mut command = Command::new("sh");
+        command
+            .args(["-c", "printf fixture-output; exit 7"])
+            .stdout(file);
+        let mut child = OwnedChild::spawn(&mut command).unwrap();
+        assert_eq!(child.wait(Duration::from_secs(3)).unwrap().code(), Some(7));
+        assert_eq!(fs::read_to_string(&path).unwrap(), "fixture-output");
+        fs::remove_file(path).unwrap();
+    }
+    #[test]
+    fn timeout_kills_term_ignoring_descendant() {
+        let path = std::env::temp_dir().join(format!("cumo-descendant-{}", std::process::id()));
+        let mut command = Command::new("sh");
+        command
+            .args([
+                "-c",
+                "sh -c 'trap \"\" TERM; while :; do sleep 1; done' & echo $! > \"$1\"; wait",
+                "cumo-fixture",
+            ])
+            .arg(&path);
+        let mut child = OwnedChild::spawn(&mut command).unwrap();
+        let error = child.wait(Duration::from_millis(300)).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::TimedOut);
+        let pid = fs::read_to_string(&path)
+            .unwrap()
+            .trim()
+            .parse::<i32>()
+            .unwrap();
+        let end = Instant::now() + Duration::from_secs(2);
+        loop {
+            let status = fs::read_to_string(format!("/proc/{pid}/stat")).unwrap_or_default();
+            if status.is_empty()
+                || status
+                    .split(") ")
+                    .nth(1)
+                    .and_then(|v| v.split_whitespace().next())
+                    == Some("Z")
+            {
+                break;
+            }
+            assert!(Instant::now() < end, "descendant survived: {status}");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        fs::remove_file(path).unwrap();
+    }
 }

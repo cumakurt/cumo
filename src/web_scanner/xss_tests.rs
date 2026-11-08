@@ -18,6 +18,7 @@ use std::{
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Mode {
     ExecuteData,
+    ScriptString,
     AttributeOnly,
     Escaped,
     Csp,
@@ -81,6 +82,14 @@ impl Server {
                     Mode::ExecuteData => (
                         if payload {
                             format!("<html><body><div>{value}</div></body></html>")
+                        } else {
+                            stable()
+                        },
+                        false,
+                    ),
+                    Mode::ScriptString => (
+                        if payload {
+                            format!("<html><body><script>var v=\"{value}\";</script></body></html>")
                         } else {
                             stable()
                         },
@@ -231,7 +240,7 @@ fn config(checks: usize, requests: usize) -> Config {
     }
 }
 
-fn run_fixture(mode: Mode, config: &Config) -> Report {
+fn run_fixture_with_paths(mode: Mode, config: &Config) -> (Report, Vec<String>) {
     let server = Server::new(mode);
     let report = super::run(
         server.endpoint(),
@@ -241,8 +250,11 @@ fn run_fixture(mode: Mode, config: &Config) -> Report {
         config,
         &mut || true,
     );
-    server.finish();
-    report
+    (report, server.finish())
+}
+
+fn run_fixture(mode: Mode, config: &Config) -> Report {
+    run_fixture_with_paths(mode, config).0
 }
 
 #[test]
@@ -466,6 +478,67 @@ fn reflected_payload_execution_confirms_in_the_isolated_browser() {
 }
 
 #[test]
+fn element_context_targeted_round_confirms_only_through_the_oracle() {
+    let (report, paths) = run_fixture_with_paths(Mode::ExecuteData, &config(2, 12));
+    report.validate().unwrap();
+    let values = paths
+        .iter()
+        .filter_map(|path| path.split_once('?'))
+        .filter_map(|(_, query)| query.split('&').next())
+        .filter_map(|part| part.split_once('='))
+        .map(|(_, value)| decode(value))
+        .collect::<Vec<_>>();
+    // An executable element position selects the alternative-tag family.
+    assert!(
+        values
+            .iter()
+            .any(|value| value.starts_with("<svg") || value.starts_with("<details")),
+        "expected alternative element payloads, recorded values: {values:?}"
+    );
+    let row = &report.xss.as_ref().unwrap().rows[0];
+    assert_eq!(row.context, Some(super::markup::Context::ElementMarkup));
+    assert_eq!(row.tests.len(), 2);
+    // Both alternative elements are reflected as markup and fire in the renderer, so the
+    // row is confirmed only because the oracle recorded both exact markers.
+    assert_eq!(row.oracle_observations, 2);
+    assert_eq!(row.confidence, Confidence::Confirmed);
+}
+
+#[test]
+fn script_string_reflection_selects_the_targeted_payload_shape() {
+    // The targeted round needs the two-payload budget, so ask for two checks.
+    let (report, paths) = run_fixture_with_paths(Mode::ScriptString, &config(2, 12));
+    report.validate().unwrap();
+    let values = paths
+        .iter()
+        .filter_map(|path| path.split_once('?'))
+        .filter_map(|(_, query)| query.split('&').next())
+        .filter_map(|part| part.split_once('='))
+        .map(|(_, value)| decode(value))
+        .collect::<Vec<_>>();
+    let targeted = values.iter().filter(|value| {
+        (value.starts_with("\";") || value.starts_with("';"))
+            && value.contains("cumoXss(")
+            && value.ends_with(";//")
+    });
+    // The first round only sees the legacy element/attribute shapes, which cannot execute
+    // inside a JavaScript string literal. The classified script-string context must trigger
+    // the targeted quote-breakout pair.
+    assert!(
+        targeted.count() == 2,
+        "expected both script-string payloads, recorded values: {values:?}"
+    );
+    let row = &report.xss.as_ref().unwrap().rows[0];
+    assert_eq!(row.context, Some(super::markup::Context::ScriptString));
+    assert_eq!(row.tests.len(), 2);
+    // The fixture quotes the literal with double quotes, so only the double-quote breakout
+    // fires. Confirmation needs BOTH independent oracle markers; reflection and a single
+    // marker always stay unconfirmed.
+    assert!(row.oracle_observations <= 1);
+    assert_ne!(row.confidence, Confidence::Confirmed);
+}
+
+#[test]
 fn dom_execution_without_server_reflection_confirms() {
     let report = run_fixture(Mode::Dom, &config(1, 12));
     report.validate().unwrap();
@@ -496,7 +569,10 @@ fn attribute_only_reflection_is_unconfirmed() {
     let xss = report.xss.as_ref().unwrap();
     assert_eq!(xss.confirmed, 0);
     let row = &xss.rows[0];
-    assert_eq!(row.outcome, Outcome::Reflected);
+    // The added quote/attribute context detail makes both reflected payload positions
+    // classify as executable attribute values; with only the breakout marker firing this is
+    // now the one-of-two `partial_execution` near-miss rather than the generic `reflected`.
+    assert_eq!(row.outcome, Outcome::PartialExecution);
     assert_eq!(row.confidence, Confidence::Unconfirmed);
     assert_eq!(row.oracle_observations, 1);
 }
