@@ -9,7 +9,7 @@ use super::*;
 use std::io::{Read, Write};
 use std::net::TcpListener;
 use std::sync::{
-    Arc,
+    Arc, Mutex,
     atomic::{AtomicBool, AtomicU64, Ordering},
 };
 use std::thread;
@@ -45,17 +45,29 @@ fn dynamic_marker(counter: u64) -> String {
 struct Fixture {
     address: std::net::SocketAddr,
     done: Arc<AtomicBool>,
+    requests: Arc<Mutex<Vec<(String, String)>>>,
     worker: Option<thread::JoinHandle<Vec<String>>>,
 }
 
 impl Fixture {
     fn new() -> Self {
+        Self::server(false)
+    }
+
+    /// A fixture whose root page links to `/sub/` and serves a backup under it.
+    fn with_sub() -> Self {
+        Self::server(true)
+    }
+
+    fn server(sub_surface: bool) -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         listener.set_nonblocking(true).unwrap();
         let address = listener.local_addr().unwrap();
         let done = Arc::new(AtomicBool::new(false));
         let stop = done.clone();
         let counter = Arc::new(AtomicU64::new(0));
+        let requests = Arc::new(Mutex::new(Vec::new()));
+        let recorded = requests.clone();
         let worker = thread::spawn(move || {
             let deadline = Instant::now() + Duration::from_secs(60);
             let mut paths = Vec::new();
@@ -76,22 +88,30 @@ impl Fixture {
                     bytes.extend(byte);
                 }
                 let request = String::from_utf8_lossy(&bytes);
-                let path = request
-                    .lines()
-                    .next()
-                    .and_then(|line| line.split_whitespace().nth(1))
-                    .unwrap_or("/")
-                    .to_owned();
+                let mut line = request.lines().next().unwrap_or("").split_whitespace();
+                let method = line.next().unwrap_or("GET").to_owned();
+                let path = line.next().unwrap_or("/").to_owned();
                 paths.push(path.clone());
+                recorded.lock().unwrap().push((method, path.clone()));
 
                 let route = path.split('?').next().unwrap_or("/");
+                let root_body: &[u8] = if sub_surface {
+                    b"<html><title>root</title><a href=\"/sub/\">sub</a></html>"
+                } else {
+                    b"<html><title>root</title></html>"
+                };
                 let (status, content_type, body, location) = match route {
-                    "/" => (
+                    "/" => (200, "text/html", root_body.to_vec(), None),
+                    "/config.json" => (200, "text/plain", Vec::new(), None),
+                    "/config.yml" => (403, "text/plain", b"forbidden".to_vec(), None),
+                    "/.htpasswd" => (401, "text/plain", b"auth required".to_vec(), None),
+                    "/sub/" => (
                         200,
                         "text/html",
-                        b"<html><title>root</title></html>".to_vec(),
+                        b"<html><title>sub</title></html>".to_vec(),
                         None,
                     ),
+                    "/sub/config.php.bak" => (200, "text/plain", php_body(), None),
                     "/app/config.php.bak" => (200, "text/plain", php_body(), None),
                     "/backup.zip" => (
                         200,
@@ -136,6 +156,7 @@ impl Fixture {
         Self {
             address,
             done,
+            requests,
             worker: Some(worker),
         }
     }
@@ -151,6 +172,10 @@ impl Fixture {
 
     fn run(&self, seed: &str, config: &Config) -> Report {
         run(self.endpoint(), seed, false, "", config, &mut || true)
+    }
+
+    fn requests(&self) -> Vec<(String, String)> {
+        self.requests.lock().unwrap().clone()
     }
 
     fn finish(mut self) -> Vec<String> {
@@ -172,8 +197,8 @@ fn scan_config() -> Config {
     Config {
         enabled: true,
         sensitive_checks: true,
-        max_pages: 90,
-        max_requests: 90,
+        max_pages: 400,
+        max_requests: 400,
         max_bytes: 1048576,
         max_seconds: 60,
         ..Default::default()
@@ -187,6 +212,14 @@ fn finding<'a>(report: &'a Report, url: &str) -> Option<&'a sensitive::Finding> 
         .findings
         .iter()
         .find(|finding| finding.url == url)
+}
+
+fn methods_for(requests: &[(String, String)], path: &str) -> Vec<String> {
+    requests
+        .iter()
+        .filter(|(_, recorded)| recorded == path)
+        .map(|(method, _)| method.clone())
+        .collect()
 }
 
 fn stable_controls(status: u16, content_type: &str, body: &[u8]) -> soft404::Controls {
@@ -432,4 +465,116 @@ fn evidence_redacts_location_query_and_credentials() {
     assert!(!location.contains("pass"));
     assert!(!location.contains('?'));
     assert!(!location.contains('#'));
+}
+
+#[test]
+fn native_sensitive_checks_probe_head_first_and_never_confirm_a_head_only_200() {
+    let fixture = Fixture::new();
+    let config = Config {
+        enabled: true,
+        sensitive_checks: true,
+        max_pages: 300,
+        max_requests: 300,
+        max_bytes: 1048576,
+        max_seconds: 60,
+        ..Default::default()
+    };
+    let report = fixture.run("/", &config);
+    let requests = fixture.requests();
+    fixture.finish();
+    report.validate().expect("report contract");
+
+    // 2xx: HEAD is inconclusive, so the GET body confirms the archive.
+    assert_eq!(methods_for(&requests, "/backup.zip"), ["HEAD", "GET"]);
+    let archive = finding(&report, "/backup.zip").expect("confirmed archive");
+    assert_eq!(archive.confidence, sensitive::Confidence::Confirmed);
+
+    // A HEAD-only 200 is never returned for classification: both requests run
+    // but the empty GET body cannot confirm anything.
+    assert_eq!(methods_for(&requests, "/config.json"), ["HEAD", "GET"]);
+    assert!(finding(&report, "/config.json").is_none());
+
+    // Conclusive non-2xx statuses are classified from HEAD without a GET.
+    assert_eq!(methods_for(&requests, "/config.yml"), ["HEAD"]);
+    assert_eq!(methods_for(&requests, "/.htpasswd"), ["HEAD"]);
+    assert_eq!(methods_for(&requests, "/www.zip"), ["HEAD"]);
+    let restricted = finding(&report, "/config.yml").expect("403 from HEAD");
+    assert_eq!(restricted.detection, sensitive::Detection::AccessControl);
+    assert_eq!(restricted.evidence.status, 403);
+    let auth = finding(&report, "/.htpasswd").expect("401 from HEAD");
+    assert_eq!(auth.detection, sensitive::Detection::AccessControl);
+
+    // Ordinary prefetched/page jobs keep the GET-only path.
+    let root = methods_for(&requests, "/");
+    assert!(
+        root.contains(&"GET".to_owned()),
+        "root was not fetched: {root:?}"
+    );
+    assert!(
+        !root.contains(&"HEAD".to_owned()),
+        "page used HEAD: {root:?}"
+    );
+}
+
+#[test]
+fn observed_surface_reseed_recovers_a_candidate_under_a_discovered_directory_once() {
+    let fixture = Fixture::with_sub();
+    let config = Config {
+        enabled: true,
+        sensitive_checks: true,
+        max_pages: 300,
+        max_requests: 300,
+        max_bytes: 1048576,
+        max_seconds: 60,
+        ..Default::default()
+    };
+    let report = fixture.run("/", &config);
+    let requests = fixture.requests();
+    let paths = fixture.finish();
+    report.validate().expect("report contract");
+
+    // The crawl discovered `/sub/`; the single reseed pass then generated and
+    // tested `/sub/config.php.bak` with HEAD followed by GET.
+    assert!(paths.iter().any(|path| path == "/sub/"));
+    assert_eq!(
+        methods_for(&requests, "/sub/config.php.bak"),
+        ["HEAD", "GET"],
+        "reseed candidate was requested more than once: {requests:?}"
+    );
+    let backup = finding(&report, "/sub/config.php.bak").expect("reseed finding");
+    assert_eq!(backup.class, sensitive::Class::Backup);
+    // The seed pass already consumed all eight per-directory control slots, so
+    // the reseed is classified without controls and cannot claim `confirmed`.
+    assert_eq!(backup.soft404, soft404::Verdict::Unknown);
+    assert_eq!(backup.confidence, sensitive::Confidence::Low);
+
+    // The pass is bounded: the discovered page itself is requested exactly once
+    // and no runaway generation happens on later empty-frontier iterations.
+    assert_eq!(
+        paths.iter().filter(|path| *path == "/sub/").count(),
+        1,
+        "unexpected repeat crawl of /sub/: {paths:?}"
+    );
+}
+
+#[test]
+fn observed_surface_reseed_is_disabled_when_sensitive_checks_are_off() {
+    let fixture = Fixture::with_sub();
+    let config = Config {
+        enabled: true,
+        sensitive_checks: false,
+        max_pages: 60,
+        max_requests: 60,
+        max_bytes: 262144,
+        max_seconds: 30,
+        ..Default::default()
+    };
+    let report = fixture.run("/", &config);
+    let paths = fixture.finish();
+    assert!(report.sensitive.is_none());
+    assert!(paths.iter().any(|path| path == "/sub/"));
+    assert!(
+        paths.iter().all(|path| path != "/sub/config.php.bak"),
+        "reseed ran with sensitive checks disabled: {paths:?}"
+    );
 }

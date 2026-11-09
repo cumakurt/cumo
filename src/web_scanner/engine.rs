@@ -160,6 +160,12 @@ const MAX_MONGO_INPUTS: usize = 4;
 const MAX_SENSITIVE_CONTROL_DIRECTORIES: usize = 8;
 /// Two nonce controls are requested per directory.
 const SENSITIVE_CONTROLS_PER_DIRECTORY: usize = 2;
+/// Maximum observed directories folded into the one post-crawl reseed pass.
+const MAX_RESEED_DIRECTORIES: usize = 32;
+/// Maximum observed file stems folded into the one post-crawl reseed pass.
+const MAX_RESEED_STEMS: usize = 8;
+/// Maximum candidates admitted by the post-crawl reseed pass.
+const MAX_RESEED_CANDIDATES: usize = 64;
 
 /// Mutable sensitive-discovery accounting carried through one engine run.
 #[derive(Default)]
@@ -177,6 +183,10 @@ struct SensitiveState {
     unstable_controls: bool,
     incomplete: bool,
     suppressed_omitted: usize,
+    /// Directories already used for candidate generation or controls.
+    seeded_directories: std::collections::BTreeSet<String>,
+    /// The observed-surface reseed pass runs at most once per scan.
+    reseed_done: bool,
 }
 
 impl SensitiveState {
@@ -865,6 +875,31 @@ impl State<'_> {
             }
             Ok(response)
         } else {
+            // Native path only: a sensitive candidate gets one HEAD probe first so
+            // conclusive non-2xx/non-3xx statuses (404/410/401/403 and similar) are
+            // classified without a GET. A 2xx/3xx HEAD is inconclusive about the
+            // body, so the normal GET still decides content confirmation. A HEAD-only
+            // 200 is never returned and therefore can never become a finding.
+            // Prefetched and session (transport) responses keep the GET-only path.
+            if job.kind == Kind::Sensitive {
+                self.report.requests += 1;
+                // A transport, deadline or cancellation failure still counts as a
+                // request; the normal GET path is attempted either way.
+                if let Ok(response) = crate::native_http::workflow_resource(
+                    endpoint, &job.path, "HEAD", deadline, active,
+                ) {
+                    if (200..400).contains(&response.status) {
+                        // A GET follows; account the HEAD bytes separately because
+                        // only the returned GET response is accounted by the caller.
+                        self.report.bytes += response.collected_bytes;
+                    } else {
+                        if self.config.retain_http_evidence {
+                            super::http_evidence::record(&mut self.report, &job.path, &response);
+                        }
+                        return Ok(response);
+                    }
+                }
+            }
             self.report.requests += 1;
             fetch_resource(
                 &mut self.report,
@@ -1095,6 +1130,13 @@ impl State<'_> {
         }
         control_directories.truncate(MAX_SENSITIVE_CONTROL_DIRECTORIES);
         let control_requests = control_directories.len() * SENSITIVE_CONTROLS_PER_DIRECTORY;
+        // Every directory touched by this pass is recorded so the later observed-
+        // surface reseed never regenerates the same candidates.
+        let seeded_directories = directories
+            .iter()
+            .cloned()
+            .chain(control_directories.iter().cloned())
+            .collect();
 
         let budget_requests = if self.config.full_site {
             self.config.budget.max_requests
@@ -1116,6 +1158,7 @@ impl State<'_> {
         let mut state = SensitiveState {
             generated: stats.generated,
             generation_omitted: stats.omitted,
+            seeded_directories,
             ..Default::default()
         };
         if stats.omitted > 0 {
@@ -1172,6 +1215,208 @@ impl State<'_> {
             }
         }
         self.sensitive = Some(state);
+    }
+
+    /// Fold directories and file stems observed by the crawl into one bounded
+    /// second candidate pass. It runs at most once per scan, so an empty frontier
+    /// cannot cause unbounded regeneration.
+    fn reseed_sensitive_from_observed(&mut self, host: &str) -> bool {
+        let Some(mut state) = self.sensitive.take() else {
+            return false;
+        };
+        state.reseed_done = true;
+        let admitted = self.reseed_sensitive_pass(&mut state, host);
+        self.sensitive = Some(state);
+        admitted
+    }
+
+    fn reseed_sensitive_pass(&mut self, state: &mut SensitiveState, host: &str) -> bool {
+        let mut observed = BTreeSet::new();
+        for path in self
+            .report
+            .pages
+            .iter()
+            .map(|page| page.path.as_str())
+            .chain(
+                self.report
+                    .surfaces
+                    .iter()
+                    .map(|surface| surface.path.as_str()),
+            )
+        {
+            if observed.len() >= MAX_RESEED_DIRECTORIES {
+                break;
+            }
+            let route = path.split('?').next().unwrap_or(path);
+            let directory = sensitive_candidate_directory(route);
+            // Redacted identifiers are not real paths and must never be probed.
+            if directory.contains(['{', '}']) || !sensitive_in_scope(&directory, &self.scope.root) {
+                continue;
+            }
+            observed.insert(directory);
+        }
+        let new_directories = observed
+            .difference(&state.seeded_directories)
+            .take(MAX_RESEED_DIRECTORIES)
+            .cloned()
+            .collect::<Vec<_>>();
+        if new_directories.is_empty() {
+            return false;
+        }
+
+        let mut stems = Vec::new();
+        for page in &self.report.pages {
+            if stems.len() >= MAX_RESEED_STEMS {
+                break;
+            }
+            let route = page.path.split('?').next().unwrap_or(&page.path);
+            if route.contains(['{', '}']) {
+                continue;
+            }
+            let name = route.trim_end_matches('/').rsplit('/').next().unwrap_or("");
+            if !name.contains('.') {
+                continue;
+            }
+            if let Some(stem) = sensitive_file_stem(route)
+                && !stems.contains(&stem)
+            {
+                stems.push(stem);
+            }
+        }
+        let host_tokens = sensitive_host_tokens(host);
+
+        // Reserve a share of the remaining request budget for per-directory
+        // controls, then clamp the candidate pass to the hard reseed ceiling.
+        let budget_requests = if self.config.full_site {
+            self.config.budget.max_requests
+        } else {
+            self.config.max_requests
+        };
+        let available = budget_requests.saturating_sub(self.report.requests);
+        let control_capacity = MAX_SENSITIVE_CONTROL_DIRECTORIES
+            .saturating_sub(state.controls.len())
+            .min((available / 3) / SENSITIVE_CONTROLS_PER_DIRECTORY);
+        let reserved_controls = control_capacity * SENSITIVE_CONTROLS_PER_DIRECTORY;
+        let candidate_limit =
+            MAX_RESEED_CANDIDATES.min(available.saturating_sub(reserved_controls));
+        if candidate_limit == 0 {
+            state.incomplete = true;
+            limit(
+                &mut self.report,
+                "Observed-surface sensitive reseed skipped: request budget exhausted",
+            );
+            return false;
+        }
+
+        let defaults = sensitive::Limits::default();
+        let mut selected = Vec::new();
+        let mut seen_paths = BTreeSet::new();
+        let mut generation_omitted = 0usize;
+        let mut truncated = false;
+        let directory_count = new_directories.len();
+        for (index, directory) in new_directories.iter().enumerate() {
+            let remaining = candidate_limit.saturating_sub(selected.len());
+            if remaining == 0 {
+                truncated = true;
+                break;
+            }
+            // Split the pass budget across the remaining directories so the first
+            // observed directory cannot starve the rest of the pass.
+            let share = remaining.div_ceil(directory_count - index).max(1);
+            let limits = sensitive::Limits {
+                max_candidates: share,
+                ..defaults
+            };
+            let (candidates, stats) =
+                sensitive::generate(directory, &new_directories, &stems, &host_tokens, limits);
+            generation_omitted += stats.omitted;
+            if stats.omitted > 0 {
+                truncated = true;
+            }
+            for candidate in candidates {
+                // Each pass joins the shared corpus to its seed directory and
+                // root; keep only candidates under the directory being seeded so
+                // the earlier seed pass is never duplicated.
+                if !candidate.path.starts_with(directory.as_str())
+                    || !seen_paths.insert(candidate.path.clone())
+                {
+                    continue;
+                }
+                selected.push(candidate);
+            }
+        }
+        if selected.is_empty() {
+            return false;
+        }
+        if truncated {
+            state.incomplete = true;
+            limit(
+                &mut self.report,
+                "Observed-surface sensitive reseed was truncated by candidate or per-directory bounds",
+            );
+        }
+
+        let mut control_directories = Vec::new();
+        for candidate in &selected {
+            let directory = sensitive_candidate_directory(&candidate.path);
+            if directory.contains(['{', '}'])
+                || !sensitive_in_scope(&directory, &self.scope.root)
+                || state.controls.contains_key(&directory)
+                || control_directories.contains(&directory)
+            {
+                continue;
+            }
+            if control_directories.len() >= control_capacity {
+                state.incomplete = true;
+                limit(
+                    &mut self.report,
+                    "Soft-404 control directory limit reached during observed-surface reseed; remaining directories are classified without controls",
+                );
+                break;
+            }
+            control_directories.push(directory);
+        }
+
+        let nonce = crate::operations::id("sensitive");
+        for directory in &control_directories {
+            state
+                .controls
+                .insert(directory.clone(), soft404::Controls::default());
+            for index in 0..SENSITIVE_CONTROLS_PER_DIRECTORY {
+                let path = format!("{directory}.cumo-absent-{nonce}-{index}");
+                match self.prefix(path, Kind::SensitiveControl) {
+                    Some(job) => self.frontier.queue.push_back(job),
+                    None => {
+                        state.control_failures += 1;
+                        state.incomplete = true;
+                    }
+                }
+            }
+        }
+
+        let admitted_before = state.admitted;
+        state.generated += selected.len();
+        state.generation_omitted += generation_omitted;
+        state
+            .seeded_directories
+            .extend(new_directories.iter().cloned());
+        for candidate in selected {
+            let before = self.frontier.queue.len();
+            self.frontier.offer(
+                candidate.path,
+                1,
+                "sensitive",
+                Kind::Sensitive,
+                self.config,
+                &mut self.report.coverage,
+            );
+            if self.frontier.queue.len() > before {
+                state.admitted += 1;
+            } else {
+                state.incomplete = true;
+            }
+        }
+        state.admitted > admitted_before
     }
 
     /// Classify one sensitive candidate response and append a finding or a
@@ -7543,7 +7788,28 @@ pub(super) fn run_with_runtime<'a>(
     let deadline = runtime.deadline;
     let mut cadence = Instant::now();
     let mut next_verification = 1;
-    while let Some(mut job) = state.frontier.queue.pop_front() {
+    loop {
+        let Some(mut job) = state.frontier.queue.pop_front() else {
+            if !active() {
+                state.report.status = "cancelled".into();
+                break;
+            }
+            if Instant::now() >= deadline {
+                break;
+            }
+            // Run the observed-surface sensitive reseed exactly once, after the
+            // crawl has had a chance to discover new directories.
+            if config.sensitive_checks
+                && state
+                    .sensitive
+                    .as_ref()
+                    .is_some_and(|sensitive| !sensitive.reseed_done)
+                && state.reseed_sensitive_from_observed(endpoint.host)
+            {
+                continue;
+            }
+            break;
+        };
         if config.browser.enabled && !config.full_site && job.kind == Kind::Page {
             state.frontier.queue.push_front(job);
             break;
