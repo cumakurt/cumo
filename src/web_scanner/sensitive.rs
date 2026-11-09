@@ -54,6 +54,9 @@ pub enum Detection {
     Redirect,
     AccessControl,
     HtmlCandidate,
+    /// The response itself renders a browsable directory index. This is the
+    /// disclosed behaviour; it never claims that a listed entry is sensitive.
+    DirectoryListing,
 }
 
 /// Confidence of a finding. `confirmed` requires a plausible non-HTML content
@@ -355,6 +358,124 @@ impl GenerationStats {
             per_class,
         }
     }
+}
+
+/// Maximum bytes of a response inspected for a directory index.
+const LISTING_SCAN_BYTES: usize = 64 * 1024;
+/// Maximum `href` values considered from one directory index.
+const LISTING_MAX_ENTRIES: usize = 64;
+/// Maximum accepted length of one `href` value.
+const LISTING_MAX_HREF: usize = 512;
+
+/// Detect a browsable directory index and return its same-origin `href` entries.
+///
+/// A response is only treated as an index when a known index marker is present
+/// *and* at least three distinct same-origin entries are advertised, one of
+/// which is a parent link. Ordinary error and soft-404 pages therefore never
+/// match: they carry no index marker, and a lone "back" link is not enough.
+/// The result is bounded and preserves document order; absolute cross-origin
+/// links and scheme-bearing values are discarded. The caller still decides
+/// scope, policy and budget for every returned reference.
+pub fn directory_listing(body: &[u8]) -> Option<Vec<String>> {
+    let scan = &body[..body.len().min(LISTING_SCAN_BYTES)];
+    let text = std::str::from_utf8(scan).ok()?;
+    let folded = text.to_ascii_lowercase();
+    if !["index of /", "listing directory", "directory listing for"]
+        .iter()
+        .any(|marker| folded.contains(marker))
+    {
+        return None;
+    }
+    let values = href_values(text, LISTING_MAX_ENTRIES)?;
+    let mut unique = BTreeSet::new();
+    let mut entries = Vec::new();
+    let mut parent = false;
+    for value in values {
+        if !same_origin_reference(&value) || !unique.insert(value.clone()) {
+            continue;
+        }
+        if value == "." || value == ".." || value.ends_with("/..") {
+            parent = true;
+        }
+        entries.push(value);
+    }
+    (parent && entries.len() >= 3).then_some(entries)
+}
+
+/// A reference is same-origin when it is relative or root-relative. Scheme
+/// values (`javascript:`, `mailto:`, protocol-relative URLs) are discarded.
+fn same_origin_reference(value: &str) -> bool {
+    !value.is_empty()
+        && !value.starts_with("//")
+        && !value.to_ascii_lowercase().starts_with("http:")
+        && !value.to_ascii_lowercase().starts_with("https:")
+        && value
+            .split('/')
+            .next()
+            .is_none_or(|first| !first.contains(':'))
+}
+
+/// Extract quoted `href` attribute values with a bounded, non-recursive scan.
+/// Only `href` followed by `=` in an attribute position is considered; the
+/// detector never builds a full DOM or evaluates markup.
+fn href_values(text: &str, max_entries: usize) -> Option<Vec<String>> {
+    let lower = text.to_ascii_lowercase();
+    let mut values = Vec::new();
+    let mut at = 0usize;
+    while values.len() < max_entries {
+        let Some(offset) = lower[at..].find("href") else {
+            break;
+        };
+        let start = at + offset;
+        at = start + "href".len();
+        // The bracket before the attribute name must be a tag or whitespace.
+        if start > 0
+            && !matches!(
+                lower.as_bytes()[start - 1],
+                b' ' | b'\t' | b'\r' | b'\n' | b'<'
+            )
+        {
+            continue;
+        }
+        let mut cursor = at;
+        while lower
+            .as_bytes()
+            .get(cursor)
+            .is_some_and(u8::is_ascii_whitespace)
+        {
+            cursor += 1;
+        }
+        if lower.as_bytes().get(cursor) != Some(&b'=') {
+            continue;
+        }
+        cursor += 1;
+        while lower
+            .as_bytes()
+            .get(cursor)
+            .is_some_and(u8::is_ascii_whitespace)
+        {
+            cursor += 1;
+        }
+        let Some(quote) = lower.as_bytes().get(cursor).copied() else {
+            break;
+        };
+        if !matches!(quote, b'"' | b'\'') {
+            continue;
+        }
+        cursor += 1;
+        let Some(end) = lower[cursor..]
+            .find(quote as char)
+            .and_then(|offset| offset.checked_add(cursor))
+        else {
+            break;
+        };
+        let value = &text[cursor..end];
+        if value.len() <= LISTING_MAX_HREF && value.bytes().all(|byte| byte.is_ascii_graphic()) {
+            values.push(value.to_owned());
+        }
+        at = end + 1;
+    }
+    Some(values)
 }
 
 /// Generate a bounded, deduplicated and deterministic candidate corpus.
@@ -1098,6 +1219,55 @@ mod tests {
             serde_json::from_str::<GenerationStats>(&encoded).unwrap(),
             stats
         );
+    }
+
+    #[test]
+    fn directory_index_is_detected_with_a_parent_link_and_entries() {
+        let listing = br#"<html><head><title>listing directory /ftp</title></head>
+            <body><h1>listing directory /ftp</h1><ul>
+            <li><a href=".">parent</a></li>
+            <li><a href="ftp/package.json.bak">package</a></li>
+            <li><a href="ftp/incident-support.kdbx">keepass</a></li>
+            <li><a href="https://elsewhere.test/x">external</a></li>
+            </ul></body></html>"#;
+        let entries = directory_listing(listing).expect("directory index");
+        assert_eq!(
+            entries.len(),
+            3,
+            "external entries are discarded: {entries:?}"
+        );
+        assert!(entries.contains(&".".to_string()));
+        assert!(entries.contains(&"ftp/package.json.bak".to_string()));
+    }
+
+    #[test]
+    fn ordinary_error_and_spa_pages_never_match_the_listing_detector() {
+        let error = br#"<html><head><title>Error: not found</title></head>
+            <body><a href="/">home</a></body></html>"#;
+        assert_eq!(directory_listing(error), None);
+        // The index marker alone, without the required entries, is not enough.
+        let marker_only = br#"<html><title>index of /</title><a href="/">home</a></html>"#;
+        assert_eq!(directory_listing(marker_only), None);
+        // Many links without an index marker are a normal page, not an index.
+        let links_only = br#"<html><title>Welcome</title>
+            <a href="/a">a</a><a href="/b">b</a><a href="/c">c</a>
+            </html>"#;
+        assert_eq!(directory_listing(links_only), None);
+        // An index marker in an inline script is not a rendered index.
+        let script = br#"<html><script>var x = "index of /";</script>
+            <body><a href="/a">a</a><a href="/b">b</a><a href="/c">c</a></body></html>"#;
+        assert_eq!(directory_listing(script), None);
+    }
+
+    #[test]
+    fn listing_extraction_is_bounded_and_invalid_utf8_is_rejected() {
+        let mut listing = String::from("<title>Index of /</title><a href='.'>up</a>");
+        for index in 0..LISTING_MAX_ENTRIES + 10 {
+            listing.push_str(&format!("<a href='file-{index}'>f</a>"));
+        }
+        let entries = directory_listing(listing.as_bytes()).expect("bounded index");
+        assert_eq!(entries.len(), LISTING_MAX_ENTRIES);
+        assert_eq!(directory_listing(&[0xff, 0xfe]), None);
     }
 
     #[test]

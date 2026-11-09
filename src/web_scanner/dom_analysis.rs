@@ -91,6 +91,29 @@ pub fn analyze_bytes(input: &[u8]) -> Result<DomAnalysis, AnalysisError> {
     analyze(input)
 }
 
+/// Analyse at most [`MAX_INPUT_BYTES`] leading bytes of a possibly larger document.
+///
+/// Large JavaScript bundles are common and would otherwise be skipped entirely by
+/// [`analyze_bytes`]. This entry point keeps the same bounds but truncates instead
+/// of rejecting, setting [`DomAnalysis::truncated`] so a partial analysis can never
+/// be mistaken for full-document coverage. The cut always falls on a UTF-8
+/// character boundary; invalid UTF-8 anywhere in the prefix is still rejected.
+pub fn analyze_bytes_bounded(input: &[u8]) -> Result<DomAnalysis, AnalysisError> {
+    if input.len() <= MAX_INPUT_BYTES {
+        return analyze_bytes(input);
+    }
+    let mut end = MAX_INPUT_BYTES;
+    while end > 0 {
+        if let Ok(text) = std::str::from_utf8(&input[..end]) {
+            let mut analysis = analyze_text(text);
+            analysis.truncated = true;
+            return Ok(analysis);
+        }
+        end -= 1;
+    }
+    Err(AnalysisError::InvalidUtf8)
+}
+
 fn analyze_text(input: &str) -> DomAnalysis {
     let (blocks, mut truncated) = script_blocks(input);
     let mut hints = BTreeSet::new();
@@ -389,6 +412,24 @@ mod tests {
             .map(|hint| (&hint.source, &hint.sink, hint.block_index))
             .collect::<BTreeSet<_>>();
         assert_eq!(unique.len(), analysis.hints.len());
+    }
+
+    #[test]
+    fn bounded_analysis_truncates_large_bundles_instead_of_skipping_them() {
+        let mut bundle = String::from("var sink = location.hash; element.innerHTML = sink;");
+        bundle.push_str(&"a".repeat(MAX_INPUT_BYTES));
+        let analysis = analyze_bytes_bounded(bundle.as_bytes()).expect("bounded bundle");
+        assert!(analysis.truncated);
+        assert!(analysis.hints.contains(&DomHint {
+            source: "location.hash".into(),
+            sink: "innerHTML".into(),
+            block_index: 0,
+            confidence: HINT_CONFIDENCE.into(),
+        }));
+        assert_eq!(
+            analyze_bytes_bounded(&[0xff, 0xfe]),
+            Err(AnalysisError::InvalidUtf8)
+        );
     }
 
     #[test]

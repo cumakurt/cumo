@@ -415,10 +415,9 @@ fn status_and_redirect_semantics_are_classified_without_following() {
         None,
         &not_found_controls,
     );
-    let html = html.classification.expect("html candidate");
-    assert_eq!(html.detection, sensitive::Detection::HtmlCandidate);
-    assert_eq!(html.confidence, sensitive::Confidence::Low);
-    assert!(!html.confirmed_content);
+    // A non-empty 200 HTML body is indistinguishable from a catch-all SPA/404
+    // page; reporting it produced false positives, so it is left unassessed.
+    assert!(html.classification.is_none());
 
     let empty = engine::sensitive_decision(200, "text/html", &[], true, None, &not_found_controls);
     assert!(empty.classification.is_none());
@@ -462,9 +461,14 @@ fn unstable_controls_never_confirm_an_html_candidate() {
         &controls,
     );
     assert_eq!(decision.verdict, soft404::Verdict::Unknown);
-    let classification = decision.classification.expect("low-confidence candidate");
-    assert_eq!(classification.confidence, sensitive::Confidence::Low);
-    assert!(!classification.confirmed_content);
+    // Without stable controls an HTML body is indistinguishable from a
+    // catch-all SPA/404 page; reporting it as a low-confidence file produced
+    // false positives. Only a rendered directory index (handled separately)
+    // may confirm without controls.
+    assert!(
+        decision.classification.is_none(),
+        "unstable controls must not classify an HTML candidate as a sensitive file"
+    );
 }
 
 #[test]

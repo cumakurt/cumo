@@ -62,6 +62,22 @@ pub(crate) fn valid_session_request(path: &str) -> bool {
         && crate::web_sessions::valid_path(path.split('?').next().unwrap_or(""))
 }
 
+/// Per-page retained-body bound used by report validation.
+///
+/// The bound follows the ceiling the engine actually applied when fetching that
+/// job: whole-site and browser scans allow the full crawl ceiling, script assets
+/// use the asset ceiling, and sensitive candidates use the ordinary document
+/// ceiling. All other bounded documents keep the smaller historical bound.
+fn page_byte_limit(full_site: bool, kind: &Kind, version: u8, browser: bool) -> usize {
+    if full_site || *kind == Kind::Asset || (version >= 4 && browser) {
+        2 * 1024 * 1024
+    } else if matches!(kind, Kind::Sensitive | Kind::SensitiveControl) {
+        1024 * 1024
+    } else {
+        32768
+    }
+}
+
 /// Internal safety ceilings for the no-limit web scan launcher.
 ///
 /// These are not operator inputs: normal scans keep the smaller defaults in
@@ -1575,11 +1591,15 @@ impl Report {
                     .as_u64()
                     .is_none_or(|n| !self.full_site && n > MAX_BYTES_CEILING as u64)
             })
-        }) || self
-            .pages
-            .iter()
-            .any(|page| page.bytes > crate::native_http::CRAWL_BODY_LIMIT)
-        {
+        }) || self.pages.iter().any(|page| {
+            page.bytes
+                > page_byte_limit(
+                    self.full_site,
+                    &page.kind,
+                    self.version,
+                    self.browser.is_some(),
+                )
+        }) {
             return Err("Invalid discovery counters or response byte size".into());
         }
         let mut locations = BTreeSet::new();
@@ -1654,7 +1674,13 @@ impl Report {
                 || !(200..=599).contains(&page.status)
                 || page.media_type.len() > 100
                 || (!self.full_site && page.depth > MAX_DEPTH_CEILING)
-                || page.bytes > crate::native_http::CRAWL_BODY_LIMIT
+                || page.bytes
+                    > page_byte_limit(
+                        self.full_site,
+                        &page.kind,
+                        self.version,
+                        self.browser.is_some(),
+                    )
                 || page.body_complete != page.body_hash.is_some()
                 || (!page.body_complete
                     && page.bytes != 0
@@ -2895,6 +2921,8 @@ mod nosql_tests;
 mod command_tests;
 #[cfg(test)]
 mod crlf_tests;
+#[cfg(test)]
+mod juice_shop_live_tests;
 #[cfg(test)]
 mod ldap_tests;
 #[cfg(test)]

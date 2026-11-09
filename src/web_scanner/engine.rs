@@ -94,7 +94,7 @@ fn is_dom_document(media: &str) -> bool {
 /// Attach bounded static source→sink hints. Only short labels are retained; script bodies are
 /// dropped after analysis. Hints are informational and never confirm a vulnerability.
 fn record_dom_hints(report: &mut Report, body: &[u8]) {
-    let Ok(analysis) = super::dom_analysis::analyze_bytes(body) else {
+    let Ok(analysis) = super::dom_analysis::analyze_bytes_bounded(body) else {
         return;
     };
     if analysis.truncated {
@@ -166,6 +166,21 @@ const MAX_RESEED_DIRECTORIES: usize = 32;
 const MAX_RESEED_STEMS: usize = 8;
 /// Maximum candidates admitted by the post-crawl reseed pass.
 const MAX_RESEED_CANDIDATES: usize = 64;
+/// Maximum robots `Disallow` paths seeded as sensitive candidates per scan.
+const MAX_ROBOTS_DISALLOW_CANDIDATES: usize = 16;
+/// Maximum directory-index links admitted as sensitive candidates per scan.
+const MAX_LISTING_LINK_CANDIDATES: usize = 16;
+
+/// Paths advertised by the target are probed even when the same robots policy
+/// excludes them: the operator explicitly enabled sensitive discovery of this
+/// target, and the advertised location is the evidence source. Ordinary crawl
+/// jobs still honour robots.
+fn robots_bypass_source(source: &str) -> bool {
+    matches!(
+        source,
+        "robots-sensitive" | "listing" | "advertised-control"
+    )
+}
 
 /// Mutable sensitive-discovery accounting carried through one engine run.
 #[derive(Default)]
@@ -216,6 +231,9 @@ pub(super) struct SensitiveClassification {
     pub(super) confidence: SensitiveConfidence,
     pub(super) access_controlled: bool,
     pub(super) confirmed_content: bool,
+    /// Same-origin links advertised by a detected directory index, used to
+    /// seed further sensitive candidates.
+    pub(super) listing_links: Option<Vec<String>>,
 }
 
 /// Apply the plan5 status, redirect and content-signature rules to one response.
@@ -253,7 +271,48 @@ pub(super) fn sensitive_decision(
         &[]
     };
     let content = super::sensitive_evidence::extract(status, &[], sample).content_signature;
-    let is_html = content == ContentSignature::Html;
+    // Trust the declared media type as well as the signature: catch-all SPA
+    // responses often start with `<!--`/`<!doctype`, which the signature
+    // detector may label XML. Any rendered HTML page is either a directory
+    // index (handled below) or a catch-all, never a confirmed sensitive file.
+    let is_html = content == ContentSignature::Html || media.eq_ignore_ascii_case("text/html");
+    // A rendered directory index is a self-evident server behaviour, not a
+    // sensitive-file signature. It is confirmed by the marker plus entry shape
+    // and therefore does not depend on soft-404 controls.
+    if (200..300).contains(&status)
+        && media == "text/html"
+        && let Some(links) = super::sensitive::directory_listing(body)
+    {
+        return SensitiveDecision {
+            verdict,
+            signature,
+            classification: Some(SensitiveClassification {
+                detection: SensitiveDetection::DirectoryListing,
+                confidence: SensitiveConfidence::Confirmed,
+                access_controlled: false,
+                confirmed_content: true,
+                listing_links: Some(links),
+            }),
+        };
+    }
+    // A rendered directory index was handled above. Every other HTML response
+    // is indistinguishable from a catch-all SPA/404 page often enough that it
+    // must stay unassessed instead of producing a sensitive-file false positive,
+    // with or without stable controls.
+    if (200..300).contains(&status) && body.is_empty() {
+        return SensitiveDecision {
+            verdict,
+            signature,
+            classification: None,
+        };
+    }
+    if is_html && (200..300).contains(&status) {
+        return SensitiveDecision {
+            verdict,
+            signature,
+            classification: None,
+        };
+    }
     let plausible = matches!(
         content,
         ContentSignature::Zip
@@ -312,6 +371,7 @@ pub(super) fn sensitive_decision(
             confirmed_content: confidence == SensitiveConfidence::Confirmed
                 && plausible
                 && !is_html,
+            listing_links: None,
         }),
     }
 }
@@ -1217,6 +1277,243 @@ impl State<'_> {
         self.sensitive = Some(state);
     }
 
+    fn sensitive_budget_remaining(&self) -> usize {
+        let budget = if self.config.full_site {
+            self.config.budget.max_requests
+        } else {
+            self.config.max_requests
+        };
+        budget.saturating_sub(self.report.requests)
+    }
+
+    /// Offer one job and move it to the front of the frontier. Front insertion
+    /// keeps explicitly advertised paths (robots, directory indexes) ahead of the
+    /// large generated corpus so a bounded scan still reaches the evidence.
+    fn queue_front_job(&mut self, path: String, source: &'static str, kind: Kind) -> bool {
+        let before = self.frontier.queue.len();
+        self.frontier.offer(
+            path,
+            1,
+            source,
+            kind,
+            self.config,
+            &mut self.report.coverage,
+        );
+        if self.frontier.queue.len() > before {
+            if let Some(job) = self.frontier.queue.pop_back() {
+                self.frontier.queue.push_front(job);
+            }
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Seed robots `Disallow` paths as sensitive candidates when both robots and
+    /// sensitive discovery are enabled. Only in-scope, policy-allowed paths are
+    /// accepted; the candidate count is bounded and every directory gets up to
+    /// two soft-404 controls first. Requests are reserved from the same scan
+    /// budget, and a candidate that cannot fit marks the section partial.
+    fn seed_robots_disallowed(&mut self, robots: &Robots) {
+        let Some(mut state) = self.sensitive.take() else {
+            return;
+        };
+        let mut paths = Vec::new();
+        let mut seen = BTreeSet::new();
+        for (allow, rule) in &robots.rules {
+            if *allow {
+                continue;
+            }
+            if paths.len() >= MAX_ROBOTS_DISALLOW_CANDIDATES {
+                state.incomplete = true;
+                limit(
+                    &mut self.report,
+                    "Robots disallow candidate limit reached; remaining advertised paths were not probed",
+                );
+                break;
+            }
+            let route = rule.split(['?', '#']).next().unwrap_or(rule);
+            let Some(path) = self.scope.resolve("/", route) else {
+                continue;
+            };
+            if path.contains('?')
+                || !scope::navigable(&path)
+                || !policy::allows(self.config, &path)
+                || !seen.insert(path.clone())
+            {
+                continue;
+            }
+            paths.push(path);
+        }
+        if paths.is_empty() {
+            self.sensitive = Some(state);
+            return;
+        }
+
+        let available = self.sensitive_budget_remaining();
+        let mut used = 0usize;
+        let mut control_dirs: Vec<String> = Vec::new();
+        let mut candidates: Vec<String> = Vec::new();
+        for path in paths {
+            let directory = sensitive_candidate_directory(&path);
+            let control_cost = if state.controls.contains_key(&directory)
+                || control_dirs.contains(&directory)
+            {
+                0
+            } else if state.controls.len() + control_dirs.len() < MAX_SENSITIVE_CONTROL_DIRECTORIES
+            {
+                SENSITIVE_CONTROLS_PER_DIRECTORY
+            } else {
+                state.incomplete = true;
+                0
+            };
+            // HEAD plus GET per candidate is the worst case; reserves are shared.
+            if used + 2 + control_cost > available {
+                state.incomplete = true;
+                limit(
+                    &mut self.report,
+                    "Robots disallow candidates were truncated by the remaining request budget",
+                );
+                break;
+            }
+            used += 2 + control_cost;
+            if control_cost > 0 {
+                control_dirs.push(directory);
+            }
+            candidates.push(path);
+        }
+        if candidates.is_empty() {
+            self.sensitive = Some(state);
+            return;
+        }
+
+        let nonce = crate::operations::id("sensitive");
+        let mut controls = Vec::new();
+        for directory in &control_dirs {
+            state
+                .controls
+                .insert(directory.clone(), soft404::Controls::default());
+            for index in 0..SENSITIVE_CONTROLS_PER_DIRECTORY {
+                controls.push(format!("{directory}.cumo-absent-{nonce}-{index}"));
+            }
+        }
+        let mut desired = controls
+            .into_iter()
+            .map(|path| (path, "advertised-control", Kind::SensitiveControl))
+            .collect::<Vec<_>>();
+        desired.extend(
+            candidates
+                .into_iter()
+                .map(|path| (path, "robots-sensitive", Kind::Sensitive)),
+        );
+        let mut admitted = 0usize;
+        for (path, source, kind) in desired.into_iter().rev() {
+            if self.queue_front_job(path, source, kind) {
+                if kind == Kind::Sensitive {
+                    admitted += 1;
+                }
+            } else {
+                state.incomplete = true;
+            }
+        }
+        state.generated += admitted;
+        self.sensitive = Some(state);
+    }
+
+    /// Seed same-origin links advertised by a detected directory index. The base
+    /// is the index route; links resolve against it exactly like crawl links,
+    /// then pass the same scope and policy gates. Bound and budget accounting
+    /// match robots-derived candidates, and new directories receive controls.
+    fn seed_listing_candidates(&mut self, base: &str, links: &[String]) {
+        let Some(mut state) = self.sensitive.take() else {
+            return;
+        };
+        let available = self.sensitive_budget_remaining();
+        let mut used = 0usize;
+        let mut control_dirs: Vec<String> = Vec::new();
+        let mut candidates: Vec<String> = Vec::new();
+        let mut seen = BTreeSet::new();
+        let mut truncated = links.len() > MAX_LISTING_LINK_CANDIDATES;
+        for reference in links.iter().take(MAX_LISTING_LINK_CANDIDATES) {
+            let Some(path) = self.scope.resolve(base, reference) else {
+                continue;
+            };
+            let directory = sensitive_candidate_directory(&path);
+            if path == base
+                || path.contains('?')
+                || !scope::navigable(&path)
+                || !policy::allows(self.config, &path)
+                || !sensitive_in_scope(&directory, &self.scope.root)
+                || !seen.insert(path.clone())
+            {
+                continue;
+            }
+            let control_cost = if state.controls.contains_key(&directory)
+                || control_dirs.contains(&directory)
+            {
+                0
+            } else if state.controls.len() + control_dirs.len() < MAX_SENSITIVE_CONTROL_DIRECTORIES
+            {
+                SENSITIVE_CONTROLS_PER_DIRECTORY
+            } else {
+                truncated = true;
+                0
+            };
+            if used + 2 + control_cost > available {
+                truncated = true;
+                break;
+            }
+            used += 2 + control_cost;
+            if control_cost > 0 {
+                control_dirs.push(directory);
+            }
+            candidates.push(path);
+        }
+        if candidates.is_empty() {
+            self.sensitive = Some(state);
+            return;
+        }
+
+        let nonce = crate::operations::id("sensitive");
+        let mut controls = Vec::new();
+        for directory in &control_dirs {
+            state
+                .controls
+                .insert(directory.clone(), soft404::Controls::default());
+            for index in 0..SENSITIVE_CONTROLS_PER_DIRECTORY {
+                controls.push(format!("{directory}.cumo-absent-{nonce}-{index}"));
+            }
+        }
+        let mut desired = controls
+            .into_iter()
+            .map(|path| (path, "advertised-control", Kind::SensitiveControl))
+            .collect::<Vec<_>>();
+        desired.extend(
+            candidates
+                .into_iter()
+                .map(|path| (path, "listing", Kind::Sensitive)),
+        );
+        let mut admitted = 0usize;
+        for (path, source, kind) in desired.into_iter().rev() {
+            if self.queue_front_job(path, source, kind) {
+                if kind == Kind::Sensitive {
+                    admitted += 1;
+                }
+            } else {
+                truncated = true;
+            }
+        }
+        state.generated += admitted;
+        if truncated {
+            state.incomplete = true;
+            limit(
+                &mut self.report,
+                "Directory-index candidates were truncated by the remaining request budget",
+            );
+        }
+        self.sensitive = Some(state);
+    }
+
     /// Fold directories and file stems observed by the crawl into one bounded
     /// second candidate pass. It runs at most once per scan, so an empty frontier
     /// cannot cause unbounded regeneration.
@@ -1486,7 +1783,11 @@ impl State<'_> {
             .map(|(name, value)| (name.clone(), value.clone()))
             .collect::<Vec<_>>();
         let evidence = super::sensitive_evidence::extract(response.status, &headers, evidence_body);
-        let class = sensitive::classify(&job.path);
+        let class = if classification.detection == SensitiveDetection::DirectoryListing {
+            sensitive::Class::Directory
+        } else {
+            sensitive::classify(&job.path)
+        };
         let risk = sensitive::risk(
             class,
             classification.access_controlled,
@@ -1497,6 +1798,7 @@ impl State<'_> {
         } else {
             "GET"
         };
+        let listing_links = classification.listing_links.clone();
         let http_exchange = super::evidence::build(method, &job.path, response);
         let finding = SensitiveFinding {
             id: sensitive_id(&job.path),
@@ -1518,6 +1820,9 @@ impl State<'_> {
             state.incomplete = true;
         }
         self.sensitive = Some(state);
+        if let Some(links) = listing_links {
+            self.seed_listing_candidates(&job.path, &links);
+        }
     }
 
     fn consume(&mut self, job: &Job, response: Response) {
@@ -1681,6 +1986,9 @@ impl State<'_> {
         } else if job.kind == Kind::Robots {
             if response.status == 200 && body_complete {
                 if let Some(robots) = Robots::parse(&response.body) {
+                    if self.config.sensitive_checks {
+                        self.seed_robots_disallowed(&robots);
+                    }
                     if self.config.discover_sitemap {
                         for url in &robots.sitemaps {
                             self.offer(&job.path, url, 0, "sitemap", Kind::Sitemap);
@@ -5660,7 +5968,11 @@ impl State<'_> {
         deadline: Instant,
         active: &mut dyn FnMut() -> bool,
     ) {
-        if !(self.config.json_body_checks || self.config.header_checks || self.config.path_checks) {
+        if !(self.config.json_body_checks
+            || self.config.header_checks
+            || self.config.path_checks
+            || self.config.sql_checks)
+        {
             return;
         }
         if !self.config.enabled
@@ -5695,6 +6007,11 @@ impl State<'_> {
                 InputProbeFamily::Markup,
                 InputProbeFamily::NoSqlMongo,
             ] {
+                // Catalog query inputs feed the SQL error-signature family only;
+                // other families mutate structured bodies and headers.
+                if probe.point.location == Location::Query && family != InputProbeFamily::SqlError {
+                    continue;
+                }
                 if family == InputProbeFamily::NoSqlMongo {
                     if !self.config.nosql_mongo_checks
                         || probe.point.location != Location::Json
@@ -7080,6 +7397,47 @@ fn derive_input_probes(config: &Config, scope: &scope::Scope) -> (Vec<DerivedInp
                     });
                 }
             }
+            // Catalog query parameters feed the existing SQL error-signature
+            // family through the same baseline/control and two-marker
+            // confirmation as discovered query inputs. Only GET operations are
+            // used because the query builder appends to the canonical route.
+            if config.sql_checks {
+                for input in &operation.inputs {
+                    if input.location != "query" {
+                        continue;
+                    }
+                    if operation.method != "GET" {
+                        omitted += 1;
+                        continue;
+                    }
+                    let point = InputPoint {
+                        id: input_probe_id(
+                            &operation.method,
+                            &base_path,
+                            Location::Query,
+                            &input.name,
+                        ),
+                        location: Location::Query,
+                        name: input.name.clone(),
+                        json_pointer: None,
+                        value_type: input_probe_value_type(&input.schema.kind),
+                        writable: true,
+                        method: operation.method.clone(),
+                    };
+                    if point.validate().is_err()
+                        || verification::probe_path(&base_path, &input.name, "x").is_none()
+                    {
+                        omitted += 1;
+                        continue;
+                    }
+                    operation_points.push(DerivedInputProbe {
+                        point,
+                        base_path: base_path.clone(),
+                        path_segment: None,
+                        body_field: None,
+                    });
+                }
+            }
             if config.header_checks {
                 for input in &operation.inputs {
                     if input.location != "header" {
@@ -7234,6 +7592,19 @@ fn input_probe_request(
                 path: probe.base_path.clone(),
                 method: probe.point.method.clone(),
                 header: Some((name, value)),
+                body: None,
+            })
+        }
+        Location::Query => {
+            if probe.point.method != "GET" {
+                return Err("catalog query inputs are GET-only".into());
+            }
+            let path = verification::probe_path(&probe.base_path, &probe.point.name, value)
+                .ok_or_else(|| "query probe path is not canonical".to_owned())?;
+            Ok(InputProbeRequest {
+                path,
+                method: "GET".into(),
+                header: None,
                 body: None,
             })
         }
@@ -7915,6 +8286,7 @@ pub(super) fn run_with_runtime<'a>(
             continue;
         }
         if job.kind != Kind::Robots
+            && !robots_bypass_source(&job.source)
             && state
                 .robots
                 .as_ref()
