@@ -142,6 +142,18 @@ fn classification(
 }
 /// Derived alongside /api/state so imports and old workspaces need no migration.
 pub fn contexts(task: &Task) -> Vec<Context<'_>> {
+    contexts_for(task, &task.findings)
+}
+
+/// Same derivation as [`contexts`], restricted to `findings`.
+///
+/// The service index is built only for the endpoints those findings reference so a
+/// paged caller does not pay for every service in the task.
+pub fn contexts_for<'a>(task: &Task, findings: &'a [Finding]) -> Vec<Context<'a>> {
+    let endpoints: std::collections::BTreeSet<_> = findings
+        .iter()
+        .map(|finding| (finding.host.as_str(), finding.port))
+        .collect();
     let services: BTreeMap<_, _> = task
         .assets
         .iter()
@@ -151,13 +163,14 @@ pub fn contexts(task: &Task) -> Vec<Context<'_>> {
                 .iter()
                 .map(move |service| ((asset.host.as_str(), service.port), service))
         })
+        .filter(|(key, _)| endpoints.contains(key))
         .collect();
     let rules: BTreeMap<_, _> = crate::vulnerability::catalog()
         .iter()
         .chain(task.custom_rule_snapshot.iter())
         .map(|rule| (rule.id.as_str(), matcher_kind(&rule.matcher)))
         .collect();
-    task.findings
+    findings
         .iter()
         .filter_map(|finding| {
             classification(

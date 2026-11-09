@@ -1689,10 +1689,8 @@ pub fn dispatch(
                     .iter()
                     .find(|task| task.id == id)
                     .ok_or("Task not found")?;
-                let mut task_value = workspace_task_value(task, &db, true)?;
-                if let Some(page) = workspace_page(query)? {
-                    apply_workspace_page(&mut task_value, page);
-                }
+                let task_value =
+                    workspace_task_value_page(task, &db, true, workspace_page(query)?)?;
                 return Ok(json!({
                     "task": task_value,
                     "events": db.workspace.events.iter().filter(|event| crate::task_log::belongs(&event.message, &task.id)).collect::<Vec<_>>()
@@ -2540,6 +2538,13 @@ fn apply_workspace_page(value: &mut Value, (offset, limit): (usize, usize)) {
     }
 }
 
+/// The window `(offset, limit)` selects from `items`, clamped to its length.
+fn page_slice<T>(items: &[T], (offset, limit): (usize, usize)) -> &[T] {
+    let start = offset.min(items.len());
+    let end = start.saturating_add(limit).min(items.len());
+    &items[start..end]
+}
+
 /// Task projection for `GET /api/state?view=summary`: status/progress fields and
 /// cheap counts, without assets, findings, or web-scan detail.
 fn workspace_summary_task_value(task: &crate::model::Task) -> Value {
@@ -2576,6 +2581,20 @@ fn workspace_task_value(
     db: &crate::store::Store,
     preview: bool,
 ) -> Result<Value, String> {
+    workspace_task_value_page(task, db, preview, None)
+}
+
+/// Task projection for `/api/tasks/{id}/workspace`.
+///
+/// When `page` is set, the derived `web_execution` and `web_finding_contexts`
+/// arrays are computed from the same window as the paged `assets`/`findings`
+/// so response size stays bounded by `limit`.
+fn workspace_task_value_page(
+    task: &crate::model::Task,
+    db: &crate::store::Store,
+    preview: bool,
+    page: Option<(usize, usize)>,
+) -> Result<Value, String> {
     let mut value =
         crate::web_scanner::browser::with_event_preview(preview, || serde_json::to_value(task))
             .map_err(|e| e.to_string())?;
@@ -2594,12 +2613,19 @@ fn workspace_task_value(
         }
         value["web_event_previews"] = json!(previews);
     }
-    value["web_execution"] = json!(task.assets.iter().flat_map(|asset| asset.services.iter()).flat_map(|service| service.fingerprint.web_scans.iter()).map(|report| json!({
+    let (assets, findings) = match page {
+        Some(page) => (
+            page_slice(&task.assets, page),
+            page_slice(&task.findings, page),
+        ),
+        None => (&task.assets[..], &task.findings[..]),
+    };
+    value["web_execution"] = json!(assets.iter().flat_map(|asset| asset.services.iter()).flat_map(|service| service.fingerprint.web_scans.iter()).map(|report| json!({
         "origin":report.origin,
         "rule_checks":crate::scan_runtime::web_progress::recorded_checks(report),
         "families":crate::scan_runtime::web_progress::families(report, &task.advanced.web_scanner, None, true)
     })).collect::<Vec<_>>());
-    value["web_finding_contexts"] = json!(crate::web_findings::contexts(task));
+    value["web_finding_contexts"] = json!(crate::web_findings::contexts_for(task, findings));
     value["speed_limits"] = json!(crate::scan_runtime::live::limits(
         task,
         &db.workspace.assurance.policy
@@ -2619,6 +2645,9 @@ fn workspace_task_value(
     }
     if let Some(proxy) = value.get("http_proxy").and_then(|v| v.as_str()) {
         value["http_proxy"] = json!(crate::net_policy::redact_http_proxy(proxy));
+    }
+    if let Some(page) = page {
+        apply_workspace_page(&mut value, page);
     }
     Ok(value)
 }
@@ -3284,6 +3313,108 @@ mod tests {
         );
         drop(store);
         fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn task_workspace_page_bounds_derived_web_fields() {
+        let (directory, store) = rule_test_store();
+        let created = dispatch(&store, "POST", "/api/tasks", br#"{"name":"Bounded","targets":"10.1.0.1","ports":"80","nuclei":false,"assessments":false}"#).unwrap();
+        let id = created["id"].as_str().unwrap().to_owned();
+        const SERVICES: usize = 200;
+        {
+            let mut db = store.lock().unwrap();
+            let task = db
+                .workspace
+                .tasks
+                .iter_mut()
+                .find(|task| task.id == id)
+                .unwrap();
+            for index in 0..SERVICES {
+                let host = format!("10.1.{}.{}", index / 250, index % 250 + 1);
+                let mut asset = fixture_asset(&host);
+                asset.services[0]
+                    .fingerprint
+                    .web_scans
+                    .push(fixture_web_report(&host));
+                task.assets.push(asset);
+                let mut finding = fixture_finding(&format!("f-{index}"), "open");
+                finding.host = host;
+                finding.finding_type = "web_policy_indicator".into();
+                task.findings.push(finding);
+            }
+        }
+        let base = format!("/api/tasks/{id}/workspace");
+        let full = dispatch(&store, "GET", &base, b"").unwrap();
+        let page = dispatch(&store, "GET", &format!("{base}?offset=0&limit=5"), b"").unwrap();
+
+        assert_eq!(full["task"]["assets"].as_array().unwrap().len(), SERVICES);
+        assert_eq!(full["task"]["findings"].as_array().unwrap().len(), SERVICES);
+        assert_eq!(
+            full["task"]["web_execution"].as_array().unwrap().len(),
+            SERVICES
+        );
+        assert_eq!(
+            full["task"]["web_finding_contexts"]
+                .as_array()
+                .unwrap()
+                .len(),
+            SERVICES
+        );
+
+        let paged_assets = page["task"]["assets"].as_array().unwrap();
+        assert_eq!(paged_assets.len(), 5);
+        let paged_findings = page["task"]["findings"].as_array().unwrap();
+        assert_eq!(paged_findings.len(), 5);
+        // One web scan per service and one classified finding per finding entry.
+        assert_eq!(
+            page["task"]["web_execution"].as_array().unwrap().len(),
+            paged_assets.len()
+        );
+        assert_eq!(
+            page["task"]["web_finding_contexts"]
+                .as_array()
+                .unwrap()
+                .len(),
+            paged_findings.len()
+        );
+        let paged_ids: Vec<_> = paged_findings
+            .iter()
+            .map(|finding| finding["id"].as_str().unwrap())
+            .collect();
+        for context in page["task"]["web_finding_contexts"].as_array().unwrap() {
+            assert!(
+                paged_ids.contains(&context["finding_id"].as_str().unwrap()),
+                "context referenced a finding outside the page"
+            );
+        }
+        assert_eq!(page["task"]["pagination"]["assets"]["total"], SERVICES);
+        assert_eq!(page["task"]["pagination"]["findings"]["total"], SERVICES);
+
+        let full_bytes = serde_json::to_vec(&full).unwrap().len();
+        let page_bytes = serde_json::to_vec(&page).unwrap().len();
+        assert!(
+            page_bytes * 2 < full_bytes,
+            "paged payload {page_bytes} bytes is not substantially smaller than full {full_bytes} bytes"
+        );
+        drop(store);
+        fs::remove_dir_all(directory).unwrap();
+    }
+
+    fn fixture_web_report(host: &str) -> crate::web_scanner::Report {
+        serde_json::from_value(json!({
+            "version": 1,
+            "assessed_at": 0,
+            "origin": format!("http://{host}"),
+            "root": "/",
+            "status": "completed",
+            "requests": 1,
+            "bytes": 0,
+            "blocked": 0,
+            "pages": [],
+            "surfaces": [],
+            "limitations": [],
+        }))
+        .unwrap()
     }
 
     fn fixture_finding(id: &str, status: &str) -> Finding {

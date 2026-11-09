@@ -833,3 +833,78 @@ Rollback / recovery notes: the narrow path is additive; reverting restores the s
 - [ ] Implementation begins within that approval scope.
 
 **The next step is approval of concrete work-package scope. Until then, application code, tests, dependencies and runtime behavior remain unchanged.**
+
+## Release benchmark results (measured 2026-11-09)
+
+This section records an execution of the ignored production-path benchmark in `src/state_benchmark_tests.rs`. No source, test, UI, Cargo or other plan file was modified; only this document was edited. Nothing was committed.
+
+### Environment
+
+- Repository: branch `native-catalog-reconciliation`, commit `be86b34421c00fe2596e742a35a2f774a89133d2`.
+- Host: Linux 7.1.9 x86_64, Intel Core Ultra 9 285H (16 cores), 32 GiB RAM, ext4 on NVMe (`/dev/nvme0n1p2`).
+- Toolchain: `rustc 1.94.1 (e408947bf 2026-03-25)`, `cargo 1.94.1 (29ea6fb6c 2026-03-24)`.
+- Build profile: `[profile.release]` with `lto = true`, `strip = true`. Release test binary `target/release/deps/cumo-b4cad1e0a508b5c1`.
+- Build/run: LTO compilation took 11m47s; the benchmark itself ran in 45.72s; exit code 0. All three sizes (1k/5k/10k) completed.
+- Harness shape: deterministic in-memory fixture with one completed task, 8 services per asset, one finding per service, 200 events, web pages/fingerprints on every fifth service, and a `?offset=0&limit=100` detail request. It measures the real `api::dispatch` plus response serialization and the real `Store` durable/progress persistence. No probe, socket or HTTP request is performed. Three warmups and 20 samples per metric.
+
+### Exact command
+
+```sh
+CUMO_BENCH_SERVICES=1000,5000,10000 CUMO_BENCH_SAMPLES=20 \
+  cargo test --release --offline --bin cumo state_benchmark -- \
+  --ignored --nocapture --test-threads=1
+```
+
+### Raw output
+
+The test harness prefixes its first JSON line with `test state_benchmark_tests::state_benchmark_production_paths ...`; that prefix was removed below for readability. The remaining lines are verbatim.
+
+```json
+{"bytes":1944303,"median_ms":33.777,"metric":"state_full","p95_ms":34.582,"profile":"release","samples":20,"services":1000,"warmups":3}
+{"bytes":13612,"median_ms":0.068,"metric":"state_summary","p95_ms":0.071,"profile":"release","samples":20,"services":1000,"warmups":3}
+{"bytes":24,"median_ms":0.0,"metric":"state_revision","p95_ms":0.0,"profile":"release","samples":20,"services":1000,"warmups":3}
+{"bytes":1245088,"median_ms":32.283,"metric":"task_detail_page","p95_ms":33.289,"profile":"release","samples":20,"services":1000,"warmups":3}
+{"bytes":1580282,"median_ms":3.614,"metric":"mutation_clone_save","p95_ms":3.779,"profile":"release","samples":20,"services":1000,"warmups":3}
+{"bytes":2222309,"median_ms":6.148,"metric":"progress_prepare_commit","p95_ms":6.374,"profile":"release","samples":20,"services":1000,"warmups":3}
+{"bytes":9472807,"median_ms":179.219,"metric":"state_full","p95_ms":180.449,"profile":"release","samples":20,"services":5000,"warmups":3}
+{"bytes":13613,"median_ms":0.076,"metric":"state_summary","p95_ms":0.085,"profile":"release","samples":20,"services":5000,"warmups":3}
+{"bytes":24,"median_ms":0.0,"metric":"state_revision","p95_ms":0.0,"profile":"release","samples":20,"services":5000,"warmups":3}
+{"bytes":2516144,"median_ms":125.324,"metric":"task_detail_page","p95_ms":126.37,"profile":"release","samples":20,"services":5000,"warmups":3}
+{"bytes":7837730,"median_ms":22.791,"metric":"mutation_clone_save","p95_ms":23.046,"profile":"release","samples":20,"services":5000,"warmups":3}
+{"bytes":11064169,"median_ms":48.934,"metric":"progress_prepare_commit","p95_ms":51.085,"profile":"release","samples":20,"services":5000,"warmups":3}
+{"bytes":18884873,"median_ms":359.197,"metric":"state_full","p95_ms":362.209,"profile":"release","samples":20,"services":10000,"warmups":3}
+{"bytes":13618,"median_ms":0.097,"metric":"state_summary","p95_ms":0.102,"profile":"release","samples":20,"services":10000,"warmups":3}
+{"bytes":24,"median_ms":0.0,"metric":"state_revision","p95_ms":0.0,"profile":"release","samples":20,"services":10000,"warmups":3}
+{"bytes":4105054,"median_ms":237.006,"metric":"task_detail_page","p95_ms":237.802,"profile":"release","samples":20,"services":10000,"warmups":3}
+{"bytes":15660890,"median_ms":46.132,"metric":"mutation_clone_save","p95_ms":46.692,"profile":"release","samples":20,"services":10000,"warmups":3}
+{"bytes":22118278,"median_ms":118.536,"metric":"progress_prepare_commit","p95_ms":120.325,"profile":"release","samples":20,"services":10000,"warmups":3}
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 3173 filtered out; finished in 45.72s
+```
+
+### Summary
+
+Latency is median / p95 in milliseconds; size is the measured response or snapshot bytes.
+
+| Metric | 1k services | 5k services | 10k services |
+| --- | --- | --- | --- |
+| `state_full` | 33.777 / 34.582 ms; 1.94 MB | 179.219 / 180.449 ms; 9.47 MB | 359.197 / 362.209 ms; 18.88 MB |
+| `state_summary` | 0.068 / 0.071 ms; 13.6 KB | 0.076 / 0.085 ms; 13.6 KB | 0.097 / 0.102 ms; 13.6 KB |
+| `state_revision` | 0.000 / 0.000 ms; 24 B | 0.000 / 0.000 ms; 24 B | 0.000 / 0.000 ms; 24 B |
+| `task_detail_page` (`limit=100`) | 32.283 / 33.289 ms; 1.25 MB | 125.324 / 126.370 ms; 2.52 MB | 237.006 / 237.802 ms; 4.11 MB |
+| `mutation_clone_save` | 3.614 / 3.779 ms; 1.58 MB | 22.791 / 23.046 ms; 7.84 MB | 46.132 / 46.692 ms; 15.66 MB |
+| `progress_prepare_commit` | 6.148 / 6.374 ms; 2.22 MB | 48.934 / 51.085 ms; 11.06 MB | 118.536 / 120.325 ms; 22.12 MB |
+
+### Proposed-target comparison
+
+- **10k summary/control p95 < 250 ms: PASS.** `state_summary` p95 is **0.102 ms** and constant-size (13.6 KB) from 1k to 10k. The `state_revision` probe is **0.000 ms / 24 B**. Both are far inside the target and independent of inventory size.
+- **Legacy full-state view:** `state_full` p95 reaches **362.209 ms** and 18.88 MB at 10k. This is the old unbounded `/api/state` payload, not the lightweight summary/control path; if the 250 ms target is interpreted as covering the full view, it **fails**. The summary path itself passes.
+- **Stop acknowledgement < 500 ms: NOT MEASURED.** The harness does not dispatch a stop action or measure worker exit, so this target remains unverified by this run.
+- The plan's ordinary-Store-critical-section target (< 20 ms p95) is not directly comparable: the measured `mutation_clone_save` and `progress_prepare_commit` include whole-workspace serialization and filesystem sync, and they reach 46.7 ms and 120.3 ms p95 at 10k respectively.
+
+### Anomalies and limitations
+
+- **Paged detail is not size-bounded by `limit=100`.** Response bytes grew 1.25 -> 2.52 -> 4.11 MB and p95 grew 33.3 -> 126.4 -> 237.8 ms as total services grew 1k -> 5k -> 10k. `apply_workspace_page` (`src/api.rs:2528`) pages only the `assets` and `findings` arrays, while `workspace_task_value` (`src/api.rs:2574`) computes `web_execution` and `web_finding_contexts` over the entire task before paging. Paged detail therefore still scales with total inventory and is close to the 250 ms budget (237.8 ms p95) at 10k.
+- **Progress snapshot bytes exceed foreground snapshot bytes for the same fixture by ~1.41x** (e.g., 22.12 MB vs 15.66 MB at 10k). The foreground path saves the benchmark's in-memory fixture directly, whereas the progress path round-trips it through `Store::open`; this run did not isolate that difference, so the progress byte figure is an upper bound rather than a separate storage format.
+- `mutation_clone_save` measures one narrow event append and includes a full clone plus durable serialize/sync, so its latency is dominated by snapshot size, not by the mutation.
+- The fixture is richer than the earlier synthetic baseline (fingerprints, web pages and one finding per service), so absolute full-state bytes at 5k (9.47 MB here vs 5.29 MB in the earlier baseline) are not directly comparable; the scaling relationships are.
+- This is a single-machine baseline. It does not measure HTTP transport, browser rendering, Store lock hold time, allocation/RSS, or cross-workspace contention.
