@@ -698,6 +698,9 @@ pub struct Row {
     pub control: Option<Observation>,
     pub tests: Vec<Observation>,
     pub evidence_hash: String,
+    /// Bounded exchange of the confirming reflection probe.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub http_exchange: Option<crate::model::HttpExchange>,
 }
 
 impl Row {
@@ -713,6 +716,7 @@ impl Row {
             control: candidate.control.clone(),
             tests: candidate.tests.clone(),
             evidence_hash: evidence(path, name, candidate, assessment),
+            http_exchange: None,
         }
     }
 }
@@ -817,6 +821,10 @@ impl Markup {
                 || !digest(&row.evidence_hash)
                 || !keys.insert((&row.path, &row.name))
                 || row.tests.len() > 2
+                || row
+                    .http_exchange
+                    .as_ref()
+                    .is_some_and(|exchange| exchange.validate().is_err())
             {
                 return Err("Invalid reflected-markup insertion point".into());
             }

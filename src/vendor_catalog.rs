@@ -653,6 +653,8 @@ pub fn analyze_with(
                     known_exploited: false,
                     epss_score: None,
                     epss_percentile: None,
+                    description: crate::model::normalize_description(&vulnerability.title),
+                    http_exchange: None,
                     references,
                 };
                 if let Some(cwe) = catalog.cwe(vulnerability.cwe) {

@@ -5046,6 +5046,8 @@ mod tests {
                 known_exploited: false,
                 epss_score: None,
                 epss_percentile: None,
+                description: None,
+                http_exchange: None,
                 references: vec![],
             },
             Finding {
@@ -5066,6 +5068,8 @@ mod tests {
                 known_exploited: false,
                 epss_score: None,
                 epss_percentile: None,
+                description: None,
+                http_exchange: None,
                 references: vec![],
             },
         ];
@@ -5087,6 +5091,8 @@ mod tests {
             known_exploited: false,
             epss_score: None,
             epss_percentile: None,
+            description: None,
+            http_exchange: None,
             references: vec![],
         }];
         let mut web = findings[0].clone();
@@ -5147,6 +5153,8 @@ mod tests {
                 known_exploited: false,
                 epss_score: None,
                 epss_percentile: None,
+                description: None,
+                http_exchange: None,
                 references: vec![],
             },
             Finding {
@@ -5167,6 +5175,8 @@ mod tests {
                 known_exploited: false,
                 epss_score: None,
                 epss_percentile: None,
+                description: None,
+                http_exchange: None,
                 references: vec![],
             },
         ];
@@ -5257,6 +5267,8 @@ mod tests {
                 known_exploited: false,
                 epss_score: None,
                 epss_percentile: None,
+                description: None,
+                http_exchange: None,
                 references: vec![],
             },
             Finding {
@@ -5277,6 +5289,8 @@ mod tests {
                 known_exploited: false,
                 epss_score: None,
                 epss_percentile: None,
+                description: None,
+                http_exchange: None,
                 references: vec![],
             },
             Finding {
@@ -5297,6 +5311,8 @@ mod tests {
                 known_exploited: false,
                 epss_score: None,
                 epss_percentile: None,
+                description: None,
+                http_exchange: None,
                 references: vec![],
             },
         ];
@@ -5389,6 +5405,8 @@ mod tests {
             known_exploited: false,
             epss_score: None,
             epss_percentile: None,
+            description: None,
+            http_exchange: None,
             references: vec![],
         }];
         let refused = std::collections::HashSet::new();
@@ -5422,6 +5440,8 @@ mod tests {
             known_exploited: false,
             epss_score: None,
             epss_percentile: None,
+            description: None,
+            http_exchange: None,
             references: vec![],
         }];
         crate::scan_reconcile::merge_append_findings(

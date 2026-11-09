@@ -651,6 +651,8 @@ fn analyze_records<'a>(
             known_exploited,
             epss_score: None,
             epss_percentile: None,
+            description: crate::model::normalize_description(&record.summary),
+            http_exchange: None,
             references: record.references.clone(),
         };
         crate::epss::apply_epss(&mut finding, epss_scores);

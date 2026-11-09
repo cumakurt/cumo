@@ -1492,10 +1492,16 @@ impl State<'_> {
             classification.access_controlled,
             classification.confirmed_content,
         );
+        let method = if response.request_wire.starts_with(b"HEAD ") {
+            "HEAD"
+        } else {
+            "GET"
+        };
+        let http_exchange = super::evidence::build(method, &job.path, response);
         let finding = SensitiveFinding {
             id: sensitive_id(&job.path),
             url: job.path.clone(),
-            method: "GET".into(),
+            method: method.into(),
             class,
             detection: classification.detection,
             risk: risk.to_owned(),
@@ -1503,6 +1509,7 @@ impl State<'_> {
             soft404: decision.verdict,
             evidence,
             remediation: sensitive::remediation(class),
+            http_exchange: Some(http_exchange),
         };
         if state.findings.len() < MAX_FINDINGS {
             state.findings.push(finding);
@@ -2349,7 +2356,9 @@ impl State<'_> {
         let mut rows = Vec::new();
         let mut evaluated = 0;
         let mut confirmed = 0;
+        let mut test_exchanges: Vec<Option<crate::model::HttpExchange>> = Vec::new();
         for (index, (route, name)) in selected.iter().enumerate() {
+            test_exchanges.clear();
             let remaining = selected.len() - index;
             if self
                 .robots
@@ -2523,10 +2532,15 @@ impl State<'_> {
                     payload_present,
                     context,
                 };
+                let exchange = (kind >= 2 && complete)
+                    .then(|| super::evidence::build("GET", &path, &response));
                 match kind {
                     0 => candidate.baseline = Some(observation),
                     1 => candidate.control = Some(observation),
-                    _ => candidate.tests.push(observation),
+                    _ => {
+                        candidate.tests.push(observation);
+                        test_exchanges.push(exchange);
+                    }
                 }
             }
             if candidate.baseline.is_none()
@@ -2549,7 +2563,8 @@ impl State<'_> {
                     evaluated += 1;
                 }
                 if self.config.full_site || rows.len() < 4 {
-                    let row = markup::Row::assess(route, name, &candidate);
+                    let mut row = markup::Row::assess(route, name, &candidate);
+                    row.http_exchange = test_exchanges.iter().flatten().next().cloned();
                     if row.confidence == markup::Confidence::Confirmed {
                         confirmed += 1;
                     }
@@ -2631,7 +2646,9 @@ impl State<'_> {
         let mut rows = Vec::new();
         let mut evaluated = 0;
         let mut confirmed = 0;
+        let mut test_exchanges: Vec<Option<crate::model::HttpExchange>> = Vec::new();
         for (index, (route, name)) in selected.iter().enumerate() {
+            test_exchanges.clear();
             let remaining = selected.len() - index;
             if self
                 .robots
@@ -2765,10 +2782,15 @@ impl State<'_> {
                     payload_present,
                     error_class,
                 };
+                let exchange = (kind >= 2 && complete)
+                    .then(|| super::evidence::build("GET", &path, &response));
                 match kind {
                     0 => candidate.baseline = Some(observation),
                     1 => candidate.control = Some(observation),
-                    _ => candidate.tests.push(observation),
+                    _ => {
+                        candidate.tests.push(observation);
+                        test_exchanges.push(exchange);
+                    }
                 }
             }
             if candidate.baseline.is_none()
@@ -2791,7 +2813,12 @@ impl State<'_> {
                     evaluated += 1;
                 }
                 if self.config.full_site || rows.len() < 4 {
-                    let row = sql::Row::assess(route, name, &candidate);
+                    let mut row = sql::Row::assess(route, name, &candidate);
+                    row.http_exchange = if row.confidence == sql::Confidence::Confirmed {
+                        test_exchanges.iter().flatten().next().cloned()
+                    } else {
+                        test_exchanges.iter().flatten().next_back().cloned()
+                    };
                     if row.confidence == sql::Confidence::Confirmed {
                         confirmed += 1;
                     }

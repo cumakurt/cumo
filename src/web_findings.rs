@@ -217,6 +217,8 @@ mod tests {
             known_exploited: false,
             epss_score: None,
             epss_percentile: None,
+            description: None,
+            http_exchange: None,
             references: vec![],
         }
     }

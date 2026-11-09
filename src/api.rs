@@ -2883,6 +2883,8 @@ mod tests {
                 known_exploited: false,
                 epss_score: None,
                 epss_percentile: None,
+                description: None,
+                http_exchange: None,
                 references: vec!["https://cwe.mitre.org/data/definitions/79.html".into()],
             };
             db.workspace
@@ -3142,6 +3144,8 @@ mod tests {
                     known_exploited: false,
                     epss_score: None,
                     epss_percentile: None,
+                    description: None,
+                    http_exchange: None,
                     references: Vec::new(),
                 });
             }
@@ -3301,6 +3305,8 @@ mod tests {
             known_exploited: false,
             epss_score: None,
             epss_percentile: None,
+            description: None,
+            http_exchange: None,
             references: Vec::new(),
         }
     }
@@ -3615,6 +3621,8 @@ mod tests {
                 known_exploited: false,
                 epss_score: None,
                 epss_percentile: None,
+                description: None,
+                http_exchange: None,
                 references: Vec::new(),
             });
         }
@@ -3674,6 +3682,8 @@ mod tests {
                 known_exploited: false,
                 epss_score: None,
                 epss_percentile: None,
+                description: None,
+                http_exchange: None,
                 references: Vec::new(),
             });
         }
@@ -4989,6 +4999,8 @@ mod tests {
             known_exploited: false,
             epss_score: None,
             epss_percentile: None,
+            description: None,
+            http_exchange: None,
             references: Vec::new(),
         }
     }

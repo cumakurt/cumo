@@ -25,7 +25,7 @@ const ALLOWED_HEADERS: [&str; 7] = [
 
 /// Key fragments that mark a key/value pair as sensitive. Matching is
 /// case-insensitive and substring-based, as required by the evidence standard.
-const SENSITIVE_KEY_FRAGMENTS: [&str; 9] = [
+const SENSITIVE_KEY_FRAGMENTS: [&str; 11] = [
     "password",
     "passwd",
     "secret",
@@ -33,7 +33,9 @@ const SENSITIVE_KEY_FRAGMENTS: [&str; 9] = [
     "api_key",
     "apikey",
     "private_key",
+    "private key",
     "authorization",
+    "cookie",
     "connection_string",
 ];
 
@@ -141,7 +143,7 @@ pub fn extract(status: u16, headers: &[(String, String)], body: &[u8]) -> Eviden
     }
 }
 
-fn sanitize_headers(headers: &[(String, String)]) -> Vec<(String, String)> {
+pub(super) fn sanitize_headers(headers: &[(String, String)]) -> Vec<(String, String)> {
     headers
         .iter()
         .filter_map(|(name, value)| {
@@ -167,7 +169,7 @@ fn sanitize_headers(headers: &[(String, String)]) -> Vec<(String, String)> {
 }
 
 /// Strip credentials and query/fragment data from a redirect target.
-fn redact_location(value: &str) -> String {
+pub(super) fn redact_location(value: &str) -> String {
     let without_fragment = value.split('#').next().unwrap_or_default();
     let without_query = without_fragment.split('?').next().unwrap_or_default();
     let without_userinfo = strip_userinfo(without_query);
@@ -192,7 +194,7 @@ fn strip_userinfo(value: &str) -> String {
     format!("{}{}", &value[..start], &value[start + at + 1..])
 }
 
-fn contains_unredacted_secret(text: &str) -> bool {
+pub(super) fn contains_unredacted_secret(text: &str) -> bool {
     let bytes = text.as_bytes();
     let mut search = 0usize;
     while let Some((_, match_end)) = find_next_sensitive(bytes, search) {
@@ -214,7 +216,7 @@ fn contains_unredacted_secret(text: &str) -> bool {
     false
 }
 
-fn truncate_utf8(value: &str, max_bytes: usize) -> &str {
+pub(super) fn truncate_utf8(value: &str, max_bytes: usize) -> &str {
     if value.len() <= max_bytes {
         return value;
     }
@@ -417,7 +419,7 @@ fn build_body_prefix(signature: ContentSignature, body: &[u8]) -> Option<String>
     }
 }
 
-fn redact_secrets(text: &str) -> String {
+pub(super) fn redact_secrets(text: &str) -> String {
     let bytes = text.as_bytes();
     let mut out = String::with_capacity(text.len());
     let mut cursor = 0usize;
@@ -499,7 +501,7 @@ fn sensitive_value_range(bytes: &[u8], key_end: usize) -> Option<(usize, usize)>
     Some((value_start, value_end))
 }
 
-fn escape_controls(text: &str) -> String {
+pub(super) fn escape_controls(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     for ch in text.chars() {
         match ch {

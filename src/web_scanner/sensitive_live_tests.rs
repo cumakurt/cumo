@@ -254,6 +254,20 @@ fn live_sensitive_discovery_detects_files_suppresses_catch_all_and_redacts_evide
     assert!(!prefix.contains("hunter2"));
     assert!(!prefix.contains(TAIL_MARKER));
     assert_eq!(backup.evidence.body_sha256.len(), 64);
+    let backup_exchange = backup
+        .http_exchange
+        .as_ref()
+        .expect("candidate GET exchange");
+    backup_exchange.validate().unwrap();
+    assert_eq!(backup_exchange.method, "GET");
+    assert_eq!(backup_exchange.status, 200);
+    let exchange_prefix = backup_exchange
+        .response_body_prefix
+        .as_deref()
+        .expect("text exchange prefix");
+    assert!(!exchange_prefix.contains("hunter2"));
+    assert!(!exchange_prefix.contains(TAIL_MARKER));
+    assert!(exchange_prefix.contains("<redacted>"));
 
     // A binary archive is hash-only evidence.
     let archive = finding(&report, "/backup.zip").expect("archive finding");
@@ -281,6 +295,13 @@ fn live_sensitive_discovery_detects_files_suppresses_catch_all_and_redacts_evide
     assert_eq!(restricted.risk, "medium");
     assert_eq!(restricted.evidence.status, 403);
     assert_eq!(restricted.evidence.body_prefix, None);
+    let restricted_exchange = restricted
+        .http_exchange
+        .as_ref()
+        .expect("HEAD-only access-control exchange");
+    restricted_exchange.validate().unwrap();
+    assert_eq!(restricted_exchange.method, "HEAD");
+    assert_eq!(restricted_exchange.response_body_prefix, None);
 
     // The catch-all directory never produces a finding for unknown paths.
     assert!(finding(&report, "/app/.env").is_none());

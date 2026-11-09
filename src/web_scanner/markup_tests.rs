@@ -239,6 +239,18 @@ fn raw_markup_reflection_of_two_independent_markers_is_confirmed() {
     );
     assert!(!row.baseline.as_ref().unwrap().payload_present);
     assert!(!row.control.as_ref().unwrap().payload_present);
+    let exchange = row
+        .http_exchange
+        .as_ref()
+        .expect("confirmed markup row carries the reflection exchange");
+    exchange.validate().unwrap();
+    assert_eq!(exchange.method, "GET");
+    assert!(
+        exchange
+            .response_body_prefix
+            .as_deref()
+            .is_none_or(|prefix| !prefix.contains("cumo-probe"))
+    );
     assert!(
         !serde_json::to_string(&report)
             .unwrap()
@@ -544,6 +556,12 @@ fn confirmed_row_becomes_a_web_finding_with_stable_identity_and_no_payload() {
             .contains("script execution was not verified")
     );
     assert!(!finding.evidence.contains("cumo-probe"));
+    let finding_exchange = finding
+        .http_exchange
+        .as_ref()
+        .expect("web finding copies the reflection exchange");
+    finding_exchange.validate().unwrap();
+    assert_eq!(finding_exchange.method, "GET");
     let repeated = findings("localhost", &service);
     assert_eq!(
         (first[0].id.clone(), first[0].rule_id.clone()),

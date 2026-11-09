@@ -287,7 +287,22 @@ fn stable_sql_error_signature_on_both_probes_is_confirmed() {
     );
     let encoded = serde_json::to_string(&report).unwrap();
     assert!(!encoded.contains("cumo-sql"));
-    assert!(!encoded.contains("SQL syntax"));
+    // The confirming probe exchange is attached, bounded and validated. Only a short,
+    // redacted text prefix may remain; the probe payload itself is never retained.
+    let exchange = row
+        .http_exchange
+        .as_ref()
+        .expect("confirmed row carries the probe exchange");
+    exchange.validate().unwrap();
+    assert_eq!(exchange.method, "GET");
+    assert_eq!(exchange.status, 200);
+    assert_eq!(exchange.response_sha256.len(), 64);
+    assert!(
+        exchange
+            .response_body_prefix
+            .as_deref()
+            .is_none_or(|prefix| prefix.len() <= 256 && !prefix.chars().any(char::is_control))
+    );
     assert!(encoded.contains("mysql"));
 }
 

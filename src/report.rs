@@ -694,6 +694,100 @@ fn http_exchange(exchange: &crate::web_scanner::http_evidence::Exchange, index: 
         response_hash = esc(&exchange.response_sha256)
     )
 }
+fn header_lines(headers: &[(String, String)]) -> String {
+    if headers.is_empty() {
+        return "Not retained.".into();
+    }
+    headers
+        .iter()
+        .map(|(name, value)| format!("{name}: {value}"))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// Render one bounded, already-redacted finding exchange in a collapsed block.
+fn finding_exchange_detail(exchange: &crate::model::HttpExchange) -> String {
+    format!(
+        "<details class=\"finding-http-exchange\"><summary>Captured exchange: {method} {path} · HTTP {status}{truncated}</summary><h5>Sent request headers</h5><pre>{request_headers}</pre><h5>Request body prefix</h5><pre>{request_body}</pre><h5>Response headers</h5><pre>{response_headers}</pre><h5>Response body prefix</h5><pre>{response_body}</pre><p class=\"evidence-hash\">Response SHA-256: {digest} · {length} bytes</p></details>",
+        method = esc(&exchange.method),
+        path = esc(&exchange.path),
+        status = exchange.status,
+        truncated = if exchange.truncated {
+            " · truncated"
+        } else {
+            ""
+        },
+        request_headers = esc(&header_lines(&exchange.request_headers)),
+        request_body = esc(exchange
+            .request_body_prefix
+            .as_deref()
+            .unwrap_or("Not retained.")),
+        response_headers = esc(&header_lines(&exchange.response_headers)),
+        response_body = esc(exchange
+            .response_body_prefix
+            .as_deref()
+            .unwrap_or("Not retained.")),
+        digest = esc(&exchange.response_sha256),
+        length = exchange.response_length
+    )
+}
+
+/// Readable CVE block: identifiers, triage metadata, description and references.
+fn cve_description_block(finding: &Finding) -> String {
+    let Some(vulnerability_id) = finding.vulnerability_id.as_deref() else {
+        return finding
+            .description
+            .as_deref()
+            .map(|description| {
+                format!(
+                    "<h4>Description</h4><p class=\"finding-description\">{}</p>",
+                    esc(description)
+                )
+            })
+            .unwrap_or_default();
+    };
+    let references = finding
+        .references
+        .iter()
+        .filter(|url| url.starts_with("https://") || url.starts_with("http://"))
+        .map(|url| format!("<li><a href=\"{}\">{}</a></li>", esc(url), esc(url)))
+        .collect::<String>();
+    let references = if references.is_empty() {
+        "<p>No references were recorded.</p>".to_string()
+    } else {
+        format!("<ul>{references}</ul>")
+    };
+    let description = finding
+        .description
+        .as_deref()
+        .map(|description| format!("<p class=\"finding-description\">{}</p>", esc(description)))
+        .unwrap_or_else(|| {
+            "<p class=\"note\">No readable description was recorded for this identifier.</p>".into()
+        });
+    format!(
+        "<section class=\"cve-detail\"><h4>Vulnerability detail</h4><p class=\"cve-id\">{id}</p><p class=\"cve-metadata\"><strong>{severity}</strong> · CVSS {cvss} · EPSS {epss} · CISA KEV {kev}</p>{description}<h4>Affected product and version</h4><p>{product}</p><h4>References</h4>{references}</section>",
+        id = esc(vulnerability_id),
+        severity = esc(&finding.severity),
+        cvss = finding
+            .cvss_score
+            .map_or_else(|| "Not recorded".into(), |score| score.to_string()),
+        epss = finding.epss_score.map_or_else(
+            || "Not recorded".into(),
+            |score| format!(
+                "{score:.3} (percentile {:.3})",
+                finding.epss_percentile.unwrap_or(0.0)
+            )
+        ),
+        kev = if finding.known_exploited {
+            "known exploited"
+        } else {
+            "not listed"
+        },
+        product = esc(&finding.title),
+        references = references
+    )
+}
+
 fn pentest_finding(task: &Task, finding: &Finding, include_legacy_evidence: bool) -> String {
     let exchanges = finding_exchanges(task, finding);
     let observation = if include_legacy_evidence || !exchanges.is_empty() {
@@ -724,8 +818,15 @@ fn pentest_finding(task: &Task, finding: &Finding, include_legacy_evidence: bool
         .filter(|url| url.starts_with("https://") || url.starts_with("http://"))
         .map(|url| format!("<li><a href=\"{}\">{}</a></li>", esc(url), esc(url)))
         .collect::<String>();
+    let cve_block = cve_description_block(finding);
+    let structured_exchange = finding
+        .http_exchange
+        .as_ref()
+        .filter(|exchange| exchange.validate().is_ok())
+        .map(finding_exchange_detail)
+        .unwrap_or_default();
     format!(
-        "<article class=\"finding-detail\"><p class=\"finding-id\">Finding {id} · source scan {task}</p><h3><span class=\"severity {tone}\">{severity}</span> {title}</h3><table class=\"facts\"><tbody><tr><th>Affected location</th><td>{location}</td></tr><tr><th>Review status</th><td>{status}</td></tr><tr><th>Classification / rule</th><td>{kind} / {rule}</td></tr><tr><th>Confidence</th><td>{confidence}</td></tr><tr><th>CVE / CVSS</th><td>{cve} / {cvss}</td></tr></tbody></table><h4>Observation and technical evidence</h4><pre>{observation}</pre><p class=\"evidence-hash\">Observation SHA-256: {hash}</p><h4>Impact and verification</h4><p>Recorded classification: {kind}. Confidence: {confidence}. Severity reflects the recorded assessment; business impact and exploitability require validation against the affected application's context.</p><h4>HTTP request and response evidence</h4>{evidence}<h4>Remediation</h4><p>{remediation}</p><h4>Retest and review history</h4><p>{recheck}</p><h4>References</h4><ul>{references}</ul></article>",
+        "<article class=\"finding-detail\"><p class=\"finding-id\">Finding {id} · source scan {task}</p><h3><span class=\"severity {tone}\">{severity}</span> {title}</h3><table class=\"facts\"><tbody><tr><th>Affected location</th><td>{location}</td></tr><tr><th>Review status</th><td>{status}</td></tr><tr><th>Classification / rule</th><td>{kind} / {rule}</td></tr><tr><th>Confidence</th><td>{confidence}</td></tr><tr><th>CVE / CVSS</th><td>{cve} / {cvss}</td></tr></tbody></table>{cve_block}<h4>Observation and technical evidence</h4><pre>{observation}</pre><p class=\"evidence-hash\">Observation SHA-256: {hash}</p><h4>Impact and verification</h4><p>Recorded classification: {kind}. Confidence: {confidence}. Severity reflects the recorded assessment; business impact and exploitability require validation against the affected application's context.</p><h4>HTTP request and response evidence</h4>{structured_exchange}{evidence}<h4>Remediation</h4><p>{remediation}</p><h4>Retest and review history</h4><p>{recheck}</p><h4>References</h4><ul>{references}</ul></article>",
         id = esc(&finding.id),
         task = esc(&task.name),
         tone = severity_class(&finding.severity),
@@ -746,7 +847,9 @@ fn pentest_finding(task: &Task, finding: &Finding, include_legacy_evidence: bool
         observation = observation,
         hash = crate::operations::hash(finding.evidence.as_bytes()),
         remediation = esc(&finding.recommendation),
-        recheck = esc(finding.latest_recheck_summary().unwrap_or("Not rechecked"))
+        recheck = esc(finding.latest_recheck_summary().unwrap_or("Not rechecked")),
+        cve_block = cve_block,
+        structured_exchange = structured_exchange
     )
 }
 fn http_evidence_appendix(tasks: &[&Task]) -> String {
@@ -2052,6 +2155,8 @@ mod tests {
                 known_exploited: false,
                 epss_score: None,
                 epss_percentile: None,
+                description: None,
+                http_exchange: None,
                 references: Vec::new(),
             });
             task.advanced.tcp = false;
@@ -2185,6 +2290,8 @@ mod tests {
                 known_exploited: false,
                 epss_score: None,
                 epss_percentile: None,
+                description: None,
+                http_exchange: None,
                 references: Vec::new(),
             };
             finding.record_recheck(
@@ -2270,6 +2377,8 @@ mod tests {
                 known_exploited: false,
                 epss_score: None,
                 epss_percentile: None,
+                description: None,
+                http_exchange: None,
                 references: vec![
                     "https://cwe.mitre.org/data/definitions/79.html".into(),
                     "https://cwe.mitre.org/data/definitions/99999.html".into(),
@@ -2383,8 +2492,67 @@ mod tests {
             known_exploited: false,
             epss_score: None,
             epss_percentile: None,
+            description: None,
+            http_exchange: None,
             references: Vec::new(),
         }
+    }
+
+    #[test]
+    fn cve_description_and_structured_exchange_render_escaped_and_absent_safely() {
+        let task = empty_task();
+        let mut finding = web_finding(
+            "f-cve",
+            "version_match_candidate",
+            "intel-cve-2024-1234",
+            "Example product 1.0",
+            "Observed 1.0",
+        );
+        assert!(!pentest_finding(&task, &finding, false).contains("cve-detail"));
+
+        finding.vulnerability_id = Some("CVE-2024-1234".into());
+        finding.severity = "critical".into();
+        finding.cvss_score = Some(9.8);
+        finding.epss_score = Some(0.42);
+        finding.epss_percentile = Some(0.9);
+        finding.known_exploited = true;
+        finding.description = Some("Summary <script>alert(1)</script>".into());
+        finding.references = vec!["https://vendor.example/advisory".into()];
+        finding.http_exchange = Some(crate::model::HttpExchange {
+            method: "GET".into(),
+            path: "/search?q=<redacted>".into(),
+            request_headers: vec![("User-Agent".into(), "Cumo/0.1".into())],
+            request_body_prefix: None,
+            status: 500,
+            response_headers: vec![("content-type".into(), "text/html".into())],
+            response_body_prefix: Some("<b>body</b> password=<redacted>".into()),
+            response_sha256: "a".repeat(64),
+            response_length: 42,
+            truncated: true,
+        });
+        let html = pentest_finding(&task, &finding, false);
+        for needle in [
+            "Vulnerability detail",
+            "CVE-2024-1234",
+            "9.8",
+            "0.420",
+            "known exploited",
+            "Summary &lt;script&gt;alert(1)&lt;/script&gt;",
+            "https://vendor.example/advisory",
+            "Captured exchange",
+            "GET /search?q=&lt;redacted&gt;",
+            "&lt;b&gt;body&lt;/b&gt; password=&lt;redacted&gt;",
+            "truncated",
+        ] {
+            assert!(html.contains(needle), "{needle}");
+        }
+        assert!(!html.contains("<script>alert(1)</script>"));
+        assert!(!html.contains("<b>body</b>"));
+
+        finding.http_exchange = None;
+        let absent = pentest_finding(&task, &finding, false);
+        assert!(!absent.contains("Captured exchange"));
+        assert!(absent.contains("Summary &lt;script&gt;alert(1)&lt;/script&gt;"));
     }
 
     fn web_task() -> Task {

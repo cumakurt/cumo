@@ -306,6 +306,8 @@ pub fn findings(host: &str, service: &crate::model::Service) -> Vec<crate::model
             known_exploited: false,
             epss_score: None,
             epss_percentile: None,
+            description: None,
+            http_exchange: None,
             references: match row.id.as_str() {
                 "native-rsa-roca" => {
                     vec!["https://crocs.fi.muni.cz/public/papers/rsa_ccs17".into()]

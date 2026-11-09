@@ -954,6 +954,11 @@ fn parse_finding(
         known_exploited: false,
         epss_score: None,
         epss_percentile: None,
+        description: crate::model::normalize_description(&bounded(
+            &info["description"],
+            crate::model::MAX_FINDING_DESCRIPTION,
+        )),
+        http_exchange: None,
         references,
     }))
 }

@@ -126,6 +126,171 @@ pub struct Asset {
     pub discovery: crate::advanced::Report,
 }
 
+/// Bounded, redacted request/response evidence attached to one finding.
+///
+/// Full bodies are never stored. Query values and sensitive header values are
+/// redacted before an exchange is constructed; prefixes are escaped and capped.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct HttpExchange {
+    pub method: String,
+    pub path: String,
+    pub request_headers: Vec<(String, String)>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub request_body_prefix: Option<String>,
+    pub status: u16,
+    pub response_headers: Vec<(String, String)>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub response_body_prefix: Option<String>,
+    pub response_sha256: String,
+    pub response_length: usize,
+    pub truncated: bool,
+}
+
+pub const MAX_EXCHANGE_HEADERS: usize = 24;
+pub const MAX_EXCHANGE_HEADER_NAME: usize = 64;
+pub const MAX_EXCHANGE_HEADER_VALUE: usize = 512;
+pub const MAX_EXCHANGE_PREFIX: usize = 256;
+pub const MAX_EXCHANGE_PATH: usize = 1024;
+pub const MAX_FINDING_DESCRIPTION: usize = 2000;
+
+const ALLOWED_EXCHANGE_METHODS: [&str; 7] =
+    ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"];
+const FORBIDDEN_HEADER_NAMES: [&str; 5] = [
+    "authorization",
+    "proxy-authorization",
+    "cookie",
+    "set-cookie",
+    "host",
+];
+/// Key fragments whose assigned value is treated as a credential.
+const SECRET_KEY_FRAGMENTS: [&str; 9] = [
+    "password",
+    "passwd",
+    "secret",
+    "token",
+    "api_key",
+    "apikey",
+    "private key",
+    "authorization",
+    "cookie",
+];
+
+fn is_sha256_hex(value: &str) -> bool {
+    value.len() == 64 && value.bytes().all(|byte| byte.is_ascii_hexdigit())
+}
+
+fn valid_header_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= MAX_EXCHANGE_HEADER_NAME
+        && name
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'!'))
+        && !FORBIDDEN_HEADER_NAMES.contains(&name.to_ascii_lowercase().as_str())
+}
+
+fn valid_header_value(value: &str) -> bool {
+    value.len() <= MAX_EXCHANGE_HEADER_VALUE
+        && !value.chars().any(char::is_control)
+        && !contains_unredacted_secret(value)
+}
+
+fn valid_prefix(prefix: &str) -> bool {
+    prefix.len() <= MAX_EXCHANGE_PREFIX
+        && !prefix.chars().any(char::is_control)
+        && !contains_unredacted_secret(prefix)
+}
+
+/// Detect an unredacted `key=value` / `key: value` credential assignment.
+///
+/// Bare words such as "authorization bypass" are prose, not an assignment, and
+/// are not rejected. A value that is already `<redacted>` is accepted.
+pub(crate) fn contains_unredacted_secret(text: &str) -> bool {
+    let lower = text.to_ascii_lowercase();
+    for key in SECRET_KEY_FRAGMENTS {
+        let mut from = 0;
+        while let Some(offset) = lower[from..].find(key) {
+            let after = from + offset + key.len();
+            let rest = lower[after..].trim_start_matches([' ', '\t', '"', '\'']);
+            let value = rest
+                .strip_prefix("=>")
+                .or_else(|| rest.strip_prefix('='))
+                .or_else(|| rest.strip_prefix(':'))
+                .map(|value| value.trim_start_matches([' ', '\t', '"', '\'']));
+            if let Some(value) = value
+                && !value.starts_with("<redacted>")
+            {
+                return true;
+            }
+            from = after;
+        }
+    }
+    false
+}
+
+/// Bounded, printable catalogue summary used for `Finding.description`.
+pub fn normalize_description(value: &str) -> Option<String> {
+    let cleaned = value
+        .chars()
+        .filter(|character| !character.is_control() || matches!(character, '\n' | '\t'))
+        .collect::<String>();
+    let trimmed = cleaned.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let mut end = trimmed.len().min(MAX_FINDING_DESCRIPTION);
+    while end > 0 && !trimmed.is_char_boundary(end) {
+        end -= 1;
+    }
+    Some(trimmed[..end].to_string())
+}
+
+impl HttpExchange {
+    /// Validate bounds and redaction before serialization or report rendering.
+    pub fn validate(&self) -> Result<(), String> {
+        if !ALLOWED_EXCHANGE_METHODS.contains(&self.method.as_str()) {
+            return Err("Invalid HTTP exchange method".into());
+        }
+        if self.path.is_empty()
+            || self.path.len() > MAX_EXCHANGE_PATH
+            || !self.path.starts_with('/')
+            || self.path.chars().any(|character| {
+                character.is_control() || character.is_whitespace() || character == '\\'
+            })
+            || self.path.contains('@')
+        {
+            return Err("Invalid HTTP exchange path".into());
+        }
+        if !(100..=599).contains(&self.status) {
+            return Err("Invalid HTTP exchange status".into());
+        }
+        for headers in [&self.request_headers, &self.response_headers] {
+            if headers.len() > MAX_EXCHANGE_HEADERS
+                || headers
+                    .iter()
+                    .any(|(name, value)| !valid_header_name(name) || !valid_header_value(value))
+            {
+                return Err("Invalid HTTP exchange header".into());
+            }
+        }
+        if self
+            .request_body_prefix
+            .as_deref()
+            .is_some_and(|prefix| !valid_prefix(prefix))
+            || self
+                .response_body_prefix
+                .as_deref()
+                .is_some_and(|prefix| !valid_prefix(prefix))
+        {
+            return Err("HTTP exchange body prefix is not bounded or redacted".into());
+        }
+        if !is_sha256_hex(&self.response_sha256) {
+            return Err("Invalid HTTP exchange response digest".into());
+        }
+        Ok(())
+    }
+}
+
 #[derive(Clone, Serialize, Deserialize, Debug)]
 pub struct Finding {
     pub id: String,
@@ -159,6 +324,12 @@ pub struct Finding {
     pub epss_percentile: Option<f32>,
     #[serde(default)]
     pub references: Vec<String>,
+    /// Bounded, printable vulnerability summary for readable CVE reporting.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    /// Bounded, redacted request/response evidence for web findings.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub http_exchange: Option<HttpExchange>,
 }
 
 fn default_finding_type() -> String {
@@ -217,6 +388,27 @@ impl Finding {
             .rev()
             .find(|event| event.action == FINDING_RECHECK_ACTION)
             .map(|event| event.evidence.as_str())
+    }
+
+    /// Validate optional structured evidence on this finding.
+    ///
+    /// Legacy findings carry neither field and remain valid. Descriptions are
+    /// bounded and printable; exchanges are bounded and must already be redacted.
+    pub fn validate(&self) -> Result<(), String> {
+        if let Some(description) = &self.description
+            && (description.is_empty()
+                || description.len() > MAX_FINDING_DESCRIPTION
+                || description
+                    .chars()
+                    .any(|character| character.is_control() && !matches!(character, '\n' | '\t'))
+                || contains_unredacted_secret(description))
+        {
+            return Err("Invalid finding description".into());
+        }
+        if let Some(exchange) = &self.http_exchange {
+            exchange.validate()?;
+        }
+        Ok(())
     }
 }
 
@@ -716,6 +908,115 @@ mod tests {
         )
         .unwrap();
         assert!(finding.history.is_empty());
+        assert!(finding.description.is_none());
+        assert!(finding.http_exchange.is_none());
+        finding.validate().unwrap();
+    }
+
+    fn exchange_fixture() -> HttpExchange {
+        HttpExchange {
+            method: "GET".into(),
+            path: "/search?q=<redacted>".into(),
+            request_headers: vec![
+                ("User-Agent".into(), "Cumo/0.1".into()),
+                ("Accept".into(), "*/*".into()),
+            ],
+            request_body_prefix: None,
+            status: 500,
+            response_headers: vec![
+                ("content-type".into(), "text/html".into()),
+                ("server".into(), "fixture".into()),
+            ],
+            response_body_prefix: Some("Error: SQLITE_ERROR near <redacted>".into()),
+            response_sha256: "a".repeat(64),
+            response_length: 1234,
+            truncated: false,
+        }
+    }
+
+    #[test]
+    fn http_exchange_round_trips_and_rejects_unknown_fields() {
+        let exchange = exchange_fixture();
+        exchange.validate().unwrap();
+        let encoded = serde_json::to_string(&exchange).unwrap();
+        let restored: HttpExchange = serde_json::from_str(&encoded).unwrap();
+        assert_eq!(restored, exchange);
+        let mut value = serde_json::to_value(&exchange).unwrap();
+        value
+            .as_object_mut()
+            .unwrap()
+            .insert("unexpected".into(), serde_json::Value::Bool(true));
+        assert!(serde_json::from_value::<HttpExchange>(value).is_err());
+    }
+
+    #[test]
+    fn http_exchange_validation_bounds_and_secrets() {
+        let mut exchange = exchange_fixture();
+        exchange.method = "TRACE".into();
+        assert!(exchange.validate().is_err(), "unsupported method");
+        exchange.method = "GET".into();
+        exchange.path = "/search\r\nX-Injected: 1".into();
+        assert!(exchange.validate().is_err(), "control characters");
+        exchange.path = "/search?q=<redacted>".into();
+        exchange.response_sha256 = "not-a-digest".into();
+        assert!(exchange.validate().is_err(), "digest");
+        exchange.response_sha256 = "a".repeat(64);
+        exchange
+            .response_headers
+            .push(("set-cookie".into(), "session=private-sentinel".into()));
+        assert!(exchange.validate().is_err(), "credential header");
+        exchange.response_headers.pop();
+        exchange.response_body_prefix = Some("password=sentinel-secret".into());
+        assert!(exchange.validate().is_err(), "unredacted secret");
+        exchange.response_body_prefix = Some("password=<redacted>".into());
+        exchange.validate().unwrap();
+        exchange.request_headers = vec![("X-Long".into(), "v".repeat(513))];
+        assert!(exchange.validate().is_err(), "header value cap");
+        exchange.request_headers = (0..25)
+            .map(|index| (format!("X-{index}"), "value".into()))
+            .collect();
+        assert!(exchange.validate().is_err(), "header count cap");
+        exchange.request_headers.clear();
+        exchange.response_body_prefix = Some("a".repeat(257));
+        assert!(exchange.validate().is_err(), "prefix cap");
+    }
+
+    #[test]
+    fn finding_description_and_exchange_validate() {
+        let mut finding = recheck_fixture("open");
+        finding.validate().unwrap();
+        finding.description = Some("A vendor advisory summary with no credential.".into());
+        finding.http_exchange = Some(exchange_fixture());
+        finding.validate().unwrap();
+        let encoded = serde_json::to_string(&finding).unwrap();
+        let restored: Finding = serde_json::from_str(&encoded).unwrap();
+        assert_eq!(restored.description, finding.description);
+        assert_eq!(restored.http_exchange, finding.http_exchange);
+        finding.description = Some("password=sentinel-secret".into());
+        assert!(finding.validate().is_err());
+        finding.description = Some("x".repeat(MAX_FINDING_DESCRIPTION + 1));
+        assert!(finding.validate().is_err());
+        finding.description = Some("bell\u{7}".into());
+        assert!(finding.validate().is_err());
+        finding.description = None;
+        finding.http_exchange.as_mut().unwrap().method = "TRACE".into();
+        assert!(finding.validate().is_err());
+    }
+
+    #[test]
+    fn normalize_description_is_bounded_and_printable() {
+        assert_eq!(
+            normalize_description("  summary \n"),
+            Some("summary".into())
+        );
+        assert_eq!(normalize_description("   "), None);
+        assert_eq!(normalize_description("a\u{0}b"), Some("ab".into()));
+        assert_eq!(
+            normalize_description(&"x".repeat(MAX_FINDING_DESCRIPTION + 10))
+                .unwrap()
+                .len(),
+            MAX_FINDING_DESCRIPTION
+        );
     }
 
     fn recheck_fixture(status: &str) -> Finding {
@@ -738,6 +1039,8 @@ mod tests {
             epss_score: None,
             epss_percentile: None,
             references: Vec::new(),
+            description: None,
+            http_exchange: None,
         }
     }
 

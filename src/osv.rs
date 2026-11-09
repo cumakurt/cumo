@@ -220,6 +220,8 @@ pub fn analyze(
                 known_exploited: false,
                 epss_score: None,
                 epss_percentile: None,
+                description: crate::model::normalize_description(&summary),
+                http_exchange: None,
                 references,
             });
             if findings.len() >= 100 {

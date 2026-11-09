@@ -436,7 +436,13 @@ fn live_engine_confirms_sql_error_signature_on_loopback_target() {
     assert!(row.control.as_ref().unwrap().error_class.is_none());
     let encoded = serde_json::to_string(&report).unwrap();
     assert!(!encoded.contains("cumo-sql"));
-    assert!(!encoded.contains("SQL syntax"));
+    let exchange = row
+        .http_exchange
+        .as_ref()
+        .expect("confirmed loopback row carries the probe exchange");
+    exchange.validate().unwrap();
+    assert_eq!(exchange.method, "GET");
+    assert!(!exchange.path.contains("cumo-sql"));
 
     let requests = fixture.finish();
     assert_eq!(

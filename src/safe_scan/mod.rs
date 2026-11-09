@@ -215,6 +215,8 @@ pub fn findings(host: &str, s: &Service) -> Vec<Finding> {
                 known_exploited: false,
                 epss_score: None,
                 epss_percentile: None,
+                description: None,
+                http_exchange: None,
                 references: vec![],
             }
         })

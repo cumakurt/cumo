@@ -89,6 +89,9 @@ pub struct Finding {
     pub soft404: super::soft404::Verdict,
     pub evidence: Evidence,
     pub remediation: Remediation,
+    /// Bounded candidate exchange. HEAD-only findings retain a null body prefix.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub http_exchange: Option<crate::model::HttpExchange>,
 }
 
 /// One row explaining why a candidate was not reported as a finding.
@@ -135,13 +138,21 @@ impl Report {
         let mut ids = BTreeSet::new();
         for finding in &self.findings {
             if !valid_row_url(&finding.url)
-                || finding.method != "GET"
+                || !matches!(finding.method.as_str(), "GET" | "HEAD")
                 || !finding.id.starts_with("sd-")
                 || finding.id.len() != 19
                 || !finding.id[3..].bytes().all(|byte| byte.is_ascii_hexdigit())
                 || !ids.insert(&finding.id)
                 || !["low", "medium", "high", "critical", "info"].contains(&finding.risk.as_str())
                 || !valid_remediation(&finding.remediation)
+                || (finding.method == "HEAD"
+                    && finding
+                        .http_exchange
+                        .as_ref()
+                        .is_some_and(|exchange| exchange.response_body_prefix.is_some()))
+                || finding.http_exchange.as_ref().is_some_and(|exchange| {
+                    exchange.method != finding.method || exchange.validate().is_err()
+                })
             {
                 return Err("Invalid sensitive discovery finding".into());
             }
