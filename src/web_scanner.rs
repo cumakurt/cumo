@@ -1575,14 +1575,11 @@ impl Report {
                     .as_u64()
                     .is_none_or(|n| !self.full_site && n > MAX_BYTES_CEILING as u64)
             })
-        }) || self.pages.iter().any(|page| {
-            page.bytes
-                > if self.full_site || (self.version >= 4 && self.browser.is_some()) {
-                    2097152
-                } else {
-                    32768
-                }
-        }) {
+        }) || self
+            .pages
+            .iter()
+            .any(|page| page.bytes > crate::native_http::CRAWL_BODY_LIMIT)
+        {
             return Err("Invalid discovery counters or response byte size".into());
         }
         let mut locations = BTreeSet::new();
@@ -1657,12 +1654,7 @@ impl Report {
                 || !(200..=599).contains(&page.status)
                 || page.media_type.len() > 100
                 || (!self.full_site && page.depth > MAX_DEPTH_CEILING)
-                || page.bytes
-                    > if self.full_site || (self.version >= 4 && self.browser.is_some()) {
-                        2097152
-                    } else {
-                        32768
-                    }
+                || page.bytes > crate::native_http::CRAWL_BODY_LIMIT
                 || page.body_complete != page.body_hash.is_some()
                 || (!page.body_complete
                     && page.bytes != 0

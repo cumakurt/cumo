@@ -112,18 +112,31 @@ impl Checkpoint {
             return Err("Invalid checkpoint root".into());
         }
         let mut keys = BTreeSet::new();
+        let root_prefix = if self.root.is_empty() || self.root == "/" {
+            "/".to_string()
+        } else {
+            format!("{}/", self.root)
+        };
         for job in &self.pending {
             if scope::normalize(&job.path).as_deref() != Some(&job.path)
                 || job.path.contains('?')
                 || job.depth > MAX_DEPTH_CEILING
-                || !["seed", "link", "pagination", "sitemap", "javascript"]
-                    .contains(&job.source.as_str())
+                || ![
+                    "seed",
+                    "link",
+                    "pagination",
+                    "sitemap",
+                    "javascript",
+                    "directory",
+                    "cumo-rule",
+                ]
+                .contains(&job.source.as_str())
                 || !scope::navigable(&job.path)
                 || !self.seen.contains(&hash(&job.path))
                 || !keys.insert(&job.path)
                 || (!self.root.is_empty()
                     && job.path != self.root
-                    && !job.path.starts_with(&format!("{}/", self.root)))
+                    && !job.path.starts_with(&root_prefix))
             {
                 return Err("Invalid checkpoint pending path".into());
             }
@@ -410,6 +423,31 @@ mod full_site_checkpoint_tests {
                 .any(|job| job.path == "/ftp" && job.source == "directory"),
             "full-site discovery must admit the built-in /ftp candidate"
         );
+    }
+    #[test]
+    fn directory_candidates_remain_valid_in_a_bounded_checkpoint() {
+        let config = Config {
+            enabled: true,
+            max_pages: 8,
+            max_requests: 16,
+            ..Default::default()
+        };
+        let mut frontier = Frontier::new(&config);
+        let mut coverage = Coverage::default();
+        frontier.offer(
+            "/admin".into(),
+            1,
+            "directory",
+            Kind::Page,
+            &config,
+            &mut coverage,
+        );
+        let checkpoint = frontier
+            .checkpoint("https://example.test", "/", &config, &mut coverage)
+            .expect("bounded directory candidates form a checkpoint");
+        checkpoint
+            .validate()
+            .expect("a checkpoint written by the scanner must reopen");
     }
     #[test]
     fn pending_full_site_paths_are_explicitly_unrepresented_by_a_legacy_checkpoint() {
