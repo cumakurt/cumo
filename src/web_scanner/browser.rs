@@ -1020,6 +1020,7 @@ mod tests {
             xxe: None,
             crlf: None,
             redirect: None,
+            sensitive: None,
             dom_hints: vec![],
             dom_analysis_truncated: false,
             input_probes: vec![],

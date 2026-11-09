@@ -92,6 +92,14 @@ OpenAPI 2/3 JSON, a GraphQL subset, WSDL and OpenRPC can supply API inventories.
 
 Browser discovery uses Chromium with pinned native transport and Linux egress restrictions. It can observe dynamic routes, fetches, frames and supported shadow-DOM activity. Missing isolation capabilities are reported as unassessed. Browser support is not a claim of complete arbitrary SPA, CAPTCHA, MFA or federated-login automation.
 
+### Sensitive file, backup and directory discovery
+
+Sensitive discovery is an explicit opt-in (`sensitive_checks`, default off). When enabled on a native web scan it generates a bounded, deterministic corpus of backup suffixes, archive names, configuration/environment files, database dumps, logs, VCS metadata and directory probes under the scan root, the seed directory and configured path prefixes. It sends GET requests only, applies the same scope, exclusions, robots, path policy, redaction, pacing and request/body/time budgets as link discovery, and never follows redirects for classification.
+
+Two nonce soft-404 controls are requested per candidate directory. Responses matching the control signature are recorded as suppressed candidates, clearly separated from findings and never counted as disclosures; genuine files under a catch-all directory can still be reported. Evidence retains only the HTTP status, content type/length, content signature, SHA-256 digest, allow-listed response headers and a bounded redacted text prefix. Full bodies, credentials, tokens and private-key material are never stored or displayed.
+
+The report section is `complete` only when the candidate budget was not exhausted and controls were stable; otherwise it is `partial` with omitted counts, and omitted candidates are unassessed rather than clean. This discovery is diagnostic: a reported path is evidence that the path is exposed, not proof of exploitation, content access or data disclosure.
+
 ### Temporary authenticated sessions and recorder
 
 Verified web sessions and the live browser login recorder are implemented. They are available from detection maintenance and observed asset context. A session needs an observed origin, explicit task/root/role scope, a protected GET assertion with a 2xx status and a nonempty identity marker, and a lifetime of 1–1,800 seconds. Up to three distinct role references can participate in native discovery.

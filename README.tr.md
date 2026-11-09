@@ -92,6 +92,14 @@ OpenAPI 2/3 JSON, GraphQL alt kümesi, WSDL ve OpenRPC ile API envanteri hazırl
 
 Tarayıcı keşfi Chromium’u sabitlenmiş yerel aktarım ve Linux ağ çıkış kısıtlarıyla kullanır. Dinamik yollar, fetch istekleri, çerçeveler ve desteklenen shadow-DOM etkinliği gözlenebilir. Yalıtım yeteneği yoksa değerlendirilmedi olarak gösterilir. Bu destek her SPA, CAPTCHA, MFA veya dış kimlik sağlayıcı akışının otomatik tamamlanacağı anlamına gelmez.
 
+### Hassas dosya, yedek ve dizin keşfi
+
+Hassas keşif açıkça isteğe bağlıdır (`sensitive_checks`, varsayılan kapalı). Yerel web taramasında açıldığında tarama kökü, tohum dizini ve yapılandırılmış yol önekleri altında yedek sonekleri, arşiv adları, yapılandırma/ortam dosyaları, veritabanı dökümleri, günlükler, VCS üst verisi ve dizin denemelerinden oluşan sınırlı ve belirlenimci bir aday kümesi üretir. Yalnızca GET istekleri gönderir; kapsam, hariç tutmalar, robots, yol politikası, gizleme, hız sınırı ve istek/gövde/süre bütçelerini bağlantı keşfiyle aynı şekilde uygular ve sınıflandırma için yönlendirmeleri izlemez.
+
+Aday dizin başına iki nonce soft-404 kontrolü istenir. Kontrol imzasıyla eşleşen yanıtlar bastırılmış aday olarak kaydedilir, bulgulardan açıkça ayrılır ve ifşa sayılmaz; catch-all davranışı olan bir dizindeki gerçek dosyalar yine de bildirilebilir. Kanıt yalnızca HTTP durumu, içerik türü/uzunluğu, içerik imzası, SHA-256 özeti, izin listesindeki yanıt başlıkları ve sınırlı, gizlenmiş bir metin önekini saklar. Tam gövdeler, kimlik bilgileri, token’lar ve özel anahtar materyali hiçbir zaman saklanmaz veya gösterilmez.
+
+Rapor bölümü yalnızca aday bütçesi tükenmediğinde ve kontroller kararlı olduğunda `complete` bildirir; aksi halde atlanan sayılarla birlikte `partial` olur ve atlanan adaylar temiz değil, değerlendirilmemiş sayılır. Bu keşif tanısaldır: bildirilen bir yol o yolun maruz kaldığını gösterir; istismar, içerik erişimi veya veri ifşası kanıtı değildir.
+
 ### Geçici doğrulanmış oturumlar ve kayıt aracı
 
 Doğrulanmış web oturumları ve canlı tarayıcı giriş kayıt aracı uygulanmıştır. Tespit bakımı ve gözlenen varlık bağlamından erişilir. Oturum; gözlenen origin, açık görev/kök/rol kapsamı, 2xx yanıt ve boş olmayan kimlik işareti içeren korumalı GET doğrulaması, 1–1.800 saniyelik ömür gerektirir. Yerel keşifte en fazla üç ayrı rol referansı kullanılabilir.

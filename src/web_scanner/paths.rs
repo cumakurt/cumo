@@ -6,10 +6,140 @@
 //! policy/robots/budget gates as link discovery; a listed path is never a vulnerability
 //! claim and a miss is not evidence of absence.
 
+// The suffix/config/test corpus is consumed by `sensitive::generate`, which plan5
+// phase 2 wires into scheduling; keep the tables live ahead of that integration.
+#![allow(dead_code)]
+
 /// Maximum candidates considered from the built-in corpus.
 pub const MAX_DISCOVERY_PATHS: usize = 512;
 /// Maximum length of one candidate path.
 pub const MAX_PATH_LEN: usize = 128;
+
+/// Hard ceiling for dynamically generated sensitive-file candidates.
+pub const MAX_SENSITIVE_PATHS: usize = 2048;
+/// Hard ceiling for suffix-matrix entries applied to one observed stem.
+pub const MAX_SENSITIVE_SUFFIXES: usize = 32;
+/// Hard ceiling for one generated sensitive candidate path.
+pub const MAX_SENSITIVE_PATH_LEN: usize = 512;
+
+/// Backup suffixes applied to observed file stems.
+pub const BACKUP_SUFFIXES: &[&str] = &[
+    ".bak", ".backup", ".old", ".orig", ".copy", ".tmp", ".swp", "~",
+];
+
+/// Archive extensions applied to observed file stems.
+pub const ARCHIVE_SUFFIXES: &[&str] = &[".zip", ".tar.gz", ".tgz", ".rar", ".7z", ".bz2"];
+
+/// Fixed configuration and environment file names.
+pub const CONFIG_NAMES: &[&str] = &[
+    "/.env",
+    "/.env.local",
+    "/.env.development",
+    "/.env.staging",
+    "/.env.production",
+    "/config.json",
+    "/config.yml",
+    "/config.yaml",
+    "/settings.py",
+    "/settings.json",
+    "/web.config",
+    "/appsettings.json",
+    "/application.properties",
+    "/application.yml",
+    "/.htaccess",
+    "/.htpasswd",
+];
+
+/// Fixed database dump and database file names.
+pub const DATABASE_NAMES: &[&str] = &[
+    "/dump.sql",
+    "/backup.sql",
+    "/database.sql",
+    "/db.sql",
+    "/data.sql",
+    "/dump.sql.gz",
+    "/backup.sql.gz",
+    "/db.sqlite",
+    "/db.sqlite3",
+    "/database.sqlite",
+    "/users.db",
+    "/db.db",
+];
+
+/// Fixed log file names.
+pub const LOG_NAMES: &[&str] = &[
+    "/error.log",
+    "/access.log",
+    "/debug.log",
+    "/app.log",
+    "/application.log",
+    "/server.log",
+    "/laravel.log",
+    "/php_errors.log",
+    "/auth.log",
+];
+
+/// Version-control metadata and residue left in web roots.
+pub const VCS_NAMES: &[&str] = &[
+    "/.git/HEAD",
+    "/.git/config",
+    "/.svn/entries",
+    "/.hg/requires",
+    "/.DS_Store",
+    "/Thumbs.db",
+    "/.bash_history",
+];
+
+/// Server, build and diagnostic residue names.
+pub const SERVER_NAMES: &[&str] = &[
+    "/Dockerfile",
+    "/docker-compose.yml",
+    "/.dockerignore",
+    "/server-status",
+    "/server-info",
+    "/phpinfo.php",
+    "/.aws/credentials",
+    "/id_rsa",
+];
+
+/// Short directory variants probed under each observed directory.
+pub const DIRECTORY_VARIANTS: &[&str] = &["/backup/", "/old/", "/bak/", "/admin/"];
+
+/// Stems allowed to receive the dynamic suffix matrix.
+pub const DYNAMIC_STEMS: &[&str] = &[
+    "index", "config", "settings", "admin", "api", "backup", "db", "users", "app",
+];
+
+/// Small suffix subset used for host-token-derived names.
+pub const HOST_TOKEN_SUFFIXES: &[&str] = &[".zip", ".tar.gz", ".bak", ".old"];
+
+/// Enumerate the static sensitive-file corpus in declaration order.
+///
+/// Every row is a bounded, query-free absolute path. Rows that fail [`valid`] are
+/// skipped rather than repaired, so a malformed table entry can never leak into a
+/// request. The result is deduplicated and capped at [`MAX_SENSITIVE_PATHS`].
+pub fn sensitive_corpus() -> Vec<&'static str> {
+    let mut seen = std::collections::BTreeSet::new();
+    let mut rows = Vec::new();
+    for group in [
+        CONFIG_NAMES,
+        DATABASE_NAMES,
+        LOG_NAMES,
+        VCS_NAMES,
+        SERVER_NAMES,
+        DIRECTORY_VARIANTS,
+    ] {
+        for path in group {
+            if rows.len() >= MAX_SENSITIVE_PATHS || !valid(path) {
+                continue;
+            }
+            if seen.insert(*path) {
+                rows.push(*path);
+            }
+        }
+    }
+    rows
+}
 
 /// Common application, admin, API, backup and diagnostic paths.
 ///
@@ -187,9 +317,14 @@ pub fn candidates() -> Vec<&'static str> {
 }
 
 /// A discovery candidate must stay a plain, absolute, query-free ASCII path.
-fn valid(path: &str) -> bool {
+pub(crate) fn valid(path: &str) -> bool {
+    valid_len(path, MAX_PATH_LEN)
+}
+
+/// The same structural rules as [`valid`] with a caller-supplied length bound.
+pub(crate) fn valid_len(path: &str, max_len: usize) -> bool {
     path.starts_with('/')
-        && path.len() <= MAX_PATH_LEN
+        && path.len() <= max_len
         && path.is_ascii()
         && !path.contains(['?', '#', '\\', '%'])
         && !path
@@ -247,6 +382,63 @@ mod tests {
             assert!(!path.contains(".."));
             assert!(!path.contains('%'));
         }
+    }
+
+    #[test]
+    fn sensitive_corpus_is_bounded_unique_and_plain() {
+        let rows = sensitive_corpus();
+        assert!(rows.len() >= 40);
+        assert!(rows.len() <= MAX_SENSITIVE_PATHS);
+        for expected in [
+            "/.env",
+            "/config.json",
+            "/dump.sql",
+            "/db.sqlite",
+            "/error.log",
+            "/.git/HEAD",
+            "/server-status",
+            "/id_rsa",
+            "/backup/",
+        ] {
+            assert!(
+                rows.contains(&expected),
+                "missing sensitive corpus path: {expected}"
+            );
+        }
+        let unique = rows.iter().collect::<std::collections::BTreeSet<_>>();
+        assert_eq!(unique.len(), rows.len());
+        for path in rows {
+            assert!(valid(path), "invalid sensitive corpus path: {path}");
+            assert!(!path.contains(['?', '#', '%']));
+            assert!(!path.contains(".."));
+        }
+    }
+
+    #[test]
+    fn sensitive_tables_are_ascii_query_free_and_traversal_free() {
+        fn check(table: &[&str]) {
+            for entry in table {
+                assert!(entry.is_ascii(), "non-ascii table entry: {entry}");
+                assert!(!entry.contains(['?', '#', '%', '\\']));
+                assert!(!entry.split('/').any(|part| part == ".." || part == "."));
+                assert!(!entry.chars().any(char::is_control));
+            }
+        }
+        for table in [
+            BACKUP_SUFFIXES,
+            ARCHIVE_SUFFIXES,
+            CONFIG_NAMES,
+            DATABASE_NAMES,
+            LOG_NAMES,
+            VCS_NAMES,
+            SERVER_NAMES,
+            DIRECTORY_VARIANTS,
+            DYNAMIC_STEMS,
+            HOST_TOKEN_SUFFIXES,
+        ] {
+            check(table);
+        }
+        assert!(BACKUP_SUFFIXES.len() + ARCHIVE_SUFFIXES.len() <= MAX_SENSITIVE_SUFFIXES);
     }
 
     #[test]

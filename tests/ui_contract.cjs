@@ -705,6 +705,39 @@ const boundedPreview=run("webScanEffectiveState({request:{advanced:{web_scanner:
 assert.equal(boundedPreview.limits.requests,19);
 checks+=12;
 
+// Sensitive discovery stays opt-in, serializes under advanced.web_scanner and
+// only renders redacted evidence. Escaped findings never become raw markup.
+const sensitiveDefaults=JSON.parse(JSON.stringify(run("nativeWebScanOptions(new Map([['native_web_enabled','on']]))")));
+assert.equal(sensitiveDefaults.sensitive_checks,false);
+const sensitiveOptIn=JSON.parse(JSON.stringify(run("nativeWebScanOptions(new Map([['native_web_enabled','on'],['native_web_sensitive_checks','on']]))")));
+assert.equal(sensitiveOptIn.sensitive_checks,true);
+const sensitiveDisabled=JSON.parse(JSON.stringify(run("nativeWebScanOptions(new Map([['native_web_sensitive_checks','on']]))")));
+assert.equal(sensitiveDisabled.sensitive_checks,false);
+run("newScan('All')");
+assert.ok(fs.readFileSync(path.join(root,'ui/app.js'),'utf8').includes("fields.has('native_web_sensitive_checks')"));
+sandbox.sensitiveReportFixture={status:'partial',limits:{candidates:12,tested:10,omitted:2,soft404_controls:4},findings:[
+ {id:'sd-0123456789abcdef',url:'/app/<img src=x onerror=alert(1)>.bak',method:'GET',class:'backup',detection:'content_signature',risk:'high',confidence:'confirmed',soft404:'not_matched',evidence:{status:200,content_type:'text/plain',content_length:812,content_signature:'pem',body_sha256:'a'.repeat(64),body_prefix:'<script>unsafe</script> -----BEGIN PRIVATE KEY-----<redacted>',response_headers:[['content-type','text/plain'],['x-unsafe','<img src=x>']],truncated:true},remediation:{summary:'Remove the backup',steps:['Delete it']}},
+ {id:'sd-fedcba9876543210',url:'/config.json',method:'GET',class:'config',detection:'status',risk:'medium',confidence:'low',soft404:'unknown',evidence:{status:403,content_type:null,content_length:0,content_signature:'unknown',body_sha256:'b'.repeat(64),body_prefix:null,response_headers:[],truncated:false},remediation:{summary:'Restrict access',steps:['Block it']}}
+],suppressed:[{url:'/<script>hidden</script>',reason:'soft404',similarity:0.99}]};
+const sensitiveHtml=run('nativeSensitivePanel(sensitiveReportFixture)');
+for(const needle of ['Sensitive file and backup discovery','Partial','Candidates','Tested','Omitted','Soft-404 controls','Backup file','Configuration file','Confirmed','Not matched','Content signature','PEM key or material','Truncated','Redacted evidence and headers','Suppressed candidates (not findings)','Matched a soft-404 control','0.990','Sensitive discovery is diagnostic'])assert.ok(sensitiveHtml.includes(needle),needle);
+assert.ok(sensitiveHtml.includes('812'));
+assert.ok(sensitiveHtml.includes('/app/&lt;img src=x onerror=alert(1)&gt;.bak'));
+assert.ok(!sensitiveHtml.includes('<script>'));assert.ok(!sensitiveHtml.includes('<img src=x'));
+assert.ok(sensitiveHtml.includes('&lt;script&gt;unsafe&lt;/script&gt;'));
+assert.ok(run("nativeWebScanPanel([{origin:'https://example.test',assessed_at:1,status:'complete',requests:1,bytes:1,blocked:0,sensitive:sensitiveReportFixture}])").includes('Sensitive file and backup discovery'));
+run("webScanFixture.assets[0].services[0].fingerprint.web_scans[0].sensitive=sensitiveReportFixture");
+assert.ok(run('webScanStatistics(webScanFixture)').includes('Sensitive file and backup discovery'));
+sandbox.emptySensitiveReport={status:'complete',limits:{candidates:0,tested:0,omitted:0,soft404_controls:0},findings:[],suppressed:[]};
+const emptySensitiveHtml=run('nativeSensitivePanel(emptySensitiveReport)');
+assert.ok(emptySensitiveHtml.includes('No sensitive file, backup, configuration, database, log, VCS or directory findings were reported.'));
+assert.ok(!emptySensitiveHtml.includes('Suppressed candidates (not findings)'));
+assert.equal(run('nativeSensitivePanel(null)'),'');
+run("state.settings.language='tr'");
+assert.equal(run("tr('Sensitive file and backup discovery')"),'Hassas dosya ve yedek keşfi');
+assert.equal(run("tr('Suppressed candidates (not findings)')"),'Bastırılan adaylar (bulgu değildir)');
+run("state.settings.language='en'");
+checks+=13;
 assert.ok(webScanHtml.includes('Crawl and path discovery only'));
 assert.ok(!webScanHtml.includes('<img src=x'));assert.ok(!webScanHtml.includes('<script>'));assert.ok(!webScanHtml.includes('undefined'));
 assert.equal(run("webScanFindingSource({finding_type:'nuclei_template_match'})"),'nuclei');

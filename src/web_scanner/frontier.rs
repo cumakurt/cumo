@@ -49,6 +49,10 @@ pub enum Kind {
     Sitemap,
     Control,
     Asset,
+    /// Sensitive file/backup/directory candidate from the bounded plan5 corpus.
+    Sensitive,
+    /// Nonce control used to model a soft-404 catch-all in one directory.
+    SensitiveControl,
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]

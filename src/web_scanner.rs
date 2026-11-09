@@ -30,6 +30,9 @@ mod passive;
 mod policy;
 mod redirect;
 mod scope;
+mod sensitive;
+mod sensitive_evidence;
+mod soft404;
 mod sql;
 mod sql_diff;
 mod sql_oob;
@@ -133,6 +136,11 @@ pub struct Config {
     pub discover_robots: bool,
     pub discover_sitemap: bool,
     pub soft404_checks: bool,
+    /// Enable bounded sensitive file/backup/directory discovery. It operates on
+    /// the same frontier and gates as link discovery and does not require
+    /// `discover_paths`; the two corpora are additive when both are enabled.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub sensitive_checks: bool,
     pub allow_paths: Vec<String>,
     pub deny_paths: Vec<String>,
     pub redact_path_keys: Vec<String>,
@@ -333,6 +341,7 @@ impl Default for Config {
             discover_robots: false,
             discover_sitemap: false,
             soft404_checks: false,
+            sensitive_checks: false,
             allow_paths: vec![],
             deny_paths: vec![],
             redact_path_keys: vec![],
@@ -597,6 +606,9 @@ impl Config {
         }
         if self.discover_paths && !self.enabled {
             return Err("Path discovery requires the native web scanner to be enabled".into());
+        }
+        if self.sensitive_checks && !self.enabled {
+            return Err("Sensitive discovery requires the native web scanner to be enabled".into());
         }
         policy::validate(self)?;
         self.browser.validate()?;
@@ -1180,6 +1192,10 @@ pub struct Report {
     pub crlf: Option<crlf::Crlf>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub redirect: Option<redirect::Redirect>,
+    /// Bounded sensitive file/backup/directory discovery results with redacted
+    /// evidence. Absent when sensitive checks are disabled.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sensitive: Option<sensitive::Report>,
     /// Bounded static source→sink hints observed while crawling. A hint is informational and
     /// never confirms a vulnerability.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -1480,6 +1496,9 @@ impl Report {
             } else {
                 redirect.validate(in_scope)?;
             }
+        }
+        if let Some(sensitive) = &self.sensitive {
+            sensitive.validate()?;
         }
         if self.input_probes.len() > input::MAX_INPUT_PROBES
             || self.input_probes.iter().any(|row| row.validate().is_err())
@@ -2851,6 +2870,8 @@ mod ldap_tests;
 mod passive_tests;
 #[cfg(test)]
 mod redirect_tests;
+#[cfg(test)]
+mod sensitive_live_tests;
 #[cfg(test)]
 mod ssrf_tests;
 #[cfg(test)]

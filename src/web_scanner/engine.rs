@@ -23,6 +23,14 @@ use super::nosql::{
 use super::redirect::{
     CandidateObservation as RedirectCandidate, Observation as RedirectObservation, Redirect,
 };
+use super::sensitive::{
+    self, Confidence as SensitiveConfidence, Detection as SensitiveDetection,
+    Finding as SensitiveFinding, MAX_FINDINGS, MAX_SUPPRESSED, Report as SensitiveReport,
+    ReportLimits as SensitiveReportLimits, ReportStatus as SensitiveReportStatus,
+    Suppressed as SensitiveSuppressed,
+};
+use super::sensitive_evidence::ContentSignature;
+use super::soft404::{self, Verdict as Soft404Verdict};
 use super::sql::{CandidateObservation as SqlCandidate, Observation as SqlObservation, Sql};
 use super::sql_diff::{
     CandidateObservation as SqlDiffCandidate, Family as SqlDiffFamily,
@@ -148,6 +156,258 @@ const MAX_SQL_UNION_INPUTS: usize = 4;
 /// Maximum JSON-body inputs probed with the MongoDB operator differential per scan. This
 /// bounds the live cost to two rounds of baseline/control plus three operators per input.
 const MAX_MONGO_INPUTS: usize = 4;
+/// Maximum distinct candidate directories that receive two soft-404 controls.
+const MAX_SENSITIVE_CONTROL_DIRECTORIES: usize = 8;
+/// Two nonce controls are requested per directory.
+const SENSITIVE_CONTROLS_PER_DIRECTORY: usize = 2;
+
+/// Mutable sensitive-discovery accounting carried through one engine run.
+#[derive(Default)]
+struct SensitiveState {
+    /// Per-directory soft-404 control signatures, keyed by canonical directory.
+    controls: std::collections::BTreeMap<String, soft404::Controls>,
+    findings: Vec<SensitiveFinding>,
+    suppressed: Vec<SensitiveSuppressed>,
+    generated: usize,
+    generation_omitted: usize,
+    admitted: usize,
+    tested: usize,
+    control_failures: usize,
+    control_samples: usize,
+    unstable_controls: bool,
+    incomplete: bool,
+    suppressed_omitted: usize,
+}
+
+impl SensitiveState {
+    fn push_suppressed(&mut self, url: String, reason: String, similarity: f32) {
+        if self.suppressed.len() < MAX_SUPPRESSED {
+            self.suppressed.push(SensitiveSuppressed {
+                url,
+                reason,
+                similarity,
+            });
+        } else {
+            self.suppressed_omitted += 1;
+            self.incomplete = true;
+        }
+    }
+}
+
+/// Status-based classification of one sensitive candidate response.
+pub(super) struct SensitiveDecision {
+    pub(super) verdict: Soft404Verdict,
+    pub(super) signature: soft404::Signature,
+    pub(super) classification: Option<SensitiveClassification>,
+}
+
+pub(super) struct SensitiveClassification {
+    pub(super) detection: SensitiveDetection,
+    pub(super) confidence: SensitiveConfidence,
+    pub(super) access_controlled: bool,
+    pub(super) confirmed_content: bool,
+}
+
+/// Apply the plan5 status, redirect and content-signature rules to one response.
+pub(super) fn sensitive_decision(
+    status: u16,
+    media: &str,
+    body: &[u8],
+    body_complete: bool,
+    location: Option<&str>,
+    controls: &soft404::Controls,
+) -> SensitiveDecision {
+    let signature = soft404::signature(status, media, body, location);
+    let verdict = soft404::classify(&signature, controls);
+    if matches!(
+        verdict,
+        Soft404Verdict::Suppressed | Soft404Verdict::Candidate
+    ) {
+        return SensitiveDecision {
+            verdict,
+            signature,
+            classification: None,
+        };
+    }
+    let exists = matches!(status, 200..=299 | 301 | 302 | 307 | 308 | 401 | 403);
+    if !exists || ((200..300).contains(&status) && !body_complete) {
+        return SensitiveDecision {
+            verdict,
+            signature,
+            classification: None,
+        };
+    }
+    let sample = if (200..300).contains(&status) {
+        body
+    } else {
+        &[]
+    };
+    let content = super::sensitive_evidence::extract(status, &[], sample).content_signature;
+    let is_html = content == ContentSignature::Html;
+    let plausible = matches!(
+        content,
+        ContentSignature::Zip
+            | ContentSignature::Sqlite
+            | ContentSignature::Pem
+            | ContentSignature::Json
+            | ContentSignature::Xml
+            | ContentSignature::Sql
+            | ContentSignature::Log
+            | ContentSignature::PlainText
+            | ContentSignature::Binary
+    );
+    if (200..300).contains(&status) && !is_html && !plausible {
+        return SensitiveDecision {
+            verdict,
+            signature,
+            classification: None,
+        };
+    }
+    let access_controlled = matches!(status, 401 | 403);
+    let redirect = matches!(status, 301 | 302 | 307 | 308);
+    let explicit_status = access_controlled || redirect || matches!(status, 204 | 206);
+    // An HTML body is never a confirmed sensitive file: it is the common
+    // catch-all shape. A non-HTML signature or an explicit status confirms.
+    let confirmed = if (200..300).contains(&status) {
+        plausible && !is_html
+    } else {
+        explicit_status
+    };
+    let stable = soft404::controls_stable(controls);
+    let confidence = if stable && confirmed {
+        SensitiveConfidence::Confirmed
+    } else if (200..300).contains(&status) {
+        SensitiveConfidence::Low
+    } else {
+        SensitiveConfidence::Inconclusive
+    };
+    let detection = if access_controlled {
+        SensitiveDetection::AccessControl
+    } else if redirect {
+        SensitiveDetection::Redirect
+    } else if matches!(status, 204 | 206) {
+        SensitiveDetection::Status
+    } else if is_html {
+        SensitiveDetection::HtmlCandidate
+    } else {
+        SensitiveDetection::ContentSignature
+    };
+    SensitiveDecision {
+        verdict,
+        signature,
+        classification: Some(SensitiveClassification {
+            detection,
+            confidence,
+            access_controlled,
+            confirmed_content: confidence == SensitiveConfidence::Confirmed
+                && plausible
+                && !is_html,
+        }),
+    }
+}
+
+fn sensitive_candidate_directory(path: &str) -> String {
+    let route = path.split('?').next().unwrap_or(path);
+    if route.ends_with('/') {
+        return route.to_owned();
+    }
+    match route.rsplit_once('/') {
+        Some((parent, _)) if !parent.is_empty() => format!("{parent}/"),
+        _ => "/".to_owned(),
+    }
+}
+
+fn sensitive_control_directory(path: &str) -> String {
+    match path.rsplit_once("/.cumo-absent-") {
+        Some((directory, _)) if !directory.is_empty() => format!("{directory}/"),
+        _ => "/".to_owned(),
+    }
+}
+
+fn sensitive_in_scope(directory: &str, root: &str) -> bool {
+    if root == "/" {
+        return directory.starts_with('/');
+    }
+    let prefix = format!("{root}/");
+    directory == prefix || directory.starts_with(&prefix)
+}
+
+fn sensitive_file_stem(route: &str) -> Option<String> {
+    let name = route.trim_end_matches('/').rsplit('/').next()?;
+    let stem = name.split('.').next()?.to_ascii_lowercase();
+    (!stem.is_empty()).then_some(stem)
+}
+
+fn sensitive_host_tokens(host: &str) -> Vec<String> {
+    // Loopback and IP literals carry no registrable application name; deriving
+    // tokens from them would only add noise to the bounded corpus.
+    if host.eq_ignore_ascii_case("localhost")
+        || host.parse::<std::net::IpAddr>().is_ok()
+        || host
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || matches!(byte, b'.' | b':'))
+    {
+        return Vec::new();
+    }
+    let mut tokens = Vec::new();
+    if let Some(label) = host.split('.').next()
+        && !label.is_empty()
+        && !label.bytes().all(|byte| byte.is_ascii_digit())
+    {
+        tokens.push(label.to_ascii_lowercase());
+    }
+    let joined = host.replace('.', "_").to_ascii_lowercase();
+    if joined != host && !tokens.contains(&joined) {
+        tokens.push(joined);
+    }
+    tokens
+}
+
+fn sensitive_similarity(candidate: &soft404::Signature, controls: &soft404::Controls) -> f32 {
+    if controls
+        .signatures
+        .iter()
+        .any(|control| control == candidate)
+    {
+        1.0
+    } else {
+        0.98
+    }
+}
+
+fn sensitive_id(path: &str) -> String {
+    let digest = crate::digest::sha256(path.as_bytes());
+    let encoded = digest[..8]
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect::<String>();
+    format!("sd-{encoded}")
+}
+
+fn sensitive_report(state: SensitiveState, cancelled: bool) -> SensitiveReport {
+    let untested = state.generated.saturating_sub(state.tested);
+    let omitted = state.generation_omitted.saturating_add(untested);
+    let partial = state.incomplete
+        || omitted > 0
+        || state.unstable_controls
+        || state.control_failures > 0
+        || cancelled;
+    SensitiveReport {
+        status: if partial {
+            SensitiveReportStatus::Partial
+        } else {
+            SensitiveReportStatus::Complete
+        },
+        limits: SensitiveReportLimits {
+            candidates: state.generated.saturating_add(state.generation_omitted),
+            tested: state.tested,
+            omitted,
+            soft404_controls: state.control_samples,
+        },
+        findings: state.findings,
+        suppressed: state.suppressed,
+    }
+}
 
 macro_rules! append_section {
     ($slot:expr, $next:expr $(, $confirmed:ident)?) => {{
@@ -335,6 +595,7 @@ struct State<'a> {
     render_queue: VecDeque<Job>,
     collecting_static: bool,
     api: inventory::Tracker,
+    sensitive: Option<SensitiveState>,
     transport: Option<&'a mut dyn Transport>,
 }
 
@@ -776,6 +1037,237 @@ impl State<'_> {
         self.frontier.seen.insert(frontier::hash(&path));
         Some(Job::new(path, 0, "seed", kind))
     }
+
+    /// Generate bounded sensitive candidates, seed them into the crawl frontier
+    /// and queue per-directory soft-404 controls ahead of the candidates.
+    fn seed_sensitive(&mut self, host: &str, prefix: &mut VecDeque<Job>) {
+        let route = self.seed.split('?').next().unwrap_or("/");
+        let seed_dir = sensitive_candidate_directory(route);
+        let root_dir = if self.scope.root == "/" {
+            "/".to_owned()
+        } else {
+            format!("{}/", self.scope.root)
+        };
+
+        let mut directories = Vec::new();
+        for directory in [&seed_dir, &root_dir] {
+            if sensitive_in_scope(directory, &self.scope.root) && !directories.contains(directory) {
+                directories.push(directory.clone());
+            }
+        }
+
+        let mut stems = Vec::new();
+        if let Some(stem) = sensitive_file_stem(route) {
+            stems.push(stem);
+        }
+        for path in self
+            .config
+            .api_get_paths
+            .iter()
+            .chain(self.config.allow_paths.iter())
+        {
+            let route = path.split('?').next().unwrap_or(path);
+            let directory = sensitive_candidate_directory(route);
+            if sensitive_in_scope(&directory, &self.scope.root) && !directories.contains(&directory)
+            {
+                directories.push(directory);
+            }
+            if let Some(stem) = sensitive_file_stem(route)
+                && !stems.contains(&stem)
+            {
+                stems.push(stem);
+            }
+        }
+        let host_tokens = sensitive_host_tokens(host);
+
+        let defaults = sensitive::Limits::default();
+        let (preview, _) = sensitive::generate(route, &directories, &stems, &host_tokens, defaults);
+        // Controls are requested only for in-scope candidate directories, in a
+        // deterministic order that always covers the seed directory first.
+        let mut control_directories = directories.clone();
+        for candidate in &preview {
+            let directory = sensitive_candidate_directory(&candidate.path);
+            if sensitive_in_scope(&directory, &self.scope.root)
+                && !control_directories.contains(&directory)
+            {
+                control_directories.push(directory);
+            }
+        }
+        control_directories.truncate(MAX_SENSITIVE_CONTROL_DIRECTORIES);
+        let control_requests = control_directories.len() * SENSITIVE_CONTROLS_PER_DIRECTORY;
+
+        let budget_requests = if self.config.full_site {
+            self.config.budget.max_requests
+        } else {
+            self.config.max_requests
+        };
+        let reserved = control_requests + 1;
+        let available = budget_requests.saturating_sub(self.report.requests + reserved);
+        let mut limits = defaults;
+        limits.max_candidates = limits.max_candidates.min(available.max(1));
+        // A clamped budget can never exceed a hard ceiling; this keeps the pure
+        // generator contract explicit without failing an otherwise valid scan.
+        if limits.validate().is_err() {
+            limits = defaults;
+        }
+
+        let (candidates, stats) =
+            sensitive::generate(route, &directories, &stems, &host_tokens, limits);
+        let mut state = SensitiveState {
+            generated: stats.generated,
+            generation_omitted: stats.omitted,
+            ..Default::default()
+        };
+        if stats.omitted > 0 {
+            state.incomplete = true;
+            limit(
+                &mut self.report,
+                "Sensitive candidate budget truncated the generated corpus; see the sensitive section omission count",
+            );
+        }
+        if preview
+            .iter()
+            .map(|candidate| sensitive_candidate_directory(&candidate.path))
+            .collect::<std::collections::BTreeSet<_>>()
+            .len()
+            > MAX_SENSITIVE_CONTROL_DIRECTORIES
+        {
+            state.incomplete = true;
+            limit(
+                &mut self.report,
+                "Soft-404 control directory limit reached; remaining directories are classified without controls",
+            );
+        }
+        let nonce = crate::operations::id("sensitive");
+        for directory in control_directories {
+            state
+                .controls
+                .insert(directory.clone(), soft404::Controls::default());
+            for index in 0..SENSITIVE_CONTROLS_PER_DIRECTORY {
+                let path = format!("{directory}.cumo-absent-{nonce}-{index}");
+                match self.prefix(path, Kind::SensitiveControl) {
+                    Some(job) => prefix.push_back(job),
+                    None => {
+                        state.control_failures += 1;
+                        state.incomplete = true;
+                    }
+                }
+            }
+        }
+
+        for candidate in candidates {
+            let before = self.frontier.queue.len();
+            self.frontier.offer(
+                candidate.path,
+                1,
+                "sensitive",
+                Kind::Sensitive,
+                self.config,
+                &mut self.report.coverage,
+            );
+            if self.frontier.queue.len() > before {
+                state.admitted += 1;
+            } else {
+                state.incomplete = true;
+            }
+        }
+        self.sensitive = Some(state);
+    }
+
+    /// Classify one sensitive candidate response and append a finding or a
+    /// suppression row. The full body is never retained.
+    fn consume_sensitive(
+        &mut self,
+        job: &Job,
+        response: &Response,
+        media: &str,
+        body_complete: bool,
+    ) {
+        let Some(mut state) = self.sensitive.take() else {
+            return;
+        };
+        state.tested += 1;
+        let directory = sensitive_candidate_directory(&job.path);
+        let controls = state.controls.get(&directory).cloned().unwrap_or_default();
+        let location = response.headers.get("location").map(String::as_str);
+        let decision = sensitive_decision(
+            response.status,
+            media,
+            &response.body,
+            body_complete,
+            location,
+            &controls,
+        );
+        if !soft404::controls_stable(&controls) {
+            state.unstable_controls = true;
+        }
+        match decision.verdict {
+            Soft404Verdict::Suppressed => {
+                state.push_suppressed(
+                    job.path.clone(),
+                    "soft404".to_owned(),
+                    sensitive_similarity(&decision.signature, &controls),
+                );
+                self.sensitive = Some(state);
+                return;
+            }
+            Soft404Verdict::Candidate => {
+                state.push_suppressed(
+                    job.path.clone(),
+                    "soft404_partial".to_owned(),
+                    sensitive_similarity(&decision.signature, &controls),
+                );
+                self.sensitive = Some(state);
+                return;
+            }
+            Soft404Verdict::NotMatched | Soft404Verdict::Unknown => {}
+        }
+        let Some(classification) = decision.classification else {
+            if (200..300).contains(&response.status) && !body_complete {
+                state.incomplete = true;
+            }
+            self.sensitive = Some(state);
+            return;
+        };
+
+        let evidence_body = if (200..300).contains(&response.status) && body_complete {
+            response.body.as_slice()
+        } else {
+            &[]
+        };
+        let headers = response
+            .headers
+            .iter()
+            .map(|(name, value)| (name.clone(), value.clone()))
+            .collect::<Vec<_>>();
+        let evidence = super::sensitive_evidence::extract(response.status, &headers, evidence_body);
+        let class = sensitive::classify(&job.path);
+        let risk = sensitive::risk(
+            class,
+            classification.access_controlled,
+            classification.confirmed_content,
+        );
+        let finding = SensitiveFinding {
+            id: sensitive_id(&job.path),
+            url: job.path.clone(),
+            method: "GET".into(),
+            class,
+            detection: classification.detection,
+            risk: risk.to_owned(),
+            confidence: classification.confidence,
+            soft404: decision.verdict,
+            evidence,
+            remediation: sensitive::remediation(class),
+        };
+        if state.findings.len() < MAX_FINDINGS {
+            state.findings.push(finding);
+        } else {
+            state.suppressed_omitted += 1;
+            state.incomplete = true;
+        }
+        self.sensitive = Some(state);
+    }
+
     fn consume(&mut self, job: &Job, response: Response) {
         if self.collecting_static
             && self.config.browser.enabled
@@ -913,6 +1405,27 @@ impl State<'_> {
             {
                 self.controls.push(signature.clone());
             }
+        } else if job.kind == Kind::SensitiveControl {
+            let directory = sensitive_control_directory(&job.path);
+            if let Some(state) = &mut self.sensitive {
+                if body_complete {
+                    let location = response.headers.get("location").map(String::as_str);
+                    let observed =
+                        soft404::signature(response.status, &media, &response.body, location);
+                    let controls = state.controls.entry(directory).or_default();
+                    if controls.push(observed) {
+                        state.control_samples += 1;
+                    } else {
+                        state.control_failures += 1;
+                        state.incomplete = true;
+                    }
+                } else {
+                    state.control_failures += 1;
+                    state.incomplete = true;
+                }
+            }
+        } else if job.kind == Kind::Sensitive {
+            self.consume_sensitive(job, &response, &media, body_complete);
         } else if job.kind == Kind::Robots {
             if response.status == 200 && body_complete {
                 if let Some(robots) = Robots::parse(&response.body) {
@@ -6805,7 +7318,7 @@ pub(super) fn initial_report(
         endpoint.address.port(),
         "/",
     );
-    Report {exchanges:vec![],suggestions:vec![],full_site:config.full_site,version:if config.browser.enabled {4}else{3},assessed_at:crate::store::now(),origin:scope.as_ref().map(|s|s.origin.clone()).unwrap_or_else(||fallback.trim_end_matches('/').into()),root:scope.as_ref().map(|s|policy::display(&s.root,config,false)).unwrap_or_default(),status:"complete".into(),requests:0,bytes:0,blocked:0,pages:vec![],surfaces:vec![],limitations:vec!["Bounded unauthenticated GET discovery; no form submission, authenticated journey replay or injection verification".into()],coverage:Coverage{resource_budget:config.budget,..Default::default()},templates:Default::default(),checkpoint:None,api:Default::default(),browser:None,session:None,verification:None,markup:None,sql:None,sql_diff:None,traversal:None,template:None,nosql:None,ssrf:None,xss:None,authorization:None,bfla:None,stored_xss:None,command:None,ldap:None,xpath:None,xxe:None,crlf:None,redirect:None,dom_hints:vec![],dom_analysis_truncated:false,oob:vec![],input_probes:vec![],sql_union:vec![],nosql_mongo:vec![]}
+    Report {exchanges:vec![],suggestions:vec![],full_site:config.full_site,version:if config.browser.enabled {4}else{3},assessed_at:crate::store::now(),origin:scope.as_ref().map(|s|s.origin.clone()).unwrap_or_else(||fallback.trim_end_matches('/').into()),root:scope.as_ref().map(|s|policy::display(&s.root,config,false)).unwrap_or_default(),status:"complete".into(),requests:0,bytes:0,blocked:0,pages:vec![],surfaces:vec![],limitations:vec!["Bounded unauthenticated GET discovery; no form submission, authenticated journey replay or injection verification".into()],coverage:Coverage{resource_budget:config.budget,..Default::default()},templates:Default::default(),checkpoint:None,api:Default::default(),browser:None,session:None,verification:None,markup:None,sql:None,sql_diff:None,traversal:None,template:None,nosql:None,ssrf:None,xss:None,authorization:None,bfla:None,stored_xss:None,command:None,ldap:None,xpath:None,xxe:None,crlf:None,redirect:None,sensitive:None,dom_hints:vec![],dom_analysis_truncated:false,oob:vec![],input_probes:vec![],sql_union:vec![],nosql_mongo:vec![]}
 }
 pub fn run(
     endpoint: Endpoint<'_>,
@@ -6924,6 +7437,7 @@ pub(super) fn run_with_runtime<'a>(
         render_queue: Default::default(),
         collecting_static: config.full_site,
         api: inventory::Tracker::default(),
+        sensitive: None,
         transport: runtime.transport,
     };
     if let Some(checkpoint) = &config.resume {
@@ -7020,6 +7534,9 @@ pub(super) fn run_with_runtime<'a>(
         for check in checks {
             state.offer("/", &check.path, 1, "cumo-rule", Kind::Page);
         }
+    }
+    if config.sensitive_checks {
+        state.seed_sensitive(endpoint.host, &mut prefix);
     }
     prefix.append(&mut state.frontier.queue);
     state.frontier.queue = prefix;
@@ -7312,6 +7829,10 @@ pub(super) fn run_with_runtime<'a>(
         && state.report.status != "cancelled"
     {
         state.report.status = "failed".into();
+    }
+    if let Some(sensitive) = state.sensitive.take() {
+        let cancelled = state.report.status == "cancelled";
+        state.report.sensitive = Some(sensitive_report(sensitive, cancelled));
     }
     for row in &mut state.report.api.operations {
         for binding in &mut row.bindings {
@@ -7865,6 +8386,7 @@ mod progressive_tests {
             render_queue: Default::default(),
             collecting_static: true,
             api: Default::default(),
+            sensitive: None,
             transport: None,
         };
         state.frontier.queue.push_back(Job::new(
