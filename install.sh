@@ -1,4 +1,9 @@
 #!/usr/bin/env bash
+# Cumo — independent local network inventory and assessment workbench
+# Developer: Cuma KURT <cumakurt@gmail.com>
+# GitHub: cumakurt
+# Project: Cumo
+# License: AGPL-3.0-only
 # SPDX-License-Identifier: AGPL-3.0-only
 set -euo pipefail
 
