@@ -20,7 +20,7 @@ mod crlf;
 mod discovery;
 mod dom_analysis;
 mod encoding;
-mod evidence;
+pub(crate) mod evidence;
 mod frontier;
 mod input;
 pub mod inventory;

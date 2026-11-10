@@ -1771,6 +1771,21 @@ impl State<'_> {
             self.sensitive = Some(state);
             return;
         };
+        // A 401/403 on a generically generated path usually reflects a global
+        // auth/middleware gate, not the existence of that file. Only advertised
+        // paths (robots, directory listing) are reported as access-controlled.
+        if classification.access_controlled
+            && job.source == "sensitive"
+            && !soft404::controls_stable(&controls)
+        {
+            state.push_suppressed(
+                job.path.clone(),
+                "access_controlled_unadvertised".into(),
+                0.0,
+            );
+            self.sensitive = Some(state);
+            return;
+        }
 
         let evidence_body = if (200..300).contains(&response.status) && body_complete {
             response.body.as_slice()

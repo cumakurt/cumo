@@ -1293,14 +1293,26 @@ pub fn probe_exposures(
             record_probe(service, format!("HTTP {}", check.path), "not_applicable");
         }
         for scheme in &schemes {
-            let Some((status, body)) = http_get(host, address, scheme, &check.path, timeout, proxy)
+            let Some((status, headers, body)) =
+                http_get(host, address, scheme, &check.path, timeout, proxy)
             else {
                 record_probe(service, format!("{scheme} {}", check.path), "error");
                 continue;
             };
             record_probe(service, format!("{scheme} {}", check.path), "checked");
-            if let Some(observation) = observe_http_exposure(&check, scheme, status, &body) {
+            if let Some(mut observation) = observe_http_exposure(&check, scheme, status, &body) {
                 record_probe(service, format!("{scheme} {}", check.path), "matched");
+                let mut exchange = crate::web_scanner::evidence::build_from_parts(
+                    "GET",
+                    &check.path,
+                    status,
+                    &headers,
+                    &body,
+                );
+                // Exposure responses can carry source/config content; keep the
+                // status, allow-listed headers and digest, never a body prefix.
+                exchange.response_body_prefix = None;
+                observation.http_exchange = Some(exchange);
                 service.exposure_observations.push(observation);
                 break;
             }
@@ -1352,6 +1364,10 @@ fn record_probe(service: &mut Service, detector: String, outcome: &str) {
     }
 }
 
+type LiveHttpResponse = (u16, Vec<(String, String)>, Vec<u8>);
+
+type LiveHttpParts<'a> = (u16, Vec<(String, String)>, &'a [u8]);
+
 fn http_get(
     host: &str,
     address: SocketAddr,
@@ -1359,7 +1375,7 @@ fn http_get(
     path: &str,
     timeout: Duration,
     proxy: &str,
-) -> Option<(u16, Vec<u8>)> {
+) -> Option<LiveHttpResponse> {
     let url = crate::targets::http_url(scheme, host, address.port(), path);
     let connect = format!("{:.3}", timeout.as_secs_f64().max(0.2));
     let mut command = Command::new("curl");
@@ -1418,11 +1434,11 @@ fn http_get(
         thread::sleep(Duration::from_millis(20));
     };
     let _ = child.wait();
-    let (status, body) = split_http(&bytes)?;
-    Some((status, body.to_vec()))
+    let (status, headers, body) = split_http(&bytes)?;
+    Some((status, headers, body.to_vec()))
 }
 
-fn split_http(bytes: &[u8]) -> Option<(u16, &[u8])> {
+fn split_http(bytes: &[u8]) -> Option<LiveHttpParts<'_>> {
     let separator = bytes.windows(4).position(|window| window == b"\r\n\r\n")?;
     let header = &bytes[..separator];
     let body = &bytes[separator + 4..];
@@ -1432,7 +1448,26 @@ fn split_http(bytes: &[u8]) -> Option<(u16, &[u8])> {
         .nth(1)?
         .parse()
         .ok()?;
-    (100..=599).contains(&status).then_some((status, body))
+    if !(100..=599).contains(&status) {
+        return None;
+    }
+    let headers = header
+        .split(|byte| *byte == b'\n')
+        .skip(1)
+        .filter_map(|line| {
+            let line = line.strip_suffix(b"\r").unwrap_or(line);
+            let at = line.iter().position(|byte| *byte == b':')?;
+            let (name, value) = line.split_at(at);
+            let name = String::from_utf8_lossy(name).trim().to_ascii_lowercase();
+            let value = String::from_utf8_lossy(&value[1..]).trim().to_owned();
+            (!name.is_empty()
+                && name.len() <= 64
+                && value.len() <= 2048
+                && !value.chars().any(char::is_control))
+            .then_some((name, value))
+        })
+        .collect::<Vec<_>>();
+    Some((status, headers, body))
 }
 
 fn contains_bytes(haystack: &[u8], needle: &str) -> bool {
@@ -1528,6 +1563,7 @@ pub(crate) fn observe_http_exposure(
         markers: check.body_contains.clone(),
         hex_prefix: prefix,
         probe: String::new(),
+        http_exchange: None,
     })
 }
 

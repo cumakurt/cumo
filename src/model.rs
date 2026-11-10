@@ -95,6 +95,9 @@ pub struct ExposureObservation {
     pub markers: Vec<String>,
     pub hex_prefix: String,
     pub probe: String,
+    /// Bounded request/response evidence for a live HTTP exposure probe.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub http_exchange: Option<HttpExchange>,
 }
 
 #[derive(Clone, Serialize, Deserialize, Debug)]

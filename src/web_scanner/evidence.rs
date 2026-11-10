@@ -278,6 +278,37 @@ pub(crate) fn build(
 /// Discovery responses may be incomplete or non-2xx; those still carry a valid
 /// status, header and digest envelope, but a body prefix is only retained when
 /// the caller confirmed a complete text-like 2xx response.
+/// Build a bounded exchange from already-parsed request/response material.
+///
+/// Used by non-crawler probes (exposure checks) that do not produce a full
+/// `WorkflowResponse`. Request headers are the scanner's fixed set; response
+/// headers and the redacted text prefix come from the sensitive-evidence
+/// sanitizer, so the same allow-list and secret rules apply.
+pub(crate) fn build_from_parts(
+    method: &str,
+    path: &str,
+    status: u16,
+    response_headers: &[(String, String)],
+    body: &[u8],
+) -> HttpExchange {
+    let evidence = sensitive_evidence::extract(status, response_headers, body);
+    HttpExchange {
+        method: method.to_owned(),
+        path: redact_query(path),
+        request_headers: vec![
+            ("User-Agent".to_owned(), "Cumo/0.1".to_owned()),
+            ("Accept".to_owned(), "*/*".to_owned()),
+        ],
+        request_body_prefix: None,
+        status,
+        response_headers: evidence.response_headers,
+        response_body_prefix: evidence.body_prefix,
+        response_sha256: evidence.body_sha256,
+        response_length: evidence.content_length,
+        truncated: evidence.truncated,
+    }
+}
+
 pub(crate) fn build_with_body_policy(
     method: &str,
     path: &str,
