@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 //! Loopback integration for the passive response observations.
-use super::m2_tests::{Reply, Site, config};
+use super::m2_tests::{Reply, Site, config, html};
 use super::*;
 
 fn served(path: &str) -> Reply {
@@ -124,6 +124,43 @@ fn passive_observations_flow_into_checks_and_findings() {
     .unwrap();
     service.fingerprint.web_scans.push(report);
     let findings = findings("localhost", &service);
+    // Every page that produced checks retains the bounded exchange that caused them.
+    assert!(
+        findings
+            .iter()
+            .all(|finding| finding.http_exchange.is_some()),
+        "a page-derived finding lost its exchange"
+    );
+    for finding in &findings {
+        let exchange = finding.http_exchange.as_ref().expect("bounded exchange");
+        exchange.validate().expect("valid exchange");
+        assert_eq!(exchange.method, "GET");
+        assert!(exchange.path.starts_with('/'));
+        assert!((100..=599).contains(&exchange.status));
+        assert_eq!(exchange.response_sha256.len(), 64);
+        finding.validate().expect("valid finding");
+    }
+    let encoded_findings = serde_json::to_string(&findings).unwrap();
+    for secret in [
+        "private-fixture-key",
+        "fixture-pass",
+        "fixture-token",
+        "fixture-session-secret",
+        "fixture-path-secret",
+    ] {
+        assert!(!encoded_findings.contains(secret), "{secret}");
+    }
+    let sensitive_exchange = findings
+        .iter()
+        .find(|finding| {
+            finding.finding_type == "web_exposure_indicator"
+                && finding
+                    .http_exchange
+                    .as_ref()
+                    .is_some_and(|exchange| exchange.path == "/.env" && exchange.status == 200)
+        })
+        .expect("sensitive file exchange");
+    assert!(!sensitive_exchange.evidence.contains("private-fixture-key"));
     let secret = findings
         .iter()
         .find(|finding| finding.finding_type == "web_exposure_indicator")
@@ -192,4 +229,70 @@ fn selected_jsonp_is_observed_without_persisting_callback_or_payload() {
     assert!(!encoded.contains("fixtureCallback"));
     assert!(!encoded.contains("private-value"));
     site.finish();
+}
+
+#[test]
+fn identical_cors_policy_on_three_pages_yields_one_finding() {
+    let site = Site::new(|path, _| {
+        match path {
+        "/" => html(
+            "<html><a href=\"/a\">a</a><a href=\"/b\">b</a><a href=\"/c\">c</a></html>",
+        ),
+        "/a" | "/b" | "/c" => Reply {
+            status: 200,
+            headers: "Content-Type: application/json\r\nAccess-Control-Allow-Origin: *\r\nAccess-Control-Allow-Credentials: true\r\n".into(),
+            body: "{}".into(),
+        },
+        _ => Reply {
+            status: 404,
+            headers: "Content-Type: text/html\r\n".into(),
+            body: "<html>not found</html>".into(),
+        },
+    }
+    });
+    let mut settings = config();
+    settings.discover_robots = false;
+    settings.discover_sitemap = false;
+    settings.soft404_checks = false;
+    let report = site.run("/", &settings);
+    report.validate().unwrap();
+    let cors_pages = report
+        .pages
+        .iter()
+        .filter(|page| {
+            page.checks
+                .iter()
+                .any(|row| row.id == "native-web-cors-wildcard")
+        })
+        .count();
+    assert_eq!(
+        cors_pages, 3,
+        "fixture must expose the policy on three pages"
+    );
+
+    let port = site.address().port();
+    let requests = site.finish();
+    assert!(requests.iter().any(|path| path == "/a"));
+    let mut service: crate::model::Service = serde_json::from_value(serde_json::json!({
+        "port": port, "protocol":"TCP", "name":"HTTP", "basis":"observed", "evidence":"fixture"
+    }))
+    .unwrap();
+    service.fingerprint.web_scans.push(report);
+    let findings = findings("localhost", &service);
+    let cors: Vec<&crate::model::Finding> = findings
+        .iter()
+        .filter(|finding| {
+            finding
+                .title
+                .contains("CORS grants a wildcard origin together with credentials")
+        })
+        .collect();
+    assert_eq!(
+        cors.len(),
+        1,
+        "duplicate policy findings were not collapsed"
+    );
+    let exchange = cors[0].http_exchange.as_ref().expect("bounded exchange");
+    exchange.validate().unwrap();
+    assert!(matches!(exchange.path.as_str(), "/a" | "/b" | "/c"));
 }

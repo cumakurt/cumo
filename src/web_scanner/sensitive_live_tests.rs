@@ -231,6 +231,7 @@ fn stable_controls(status: u16, content_type: &str, body: &[u8]) -> soft404::Con
 fn live_sensitive_discovery_detects_files_suppresses_catch_all_and_redacts_evidence() {
     let fixture = Fixture::new();
     let report = fixture.run("/app/index.php", &scan_config());
+    let port = fixture.address.port();
     let paths = fixture.finish();
     report.validate().expect("report contract");
 
@@ -322,6 +323,55 @@ fn live_sensitive_discovery_detects_files_suppresses_catch_all_and_redacts_evide
     assert!(!serialized.contains("abc123"));
     assert!(!serialized.contains(TAIL_MARKER));
     assert!(serialized.contains("<redacted>"));
+
+    // Sensitive discoveries become task findings carrying class, risk and exchange.
+    let sensitive_row_count = section.findings.len();
+    let mut service: crate::model::Service = serde_json::from_value(serde_json::json!({
+        "port": port, "protocol":"TCP", "name":"HTTP", "basis":"observed", "evidence":"fixture"
+    }))
+    .unwrap();
+    service.fingerprint.web_scans.push(report);
+    let converted = findings("localhost", &service);
+    let sensitive_findings: Vec<&crate::model::Finding> = converted
+        .iter()
+        .filter(|finding| finding.finding_type == "web_sensitive_discovery")
+        .collect();
+    assert_eq!(sensitive_findings.len(), sensitive_row_count);
+    let backup_finding = sensitive_findings
+        .iter()
+        .find(|finding| finding.title.contains("/app/config.php.bak"))
+        .expect("confirmed backup converted");
+    assert_eq!(backup_finding.severity, "high");
+    assert_eq!(backup_finding.confidence, "confirmed");
+    assert!(backup_finding.rule_id.contains("web-sensitive-backup"));
+    let backup_exchange = backup_finding
+        .http_exchange
+        .as_ref()
+        .expect("converted exchange");
+    backup_exchange.validate().unwrap();
+    assert_eq!(backup_exchange.method, "GET");
+    assert_eq!(backup_exchange.path, "/app/config.php.bak");
+    assert_eq!(backup_exchange.status, 200);
+    assert!(!backup_finding.evidence.contains("hunter2"));
+    let head_finding = sensitive_findings
+        .iter()
+        .find(|finding| finding.title.contains("/app/config.json"))
+        .expect("access-control row converted");
+    let head_exchange = head_finding.http_exchange.as_ref().expect("HEAD exchange");
+    head_exchange.validate().unwrap();
+    assert_eq!(head_exchange.method, "HEAD");
+    assert_eq!(head_exchange.response_body_prefix, None);
+    // Suppressed soft-404 rows never become findings.
+    assert!(
+        sensitive_findings
+            .iter()
+            .all(|finding| !finding.title.contains("/app/.env")),
+        "a suppressed row was converted"
+    );
+    let converted_serialized = serde_json::to_string(&converted).unwrap();
+    assert!(!converted_serialized.contains("hunter2"));
+    assert!(!converted_serialized.contains("abc123"));
+    assert!(!converted_serialized.contains(TAIL_MARKER));
 }
 
 #[test]

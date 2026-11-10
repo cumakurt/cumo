@@ -54,7 +54,7 @@ mod suggestions;
 mod surface;
 use crate::{native_wire::Endpoint, protocol_checks::ResultRow};
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 pub use suggestions::Suggestion;
 /// Same canonical request grammar used by discovery; direct role routes stay query-free.
 pub(crate) fn valid_session_request(path: &str) -> bool {
@@ -1125,6 +1125,9 @@ pub struct Page {
     pub session_generation: u64,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub request_hash: String,
+    /// Bounded, redacted exchange for the response that produced this page's checks.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub http_exchange: Option<crate::model::HttpExchange>,
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -1690,6 +1693,10 @@ impl Report {
                 })
                 || ((page.kind != Kind::Page || page.catch_all) && !page.checks.is_empty())
                 || (page.catch_all && page.kind != Kind::Page)
+                || page
+                    .http_exchange
+                    .as_ref()
+                    .is_some_and(|exchange| exchange.validate().is_err())
                 || !crate::protocol_checks::validate(&page.checks)
             {
                 return Err("Invalid native web page evidence".into());
@@ -2114,8 +2121,59 @@ pub fn findings(host: &str, service: &crate::model::Service) -> Vec<crate::model
                             session.reference.role, page.session_generation, finding.evidence
                         );
                     }
+                    // Passive, exposure and policy checks are derived from this page's
+                    // response; quote the same bounded exchange as proof.
+                    finding.http_exchange = page.http_exchange.clone();
                     findings.push(finding);
                 }
+            }
+        }
+        if let Some(sensitive) = &report.sensitive {
+            for row in &sensitive.findings {
+                let key = format!("{}|{}", report.origin, row.id);
+                let digest = crate::operations::hash(key.as_bytes());
+                let content_signature = format!("{:?}", row.evidence.content_signature);
+                let references = Vec::new();
+                findings.push(crate::model::Finding {
+                    id: format!("{host}:{}:web-sensitive-{digest}", service.port),
+                    host: host.into(),
+                    port: service.port,
+                    title: format!(
+                        "Sensitive {} exposure indicator: {}",
+                        row.class.label(),
+                        row.url
+                    ),
+                    severity: row.risk.clone(),
+                    evidence: format!(
+                        "{}{}: {} detection; class {}; confidence {}; status {}; content signature {}; body sha256 {}",
+                        report.origin,
+                        row.url,
+                        row.detection.label(),
+                        row.class.label(),
+                        row.confidence.label(),
+                        row.evidence.status,
+                        content_signature,
+                        &row.evidence.body_sha256[..16]
+                    ),
+                    recommendation: row.remediation.summary.clone(),
+                    rule_id: format!(
+                        "web-sensitive-{}-{}",
+                        row.class.label(),
+                        &digest[..16]
+                    ),
+                    status: "open".into(),
+                    history: vec![],
+                    finding_type: "web_sensitive_discovery".into(),
+                    confidence: row.confidence.label().into(),
+                    vulnerability_id: None,
+                    cvss_score: None,
+                    known_exploited: false,
+                    epss_score: None,
+                    epss_percentile: None,
+                    description: None,
+                    http_exchange: row.http_exchange.clone(),
+                    references,
+                });
             }
         }
         if let Some(markup) = &report.markup {
@@ -2875,11 +2933,104 @@ pub fn findings(host: &str, service: &crate::model::Service) -> Vec<crate::model
             }
         }
     }
+    let findings = deduplicate_findings(findings);
     debug_assert!(
         findings.iter().all(|finding| finding.validate().is_ok()),
         "a generated web finding carries invalid structured evidence"
     );
     findings
+}
+
+/// Rule identity without the trailing per-location digest.
+///
+/// `findings` builds `rule_id` as `<base>-<16 hex>` where the digest folds in
+/// the page location. Collapsing repeats of one rule must ignore that digest.
+fn finding_rule_base(rule_id: &str) -> &str {
+    rule_id
+        .rsplit_once('-')
+        .filter(|(_, suffix)| {
+            suffix.len() == 16 && suffix.bytes().all(|byte| byte.is_ascii_hexdigit())
+        })
+        .map_or(rule_id, |(base, _)| base)
+}
+
+fn severity_rank(severity: &str) -> u8 {
+    match severity {
+        "critical" => 5,
+        "high" => 4,
+        "medium" => 3,
+        "low" => 2,
+        "info" => 1,
+        _ => 0,
+    }
+}
+
+fn confidence_rank(confidence: &str) -> u8 {
+    if confidence.starts_with("verified") {
+        4
+    } else if matches!(
+        confidence,
+        "confirmed" | "observed_sensitive_artifact" | "observed_response_markers"
+    ) {
+        3
+    } else if confidence.starts_with("observed") {
+        2
+    } else if confidence == "low" {
+        1
+    } else {
+        0
+    }
+}
+
+/// Rule families whose finding identity is host-wide rather than per-location.
+///
+/// CORS policy is advertised by the origin and repeated verbatim on every
+/// scanned page. Other passive observations stay per-location because their
+/// evidence and rule identity describe a specific response.
+const HOST_WIDE_POLICY_RULES: [&str; 3] = [
+    "web-native-web-cors-wildcard",
+    "web-native-web-cors-null-credentials",
+    "web-native-web-cors-cache-missing-vary-origin",
+];
+
+/// Collapse repeated findings for the same host-wide policy rule, host, port and title.
+///
+/// A policy rule such as wildcard CORS is reported once per scanned page even
+/// though the policy is identical; the old rows differed only by the internal
+/// location digest appended to `rule_id`. The strongest row wins and the first
+/// retained bounded exchange is preserved. Distinct rules, hosts and
+/// location-specific observations stay separate.
+fn deduplicate_findings(findings: Vec<crate::model::Finding>) -> Vec<crate::model::Finding> {
+    let mut deduplicated: Vec<crate::model::Finding> = Vec::new();
+    let mut index_by_key: BTreeMap<String, usize> = BTreeMap::new();
+    for finding in findings {
+        let rule = finding_rule_base(&finding.rule_id);
+        if !HOST_WIDE_POLICY_RULES.contains(&rule) {
+            deduplicated.push(finding);
+            continue;
+        }
+        let key = format!("{rule}|{}|{}|{}", finding.host, finding.port, finding.title);
+        let Some(&index) = index_by_key.get(&key) else {
+            index_by_key.insert(key, deduplicated.len());
+            deduplicated.push(finding);
+            continue;
+        };
+        let existing = &mut deduplicated[index];
+        let replacement_rank = (
+            severity_rank(&finding.severity),
+            confidence_rank(&finding.confidence),
+        );
+        let existing_rank = (
+            severity_rank(&existing.severity),
+            confidence_rank(&existing.confidence),
+        );
+        if replacement_rank > existing_rank {
+            let mut replacement = finding;
+            replacement.http_exchange = existing.http_exchange.take().or(replacement.http_exchange);
+            *existing = replacement;
+        }
+    }
+    deduplicated
 }
 #[cfg(test)]
 use std::time::{Duration, Instant};

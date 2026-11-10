@@ -2359,6 +2359,20 @@ impl State<'_> {
         } else {
             selected
         };
+        // Discovery responses can yield passive, exposure and policy findings.
+        // Retain one bounded exchange per page so every finding derived from the
+        // page can quote the request/response that produced it.
+        let http_exchange = if job.kind == Kind::Page && !catch_all && !checks.is_empty() {
+            // Discovery responses are not probe exchanges: retaining their body
+            // prefix would copy page content (and reflected user values) into the
+            // workspace. Keep the request line/headers, status, response headers
+            // and digest; probe families keep their own bounded redacted prefix.
+            Some(super::evidence::build_with_body_policy(
+                "GET", &shown, &response, false,
+            ))
+        } else {
+            None
+        };
         self.report.pages.push(Page {
             path: shown,
             kind: job.kind,
@@ -2387,6 +2401,7 @@ impl State<'_> {
             body_hash: body_complete.then_some(signature.2),
             body_complete,
             checks,
+            http_exchange,
         });
     }
 

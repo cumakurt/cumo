@@ -226,6 +226,45 @@ impl Class {
         Class::Server,
         Class::Directory,
     ];
+
+    /// Stable lowercase label used in finding titles and rule identifiers.
+    pub fn label(self) -> &'static str {
+        match self {
+            Class::Backup => "backup",
+            Class::Archive => "archive",
+            Class::Config => "configuration",
+            Class::Database => "database",
+            Class::Log => "log",
+            Class::Vcs => "version-control",
+            Class::Server => "server",
+            Class::Directory => "directory",
+        }
+    }
+}
+
+impl Detection {
+    /// Human-readable detection method for finding evidence.
+    pub fn label(self) -> &'static str {
+        match self {
+            Detection::ContentSignature => "content signature",
+            Detection::Status => "status semantics",
+            Detection::Redirect => "redirect target",
+            Detection::AccessControl => "access-control response",
+            Detection::HtmlCandidate => "HTML candidate",
+            Detection::DirectoryListing => "directory listing",
+        }
+    }
+}
+
+impl Confidence {
+    /// Human-readable confidence label for finding evidence.
+    pub fn label(self) -> &'static str {
+        match self {
+            Confidence::Confirmed => "confirmed",
+            Confidence::Low => "low",
+            Confidence::Inconclusive => "inconclusive",
+        }
+    }
 }
 
 /// One bounded discovery candidate.

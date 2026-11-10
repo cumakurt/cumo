@@ -25,13 +25,14 @@ const ALLOWED_HEADERS: [&str; 7] = [
 
 /// Key fragments that mark a key/value pair as sensitive. Matching is
 /// case-insensitive and substring-based, as required by the evidence standard.
-const SENSITIVE_KEY_FRAGMENTS: [&str; 11] = [
+const SENSITIVE_KEY_FRAGMENTS: [&str; 12] = [
     "password",
     "passwd",
     "secret",
     "token",
     "api_key",
     "apikey",
+    "app_key",
     "private_key",
     "private key",
     "authorization",

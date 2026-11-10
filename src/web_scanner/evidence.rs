@@ -176,6 +176,59 @@ fn redact_probe_markers(text: &str) -> String {
     output
 }
 
+/// Replace the authority of absolute URLs embedded in a retained prefix.
+///
+/// Out-of-scope destinations are never persisted elsewhere in a report, so a
+/// body prefix must not reintroduce them. The scheme and path remain useful
+/// context; only the host is discarded.
+fn redact_url_authorities(text: &str) -> String {
+    const SCHEMES: [&str; 4] = ["http://", "https://", "ws://", "wss://"];
+    let bytes = text.as_bytes();
+    let mut output = String::with_capacity(text.len());
+    let mut index = 0usize;
+    while index < text.len() {
+        let next = SCHEMES
+            .iter()
+            .filter_map(|scheme| {
+                text[index..]
+                    .find(scheme)
+                    .map(|at| (index + at, scheme.len()))
+            })
+            .min_by_key(|(at, _)| *at);
+        let Some((start, scheme_len)) = next else {
+            output.push_str(&text[index..]);
+            break;
+        };
+        let authority_start = start + scheme_len;
+        output.push_str(&text[index..authority_start]);
+        let mut end = authority_start;
+        while end < bytes.len()
+            && !matches!(
+                bytes[end],
+                b'/' | b'?'
+                    | b'#'
+                    | b'\''
+                    | b'"'
+                    | b' '
+                    | b'\t'
+                    | b'\r'
+                    | b'\n'
+                    | b'<'
+                    | b'>'
+                    | b')'
+                    | b']'
+            )
+        {
+            end += 1;
+        }
+        if end > authority_start {
+            output.push_str("<redacted>");
+        }
+        index = end;
+    }
+    output
+}
+
 /// Extract an escaped, redacted prefix and whether the cap cut the input.
 fn body_prefix(body: &[u8]) -> (Option<String>, bool) {
     if body.is_empty() {
@@ -184,7 +237,9 @@ fn body_prefix(body: &[u8]) -> (Option<String>, bool) {
     let mut end = body.len().min(MAX_PREFIX);
     loop {
         if let Ok(text) = std::str::from_utf8(&body[..end]) {
-            let redacted = redact_probe_markers(&sensitive_evidence::redact_secrets(text));
+            let redacted = redact_url_authorities(&redact_probe_markers(
+                &sensitive_evidence::redact_secrets(text),
+            ));
             let escaped = sensitive_evidence::escape_controls(&redacted);
             let cut = escaped.len() > MAX_PREFIX;
             let escaped = if cut {
@@ -214,6 +269,21 @@ pub(crate) fn build(
     path: &str,
     response: &crate::native_http::WorkflowResponse,
 ) -> HttpExchange {
+    build_with_body_policy(method, path, response, true)
+}
+
+/// Build a bounded exchange and let the caller decide whether body prefixes are
+/// retained.
+///
+/// Discovery responses may be incomplete or non-2xx; those still carry a valid
+/// status, header and digest envelope, but a body prefix is only retained when
+/// the caller confirmed a complete text-like 2xx response.
+pub(crate) fn build_with_body_policy(
+    method: &str,
+    path: &str,
+    response: &crate::native_http::WorkflowResponse,
+    retain_body_prefix: bool,
+) -> HttpExchange {
     let (request_head, request_body) = split_wire(&response.request_wire);
     let (request_headers, mut truncated) = parse_request_headers(request_head);
     let (response_headers, response_headers_truncated) = response_headers(&response.headers);
@@ -228,12 +298,15 @@ pub(crate) fn build(
         .headers
         .get("content-encoding")
         .is_some_and(|encoding| !encoding.eq_ignore_ascii_case("identity"));
-    let (response_body_prefix, response_prefix_cut) =
-        if method == "HEAD" || response_encoded || !is_text_media(response_media) {
-            (None, false)
-        } else {
-            body_prefix(&response.body)
-        };
+    let (response_body_prefix, response_prefix_cut) = if !retain_body_prefix
+        || method == "HEAD"
+        || response_encoded
+        || !is_text_media(response_media)
+    {
+        (None, false)
+    } else {
+        body_prefix(&response.body)
+    };
     truncated |= response_prefix_cut;
 
     let request_media = request_headers
@@ -242,7 +315,7 @@ pub(crate) fn build(
         .map(|(_, value)| value.as_str())
         .unwrap_or("");
     let (request_body_prefix, request_prefix_cut) =
-        if request_body.is_empty() || !is_text_media(request_media) {
+        if !retain_body_prefix || request_body.is_empty() || !is_text_media(request_media) {
             (None, false)
         } else {
             let authenticated = request_has_credentials(request_head);
@@ -294,6 +367,19 @@ mod tests {
             cookies: vec![],
             body: body.to_vec(),
         }
+    }
+
+    #[test]
+    fn embedded_url_authorities_are_redacted_in_prefixes() {
+        assert_eq!(
+            redact_url_authorities("<script src='http://outside.invalid/a.js'></script>"),
+            "<script src='http://<redacted>/a.js'></script>"
+        );
+        assert_eq!(
+            redact_url_authorities("wss://outside.invalid:8443/socket"),
+            "wss://<redacted>/socket"
+        );
+        assert_eq!(redact_url_authorities("plain text"), "plain text");
     }
 
     #[test]
