@@ -344,6 +344,9 @@ pub struct InputProbeRow {
     pub outcome: InputProbeOutcome,
     pub confidence: InputProbeConfidence,
     pub evidence: String,
+    /// Bounded exchange of the representative probe, when one completed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub http_exchange: Option<crate::model::HttpExchange>,
 }
 
 impl InputProbeRow {
@@ -365,6 +368,9 @@ impl InputProbeRow {
         if self.evidence.len() != 64 || !self.evidence.bytes().all(|byte| byte.is_ascii_hexdigit())
         {
             return Err("invalid typed input-probe evidence hash".into());
+        }
+        if let Some(exchange) = &self.http_exchange {
+            exchange.validate()?;
         }
         Ok(())
     }

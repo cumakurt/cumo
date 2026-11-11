@@ -482,6 +482,30 @@ fn confirmed_row_becomes_a_web_finding_with_stable_identity_and_no_payload() {
     );
     assert!(finding.title.contains("injection not verified"));
     assert!(!finding.evidence.contains("{{7"));
+    let exchange = finding
+        .http_exchange
+        .as_ref()
+        .expect("template finding carries a bounded exchange");
+    assert_eq!(exchange.method, "GET");
+    assert!(exchange.path.starts_with("/view"));
+    assert!(exchange.path.contains("<redacted>"));
+    assert!(!exchange.path.contains("seed"));
+    assert_eq!(exchange.status, 200);
+    assert_eq!(exchange.response_sha256.len(), 64);
+    assert!(
+        exchange
+            .response_sha256
+            .bytes()
+            .all(|b| b.is_ascii_hexdigit()),
+        "exchange digest must be hex"
+    );
+    assert!(
+        exchange
+            .response_body_prefix
+            .as_deref()
+            .is_none_or(|body| !body.contains("{{1235") && !body.contains("${1235")),
+        "raw expression payload leaked into the exchange body prefix"
+    );
     let repeated = findings("localhost", &service);
     assert_eq!(first[0].id, repeated[0].id);
     let mut task: crate::model::Task = serde_json::from_value(serde_json::json!({

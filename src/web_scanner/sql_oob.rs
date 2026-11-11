@@ -560,6 +560,9 @@ pub struct OobRow {
     pub confidence: OobConfidence,
     /// Bounded static explanation, including the Oracle privilege requirement.
     pub evidence: String,
+    /// Bounded exchange of the sent probe request, when one completed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub http_exchange: Option<crate::model::HttpExchange>,
 }
 
 impl OobRow {
@@ -580,6 +583,7 @@ impl OobRow {
                 OobConfidence::Inconclusive
             },
             evidence: format!("{evidence}; {ORACLE_PRIVILEGE_NOTE}"),
+            http_exchange: None,
         }
     }
 
@@ -602,6 +606,10 @@ impl OobRow {
             && self.evidence.is_ascii()
             && (self.outcome == OobOutcome::Confirmed)
                 == (self.confidence == OobConfidence::Confirmed)
+            && self
+                .http_exchange
+                .as_ref()
+                .is_none_or(|exchange| exchange.validate().is_ok())
     }
 }
 

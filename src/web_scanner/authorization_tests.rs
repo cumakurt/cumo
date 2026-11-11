@@ -745,10 +745,139 @@ fn bola_owner_proven_and_non_owner_marker_produces_finding() {
     assert!(!authz[0].evidence.contains("invoice-42-user"));
     assert!(!authz[0].evidence.contains("invoice-42-owner"));
     assert!(!authz[0].evidence.contains("anonymous-public-page"));
+    let exchange = authz[0]
+        .http_exchange
+        .as_ref()
+        .expect("authorization finding carries a bounded exchange");
+    assert_eq!(exchange.method, "GET");
+    assert_eq!(exchange.path, "/app/object");
+    assert_eq!(exchange.status, 200);
+    assert_eq!(exchange.response_sha256.len(), 64);
+    assert!(
+        exchange
+            .response_sha256
+            .bytes()
+            .all(|b| b.is_ascii_hexdigit()),
+        "exchange digest must be hex"
+    );
+    assert!(
+        exchange.response_body_prefix.is_none(),
+        "authorization exchanges never retain response bodies"
+    );
+    assert!(
+        exchange
+            .request_headers
+            .iter()
+            .all(|(_, value)| { !value.contains("Bearer") && !value.contains("_TOKEN") }),
+        "session credential leaked into the exchange"
+    );
     assert!(authz[0].references.iter().any(|item| item.contains("285")));
     assert!(authz[0].references.iter().any(|item| item.contains("639")));
     assert_eq!(authz[0].id, second[0].id);
     assert_eq!(authz[0].rule_id, second[0].rule_id);
+}
+
+/// A denied role reaching an endpoint with its own marker while an allowed role proved it
+/// confirms a BFLA expectation and carries the probe exchange.
+#[test]
+fn bfla_denied_role_marker_produces_finding_with_exchange() {
+    let site = Fixture::new(|request| {
+        let role = role_of(request);
+        let body = match request.path.as_str() {
+            "/app/me" => format!("identity:{role}"),
+            "/app/" => "<a href='/app/admin'>admin</a>".into(),
+            "/app/admin" => match role {
+                "admin" => "admin-endpoint-ok".into(),
+                "user" => "user-endpoint-marker".into(),
+                _ => "anonymous-public-page".into(),
+            },
+            _ => "not-found".into(),
+        };
+        (200, vec![("Content-Type".into(), "text/html".into())], body)
+    });
+    let registry = Registry::default();
+    let sessions = vec![
+        session(&site, &registry, "admin"),
+        session(&site, &registry, "user"),
+    ];
+    let mut config = config_with(sessions);
+    config.bfla_expectations = vec![authorization_depth::BflaExpectation {
+        path: "/app/admin".into(),
+        allowed_roles: vec!["admin".into()],
+        denied_role: "user".into(),
+        method: authorization_depth::BflaMethod::Get,
+        markers: std::collections::BTreeMap::from([
+            ("admin".to_string(), "admin-endpoint-ok".to_string()),
+            ("user".to_string(), "user-endpoint-marker".to_string()),
+        ]),
+    }];
+    config.validate().unwrap();
+    // Discovery runs with BFLA disabled: the per-phase context has no sessions, which BFLA
+    // configuration validation would reject even though discovery itself needs none.
+    let mut reports = execute(&site, &registry, &config);
+    let mut apply_config = config.clone();
+    apply_config.bfla_checks = true;
+    apply_config.validate().unwrap();
+    let binding = site.binding();
+    let context = authorization::Context {
+        config: &apply_config,
+        endpoint: binding.endpoint(),
+        seed: "/app/",
+        restricted: true,
+        registry: &registry,
+        observer: &|_| true,
+    };
+    authorization::apply_bfla(&mut reports, &context, &mut || true);
+    let report = role_report(&reports, "user");
+    let bfla = report.bfla.as_ref().expect("user BFLA ledger");
+    assert_eq!(bfla.rows.len(), 1);
+    assert_eq!(bfla.violations, 1);
+    assert_eq!(
+        bfla.rows[0].confidence,
+        authorization_depth::Confidence::Confirmed
+    );
+    let exchange = bfla.rows[0]
+        .http_exchange
+        .as_ref()
+        .expect("BFLA row carries a bounded exchange");
+    assert_eq!(exchange.method, "GET");
+    assert_eq!(exchange.path, "/app/admin");
+    assert_eq!(exchange.status, 200);
+    assert_eq!(exchange.response_sha256.len(), 64);
+    assert!(
+        exchange
+            .response_sha256
+            .bytes()
+            .all(|b| b.is_ascii_hexdigit()),
+        "exchange digest must be hex"
+    );
+    assert!(
+        exchange.response_body_prefix.is_none(),
+        "BFLA exchanges never retain response bodies"
+    );
+    assert!(
+        exchange
+            .request_headers
+            .iter()
+            .all(|(_, value)| !value.contains("Bearer") && !value.contains("_TOKEN")),
+        "session credential leaked into the exchange"
+    );
+
+    let mut service: crate::model::Service = serde_json::from_value(json!({
+        "port": 80, "protocol": "tcp", "name": "http", "evidence": "", "basis": ""
+    }))
+    .unwrap();
+    service.fingerprint.web_scans = reports;
+    let first = findings("127.0.0.1", &service);
+    let bfla_finding = first
+        .iter()
+        .find(|finding| finding.finding_type == "web_bfla_expectation")
+        .expect("BFLA finding");
+    let finding_exchange = bfla_finding
+        .http_exchange
+        .as_ref()
+        .expect("BFLA finding exchange");
+    assert_eq!(finding_exchange.path, "/app/admin");
 }
 
 /// If the owner never proves the object exists, the non-owner result is unassessed.

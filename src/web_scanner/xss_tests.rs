@@ -472,6 +472,23 @@ fn reflected_payload_execution_confirms_in_the_isolated_browser() {
     assert!(row.tests.iter().all(|test| test.oracle_fired));
     assert!(row.tests.iter().all(|test| test.payload_present));
     assert_eq!(row.oracle_observations, 2);
+    let exchange = row
+        .http_exchange
+        .as_ref()
+        .expect("bounded execution exchange");
+    assert_eq!(exchange.method, "GET");
+    assert_eq!(exchange.path, "/search?q=<redacted>");
+    assert!((100..=599).contains(&exchange.status));
+    assert_eq!(exchange.response_sha256.len(), 64);
+    assert!(
+        exchange
+            .response_sha256
+            .bytes()
+            .all(|byte| byte.is_ascii_hexdigit())
+    );
+    let encoded_exchange = serde_json::to_string(exchange).unwrap();
+    assert!(!encoded_exchange.contains("cumoXss"));
+    assert!(!encoded_exchange.contains("<img"));
     let encoded = serde_json::to_string(&report).unwrap();
     assert!(!encoded.contains("cumoXss"));
     assert!(!encoded.contains("<img"));

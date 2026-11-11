@@ -450,6 +450,9 @@ pub struct Row {
     pub signature: Option<Signature>,
     pub rounds: Vec<Round>,
     pub evidence_hash: String,
+    /// Bounded exchange of the confirming test probe (or the last complete test).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub http_exchange: Option<crate::model::HttpExchange>,
 }
 
 impl Row {
@@ -465,6 +468,7 @@ impl Row {
             signature,
             rounds: candidate.rounds.clone(),
             evidence_hash: evidence(path, name, candidate, assessment, signature),
+            http_exchange: None,
         }
     }
 }
@@ -591,6 +595,10 @@ impl Xpath {
                 || !digest(&row.evidence_hash)
                 || !keys.insert((&row.path, &row.name))
                 || row.rounds.len() > REQUIRED_ROUNDS
+                || row
+                    .http_exchange
+                    .as_ref()
+                    .is_some_and(|exchange| exchange.validate().is_err())
             {
                 return Err("Invalid XPath signature insertion point".into());
             }

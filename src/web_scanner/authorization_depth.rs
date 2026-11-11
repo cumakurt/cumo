@@ -551,6 +551,9 @@ pub struct BflaRow {
     #[serde(default, skip_serializing_if = "is_false")]
     pub allowed_proven: bool,
     pub evidence_hash: String,
+    /// Bounded exchange of the role probe that produced this row.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub http_exchange: Option<crate::model::HttpExchange>,
 }
 
 impl BflaRow {
@@ -598,6 +601,7 @@ impl BflaRow {
                 marker_declared,
                 expected,
             ),
+            http_exchange: None,
         }
     }
 }
@@ -669,6 +673,10 @@ impl Bfla {
                 || !crate::web_assessment::valid_role_name(&row.role)
                 || !digest(&row.evidence_hash)
                 || !keys.insert((&row.path, &row.role))
+                || row
+                    .http_exchange
+                    .as_ref()
+                    .is_some_and(|exchange| exchange.validate().is_err())
             {
                 return Err("Invalid BFLA row".into());
             }

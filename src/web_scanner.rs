@@ -2313,7 +2313,7 @@ pub fn findings(host: &str, service: &crate::model::Service) -> Vec<crate::model
                     epss_score: None,
                     epss_percentile: None,
                     description: None,
-                    http_exchange: None,
+                    http_exchange: row.http_exchange.clone(),
                     references: vec!["https://cwe.mitre.org/data/definitions/89.html".into()],
                 });
             }
@@ -2356,7 +2356,7 @@ pub fn findings(host: &str, service: &crate::model::Service) -> Vec<crate::model
                     epss_score: None,
                     epss_percentile: None,
                     description: None,
-                    http_exchange: None,
+                    http_exchange: row.http_exchange.clone(),
                     references: vec!["https://cwe.mitre.org/data/definitions/22.html".into()],
                 });
             }
@@ -2393,7 +2393,7 @@ pub fn findings(host: &str, service: &crate::model::Service) -> Vec<crate::model
                     epss_score: None,
                     epss_percentile: None,
                     description: None,
-                    http_exchange: None,
+                    http_exchange: row.http_exchange.clone(),
                     references: vec!["https://cwe.mitre.org/data/definitions/1336.html".into()],
                 });
             }
@@ -2436,7 +2436,7 @@ pub fn findings(host: &str, service: &crate::model::Service) -> Vec<crate::model
                     epss_score: None,
                     epss_percentile: None,
                     description: None,
-                    http_exchange: None,
+                    http_exchange: row.http_exchange.clone(),
                     references: vec!["https://cwe.mitre.org/data/definitions/943.html".into()],
                 });
             }
@@ -2479,7 +2479,7 @@ pub fn findings(host: &str, service: &crate::model::Service) -> Vec<crate::model
                     epss_score: None,
                     epss_percentile: None,
                     description: None,
-                    http_exchange: None,
+                    http_exchange: row.http_exchange.clone(),
                     references: vec!["https://cwe.mitre.org/data/definitions/918.html".into()],
                 });
             }
@@ -2527,7 +2527,7 @@ pub fn findings(host: &str, service: &crate::model::Service) -> Vec<crate::model
                     epss_score: None,
                     epss_percentile: None,
                     description: None,
-                    http_exchange: None,
+                    http_exchange: row.http_exchange.clone(),
                     references: vec!["https://cwe.mitre.org/data/definitions/79.html".into()],
                 });
             }
@@ -2571,7 +2571,7 @@ pub fn findings(host: &str, service: &crate::model::Service) -> Vec<crate::model
                     epss_score: None,
                     epss_percentile: None,
                     description: None,
-                    http_exchange: None,
+                    http_exchange: row.http_exchange.clone(),
                     references: vec!["https://cwe.mitre.org/data/definitions/79.html".into()],
                 });
             }
@@ -2614,7 +2614,7 @@ pub fn findings(host: &str, service: &crate::model::Service) -> Vec<crate::model
                     epss_score: None,
                     epss_percentile: None,
                     description: None,
-                    http_exchange: None,
+                    http_exchange: row.http_exchange.clone(),
                     references: vec!["https://cwe.mitre.org/data/definitions/78.html".into()],
                 });
             }
@@ -2655,7 +2655,7 @@ pub fn findings(host: &str, service: &crate::model::Service) -> Vec<crate::model
                     epss_score: None,
                     epss_percentile: None,
                     description: None,
-                    http_exchange: None,
+                    http_exchange: row.http_exchange.clone(),
                     references: vec!["https://cwe.mitre.org/data/definitions/90.html".into()],
                 });
             }
@@ -2696,7 +2696,7 @@ pub fn findings(host: &str, service: &crate::model::Service) -> Vec<crate::model
                     epss_score: None,
                     epss_percentile: None,
                     description: None,
-                    http_exchange: None,
+                    http_exchange: row.http_exchange.clone(),
                     references: vec!["https://cwe.mitre.org/data/definitions/643.html".into()],
                 });
             }
@@ -2733,7 +2733,7 @@ pub fn findings(host: &str, service: &crate::model::Service) -> Vec<crate::model
                     epss_score: None,
                     epss_percentile: None,
                     description: None,
-                    http_exchange: None,
+                    http_exchange: row.http_exchange.clone(),
                     references: vec!["https://cwe.mitre.org/data/definitions/611.html".into()],
                 });
             }
@@ -2770,7 +2770,7 @@ pub fn findings(host: &str, service: &crate::model::Service) -> Vec<crate::model
                     epss_score: None,
                     epss_percentile: None,
                     description: None,
-                    http_exchange: None,
+                    http_exchange: row.http_exchange.clone(),
                     references: vec!["https://cwe.mitre.org/data/definitions/113.html".into()],
                 });
             }
@@ -2807,7 +2807,7 @@ pub fn findings(host: &str, service: &crate::model::Service) -> Vec<crate::model
                     epss_score: None,
                     epss_percentile: None,
                     description: None,
-                    http_exchange: None,
+                    http_exchange: row.http_exchange.clone(),
                     references: vec!["https://cwe.mitre.org/data/definitions/601.html".into()],
                 });
             }
@@ -2888,7 +2888,7 @@ pub fn findings(host: &str, service: &crate::model::Service) -> Vec<crate::model
                     epss_score: None,
                     epss_percentile: None,
                     description: None,
-                    http_exchange: None,
+                    http_exchange: row.http_exchange.clone(),
                     references,
                 });
             }
@@ -2924,7 +2924,7 @@ pub fn findings(host: &str, service: &crate::model::Service) -> Vec<crate::model
                     epss_score: None,
                     epss_percentile: None,
                     description: None,
-                    http_exchange: None,
+                    http_exchange: row.http_exchange.clone(),
                     references: vec![
                         "https://cwe.mitre.org/data/definitions/285.html".into(),
                         "https://cwe.mitre.org/data/definitions/639.html".into(),

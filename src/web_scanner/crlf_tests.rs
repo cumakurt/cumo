@@ -440,4 +440,28 @@ fn confirmed_row_becomes_a_low_severity_cwe113_web_finding() {
     );
     assert!(first[0].title.contains("exploitation not verified"));
     assert!(!first[0].evidence.contains("cumo-crlf"));
+    let exchange = first[0]
+        .http_exchange
+        .as_ref()
+        .expect("CRLF finding carries a bounded exchange");
+    assert_eq!(exchange.method, "GET");
+    assert!(exchange.path.starts_with("/redirect"));
+    assert!(exchange.path.contains("<redacted>"));
+    assert!(!exchange.path.contains("seed"));
+    assert_eq!(exchange.status, 200);
+    assert_eq!(exchange.response_sha256.len(), 64);
+    assert!(
+        exchange
+            .response_sha256
+            .bytes()
+            .all(|b| b.is_ascii_hexdigit()),
+        "exchange digest must be hex"
+    );
+    assert!(
+        exchange
+            .response_body_prefix
+            .as_deref()
+            .is_none_or(|body| !body.contains("cumo-crlf")),
+        "raw CRLF payload marker leaked into the exchange body prefix"
+    );
 }

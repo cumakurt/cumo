@@ -243,6 +243,7 @@ fn stable_xpath_error_on_two_rounds_is_confirmed() {
     assert!(!encoded.contains("cumo-xpath"));
     assert!(!encoded.contains("XPathExpressionException"));
     assert!(encoded.contains("java_xpath"));
+    assert!(row.http_exchange.is_some());
 }
 
 #[test]
@@ -480,6 +481,30 @@ fn confirmed_row_becomes_a_low_severity_cwe90_web_finding() {
     );
     assert!(first[0].title.contains("injection not verified"));
     assert!(!first[0].evidence.contains("cumo-xpath"));
+    let exchange = first[0]
+        .http_exchange
+        .as_ref()
+        .expect("XPath finding carries a bounded exchange");
+    assert_eq!(exchange.method, "GET");
+    assert!(exchange.path.starts_with("/catalog"));
+    assert!(exchange.path.contains("<redacted>"));
+    assert!(!exchange.path.contains("seed"));
+    assert_eq!(exchange.status, 200);
+    assert_eq!(exchange.response_sha256.len(), 64);
+    assert!(
+        exchange
+            .response_sha256
+            .bytes()
+            .all(|b| b.is_ascii_hexdigit()),
+        "exchange digest must be hex"
+    );
+    assert!(
+        exchange
+            .response_body_prefix
+            .as_deref()
+            .is_none_or(|body| !body.contains("cumo-")),
+        "raw XPath payload marker leaked into the exchange body prefix"
+    );
     let mut task: crate::model::Task = serde_json::from_value(serde_json::json!({
         "id":"fixture","name":"Fixture","targets":"localhost","exclusions":"","ports":"80","status":"completed",
         "created_at":1,"scheduled_at":0,"finished_at":null,"checked":0,"total":0,"assets":[],"findings":[],"error":null

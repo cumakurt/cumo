@@ -481,4 +481,25 @@ fn confirmed_row_becomes_a_low_severity_cwe611_web_finding() {
     );
     assert!(first[0].evidence.contains("not established"));
     assert!(!first[0].evidence.contains("cumo-xxe"));
+    let exchange = first[0]
+        .http_exchange
+        .as_ref()
+        .expect("XXE finding carries a bounded exchange");
+    assert_eq!(exchange.method, "POST");
+    assert_eq!(exchange.path, "/import");
+    assert_eq!(exchange.status, 200);
+    assert_eq!(exchange.response_sha256.len(), 64);
+    assert!(
+        exchange
+            .response_sha256
+            .bytes()
+            .all(|b| b.is_ascii_hexdigit()),
+        "exchange digest must be hex"
+    );
+    assert!(
+        exchange.response_body_prefix.as_deref().is_none_or(|body| {
+            !body.contains("cumo-xxe-") && !body.contains("&innera;") && !body.contains("innerb")
+        }),
+        "raw XML entity payload leaked into the exchange body prefix"
+    );
 }

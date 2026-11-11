@@ -242,4 +242,41 @@ fn confirmed_row_becomes_a_low_severity_cwe601_web_finding() {
     assert!(rows[0].title.contains("open redirect indicator"));
     assert!(!rows[0].evidence.contains("https://cumo-"));
     assert!(!rows[0].evidence.contains(".invalid"));
+    let exchange = rows[0]
+        .http_exchange
+        .as_ref()
+        .expect("open-redirect finding carries a bounded exchange");
+    assert_eq!(exchange.method, "GET");
+    assert!(exchange.path.starts_with("/login"));
+    assert!(exchange.path.contains("<redacted>"));
+    assert!(!exchange.path.contains("seed"));
+    assert_eq!(exchange.status, 302);
+    assert_eq!(exchange.response_sha256.len(), 64);
+    assert!(
+        exchange
+            .response_sha256
+            .bytes()
+            .all(|b| b.is_ascii_hexdigit()),
+        "exchange digest must be hex"
+    );
+    assert!(
+        exchange
+            .response_headers
+            .iter()
+            .all(|(_, value)| !value.contains("cumo-")),
+        "redirect target leaked into the exchange headers"
+    );
+    assert!(
+        exchange.request_headers.iter().all(|(name, _)| {
+            !name.eq_ignore_ascii_case("authorization") && !name.eq_ignore_ascii_case("cookie")
+        }),
+        "credential header leaked into the exchange"
+    );
+    assert!(
+        exchange
+            .response_body_prefix
+            .as_deref()
+            .is_none_or(|body| !body.contains("cumo-")),
+        "raw redirect payload marker leaked into the exchange body prefix"
+    );
 }

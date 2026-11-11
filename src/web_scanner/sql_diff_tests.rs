@@ -304,6 +304,19 @@ fn positive_boolean_differential_is_confirmed_across_two_rounds() {
     assert_eq!(row.family, Family::Boolean);
     assert_eq!(row.outcome, Outcome::BooleanDifferential);
     assert_eq!(row.confidence, Confidence::Confirmed);
+    let exchange = row.http_exchange.as_ref().expect("bounded test exchange");
+    assert_eq!(exchange.method, "GET");
+    assert_eq!(exchange.path, "/search?q=<redacted>");
+    assert!((100..=599).contains(&exchange.status));
+    assert_eq!(exchange.response_sha256.len(), 64);
+    assert!(
+        exchange
+            .response_sha256
+            .bytes()
+            .all(|byte| byte.is_ascii_hexdigit())
+    );
+    let encoded_exchange = serde_json::to_string(exchange).unwrap();
+    assert!(!encoded_exchange.contains("cumo-"));
     assert_eq!(row.rounds.len(), 2);
     for round in &row.rounds {
         let true_hash = round

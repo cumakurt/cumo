@@ -693,8 +693,9 @@ fn targeted_xss_context(tests: &[XssObservation]) -> Option<MarkupContext> {
 
 /// Result of sending one bounded pair of inert XSS payloads through the renderer.
 enum XssPair {
-    /// Both payload documents were observed (complete or not) in order.
-    Observed(Vec<XssObservation>),
+    /// Both payload documents were observed (complete or not) in order, with the bounded
+    /// exchange for each navigated document.
+    Observed(Vec<XssObservation>, Vec<Option<crate::model::HttpExchange>>),
     /// A budget or renderer gate ended the pair; recorded limitations already apply.
     Stopped,
     /// The scan was cancelled while the pair ran.
@@ -3341,12 +3342,16 @@ impl State<'_> {
             name,
             &baseline_value,
         ) {
-            Ok(probe) => union_observation(&probe, baseline_value.as_bytes(), false),
+            Ok(probe) => (
+                union_observation(&probe, baseline_value.as_bytes(), false),
+                probe.exchange,
+            ),
             Err(ProbeFailure::Cancelled) => return Err(ProbeFailure::Cancelled),
             Err(ProbeFailure::Stopped) => {
                 return Ok(Some(union_unassessed_row(route, name, None)));
             }
         };
+        let (baseline, baseline_exchange) = baseline;
         let mut discovery = Vec::new();
         let mut discovery_stopped = false;
         for columns in sql_union::DISCOVERY_COLUMN_COUNTS {
@@ -3387,6 +3392,7 @@ impl State<'_> {
                     InputProbeOutcome::Inconclusive,
                     InputProbeConfidence::Inconclusive,
                     row.evidence_hash,
+                    baseline_exchange,
                 );
                 limit(
                     &mut self.report,
@@ -3406,9 +3412,18 @@ impl State<'_> {
             control: None,
             tests: Vec::new(),
         };
-        match self.fetch_union_value(endpoint, deadline, active, route, name, &control_value) {
+        let mut test_exchanges: Vec<Option<crate::model::HttpExchange>> = Vec::with_capacity(2);
+        let control_exchange = match self.fetch_union_value(
+            endpoint,
+            deadline,
+            active,
+            route,
+            name,
+            &control_value,
+        ) {
             Ok(probe) => {
                 candidate.control = Some(union_observation(&probe, control_value.as_bytes(), true));
+                probe.exchange
             }
             Err(ProbeFailure::Cancelled) => return Err(ProbeFailure::Cancelled),
             Err(ProbeFailure::Stopped) => {
@@ -3423,17 +3438,18 @@ impl State<'_> {
                     union_probe_outcome(row.outcome),
                     union_probe_confidence(row.confidence),
                     row.evidence_hash,
+                    baseline_exchange,
                 )));
             }
-        }
+        };
         let mut tests_stopped = false;
         for probe in [&first, &second] {
             match self.fetch_union_value(endpoint, deadline, active, route, name, &probe.payload) {
-                Ok(response) => candidate.tests.push(union_observation(
-                    &response,
-                    probe.marker.as_bytes(),
-                    false,
-                )),
+                Ok(response) => {
+                    let observation = union_observation(&response, probe.marker.as_bytes(), false);
+                    test_exchanges.push(response.exchange);
+                    candidate.tests.push(observation);
+                }
                 Err(ProbeFailure::Cancelled) => return Err(ProbeFailure::Cancelled),
                 Err(ProbeFailure::Stopped) => {
                     tests_stopped = true;
@@ -3448,12 +3464,20 @@ impl State<'_> {
             );
         }
         let row = sql_union::Row::assess(route, name, Some(columns), &candidate);
+        let http_exchange = test_exchanges
+            .iter()
+            .flatten()
+            .next_back()
+            .cloned()
+            .or(control_exchange)
+            .or(baseline_exchange);
         Ok(Some(union_row(
             route,
             name,
             union_probe_outcome(row.outcome),
             union_probe_confidence(row.confidence),
             row.evidence_hash,
+            http_exchange,
         )))
     }
 
@@ -3608,7 +3632,7 @@ impl State<'_> {
             self.report.requests += 1;
             self.report.coverage.maintenance_requests += 1;
             let since = Instant::now();
-            match fetch_probe_resource(
+            let http_exchange = match fetch_probe_resource(
                 &mut self.report,
                 self.config,
                 endpoint,
@@ -3624,6 +3648,9 @@ impl State<'_> {
                     };
                     self.report.bytes += collected;
                     self.report.coverage.maintenance_bytes += collected;
+                    Some(super::evidence::build_with_body_policy(
+                        "GET", &path, &response, false,
+                    ))
                 }
                 Err(_) => {
                     self.report.coverage.unknown_body_reserve += if self.config.full_site {
@@ -3642,9 +3669,11 @@ impl State<'_> {
                     );
                     break;
                 }
-            }
+            };
             let outcome = self.await_oob_marker(&probe, since, deadline, active);
-            rows.push(OobRow::new(route, name, &probe.marker, outcome));
+            let mut row = OobRow::new(route, name, &probe.marker, outcome);
+            row.http_exchange = http_exchange;
+            rows.push(row);
         }
         let note = "OOB verification uses a loopback-only HTTP collector and per-probe nonces; an absent callback is inconclusive and never a negative verdict";
         if !self.report.limitations.iter().any(|text| text == note)
@@ -3778,6 +3807,7 @@ impl State<'_> {
                 family,
                 rounds: Vec::new(),
             };
+            let mut test_exchanges: Vec<Option<crate::model::HttpExchange>> = Vec::new();
             let mut stopped = false;
             let mut cancelled = false;
             for round_index in 0..maximum_rounds {
@@ -3928,6 +3958,11 @@ impl State<'_> {
                         payload_present,
                         elapsed_ms: (family == SqlDiffFamily::Timing).then_some(elapsed_ms),
                     };
+                    if matches!(kind, 0 | 1 | 4 | 5) {
+                        test_exchanges.push(
+                            complete.then(|| super::evidence::build("GET", &path, &response)),
+                        );
+                    }
                     match kind {
                         0 => round.positive_a = Some(observation),
                         1 => round.negative_a = Some(observation),
@@ -3974,7 +4009,12 @@ impl State<'_> {
                     evaluated += 1;
                 }
                 if self.config.full_site || rows.len() < 8 {
-                    let row = sql_diff::Row::assess(route, name, &candidate);
+                    let mut row = sql_diff::Row::assess(route, name, &candidate);
+                    row.http_exchange = if row.confidence == sql_diff::Confidence::Confirmed {
+                        test_exchanges.iter().flatten().next().cloned()
+                    } else {
+                        test_exchanges.iter().flatten().next_back().cloned()
+                    };
                     if row.confidence == sql_diff::Confidence::Confirmed {
                         confirmed += 1;
                     }
@@ -4092,6 +4132,7 @@ impl State<'_> {
             }
             let payloads = traversal::payloads(&nonce, index);
             let mut candidate = TraversalCandidate::default();
+            let mut test_exchanges: Vec<Option<crate::model::HttpExchange>> = Vec::new();
             let mut stopped = false;
             let mut cancelled = false;
             {
@@ -4195,10 +4236,16 @@ impl State<'_> {
                         payload_present,
                         signature,
                     };
+                    let exchange = (kind >= 2 && complete).then(|| {
+                        super::evidence::build_with_body_policy("GET", &path, &response, false)
+                    });
                     match kind {
                         0 => baseline = Some(observation),
                         1 => control = Some(observation),
-                        _ => tests.push(observation),
+                        _ => {
+                            tests.push(observation);
+                            test_exchanges.push(exchange);
+                        }
                     }
                 }
                 candidate.baseline = baseline;
@@ -4225,7 +4272,12 @@ impl State<'_> {
                     evaluated += 1;
                 }
                 if self.config.full_site || rows.len() < 4 {
-                    let row = traversal::Row::assess(route, name, &candidate);
+                    let mut row = traversal::Row::assess(route, name, &candidate);
+                    row.http_exchange = if row.confidence == traversal::Confidence::Confirmed {
+                        test_exchanges.iter().flatten().next().cloned()
+                    } else {
+                        test_exchanges.iter().flatten().next_back().cloned()
+                    };
                     if row.confidence == traversal::Confidence::Confirmed {
                         confirmed += 1;
                     }
@@ -4300,6 +4352,7 @@ impl State<'_> {
             }
             let payloads = template::payloads(&nonce, index);
             let mut candidate = TemplateCandidate::default();
+            let mut test_exchanges: Vec<Option<crate::model::HttpExchange>> = Vec::new();
             let mut stopped = false;
             let mut cancelled = false;
             {
@@ -4409,10 +4462,16 @@ impl State<'_> {
                         payload_present,
                         evaluated_present,
                     };
+                    let exchange = (kind >= 2 && complete).then(|| {
+                        super::evidence::build_with_body_policy("GET", &path, &response, false)
+                    });
                     match kind {
                         0 => baseline = Some(observation),
                         1 => control = Some(observation),
-                        _ => tests.push(observation),
+                        _ => {
+                            tests.push(observation);
+                            test_exchanges.push(exchange);
+                        }
                     }
                 }
                 candidate.baseline = baseline;
@@ -4439,7 +4498,12 @@ impl State<'_> {
                     evaluated += 1;
                 }
                 if self.config.full_site || rows.len() < 4 {
-                    let row = template::Row::assess(route, name, &candidate);
+                    let mut row = template::Row::assess(route, name, &candidate);
+                    row.http_exchange = if row.confidence == template::Confidence::Confirmed {
+                        test_exchanges.iter().flatten().next().cloned()
+                    } else {
+                        test_exchanges.iter().flatten().next_back().cloned()
+                    };
                     if row.confidence == template::Confidence::Confirmed {
                         confirmed += 1;
                     }
@@ -4514,6 +4578,7 @@ impl State<'_> {
             }
             let payloads = nosql::payloads(&nonce, index);
             let mut candidate = NoSqlCandidate::default();
+            let mut test_exchanges: Vec<Option<crate::model::HttpExchange>> = Vec::new();
             let mut stopped = false;
             let mut cancelled = false;
             {
@@ -4615,10 +4680,16 @@ impl State<'_> {
                         payload_present,
                         error_class,
                     };
+                    let exchange = (kind >= 2 && complete).then(|| {
+                        super::evidence::build_with_body_policy("GET", &path, &response, false)
+                    });
                     match kind {
                         0 => baseline = Some(observation),
                         1 => control = Some(observation),
-                        _ => tests.push(observation),
+                        _ => {
+                            tests.push(observation);
+                            test_exchanges.push(exchange);
+                        }
                     }
                 }
                 candidate.baseline = baseline;
@@ -4645,7 +4716,12 @@ impl State<'_> {
                     evaluated += 1;
                 }
                 if self.config.full_site || rows.len() < 4 {
-                    let row = nosql::Row::assess(route, name, &candidate);
+                    let mut row = nosql::Row::assess(route, name, &candidate);
+                    row.http_exchange = if row.confidence == nosql::Confidence::Confirmed {
+                        test_exchanges.iter().flatten().next().cloned()
+                    } else {
+                        test_exchanges.iter().flatten().next_back().cloned()
+                    };
                     if row.confidence == nosql::Confidence::Confirmed {
                         confirmed += 1;
                     }
@@ -4721,6 +4797,7 @@ impl State<'_> {
             }
             let payloads = ssrf::payloads(&nonce, index);
             let mut candidate = SsrfCandidate::default();
+            let mut test_exchanges: Vec<Option<crate::model::HttpExchange>> = Vec::new();
             let mut stopped = false;
             let mut cancelled = false;
             {
@@ -4822,10 +4899,16 @@ impl State<'_> {
                         payload_present,
                         fingerprint,
                     };
+                    let exchange = (kind >= 2 && complete).then(|| {
+                        super::evidence::build_with_body_policy("GET", &path, &response, false)
+                    });
                     match kind {
                         0 => baseline = Some(observation),
                         1 => control = Some(observation),
-                        _ => tests.push(observation),
+                        _ => {
+                            tests.push(observation);
+                            test_exchanges.push(exchange);
+                        }
                     }
                 }
                 candidate.baseline = baseline;
@@ -4852,7 +4935,12 @@ impl State<'_> {
                     evaluated += 1;
                 }
                 if self.config.full_site || rows.len() < 4 {
-                    let row = ssrf::Row::assess(route, name, &candidate);
+                    let mut row = ssrf::Row::assess(route, name, &candidate);
+                    row.http_exchange = if row.confidence == ssrf::Confidence::Confirmed {
+                        test_exchanges.iter().flatten().next().cloned()
+                    } else {
+                        test_exchanges.iter().flatten().next_back().cloned()
+                    };
                     if row.confidence == ssrf::Confidence::Confirmed {
                         confirmed += 1;
                     }
@@ -4900,6 +4988,7 @@ impl State<'_> {
         payloads: [&xss::Payload; 2],
     ) -> XssPair {
         let mut observations = Vec::with_capacity(2);
+        let mut exchanges = Vec::with_capacity(2);
         for payload in payloads {
             let Some(path) = xss::probe_path(route, name, &payload.text) else {
                 return XssPair::Stopped;
@@ -4957,8 +5046,9 @@ impl State<'_> {
                 return XssPair::Stopped;
             }
             observations.push(execution.observation);
+            exchanges.push(execution.http_exchange);
         }
-        XssPair::Observed(observations)
+        XssPair::Observed(observations, exchanges)
     }
 
     /// Bounded execution-backed XSS confirmation. Matched baseline/control pages are fetched
@@ -5032,6 +5122,7 @@ impl State<'_> {
             let (baseline_marker, control_marker, _) = verification::markers(&nonce, index);
             let (first, second) = xss::payloads(&nonce, index);
             let mut candidate = XssCandidate::default();
+            let mut test_exchanges: Vec<Option<crate::model::HttpExchange>> = Vec::new();
             let mut stopped = false;
             let mut cancelled = false;
             for (slot, marker) in [(0u8, &baseline_marker), (1, &control_marker)] {
@@ -5123,7 +5214,10 @@ impl State<'_> {
                     name,
                     [&first, &second],
                 ) {
-                    XssPair::Observed(observations) => candidate.tests = observations,
+                    XssPair::Observed(observations, exchanges) => {
+                        candidate.tests = observations;
+                        test_exchanges = exchanges;
+                    }
                     XssPair::Stopped => stopped = true,
                     XssPair::Cancelled => cancelled = true,
                 }
@@ -5147,7 +5241,7 @@ impl State<'_> {
                         name,
                         [&first, &second],
                     ) {
-                        XssPair::Observed(observations)
+                        XssPair::Observed(observations, exchanges)
                             if observations.len() == 2
                                 && observations.iter().all(|observation| observation.complete)
                                 && observations.iter().any(|observation| {
@@ -5158,8 +5252,9 @@ impl State<'_> {
                             // its own observable evidence; the first round still supplied
                             // the classified context.
                             candidate.tests = observations;
+                            test_exchanges = exchanges;
                         }
-                        XssPair::Observed(_) => limit(
+                        XssPair::Observed(_, _) => limit(
                             &mut self.report,
                             "Context-targeted XSS payloads produced no complete execution evidence; first-round observations were retained",
                         ),
@@ -5204,7 +5299,12 @@ impl State<'_> {
                     evaluated += 1;
                 }
                 if self.config.full_site || rows.len() < 4 {
-                    let row = xss::Row::assess(route, name, &candidate);
+                    let mut row = xss::Row::assess(route, name, &candidate);
+                    row.http_exchange = if row.confidence == xss::Confidence::Confirmed {
+                        test_exchanges.iter().flatten().next().cloned()
+                    } else {
+                        test_exchanges.iter().flatten().next_back().cloned()
+                    };
                     if row.confidence == xss::Confidence::Confirmed {
                         confirmed += 1;
                     }
@@ -5267,6 +5367,7 @@ impl State<'_> {
             let (first, second) = super::command::payloads(&nonce, index);
             let (baseline_marker, control_marker, _) = verification::markers(&nonce, index);
             let mut candidate = CommandCandidate::default();
+            let mut test_exchanges: Vec<Option<crate::model::HttpExchange>> = Vec::new();
             let mut stopped = false;
             let mut cancelled = false;
             for (slot, value) in [
@@ -5323,10 +5424,16 @@ impl State<'_> {
                         .then(|| super::command::signature(&probe.body))
                         .flatten(),
                 };
+                let exchange = (slot >= 2 && probe.complete)
+                    .then(|| probe.exchange.clone())
+                    .flatten();
                 match slot {
                     0 => candidate.baseline = Some(observation),
                     1 => candidate.control = Some(observation),
-                    _ => candidate.tests.push(observation),
+                    _ => {
+                        candidate.tests.push(observation);
+                        test_exchanges.push(exchange);
+                    }
                 }
             }
             if candidate.baseline.is_none()
@@ -5349,7 +5456,12 @@ impl State<'_> {
                     evaluated += 1;
                 }
                 if self.config.full_site || rows.len() < 4 {
-                    let row = super::command::Row::assess(route, name, &candidate);
+                    let mut row = super::command::Row::assess(route, name, &candidate);
+                    row.http_exchange = if row.confidence == super::command::Confidence::Confirmed {
+                        test_exchanges.iter().flatten().next().cloned()
+                    } else {
+                        test_exchanges.iter().flatten().next_back().cloned()
+                    };
                     if row.confidence == super::command::Confidence::Confirmed {
                         confirmed += 1;
                     }
@@ -5412,6 +5524,7 @@ impl State<'_> {
             let (first, second) = super::crlf::payloads(&nonce, index);
             let (baseline_marker, control_marker, _) = verification::markers(&nonce, index);
             let mut candidate = CrlfCandidate::default();
+            let mut test_exchanges: Vec<Option<crate::model::HttpExchange>> = Vec::new();
             let mut stopped = false;
             let mut cancelled = false;
             for (slot, value) in [
@@ -5468,10 +5581,16 @@ impl State<'_> {
                         .then(|| super::crlf::header_signature(&probe.headers))
                         .flatten(),
                 };
+                let exchange = (slot >= 2 && probe.complete)
+                    .then(|| probe.exchange.clone())
+                    .flatten();
                 match slot {
                     0 => candidate.baseline = Some(observation),
                     1 => candidate.control = Some(observation),
-                    _ => candidate.tests.push(observation),
+                    _ => {
+                        candidate.tests.push(observation);
+                        test_exchanges.push(exchange);
+                    }
                 }
             }
             if candidate.baseline.is_none()
@@ -5494,7 +5613,12 @@ impl State<'_> {
                     evaluated += 1;
                 }
                 if self.config.full_site || rows.len() < 4 {
-                    let row = super::crlf::Row::assess(route, name, &candidate);
+                    let mut row = super::crlf::Row::assess(route, name, &candidate);
+                    row.http_exchange = if row.confidence == super::crlf::Confidence::Confirmed {
+                        test_exchanges.iter().flatten().next().cloned()
+                    } else {
+                        test_exchanges.iter().flatten().next_back().cloned()
+                    };
                     if row.confidence == super::crlf::Confidence::Confirmed {
                         confirmed += 1;
                     }
@@ -5562,6 +5686,7 @@ impl State<'_> {
             let expected = super::redirect::probe_token(&nonce, index);
             let (baseline_marker, control_marker, _) = verification::markers(&nonce, index);
             let mut candidate = RedirectCandidate::default();
+            let mut test_exchanges: Vec<Option<crate::model::HttpExchange>> = Vec::new();
             let mut stopped = false;
             let mut cancelled = false;
             for (slot, value) in [
@@ -5614,10 +5739,23 @@ impl State<'_> {
                         })
                         .flatten(),
                 };
+                let exchange = (slot >= 2 && probe.complete)
+                    .then(|| {
+                        // Redirect findings state that the Location value was discarded, so the
+                        // exchange must not retain the probe host.
+                        probe.exchange.clone().map(|mut exchange| {
+                            redact_exchange_location(&mut exchange);
+                            exchange
+                        })
+                    })
+                    .flatten();
                 match slot {
                     0 => candidate.baseline = Some(observation),
                     1 => candidate.control = Some(observation),
-                    _ => candidate.tests.push(observation),
+                    _ => {
+                        candidate.tests.push(observation);
+                        test_exchanges.push(exchange);
+                    }
                 }
             }
             if candidate.baseline.is_none()
@@ -5640,7 +5778,13 @@ impl State<'_> {
                     evaluated += 1;
                 }
                 if self.config.full_site || rows.len() < 4 {
-                    let row = super::redirect::Row::assess(route, name, &candidate);
+                    let mut row = super::redirect::Row::assess(route, name, &candidate);
+                    row.http_exchange = if row.confidence == super::redirect::Confidence::Confirmed
+                    {
+                        test_exchanges.iter().flatten().next().cloned()
+                    } else {
+                        test_exchanges.iter().flatten().next_back().cloned()
+                    };
                     if row.confidence == super::redirect::Confidence::Confirmed {
                         confirmed += 1;
                     }
@@ -5702,6 +5846,7 @@ impl State<'_> {
         for (index, (route, name)) in selected.iter().enumerate() {
             let (first, second) = super::ldap::payloads(&nonce, index);
             let mut candidate = LdapCandidate::default();
+            let mut test_exchanges: Vec<Option<crate::model::HttpExchange>> = Vec::new();
             let mut stopped = false;
             let mut cancelled = false;
             for round_index in 0..2 {
@@ -5762,11 +5907,17 @@ impl State<'_> {
                             .then(|| super::ldap::error_class(&probe.body))
                             .flatten(),
                     };
+                    let exchange = (slot < 2 && probe.complete)
+                        .then(|| probe.exchange.clone())
+                        .flatten();
                     match slot {
                         0 => round.probe_a = Some(observation),
                         1 => round.probe_b = Some(observation),
                         2 => round.baseline = Some(observation),
                         _ => round.control = Some(observation),
+                    }
+                    if slot < 2 {
+                        test_exchanges.push(exchange);
                     }
                 }
                 candidate.rounds.push(round);
@@ -5797,7 +5948,12 @@ impl State<'_> {
                     evaluated += 1;
                 }
                 if self.config.full_site || rows.len() < 4 {
-                    let row = super::ldap::Row::assess(route, name, &candidate);
+                    let mut row = super::ldap::Row::assess(route, name, &candidate);
+                    row.http_exchange = if row.confidence == super::ldap::Confidence::Confirmed {
+                        test_exchanges.iter().flatten().next().cloned()
+                    } else {
+                        test_exchanges.iter().flatten().next_back().cloned()
+                    };
                     if row.confidence == super::ldap::Confidence::Confirmed {
                         confirmed += 1;
                     }
@@ -5859,6 +6015,7 @@ impl State<'_> {
         for (index, (route, name)) in selected.iter().enumerate() {
             let (first, second) = super::xpath::payloads(&nonce, index);
             let mut candidate = XpathCandidate::default();
+            let mut test_exchanges: Vec<Option<crate::model::HttpExchange>> = Vec::new();
             let mut stopped = false;
             let mut cancelled = false;
             for round_index in 0..2 {
@@ -5919,11 +6076,17 @@ impl State<'_> {
                             .then(|| super::xpath::error_class(&probe.body))
                             .flatten(),
                     };
+                    let exchange = (slot < 2 && probe.complete)
+                        .then(|| probe.exchange.clone())
+                        .flatten();
                     match slot {
                         0 => round.probe_a = Some(observation),
                         1 => round.probe_b = Some(observation),
                         2 => round.baseline = Some(observation),
                         _ => round.control = Some(observation),
+                    }
+                    if slot < 2 {
+                        test_exchanges.push(exchange);
                     }
                 }
                 candidate.rounds.push(round);
@@ -5954,7 +6117,12 @@ impl State<'_> {
                     evaluated += 1;
                 }
                 if self.config.full_site || rows.len() < 4 {
-                    let row = super::xpath::Row::assess(route, name, &candidate);
+                    let mut row = super::xpath::Row::assess(route, name, &candidate);
+                    row.http_exchange = if row.confidence == super::xpath::Confidence::Confirmed {
+                        test_exchanges.iter().flatten().next().cloned()
+                    } else {
+                        test_exchanges.iter().flatten().next_back().cloned()
+                    };
                     if row.confidence == super::xpath::Confidence::Confirmed {
                         confirmed += 1;
                     }
@@ -6344,6 +6512,7 @@ impl State<'_> {
             outcome,
             confidence,
             evidence,
+            http_exchange: None,
         }))
     }
 
@@ -6428,6 +6597,7 @@ impl State<'_> {
             outcome,
             confidence,
             evidence,
+            http_exchange: None,
         }))
     }
 
@@ -6523,6 +6693,7 @@ impl State<'_> {
             let content_type = super::xxe::content_type();
             let mut permit = super::xxe::Permit::new();
             let mut candidate = XxeCandidate::default();
+            let mut test_exchanges: Vec<Option<crate::model::HttpExchange>> = Vec::new();
             let mut stopped = false;
             let mut cancelled = false;
             for (slot, (body, payload)) in [
@@ -6577,10 +6748,16 @@ impl State<'_> {
                         })
                         .flatten(),
                 };
+                let exchange = (slot >= 2 && probe.complete)
+                    .then(|| probe.exchange.clone())
+                    .flatten();
                 match slot {
                     0 => candidate.baseline = Some(observation),
                     1 => candidate.control = Some(observation),
-                    _ => candidate.tests.push(observation),
+                    _ => {
+                        candidate.tests.push(observation);
+                        test_exchanges.push(exchange);
+                    }
                 }
             }
             if candidate.baseline.is_none()
@@ -6603,7 +6780,12 @@ impl State<'_> {
                     evaluated += 1;
                 }
                 if self.config.full_site || rows.len() < 4 {
-                    let row = super::xxe::Row::assess(&fixture.path, &fixture.part, &candidate);
+                    let mut row = super::xxe::Row::assess(&fixture.path, &fixture.part, &candidate);
+                    row.http_exchange = if row.confidence == super::xxe::Confidence::Confirmed {
+                        test_exchanges.iter().flatten().next().cloned()
+                    } else {
+                        test_exchanges.iter().flatten().next_back().cloned()
+                    };
                     if row.confidence == super::xxe::Confidence::Confirmed {
                         confirmed += 1;
                     }
@@ -6677,6 +6859,8 @@ impl State<'_> {
             let (first, second) = super::stored_xss::payloads(&nonce, index);
             let mut permit = super::stored_xss::WritePermit::new();
             let mut candidate = StoredCandidate::default();
+            let mut write_exchanges: Vec<Option<crate::model::HttpExchange>> = Vec::new();
+            let mut read_exchanges: Vec<Option<crate::model::HttpExchange>> = Vec::new();
             let mut stopped = false;
             let mut cancelled = false;
             let mut wrote = 0usize;
@@ -6757,6 +6941,7 @@ impl State<'_> {
                     let write = match write {
                         Ok(probe) => {
                             wrote += 1;
+                            write_exchanges.push(probe.exchange.map(without_body_prefixes));
                             StoredWrite {
                                 status: probe.status,
                                 length: probe.body.len(),
@@ -6790,6 +6975,7 @@ impl State<'_> {
                     };
                     let marker_present = read_back.complete
                         && super::stored_xss::contains_marker(&read_back.body, &payload.marker);
+                    read_exchanges.push(read_back.exchange.clone().map(without_body_prefixes));
                     let requests_left = self
                         .config
                         .max_requests
@@ -6880,12 +7066,20 @@ impl State<'_> {
                     evaluated += 1;
                 }
                 if self.config.full_site || rows.len() < 4 {
-                    let row = super::stored_xss::Row::assess(
+                    let mut row = super::stored_xss::Row::assess(
                         &fixture.read_path,
                         &fixture.permit.path,
                         &fixture.payload_field,
                         &candidate,
                     );
+                    let preferred_write =
+                        if row.confidence == super::stored_xss::Confidence::Confirmed {
+                            write_exchanges.iter().flatten().next().cloned()
+                        } else {
+                            write_exchanges.iter().flatten().next_back().cloned()
+                        };
+                    row.http_exchange = preferred_write
+                        .or_else(|| read_exchanges.iter().flatten().next_back().cloned());
                     if row.confidence == super::stored_xss::Confidence::Confirmed {
                         confirmed += 1;
                     }
@@ -6982,6 +7176,31 @@ struct Probe {
     headers: std::collections::BTreeMap<String, String>,
     body: Vec<u8>,
     complete: bool,
+    /// Bounded, redacted exchange for this probe when it completed.
+    exchange: Option<crate::model::HttpExchange>,
+}
+
+/// Drop retained body prefixes from an exchange.
+///
+/// Stored-XSS fixtures contain the raw inert payload in the write body and the read-back
+/// document; only the envelope and digest may be persisted.
+/// Drop the redirect target from a captured exchange.
+///
+/// Open-redirect findings deliberately discard the attacker-chosen `Location`
+/// value, so the exchange must not reintroduce the reserved probe host through a
+/// response header.
+fn redact_exchange_location(exchange: &mut crate::model::HttpExchange) {
+    for (name, value) in &mut exchange.response_headers {
+        if name.eq_ignore_ascii_case("location") {
+            *value = "<redacted>".into();
+        }
+    }
+}
+
+fn without_body_prefixes(mut exchange: crate::model::HttpExchange) -> crate::model::HttpExchange {
+    exchange.request_body_prefix = None;
+    exchange.response_body_prefix = None;
+    exchange
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -7056,6 +7275,7 @@ fn union_row(
     outcome: InputProbeOutcome,
     confidence: InputProbeConfidence,
     evidence: String,
+    http_exchange: Option<crate::model::HttpExchange>,
 ) -> InputProbeRow {
     InputProbeRow {
         location: InputProbeLocation::Query,
@@ -7066,6 +7286,7 @@ fn union_row(
         outcome,
         confidence,
         evidence,
+        http_exchange,
     }
 }
 
@@ -7078,6 +7299,7 @@ fn union_unassessed_row(route: &str, name: &str, columns: Option<usize>) -> Inpu
         InputProbeOutcome::Unassessed,
         InputProbeConfidence::Unassessed,
         row.evidence_hash,
+        None,
     )
 }
 
@@ -7784,11 +8006,16 @@ fn fetch_probe(
     if !complete {
         report.coverage.unknown_body_reserve += response.body.len();
     }
+    // Probes that echo the sent payload must not persist its body prefix; the
+    // request/response envelope and digest are sufficient evidence.
+    let exchange =
+        complete.then(|| super::evidence::build_with_body_policy("GET", path, &response, false));
     Ok(Probe {
         status: response.status,
         headers: response.headers,
         body: response.body,
         complete,
+        exchange,
     })
 }
 
@@ -7930,11 +8157,13 @@ fn credential_probe(
     if !complete {
         report.coverage.unknown_body_reserve += response.body.len();
     }
+    let exchange = complete.then(|| super::evidence::build(method, path, &response));
     Ok(Probe {
         status: response.status,
         headers: response.headers,
         body: response.body,
         complete,
+        exchange,
     })
 }
 fn probe_budget_static(

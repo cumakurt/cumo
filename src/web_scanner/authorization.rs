@@ -376,6 +376,9 @@ pub struct Row {
     #[serde(default, skip_serializing_if = "is_false")]
     pub owner_proven: bool,
     pub evidence_hash: String,
+    /// Bounded exchange of the role probe that produced this row.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub http_exchange: Option<crate::model::HttpExchange>,
 }
 
 impl Row {
@@ -485,6 +488,7 @@ impl Row {
                     assessment,
                 ),
             },
+            http_exchange: None,
         }
     }
 }
@@ -605,6 +609,10 @@ impl Authorization {
                     .object_id
                     .as_deref()
                     .is_some_and(|id| !valid_object_label(id))
+                || row
+                    .http_exchange
+                    .as_ref()
+                    .is_some_and(|exchange| exchange.validate().is_err())
             {
                 return Err("Invalid authorization-expectation row".into());
             }
@@ -793,6 +801,7 @@ struct Probe {
     requests: usize,
     bytes: usize,
     unknown: usize,
+    exchange: Option<crate::model::HttpExchange>,
 }
 
 /// One bounded GET through the existing authenticated transport. Returns `None` when budgets,
@@ -858,6 +867,10 @@ fn probe(
         requests,
         bytes,
         unknown,
+        // Authorization evidence never retains response or request body prefixes.
+        exchange: Some(super::evidence::build_with_body_policy(
+            "GET", path, &response, false,
+        )),
     })
 }
 
@@ -991,7 +1004,7 @@ fn apply_objects(
             let Some(ledger) = ledgers.get_mut(role) else {
                 continue;
             };
-            let row = Row::assess_object(
+            let mut row = Row::assess_object(
                 &expectation.path,
                 role,
                 declaration,
@@ -1002,6 +1015,7 @@ fn apply_objects(
                 &object.object_id,
                 owner_proven,
             );
+            row.http_exchange = probe.exchange.clone();
             if row.confidence == Confidence::Confirmed {
                 ledger.violations += 1;
             }
@@ -1176,7 +1190,7 @@ pub(super) fn apply_bfla(
                 login_form: probe.observation.login_form,
                 marker_present: probe.observation.success_marker_present,
             };
-            let row = super::authorization_depth::BflaRow::assess(
+            let mut row = super::authorization_depth::BflaRow::assess(
                 &expectation.path,
                 role,
                 declaration,
@@ -1187,6 +1201,7 @@ pub(super) fn apply_bfla(
                 allowed_proven,
                 marker.is_some(),
             );
+            row.http_exchange = probe.exchange.clone();
             let Some(ledger) = ledgers.get_mut(role) else {
                 continue;
             };
@@ -1364,7 +1379,7 @@ pub fn apply(reports: &mut [Report], context: &Context<'_>, active: &mut dyn FnM
             ledger.bytes += probe.bytes;
             ledger.unknown += probe.unknown;
             account(reports, role, &probe);
-            let row = Row::assess(
+            let mut row = Row::assess(
                 &expectation.path,
                 role,
                 declaration,
@@ -1372,6 +1387,7 @@ pub fn apply(reports: &mut [Report], context: &Context<'_>, active: &mut dyn FnM
                 baseline.as_deref(),
                 marker_declared,
             );
+            row.http_exchange = probe.exchange.clone();
             if row.confidence == Confidence::Confirmed {
                 ledger.violations += 1;
             }

@@ -547,6 +547,9 @@ pub struct Row {
     pub oracle_observations: usize,
     pub csp_observations: usize,
     pub evidence_hash: String,
+    /// Bounded, redacted exchange for the confirming (or last complete) execution probe.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub http_exchange: Option<crate::model::HttpExchange>,
 }
 
 impl Row {
@@ -583,6 +586,7 @@ impl Row {
                 oracle_observations,
                 csp_observations,
             ),
+            http_exchange: None,
         }
     }
 }
@@ -695,6 +699,10 @@ impl Xss {
                 || row.tests.len() > 2
                 || row.oracle_observations > MAX_ORACLE_OBSERVATIONS
                 || row.csp_observations > MAX_ORACLE_OBSERVATIONS
+                || row
+                    .http_exchange
+                    .as_ref()
+                    .is_some_and(|exchange| exchange.validate().is_err())
             {
                 return Err("Invalid XSS execution insertion point".into());
             }
@@ -810,6 +818,8 @@ pub struct Execution {
     pub observation: Observation,
     pub usage: Usage,
     pub stop: Option<&'static str>,
+    /// Bounded exchange for the navigated document request, when it was complete.
+    pub http_exchange: Option<crate::model::HttpExchange>,
 }
 
 struct ExecutionHandler<'a> {
@@ -830,6 +840,7 @@ struct ExecutionHandler<'a> {
     failures: usize,
     subresources: usize,
     document: Option<Observation>,
+    document_exchange: Option<crate::model::HttpExchange>,
     reached: bool,
     navigated: bool,
     oracle_fired: bool,
@@ -1016,6 +1027,13 @@ impl Handler for ExecutionHandler<'_> {
                 oracle_fired: false,
                 csp_violation: false,
             });
+            if complete {
+                // The reflected document contains the raw inert payload; retain only the
+                // request/response envelope and digest so no payload text is persisted.
+                self.document_exchange = Some(super::evidence::build_with_body_policy(
+                    "GET", &self.path, &response, false,
+                ));
+            }
         }
         if !complete {
             self.denied("incomplete");
@@ -1114,6 +1132,7 @@ pub(crate) fn execute(
         failures: 0,
         subresources: 0,
         document: None,
+        document_exchange: None,
         reached: false,
         navigated: false,
         oracle_fired: false,
@@ -1148,6 +1167,7 @@ pub(crate) fn execute(
             unknown: handler.unknown,
             failures: handler.failures,
         },
+        http_exchange: handler.document_exchange,
         stop: handler.stop.or(match outcome.stop {
             Stop::Complete => None,
             Stop::Cancelled => Some("cancelled"),

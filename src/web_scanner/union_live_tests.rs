@@ -309,6 +309,17 @@ fn union_live_confirms_nonce_marker_with_discovered_columns() {
     assert_eq!(row.confidence, InputProbeConfidence::Confirmed);
     assert_eq!(row.evidence.len(), 64);
     assert!(row.evidence.bytes().all(|byte| byte.is_ascii_hexdigit()));
+    let exchange = row.http_exchange.as_ref().expect("bounded union exchange");
+    assert_eq!(exchange.method, "GET");
+    assert_eq!(exchange.path, "/union?q=<redacted>");
+    assert!((100..=599).contains(&exchange.status));
+    assert_eq!(exchange.response_sha256.len(), 64);
+    assert!(
+        exchange
+            .response_sha256
+            .bytes()
+            .all(|byte| byte.is_ascii_hexdigit())
+    );
 
     let encoded = serde_json::to_string(&report).unwrap();
     assert!(!encoded.contains("cumo-union"));

@@ -785,6 +785,9 @@ pub struct Row {
     pub tests: Vec<TestObservation>,
     pub restoration: Restoration,
     pub evidence_hash: String,
+    /// Bounded, redacted exchange for the confirming (or last complete) write/read pair.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub http_exchange: Option<crate::model::HttpExchange>,
 }
 
 impl Row {
@@ -815,6 +818,7 @@ impl Row {
                 assessment,
                 restoration,
             ),
+            http_exchange: None,
         }
     }
 }
@@ -929,6 +933,10 @@ impl StoredXss {
                 || !digest(&row.evidence_hash)
                 || !keys.insert((&row.path, &row.write_path))
                 || row.tests.len() > 2
+                || row
+                    .http_exchange
+                    .as_ref()
+                    .is_some_and(|exchange| exchange.validate().is_err())
             {
                 return Err("Invalid stored-XSS fixture".into());
             }

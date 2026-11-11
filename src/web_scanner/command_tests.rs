@@ -247,6 +247,7 @@ fn stable_command_engine_signature_on_both_probes_is_confirmed() {
     assert!(!encoded.contains("cumo-cmd"));
     assert!(!encoded.contains("Syntax error"));
     assert!(encoded.contains("shell_syntax"));
+    assert!(row.http_exchange.is_some());
 }
 
 #[test]
@@ -479,6 +480,30 @@ fn confirmed_row_becomes_a_low_severity_cwe78_web_finding() {
     assert!(finding.evidence.contains("shell_syntax"));
     assert!(finding.evidence.contains("are not established"));
     assert!(!finding.evidence.contains("cumo-cmd"));
+    let exchange = finding
+        .http_exchange
+        .as_ref()
+        .expect("command finding carries a bounded exchange");
+    assert_eq!(exchange.method, "GET");
+    assert!(exchange.path.starts_with("/ping"));
+    assert!(exchange.path.contains("<redacted>"));
+    assert!(!exchange.path.contains("seed"));
+    assert_eq!(exchange.status, 200);
+    assert_eq!(exchange.response_sha256.len(), 64);
+    assert!(
+        exchange
+            .response_sha256
+            .bytes()
+            .all(|b| b.is_ascii_hexdigit()),
+        "exchange digest must be hex"
+    );
+    assert!(
+        exchange
+            .response_body_prefix
+            .as_deref()
+            .is_none_or(|body| !body.contains("cumo-")),
+        "raw command payload marker leaked into the exchange body prefix"
+    );
     let repeated = findings("localhost", &service);
     assert_eq!(first[0].id, repeated[0].id);
     assert_eq!(first[0].rule_id, repeated[0].rule_id);

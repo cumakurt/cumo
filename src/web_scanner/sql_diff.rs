@@ -819,6 +819,9 @@ pub struct Row {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub timing_summary: Option<String>,
     pub evidence_hash: String,
+    /// Bounded, redacted exchange for the confirming (or last complete) test probe.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub http_exchange: Option<crate::model::HttpExchange>,
 }
 
 impl Row {
@@ -836,6 +839,7 @@ impl Row {
                 .then(|| timing_evidence(&candidate.rounds))
                 .flatten(),
             evidence_hash: evidence(path, name, candidate, assessment),
+            http_exchange: None,
         }
     }
 }
@@ -1005,6 +1009,10 @@ impl SqlDiff {
                 || !digest(&row.evidence_hash)
                 || !keys.insert((&row.path, &row.name))
                 || row.rounds.len() > maximum_rounds(row.family)
+                || row
+                    .http_exchange
+                    .as_ref()
+                    .is_some_and(|exchange| exchange.validate().is_err())
             {
                 return Err("Invalid SQL differential insertion point".into());
             }
