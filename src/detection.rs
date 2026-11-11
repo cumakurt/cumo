@@ -237,6 +237,11 @@ pub fn reassess(db: &mut crate::store::Store) -> Result<Value, String> {
             }
         }
     }
+    // Reassessment can add a CVE candidate under another engine identity after
+    // the scan finalized; collapse duplicates again before persisting.
+    for task in &mut db.workspace.tasks {
+        task.findings = crate::scanner::merge_cve_findings(std::mem::take(&mut task.findings));
+    }
     for task in db.workspace.tasks.clone() {
         crate::operations::ingest(&mut db.workspace, &task, true);
     }

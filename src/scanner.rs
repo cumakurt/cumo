@@ -2494,7 +2494,7 @@ fn analyze_open(
                                     &service,
                                 ));
                                 next.extend(crate::web_scanner::findings(&endpoint.host, &service));
-                                next
+                                merge_cve_findings(next)
                             };
                             if task.append_mode {
                                 crate::scan_reconcile::merge_append_findings(
@@ -2677,6 +2677,94 @@ fn record_open_endpoint(db: &mut Store, id: &str, host: &str, ip: IpAddr, port: 
         exposure_observations: Vec::new(),
     });
     asset.services.sort_by_key(|service| service.port);
+}
+
+/// Collapse duplicate CVE findings for one endpoint.
+///
+/// NVD version matching, the vendor catalog and OSV can all report the same
+/// CVE for one service. Keeping every engine's row inflates the report with
+/// identical vulnerabilities; the strongest row wins and references,
+/// description and exploit metadata are merged.
+pub(crate) fn merge_cve_findings(findings: Vec<Finding>) -> Vec<Finding> {
+    fn severity_rank(severity: &str) -> u8 {
+        match severity {
+            "critical" => 5,
+            "high" => 4,
+            "medium" => 3,
+            "low" => 2,
+            _ => 1,
+        }
+    }
+    fn confidence_rank(confidence: &str) -> u8 {
+        let lower = confidence.to_ascii_lowercase();
+        if lower.contains("verified") || lower.contains("confirmed") {
+            3
+        } else if lower.contains("candidate") {
+            1
+        } else {
+            2
+        }
+    }
+    fn type_rank(finding: &Finding) -> u8 {
+        match finding.finding_type.as_str() {
+            "version_match_candidate" => 3,
+            "vendor_version_candidate" => 2,
+            _ => 1,
+        }
+    }
+    fn rank(finding: &Finding) -> (u8, u8, u8, f32) {
+        (
+            severity_rank(&finding.severity),
+            confidence_rank(&finding.confidence),
+            type_rank(finding),
+            finding.cvss_score.unwrap_or(0.0),
+        )
+    }
+    fn absorb(target: &mut Finding, other: Finding) {
+        for reference in other.references {
+            if target.references.len() < 8 && !target.references.contains(&reference) {
+                target.references.push(reference);
+            }
+        }
+        if target.description.as_deref().is_none_or(str::is_empty)
+            && let Some(description) = other.description
+            && !description.is_empty()
+        {
+            target.description = Some(description);
+        }
+        target.known_exploited |= other.known_exploited;
+        if target.cvss_score.is_none() {
+            target.cvss_score = other.cvss_score;
+        }
+        if target.epss_score.is_none() {
+            target.epss_score = other.epss_score;
+            target.epss_percentile = other.epss_percentile;
+        }
+    }
+    let mut merged: Vec<Finding> = Vec::new();
+    let mut positions: std::collections::BTreeMap<(String, u16, String), usize> =
+        std::collections::BTreeMap::new();
+    for finding in findings {
+        let Some(vulnerability_id) = finding.vulnerability_id.clone() else {
+            merged.push(finding);
+            continue;
+        };
+        let key = (finding.host.clone(), finding.port, vulnerability_id);
+        if let Some(&index) = positions.get(&key) {
+            let existing = &mut merged[index];
+            if rank(&finding) > rank(existing) {
+                let mut replacement = finding;
+                absorb(&mut replacement, existing.clone());
+                *existing = replacement;
+            } else {
+                absorb(existing, finding);
+            }
+            continue;
+        }
+        positions.insert(key, merged.len());
+        merged.push(finding);
+    }
+    merged
 }
 
 fn upsert_service(
@@ -4044,6 +4132,10 @@ fn run_task(
         if let Err(error) = result {
             task.error = Some(error);
         }
+        // Producers (NVD, vendor catalog, OSV) can independently emit the same
+        // CVE. Collapse them once at finalization even when they were assembled
+        // in separate passes.
+        task.findings = merge_cve_findings(std::mem::take(&mut task.findings));
         let status = task.status.clone();
         db.event(format!("Scan {status}: {id}"));
         crate::coverage::finish(&mut db.workspace, &id);
@@ -5332,6 +5424,49 @@ mod tests {
                 .evidence
                 .contains("no longer matched")
         );
+    }
+
+    #[test]
+    fn duplicate_cve_rows_from_different_engines_are_merged() {
+        let cve =
+            |rule: &str, severity: &str, finding_type: &str, description: Option<&str>| Finding {
+                id: format!("id-{rule}"),
+                host: "192.168.1.1".into(),
+                port: 443,
+                title: format!("{rule} title"),
+                severity: severity.into(),
+                evidence: format!("{rule} evidence"),
+                recommendation: "upgrade".into(),
+                rule_id: rule.into(),
+                status: "open".into(),
+                history: Vec::new(),
+                finding_type: finding_type.into(),
+                confidence: "candidate".into(),
+                vulnerability_id: Some("CVE-2020-11022".into()),
+                cvss_score: Some(6.1),
+                known_exploited: false,
+                epss_score: None,
+                epss_percentile: None,
+                description: description.map(str::to_owned),
+                http_exchange: None,
+                references: vec![format!("https://example.test/{rule}")],
+            };
+        let merged = merge_cve_findings(vec![
+            cve("osv", "info", "osv_package_candidate", Some("OSV summary")),
+            cve(
+                "version",
+                "medium",
+                "version_match_candidate",
+                Some("NVD summary"),
+            ),
+            cve("vendor", "medium", "vendor_version_candidate", None),
+        ]);
+        assert_eq!(merged.len(), 1);
+        let finding = &merged[0];
+        assert_eq!(finding.rule_id, "version");
+        assert_eq!(finding.description.as_deref(), Some("NVD summary"));
+        assert_eq!(finding.references.len(), 3);
+        assert_eq!(finding.severity, "medium");
     }
 
     #[test]
