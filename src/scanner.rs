@@ -1139,6 +1139,14 @@ fn discover_open(
                     );
                 }
             }
+            if complete {
+                // Analysis starts after this batch; surface the discovered
+                // endpoints immediately so the workspace is not empty for the
+                // whole discovery phase.
+                for endpoint in &open {
+                    record_open_endpoint(&mut db, id, &endpoint.host, endpoint.ip, endpoint.port);
+                }
+            }
             Ok(open)
         }
         Err(crate::pcap_scan::SynScanError::Unavailable(message)) => {
@@ -1356,26 +1364,32 @@ fn socket_discover(
                 Err(_) => "error",
             };
             match lock_store(store) {
-                Ok(mut db) => crate::coverage::record_probe(
-                    &mut db.workspace,
-                    id,
-                    host,
-                    &ip.to_string(),
-                    port,
-                    crate::scan_runtime::Probe {
-                        state: match outcome {
-                            "responded" => "open",
-                            "refused" => "closed",
-                            "no_response" => "no_response",
-                            _ => "error",
-                        }
-                        .into(),
-                        reason,
-                        attempts: attempt,
-                        rtt_ms: (attempt == 1 && (outcome == "responded" || outcome == "refused"))
-                            .then_some(elapsed.as_secs_f64() * 1000.0),
-                    },
-                ),
+                Ok(mut db) => {
+                    crate::coverage::record_probe(
+                        &mut db.workspace,
+                        id,
+                        host,
+                        &ip.to_string(),
+                        port,
+                        crate::scan_runtime::Probe {
+                            state: match outcome {
+                                "responded" => "open",
+                                "refused" => "closed",
+                                "no_response" => "no_response",
+                                _ => "error",
+                            }
+                            .into(),
+                            reason,
+                            attempts: attempt,
+                            rtt_ms: (attempt == 1
+                                && (outcome == "responded" || outcome == "refused"))
+                                .then_some(elapsed.as_secs_f64() * 1000.0),
+                        },
+                    );
+                    if outcome == "responded" {
+                        record_open_endpoint(&mut db, id, host, *ip, port);
+                    }
+                }
                 Err(error) => {
                     *failure.lock().unwrap() = Some(error);
                     return;
@@ -2572,6 +2586,60 @@ fn merge_service_discovery_metadata(service: &mut Service, discovery: &crate::ad
             values,
         );
     }
+}
+
+/// Surface an open endpoint as soon as discovery finds it.
+///
+/// Analysis runs only after discovery completes; without this placeholder the
+/// operator sees an empty asset list for the whole discovery phase. Analysis
+/// later replaces the placeholder service through the normal upsert path.
+fn record_open_endpoint(db: &mut Store, id: &str, host: &str, ip: IpAddr, port: u16) {
+    let Some(task) = db
+        .workspace
+        .tasks
+        .iter_mut()
+        .find(|task| task.id == id && matches!(task.status.as_str(), "running" | "paused"))
+    else {
+        return;
+    };
+    let asset = match task.assets.iter_mut().find(|asset| asset.host == host) {
+        Some(asset) => asset,
+        None => {
+            task.assets.push(Asset {
+                host: host.into(),
+                services: Vec::new(),
+                notes: String::new(),
+                tags: String::new(),
+                discovery: crate::advanced::Report {
+                    address: Some(ip.to_string()),
+                    ..Default::default()
+                },
+            });
+            task.assets
+                .sort_by(|left, right| left.host.cmp(&right.host));
+            task.assets
+                .iter_mut()
+                .find(|asset| asset.host == host)
+                .expect("just inserted asset")
+        }
+    };
+    if asset.services.iter().any(|service| service.port == port) {
+        return;
+    }
+    asset.services.push(Service {
+        port,
+        protocol: "tcp".into(),
+        name: "unknown".into(),
+        evidence: "TCP connection accepted; service not yet identified".into(),
+        basis: "Open TCP port".into(),
+        web_pages: Vec::new(),
+        desktop_captures: Vec::new(),
+        web_probe_error: None,
+        fingerprint: Default::default(),
+        audit: Default::default(),
+        exposure_observations: Vec::new(),
+    });
+    asset.services.sort_by_key(|service| service.port);
 }
 
 fn upsert_service(
@@ -4820,6 +4888,26 @@ mod tests {
             db.workspace.assurance.coverage[&id].hosts["127.0.0.1"]
                 .responded
                 .contains(&port)
+        );
+        // An open port is surfaced as a placeholder service during discovery,
+        // before the analysis phase can run.
+        let task = db
+            .workspace
+            .tasks
+            .iter()
+            .find(|task| task.id == id)
+            .unwrap();
+        let asset = task
+            .assets
+            .iter()
+            .find(|asset| asset.host == "127.0.0.1")
+            .expect("discovered asset is visible");
+        assert!(
+            asset
+                .services
+                .iter()
+                .any(|service| service.port == port && service.basis == "Open TCP port"),
+            "placeholder service is recorded during discovery"
         );
         drop(db);
         drop(store);
