@@ -1027,135 +1027,172 @@ fn discover_open(
         })
         .collect::<Result<Vec<_>, _>>()?;
     let tail = Duration::from_millis(settings.timeout_ms.clamp(200, 2000));
-    match crate::pcap_scan::syn_scan_with_fingerprints(
-        &views,
-        settings.scan_rate,
-        tail,
-        || wait_until_runnable(store, id),
-        |sent| set_checked(store, id, progress_base + sent),
-    ) {
-        Ok(crate::pcap_scan::SynDiscovery {
-            open: found,
-            fingerprints,
-            outcomes,
-        }) => {
-            let open = endpoints_for(hosts, &found, ports, &fingerprints);
-            let complete = wait_until_runnable(store, id);
-            let hits = found.into_iter().collect::<std::collections::BTreeSet<_>>();
-            let mut db = lock_store(store)?;
-            if os_fingerprinting {
-                for (host, address) in hosts {
-                    if let IpAddr::V4(address) = address {
-                        let observations = fingerprints
-                            .iter()
-                            .filter(|((target, _), _)| target == address)
-                            .map(|(_, observation)| observation.clone())
-                            .collect::<Vec<_>>();
-                        if let Some(os_fingerprint) = crate::advanced::infer_os(&observations)
-                            && let Some(task) =
-                                db.workspace.tasks.iter_mut().find(|task| task.id == id)
-                        {
-                            if let Some(asset) =
-                                task.assets.iter_mut().find(|asset| asset.host == *host)
-                            {
-                                asset.discovery.os_fingerprint = Some(os_fingerprint);
-                            } else {
-                                let mut discovery = crate::advanced::Report {
-                                    address: Some(address.to_string()),
-                                    ..Default::default()
-                                };
-                                discovery.os_fingerprint = Some(os_fingerprint);
-                                task.assets.push(Asset {
-                                    host: host.clone(),
-                                    services: Vec::new(),
-                                    notes: String::new(),
-                                    tags: String::new(),
-                                    discovery,
-                                });
-                                task.assets
-                                    .sort_by(|left, right| left.host.cmp(&right.host));
-                            }
-                        }
-                    }
-                }
-            }
-            if complete {
-                'hosts: for (host, ip) in hosts {
-                    let plan = crate::targets::explicit_port(host)
-                        .map_or_else(|| ports.to_vec(), |port| vec![port]);
-                    for port in plan {
-                        if db
-                            .workspace
-                            .assurance
-                            .coverage
-                            .get(id)
-                            .is_some_and(|run| run.recorded >= crate::coverage::MAX_RECORDS)
-                        {
-                            if let Some(run) = db.workspace.assurance.coverage.get_mut(id) {
-                                run.truncated = true;
-                            }
-                            break 'hosts;
-                        }
-                        let probe = match ip {
-                            IpAddr::V4(ip) => outcomes.get(&(*ip, port)).cloned(),
-                            _ => None,
-                        }
-                        .unwrap_or(crate::scan_runtime::Probe {
-                            state: if hits.contains(&(
-                                match ip {
-                                    IpAddr::V4(ip) => *ip,
-                                    _ => unreachable!(),
-                                },
-                                port,
-                            )) {
-                                "open"
-                            } else {
-                                "no_response"
-                            }
-                            .into(),
-                            reason: "no_correlated_reply_after_bounded_retry".into(),
-                            attempts: 2,
-                            rtt_ms: None,
-                        });
-                        crate::coverage::record_probe(
-                            &mut db.workspace,
+    // Scan hosts in bounded batches so discovered endpoints reach the
+    // workspace (and the UI) during discovery instead of only after every host
+    // and port has finished. 16 hosts keep a /24 at roughly 8 s per batch at
+    // the default rate without changing the aggregate scan semantics.
+    const PCAP_BATCH_HOSTS: usize = 16;
+    let mut found = Vec::new();
+    let mut fingerprints = crate::pcap_scan::TcpStackFingerprints::new();
+    let mut outcomes = crate::pcap_scan::PortOutcomes::new();
+    let mut sent_base = 0usize;
+    let mut unavailable = None;
+    let mut complete = true;
+    for chunk in views.chunks(PCAP_BATCH_HOSTS) {
+        if !wait_until_runnable(store, id) {
+            complete = false;
+            break;
+        }
+        let chunk_ports = chunk.iter().map(|(_, plan)| plan.len()).sum::<usize>();
+        let result = crate::pcap_scan::syn_scan_with_fingerprints(
+            chunk,
+            settings.scan_rate,
+            tail,
+            || wait_until_runnable(store, id),
+            |sent| set_checked(store, id, progress_base + sent_base + sent),
+        );
+        match result {
+            Ok(discovery) => {
+                // Surface this batch immediately, before the next batch starts.
+                let batch_open =
+                    endpoints_for(hosts, &discovery.open, ports, &discovery.fingerprints);
+                {
+                    let mut db = lock_store(store)?;
+                    for endpoint in &batch_open {
+                        record_open_endpoint(
+                            &mut db,
                             id,
-                            host,
-                            &ip.to_string(),
-                            port,
-                            probe,
+                            &endpoint.host,
+                            endpoint.ip,
+                            endpoint.port,
                         );
                     }
                 }
-            } else {
-                for endpoint in &open {
-                    crate::coverage::record(
-                        &mut db.workspace,
-                        id,
-                        &endpoint.host,
-                        &endpoint.ip.to_string(),
-                        endpoint.port,
-                        "responded",
-                    );
-                }
+                found.extend(discovery.open);
+                fingerprints.extend(discovery.fingerprints);
+                outcomes.extend(discovery.outcomes);
             }
-            if complete {
-                // Analysis starts after this batch; surface the discovered
-                // endpoints immediately so the workspace is not empty for the
-                // whole discovery phase.
-                for endpoint in &open {
-                    record_open_endpoint(&mut db, id, &endpoint.host, endpoint.ip, endpoint.port);
-                }
+            Err(crate::pcap_scan::SynScanError::Unavailable(message)) => {
+                unavailable = Some(message);
+                break;
             }
-            Ok(open)
+            Err(crate::pcap_scan::SynScanError::Failed(message)) => return Err(message),
         }
-        Err(crate::pcap_scan::SynScanError::Unavailable(message)) => {
-            note_fallback(store, id, &message)?;
-            set_checked(store, id, progress_base)?;
-            socket_discover(store, id, hosts, ports, settings, interface)
-        }
-        Err(crate::pcap_scan::SynScanError::Failed(message)) => Err(message),
+        sent_base += chunk_ports;
     }
+    if let Some(message) = unavailable {
+        note_fallback(store, id, &message)?;
+        set_checked(store, id, progress_base)?;
+        return socket_discover(store, id, hosts, ports, settings, interface);
+    }
+    if !complete {
+        // A stop between batches keeps the endpoints already discovered.
+        let open = endpoints_for(hosts, &found, ports, &fingerprints);
+        return Ok(open);
+    }
+    let open = endpoints_for(hosts, &found, ports, &fingerprints);
+    let complete = wait_until_runnable(store, id);
+    let hits = found.into_iter().collect::<std::collections::BTreeSet<_>>();
+    let mut db = lock_store(store)?;
+    if os_fingerprinting {
+        for (host, address) in hosts {
+            if let IpAddr::V4(address) = address {
+                let observations = fingerprints
+                    .iter()
+                    .filter(|((target, _), _)| target == address)
+                    .map(|(_, observation)| observation.clone())
+                    .collect::<Vec<_>>();
+                if let Some(os_fingerprint) = crate::advanced::infer_os(&observations)
+                    && let Some(task) = db.workspace.tasks.iter_mut().find(|task| task.id == id)
+                {
+                    if let Some(asset) = task.assets.iter_mut().find(|asset| asset.host == *host) {
+                        asset.discovery.os_fingerprint = Some(os_fingerprint);
+                    } else {
+                        let mut discovery = crate::advanced::Report {
+                            address: Some(address.to_string()),
+                            ..Default::default()
+                        };
+                        discovery.os_fingerprint = Some(os_fingerprint);
+                        task.assets.push(Asset {
+                            host: host.clone(),
+                            services: Vec::new(),
+                            notes: String::new(),
+                            tags: String::new(),
+                            discovery,
+                        });
+                        task.assets
+                            .sort_by(|left, right| left.host.cmp(&right.host));
+                    }
+                }
+            }
+        }
+    }
+    if complete {
+        'hosts: for (host, ip) in hosts {
+            let plan = crate::targets::explicit_port(host)
+                .map_or_else(|| ports.to_vec(), |port| vec![port]);
+            for port in plan {
+                if db
+                    .workspace
+                    .assurance
+                    .coverage
+                    .get(id)
+                    .is_some_and(|run| run.recorded >= crate::coverage::MAX_RECORDS)
+                {
+                    if let Some(run) = db.workspace.assurance.coverage.get_mut(id) {
+                        run.truncated = true;
+                    }
+                    break 'hosts;
+                }
+                let probe = match ip {
+                    IpAddr::V4(ip) => outcomes.get(&(*ip, port)).cloned(),
+                    _ => None,
+                }
+                .unwrap_or(crate::scan_runtime::Probe {
+                    state: if hits.contains(&(
+                        match ip {
+                            IpAddr::V4(ip) => *ip,
+                            _ => unreachable!(),
+                        },
+                        port,
+                    )) {
+                        "open"
+                    } else {
+                        "no_response"
+                    }
+                    .into(),
+                    reason: "no_correlated_reply_after_bounded_retry".into(),
+                    attempts: 2,
+                    rtt_ms: None,
+                });
+                crate::coverage::record_probe(
+                    &mut db.workspace,
+                    id,
+                    host,
+                    &ip.to_string(),
+                    port,
+                    probe,
+                );
+            }
+        }
+    } else {
+        for endpoint in &open {
+            crate::coverage::record(
+                &mut db.workspace,
+                id,
+                &endpoint.host,
+                &endpoint.ip.to_string(),
+                endpoint.port,
+                "responded",
+            );
+        }
+    }
+    if complete {
+        for endpoint in &open {
+            record_open_endpoint(&mut db, id, &endpoint.host, endpoint.ip, endpoint.port);
+        }
+    }
+    Ok(open)
 }
 
 struct DiscoveryCadence {
