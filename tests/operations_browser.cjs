@@ -66,6 +66,18 @@ try{
  await chooseTab(page,'Work queue');
  await page.getByRole('button',{name:'Manage case',exact:true}).click();
  await page.locator('#ops-assignee').fill('Fixture SOC');
+ await page.getByLabel('Shared change label').fill('CHANGE-7 · Restrict legacy access');
+ await page.locator('#ops-form [type=submit]').click();await page.locator('dialog').waitFor({state:'hidden'});
+ data=await api('GET','/api/operations');
+ assert.deepEqual(data.remediation_groups[0].case_keys,[data.cases[0].key]);
+ await chooseTab(page,'Remediation');
+ await page.getByRole('row').filter({hasText:'CHANGE-7 · Restrict legacy access'}).getByRole('button',{name:'Review change'}).click();
+ await page.getByRole('heading',{name:'Cases in this change',exact:true}).waitFor();
+ await page.getByText('Fixture SOC',{exact:true}).waitFor();
+ await page.locator('#ops-results details summary').filter({hasText:'Work priority'}).click();
+ await page.locator('#ops-results').getByText(/Recorded severity/).waitFor();
+ await page.getByRole('button',{name:'Manage case',exact:true}).click();
+ assert.equal(await page.getByLabel('Shared change label').inputValue(),'CHANGE-7 · Restrict legacy access');
  await page.locator('#ops-state').selectOption('false_positive');
  await page.locator('#ops-form [type=submit]').click();await page.locator('#ops-form-error').filter({hasText:/rationale/}).waitFor();
  await page.locator('#ops-rationale').fill('Fixture-only reviewed negative evidence');
@@ -73,6 +85,8 @@ try{
  await page.locator('#ops-expires_at').fill(local);
  await page.locator('#ops-form [type=submit]').click();await page.locator('dialog').waitFor({state:'hidden'});
  data=await api('GET','/api/operations');assert.equal(data.cases[0].state,'false_positive');assert.equal(data.cases[0].assignee,'Fixture SOC');
+ assert.deepEqual(data.remediation_groups,[]);
+ await chooseTab(page,'Work queue');
  await page.locator('#ops-case-filter').selectOption('all');
  await page.getByRole('button',{name:'Manage case',exact:true}).click();
  await page.getByRole('button',{name:'Request targeted verification',exact:true}).click();await page.locator('dialog').waitFor({state:'hidden'});
@@ -82,12 +96,20 @@ try{
  await page.locator('#ops-name').fill('Fixture asset');await page.locator('#ops-aliases').fill('192.0.2.10\nfixture.example');
  await page.locator('#ops-owner').fill('Fixture platform team');await page.locator('#ops-environment').selectOption('production');await page.locator('#ops-criticality').selectOption('critical');await page.locator('#ops-exposure').selectOption('internet');
  await page.locator('#ops-form [type=submit]').click();await page.locator('dialog').waitFor({state:'hidden'});
- await page.getByRole('button',{name:'Edit / timeline',exact:true}).click();await page.getByRole('button',{name:'fixture.example',exact:true}).click();await page.locator('dialog').waitFor({state:'hidden'});
+ await page.getByRole('button',{name:'Edit / timeline',exact:true}).click();await page.getByRole('button',{name:'Split an alias · fixture.example',exact:true}).click();await page.locator('dialog').waitFor({state:'hidden'});
  data=await api('GET','/api/operations');assert.equal(data.operations.assets.length,2);
  await page.getByRole('button',{name:'Merge profiles',exact:true}).click();
  await page.locator('#ops-target').selectOption({label:'Fixture asset'});await page.locator('#ops-source').selectOption({label:'fixture.example'});
  await page.locator('#ops-form [type=submit]').click();await page.locator('dialog').waitFor({state:'hidden'});
  data=await api('GET','/api/operations');assert.equal(data.operations.assets.length,1);assert.equal(data.operations.assets[0].aliases.length,2);
+ await page.getByRole('button',{name:'Edit / timeline',exact:true}).click();
+ await page.getByRole('button',{name:'Unlink an address · fixture.example',exact:true}).click();
+ await page.getByRole('heading',{name:'Unlink observed address',exact:true}).waitFor();
+ await page.locator('#ops-form [type=submit]').click();await page.locator('dialog').waitFor({state:'hidden'});
+ data=await api('GET','/api/operations');
+ assert.deepEqual(data.operations.assets[0].aliases,['192.0.2.10']);
+ assert.equal(data.operations.assets[0].history.at(-1).action,'alias_unlinked');
+
  await chooseTab(page,'Certificates');await page.getByText('/CN=Fixture CA',{exact:true}).waitFor();
  await page.getByRole('button',{name:'Inspect',exact:true}).click();assert(await page.locator('dialog').isVisible());await page.keyboard.press('Escape');
  await chooseTab(page,'Event integrations');await page.getByRole('button',{name:'New subscription',exact:true}).click();
@@ -111,12 +133,12 @@ try{
  await page.locator('#ops-form [type=submit]').click();await page.locator('dialog').waitFor({state:'hidden'});
  assert.equal(await page.locator('#ops-form').evaluate(form=>form.__passphrase),'');
  data=await api('GET','/api/operations');assert(data.operations.monitors.every(m=>!m.enabled));assert.equal(data.operations.backup.enabled,false);assert(data.operations.verifications.every(v=>v.status!=='queued'));assert(data.backups.length>=3);
- const names=['Monitoring','Work queue','Asset profiles','Certificates','Recovery','Event integrations'];
+ const names=['Monitoring','Work queue','Asset profiles','Certificates','Recovery','Event integrations','Remediation'];
  for(const width of [1440,700,390]){await page.setViewportSize({width,height:1050});for(const name of names){await chooseTab(page,name);assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),`${name} overflows at ${width}`);if(width===1440)await page.screenshot({path:path.join(output,'operations-'+name.toLowerCase().replaceAll(' ','-')+'.png'),fullPage:true});}await chooseTab(page,'Monitoring');await page.screenshot({path:path.join(output,`operations-${width}.png`),fullPage:true});}
  const currentState=await api('GET','/api/state');
  await api('POST','/api/settings',{...currentState.settings,language:'tr',theme:'dark'});
  await page.reload();await page.getByRole('heading',{name:'Operasyon merkezi',exact:true}).waitFor();
- for(const name of ['İzleme','İş kuyruğu','Varlık profilleri','Sertifikalar','Kurtarma','Olay entegrasyonları']){
+ for(const name of ['İzleme','İş kuyruğu','Varlık profilleri','Sertifikalar','Kurtarma','Olay entegrasyonları','Düzeltme']){
   await chooseTab(page,name);assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),`Turkish ${name} overflows`);
  }
  await page.screenshot({path:path.join(output,'operations-dark-tr.png'),fullPage:true});

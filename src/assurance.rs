@@ -100,6 +100,214 @@ pub struct ExpectedAsset {
     pub exposure: String,
     pub profile_id: String,
 }
+
+const INVENTORY_FRESHNESS_SECONDS: u64 = 30 * 86400;
+
+#[derive(Clone, Copy)]
+struct InventoryEvidence<'a> {
+    task_id: &'a str,
+    timestamp: u64,
+    reason: &'static str,
+}
+
+fn inventory_evidence<'a>(
+    w: &'a Workspace,
+) -> (
+    BTreeMap<String, InventoryEvidence<'a>>,
+    Vec<InventoryScanScope<'a>>,
+) {
+    let mut evidence = BTreeMap::new();
+    let mut scopes = Vec::new();
+    let mut insert = |host: &str, row: InventoryEvidence<'a>| {
+        if let Ok(target) = crate::targets::Target::parse(host)
+            && evidence
+                .get(&target.host)
+                .is_none_or(|old: &InventoryEvidence<'_>| {
+                    (
+                        row.timestamp,
+                        row.task_id,
+                        row.reason == "authentication_failed",
+                    ) > (
+                        old.timestamp,
+                        old.task_id,
+                        old.reason == "authentication_failed",
+                    )
+                })
+        {
+            evidence.insert(target.host, row);
+        }
+    };
+    for task in &w.tasks {
+        let Some(finished_at) = task.finished_at else {
+            continue;
+        };
+        if let Some(run) = w.assurance.coverage.get(&task.id) {
+            let timestamp = if run.finished_at > 0 {
+                run.finished_at
+            } else {
+                finished_at
+            };
+            let mut record = |host: &str, reason| {
+                insert(
+                    host,
+                    InventoryEvidence {
+                        task_id: &task.id,
+                        timestamp,
+                        reason,
+                    },
+                );
+            };
+            for (host, outcome) in &run.hosts {
+                // A refusal and silence are different observations. A positive
+                // response wins over negative probes to other ports in this run.
+                let reason = if !outcome.responded.is_empty()
+                    || outcome.udp.iter().any(|row| row.status == "responded")
+                {
+                    "observed"
+                } else if !outcome.refused.is_empty() {
+                    "connection_refused"
+                } else if outcome
+                    .reasons
+                    .values()
+                    .any(|probe| probe.state == "unreachable")
+                {
+                    "unreachable"
+                } else if !outcome.silent.is_empty()
+                    || outcome.udp.iter().any(|row| row.status == "unknown")
+                {
+                    "no_response"
+                } else {
+                    "unknown"
+                };
+                record(host, reason);
+            }
+            for host in run.resolution_errors.keys() {
+                record(host, "resolution_error");
+            }
+        }
+        if task.status == "completed"
+            && let (Ok(targets), Ok(exclusions)) = (
+                crate::targets::NetworkScope::from_exclusions(&task.targets),
+                crate::targets::NetworkScope::from_exclusions(&task.exclusions),
+            )
+        {
+            scopes.push(InventoryScanScope {
+                task_id: &task.id,
+                timestamp: finished_at,
+                targets,
+                exclusions,
+            });
+        }
+        for asset in &task.assets {
+            for report in asset
+                .services
+                .iter()
+                .flat_map(|service| &service.fingerprint.web_scans)
+            {
+                let Some(session) = report.session.as_ref() else {
+                    continue;
+                };
+                let reason = match (session.state.as_str(), session.reason.as_str()) {
+                    ("observed", _) => "observed",
+                    (
+                        "unavailable" | "unassessed",
+                        "Explicit session success assertion failed; HTTP 200 alone is not login proof",
+                    ) => "authentication_failed",
+                    _ => continue,
+                };
+                insert(
+                    &asset.host,
+                    InventoryEvidence {
+                        task_id: &task.id,
+                        timestamp: finished_at.max(report.assessed_at),
+                        reason,
+                    },
+                );
+            }
+        }
+    }
+    scopes.sort_unstable_by(|a, b| (b.timestamp, b.task_id).cmp(&(a.timestamp, a.task_id)));
+    (evidence, scopes)
+}
+
+struct InventoryScanScope<'a> {
+    task_id: &'a str,
+    timestamp: u64,
+    targets: crate::targets::NetworkScope,
+    exclusions: crate::targets::NetworkScope,
+}
+
+fn inventory_coverage(
+    names: &[String],
+    ambiguous: bool,
+    observation: Option<&(String, u64, usize)>,
+    evidence: &BTreeMap<String, InventoryEvidence<'_>>,
+    scopes: &[InventoryScanScope<'_>],
+    time: u64,
+) -> Value {
+    let last_seen = observation.map(|(_, timestamp, _)| *timestamp);
+    let last_seen_task = observation.map(|(task_id, _, _)| task_id);
+    let stale = last_seen
+        .is_some_and(|timestamp| time.saturating_sub(timestamp) >= INVENTORY_FRESHNESS_SECONDS);
+    let attempt = names
+        .iter()
+        .filter_map(|name| evidence.get(name).copied())
+        .max_by_key(|row| {
+            (
+                row.timestamp,
+                row.task_id,
+                row.reason == "authentication_failed",
+                row.reason == "observed",
+            )
+        });
+    let declaration = scopes.iter().find_map(|scope| {
+        let mut targeted = names
+            .iter()
+            .filter(|name| scope.targets.contains(name))
+            .peekable();
+        targeted.peek()?;
+        let excluded = targeted.all(|name| scope.exclusions.contains(name));
+        Some(InventoryEvidence {
+            task_id: scope.task_id,
+            timestamp: scope.timestamp,
+            reason: if excluded { "out_of_scope" } else { "unknown" },
+        })
+    });
+    let diagnostic = match (attempt, declaration) {
+        (Some(attempt), Some(declaration)) if declaration.timestamp > attempt.timestamp => {
+            Some(declaration)
+        }
+        (Some(attempt), _) => Some(attempt),
+        (None, declaration) => declaration,
+    };
+    let active_gap = diagnostic.filter(|row| {
+        row.reason != "observed"
+            && match observation {
+                Some((task_id, _, _)) if task_id == row.task_id => {
+                    row.reason == "authentication_failed"
+                }
+                Some((_, timestamp, _)) => row.timestamp > *timestamp,
+                None => true,
+            }
+    });
+    let reason = if ambiguous {
+        "identity_conflict"
+    } else if let Some(gap) = active_gap {
+        gap.reason
+    } else if stale {
+        "stale"
+    } else if last_seen.is_some() {
+        "current"
+    } else {
+        "never_seen"
+    };
+    json!({
+        "reason":reason,
+        "last_seen_at":last_seen,
+        "source_task_id":active_gap.map(|row| row.task_id).or(last_seen_task.map(String::as_str)),
+        "evidence_at":active_gap.map(|row| row.timestamp).or(last_seen)
+    })
+}
 fn text(value: &str, max: usize) -> bool {
     value.len() <= max && !value.chars().any(|c| c == '\0')
 }
@@ -560,8 +768,19 @@ fn observed(w: &Workspace) -> BTreeMap<String, (String, u64, usize)> {
         }
         if let Some(run) = w.assurance.coverage.get(&task.id) {
             for (host, result) in &run.hosts {
-                if !result.responded.is_empty() {
-                    insert(host, task, run.started_at, result.responded.len());
+                let responded = result.responded.len()
+                    + result
+                        .udp
+                        .iter()
+                        .filter(|row| row.status == "responded")
+                        .count();
+                if responded > 0 {
+                    let timestamp = if run.finished_at > 0 {
+                        run.finished_at
+                    } else {
+                        run.started_at
+                    };
+                    insert(host, task, timestamp, responded);
                 }
             }
         }
@@ -569,7 +788,13 @@ fn observed(w: &Workspace) -> BTreeMap<String, (String, u64, usize)> {
     out
 }
 pub fn reconcile(w: &Workspace, inventory: &[ExpectedAsset]) -> Value {
+    let time = now();
     let observed = observed(w);
+    let (evidence, scopes) = if inventory.is_empty() {
+        Default::default()
+    } else {
+        inventory_evidence(w)
+    };
     let profiles = w
         .operations
         .assets
@@ -589,10 +814,12 @@ pub fn reconcile(w: &Workspace, inventory: &[ExpectedAsset]) -> Value {
         let found=names.iter().filter_map(|host|observed.get(host).map(|v|json!({"host":host,"task_id":v.0,"observed_at":v.1,"services":v.2,"stale":now().saturating_sub(v.1)>86400}))).collect::<Vec<_>>();
         let matched=names.iter().flat_map(|host|alias_profiles.get(host.as_str()).into_iter().flatten().map(|p|(p.id.as_str(),*p))).collect::<BTreeMap<_,_>>();
         let suggestions=matched.values().map(|p|json!({"id":p.id,"name":p.name})).collect::<Vec<_>>();
-        json!({"entry":entry,"observations":found,"profiles":suggestions,"state":if matched.len()>1{"ambiguous"}else if found.is_empty(){"not_observed"}else if linked.is_none(){"unmapped"}else{"observed"}})
+        let latest = names.iter().filter_map(|host|observed.get(host)).max_by_key(|(id, stamp, _)|(*stamp,id));
+        let coverage = inventory_coverage(&names, matched.len()>1, latest, &evidence, &scopes, time);
+        json!({"entry":entry,"observations":found,"profiles":suggestions,"state":if matched.len()>1{"ambiguous"}else if found.is_empty(){"not_observed"}else if linked.is_none(){"unmapped"}else{"observed"},"coverage":coverage})
     }).collect::<Vec<_>>();
     let extras=observed.into_iter().filter(|(host,_)|!expected.contains(host)).map(|(host,(task,time,count))|json!({"host":host,"task_id":task,"observed_at":time,"services":count,"owner":alias_profiles.get(host.as_str()).and_then(|v|v.first()).map(|p|p.owner.as_str()).unwrap_or(""),"stale":now().saturating_sub(time)>86400})).collect::<Vec<_>>();
-    json!({"rows":rows,"unexpected":extras})
+    json!({"rows":rows,"unexpected":extras,"freshness_days":INVENTORY_FRESHNESS_SECONDS / 86400})
 }
 pub fn snapshot(w: &Workspace) -> Value {
     let mut counts: BTreeMap<String, usize> = BTreeMap::new();

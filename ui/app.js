@@ -526,6 +526,7 @@ function invalidateWorkspaceCaches(){
   if(typeof resetWebScanView==='function')resetWebScanView();
 
   if(typeof opsData!=='undefined'){opsData=null;opsLastLoad=0;opsError='';if(typeof opsLoading!=='undefined')opsLoading=false;if(typeof opsPendingForce!=='undefined')opsPendingForce=false;}
+  if(typeof opsRemediationSelection!=='undefined'){opsRemediationSelection='';opsRemediationPage=0;}
   if(typeof assuranceData!=='undefined'){assuranceData=null;assuranceLast=0;assuranceError='';if(typeof assuranceLoading!=='undefined')assuranceLoading=false;if(typeof assurancePendingForce!=='undefined')assurancePendingForce=false;if(typeof assuranceCoverage!=='undefined'){assuranceCoverage=null;assuranceCoverageQuery={task:'',host:'',port:'',protocol:'tcp',offset:0};}}
 }
 function adoptWorkspace(id){

@@ -2,6 +2,19 @@
 'use strict';
 let assuranceData=null,assuranceLoading=false,assuranceError='',assuranceLast=0,assuranceTab='policy',assuranceCoverage=null,assuranceCoverageQuery={task:'',host:'',port:'',protocol:'tcp',offset:0},assuranceCsvPreview=null,assuranceCsvView=null;
 let assurancePendingForce=false;
+let inventoryGapFilters={environment:'all',criticality:'all',reason:'all'};
+const inventoryGapLabels={
+ never_seen:'Never observed',
+ stale:'Observation expired',
+ out_of_scope:'Explicitly excluded from scan',
+ unreachable:'Network reported unreachable',
+ no_response:'No response recorded',
+ connection_refused:'Connection refused',
+ resolution_error:'Resolution error',
+ authentication_failed:'Recorded identity assertion failed',
+ identity_conflict:'Ambiguous mapping',
+ unknown:'No conclusive probe result'
+};
 async function refreshAssurance(force=false){
  if(assuranceLoading){if(force)assurancePendingForce=true;return;}
  if(!force&&Date.now()-assuranceLast<5000)return;
@@ -37,8 +50,41 @@ function asForm(kind,title,body,attributes='',submit='Save'){showDialog(dialogHe
 function assuranceView(){
  const start=heading(tr('Control and assurance'),tr('Constrain scans, inspect coverage and turn recorded evidence into accountable work.'),asButton('refresh','Refresh','refresh')+button('new-scan',tr('New scan'),'plus',true));
  if(!assuranceData)return start+`<section class="panel" role="status">${assuranceError?`<div class="error-box" role="alert">${esc(assuranceError)}</div>`:`<div class="panel-header"><h2>${tr('Loading operations')}</h2></div><div class="panel-body">${skeletonBlock(6)}</div>`}</section>`;
- const tabs=[['policy','Scan policy'],['coverage','Coverage and freshness'],['investigations','Investigations'],['sla','Remediation SLA'],['baselines','Expected state'],['inventory','Inventory reconciliation']];
- return start+(assuranceError?`<p role="alert" class="error-box">${esc(assuranceError)}</p>`:'')+`<div class="assurance-tabs" role="tablist" aria-label="${attr(tr('Assurance views'))}">${tabs.map(([id,name])=>`<button id="as-tab-${id}" role="tab" aria-selected="${id===assuranceTab}" tabindex="${id===assuranceTab?'0':'-1'}" aria-controls="assurance-results" data-action="as-tab" data-tab="${id}">${tr(name)}</button>`).join('')}</div><div id="assurance-results" role="tabpanel" aria-labelledby="as-tab-${assuranceTab}" tabindex="0">${({policy:asPolicy,coverage:asCoverage,investigations:asInvestigations,sla:asSla,baselines:asBaselines,inventory:asInventory}[assuranceTab]||asPolicy)()}</div>`;
+ const tabs=[['policy','Scan policy'],['coverage','Coverage and freshness'],['gaps','Coverage worklist'],['investigations','Investigations'],['sla','Remediation SLA'],['baselines','Expected state'],['inventory','Inventory reconciliation']];
+ return start+(assuranceError?`<p role="alert" class="error-box">${esc(assuranceError)}</p>`:'')+`<div class="assurance-tabs" role="tablist" aria-label="${attr(tr('Assurance views'))}">${tabs.map(([id,name])=>`<button id="as-tab-${id}" role="tab" aria-selected="${id===assuranceTab}" tabindex="${id===assuranceTab?'0':'-1'}" aria-controls="assurance-results" data-action="as-tab" data-tab="${id}">${tr(name)}</button>`).join('')}</div><div id="assurance-results" role="tabpanel" aria-labelledby="as-tab-${assuranceTab}" tabindex="0">${({policy:asPolicy,coverage:asCoverage,gaps:asInventoryGaps,investigations:asInvestigations,sla:asSla,baselines:asBaselines,inventory:asInventory}[assuranceTab]||asPolicy)()}</div>`;
+}
+function asInventoryGaps(){
+ const inventory=assuranceData.inventory;
+ const criticality={critical:3,important:2,normal:1};
+ const rows=inventory.rows.filter(row=>{
+  const entry=row.entry;
+  const reason=row.coverage?.reason;
+  return reason&&reason!=='current'&&
+   (inventoryGapFilters.environment==='all'||entry.environment===inventoryGapFilters.environment)&&
+   (inventoryGapFilters.criticality==='all'||entry.criticality===inventoryGapFilters.criticality)&&
+   (inventoryGapFilters.reason==='all'||reason===inventoryGapFilters.reason)&&
+   matches(entry.name,entry.external_id,entry.owner,...entry.addresses,tr(inventoryGapLabels[reason]||reason));
+ });
+ rows.sort((a,b)=>(criticality[b.entry.criticality]||0)-(criticality[a.entry.criticality]||0)||
+  Number(b.entry.environment==='production')-Number(a.entry.environment==='production')||
+  (a.coverage.last_seen_at??0)-(b.coverage.last_seen_at??0)||
+  a.entry.external_id.localeCompare(b.entry.external_id));
+ const page=asRows('inventory-gaps',rows);
+ const filters=`<div class="panel-body assurance-filters" id="inventory-gap-filters">${[
+  ['environment','Environment',[['all','All environments'],['production','Production'],['development','Development'],['test','Test'],['unknown','Unknown']]],
+  ['criticality','Criticality',[['all','All criticalities'],['critical','Critical'],['important','Important'],['normal','Normal']]],
+  ['reason','Gap reason',[['all','All reasons'],...Object.entries(inventoryGapLabels)]]
+ ].map(([key,label,items])=>opsSelect('inventory-gap-'+key,label,items,inventoryGapFilters[key])).join('')}</div>`;
+ const time=assuranceData.now||Math.floor(Date.now()/1000);
+ const register=page.all.length?table(['Expected identity / addresses','Gap reason','Last observation','Owner',''],page.visible.map(row=>{
+  const {entry,coverage}=row;
+  const elapsedDays=coverage.last_seen_at==null?null:Math.floor(Math.max(0,time-coverage.last_seen_at)/86400);
+  const source=coverage.source_task_id?button('task-detail',tr('Source scan'),'tasks',false,`data-id="${attr(coverage.source_task_id)}"`):'';
+  return `<tr><td><strong>${esc(entry.name)}</strong><small>${esc(entry.external_id)} · ${esc(tr(entry.environment))} · ${esc(tr(entry.criticality))}</small><small class="mono">${entry.addresses.map(esc).join(' · ')}</small></td><td><strong>${esc(tr(inventoryGapLabels[coverage.reason]||coverage.reason))}</strong>${coverage.evidence_at?`<small>${tr('Evidence date')} · ${opsDate(coverage.evidence_at)}</small>`:''}</td><td>${elapsedDays===null?tr('Never observed'):`${opsDate(coverage.last_seen_at)}<small>${elapsedDays} ${tr('days ago')}</small>`}</td><td>${esc(entry.owner||tr('Unassigned'))}</td><td><div class="actions">${source}${asButton('inventory-link','Review mapping','assets',false,`data-id="${attr(entry.external_id)}"`)}</div></td></tr>`;
+ }),'analysis-record-table')+asPager('inventory-gaps',page):opsEmpty('No matching coverage gaps','Import expected assets or change the filters to review coverage.');
+ const criticalCount=rows.filter(row=>row.entry.criticality==='critical').length;
+ const notice=asNotice('The worklist combines expected inventory with recorded observations. A missing or silent probe does not establish an offline asset.');
+ return notice+opsPanel('Coverage worklist',filters+`<div class="panel-body"><strong>${rows.length}</strong> ${tr('coverage gaps')} · <strong>${criticalCount}</strong> ${tr('critical assets')} · ${tr('Freshness threshold')}: ${Number(inventory.freshness_days)||30} ${tr('days')}</div>`+register,asButton('inventory-import','Preview CSV import','upload'));
 }
 function asPolicy(){const p=assuranceData.policy;return asNotice('Strict policy allows native literal-IP checks only. External Nuclei, credential auditing, ICMP and browser capture are blocked because they cannot guarantee destination confinement. DNS targets remain available with policy disabled.')+opsPanel('Central scan policy',`<div class="panel-body"><div class="assurance-summary"><div><small>${tr('Status')}</small>${opsBadge(p.enabled?'enabled':'disabled')}</div><div><small>${tr('Revision')}</small><strong class="mono">${p.revision}</strong></div><div><small>${tr('Discovery cadence / concurrency')}</small><strong class="mono">${p.max_rate}/s · ${p.max_concurrency}</strong></div><div><small>${tr('UTC window')}</small><strong class="mono">${p.window_start}:00–${p.window_end}:00</strong></div></div><dl class="assurance-scopes"><dt>${tr('Allowed networks')}</dt><dd class="mono">${esc(p.allowed||tr('Not configured'))}</dd><dt>${tr('Denied networks')}</dt><dd class="mono">${esc(p.denied||'—')}</dd><dt>${tr('Allowed TCP/UDP ports')}</dt><dd class="mono">${esc(p.ports)}</dd></dl><p>${tr('Equal UTC hours permit all day. An enforced scan stops starting new work when the window closes; already running bounded requests may finish. The server must remain running for schedules.')}</p></div>`,asButton('policy-edit','Edit policy'));
 }
@@ -94,9 +140,20 @@ async function handleAssuranceAction(element){const action=element.dataset.actio
  return true;
 }
 document.addEventListener('submit',async event=>{if(event.target.id==='assurance-coverage-form'){event.preventDefault();const v=Object.fromEntries(new FormData(event.target));assuranceCoverageQuery={task:v['coverage-task'],host:v['coverage-host'],port:v['coverage-port'],protocol:v['coverage-protocol'],offset:0};try{await asLoadCoverage();}catch(error){toast(error.message);}return;}if(event.target.id!=='assurance-form')return;event.preventDefault();const form=event.target,submit=form.querySelector('[type=submit]');submit.disabled=true;try{const kind=form.dataset.kind,value=asFormValue(form);if(kind==='inventory-preview'){const preview=await api('/api/assurance/inventory-preview',value);assuranceCsvPreview={...value,sha256:preview.sha256};assuranceCsvView=preview;assurancePages['csv-preview']=0;asRenderCsvPreview();form.dataset.kind='inventory-import';form.__reviewed=JSON.stringify(value);submit.textContent=tr('Import reviewed rows');return;}if(kind==='inventory-import'){const current=Object.fromEntries(new FormData(form));if(JSON.stringify(current)!==form.__reviewed)throw new Error(tr('CSV changed. Close and review a fresh preview.'));await asMutate(kind,assuranceCsvPreview);}else await asMutate(kind,value);dialog.close();toast(tr('Assurance settings saved'));}catch(error){const output=document.getElementById('assurance-form-error');if(output)output.textContent=error.message;}finally{if(submit.isConnected)submit.disabled=false;}});
+document.addEventListener('change',event=>{
+ const id=event.target.id||'';
+ if(!id.startsWith('ops-inventory-gap-'))return;
+ const key=id.slice('ops-inventory-gap-'.length);
+ if(!Object.hasOwn(inventoryGapFilters,key))return;
+ inventoryGapFilters[key]=event.target.value;
+ assurancePages['inventory-gaps']=0;
+ render();
+ document.getElementById(id)?.focus();
+});
 document.addEventListener('change',async event=>{if(event.target.id!=='assurance-csv-file')return;const file=event.target.files?.[0];if(!file)return;try{if(file.size>1048576)throw new Error(tr('CSV exceeds 1 MiB'));document.getElementById('ops-csv').value=await file.text();}catch(error){toast(error.message);}});
 document.addEventListener('keydown',event=>{if(!event.target.matches?.('.assurance-tabs [role=tab]')||!['ArrowLeft','ArrowRight','Home','End'].includes(event.key))return;const tabs=Array.from(document.querySelectorAll('.assurance-tabs [role=tab]'));let index=tabs.indexOf(event.target);index=event.key==='Home'?0:event.key==='End'?tabs.length-1:(index+(event.key==='ArrowRight'?1:-1)+tabs.length)%tabs.length;event.preventDefault();assuranceTab=tabs[index].dataset.tab;render();document.getElementById('as-tab-'+assuranceTab)?.focus();});
 const assuranceText={
+ 'Coverage worklist':'Kapsama iş listesi','Gap reason':'Boşluğun nedeni','All reasons':'Tüm nedenler','All environments':'Tüm ortamlar','All criticalities':'Tüm önem düzeyleri','Never observed':'Hiç gözlemlenmedi','Observation expired':'Gözlem güncelliğini yitirdi','Explicitly excluded from scan':'Tarama dışında bırakıldı','Network reported unreachable':'Ağ erişilemez yanıtı verdi','No response recorded':'Yanıt kaydedilmedi','Recorded identity assertion failed':'Kaydedilen kimlik doğrulaması başarısız','No conclusive probe result':'Kesin yoklama sonucu yok','Last observation':'Son gözlem','Evidence date':'Kanıt tarihi','No matching coverage gaps':'Eşleşen kapsama boşluğu yok','Import expected assets or change the filters to review coverage.':'Kapsamı incelemek için beklenen varlıkları içe aktarın veya filtreleri değiştirin.','coverage gaps':'kapsama boşluğu','critical assets':'kritik varlık','Freshness threshold':'Güncellik eşiği','days ago':'gün önce','The worklist combines expected inventory with recorded observations. A missing or silent probe does not establish an offline asset.':'İş listesi beklenen envanteri kayıtlı gözlemlerle birleştirir. Sonuç alınamaması varlığın çevrimdışı olduğunu göstermez.',
  'First 5000 expectation results shown. Narrow enabled rules to inspect additional evidence.':'İlk 5000 beklenti sonucu gösteriliyor. Diğer kanıtları incelemek için etkin kuralları daraltın.',
  'Probe unavailable':'Sorgulama kullanılamıyor',
  'Responded':'Yanıt verdi','Connection refused':'Bağlantı reddedildi','No response':'Yanıt yok','No positive response':'Olumlu yanıt yok','Not attempted':'Denenmedi','Historical observation':'Geçmiş gözlem','Resolution error':'Adres çözümleme hatası','Observed drift':'Gözlenen sapma','No observed drift':'Sapma gözlenmedi','Ambiguous mapping':'Belirsiz eşleme','Not mapped':'Eşlenmedi','records':'kayıt',

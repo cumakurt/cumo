@@ -477,6 +477,117 @@ fn unanswered_datagram_attempts_do_not_become_observed_inventory() {
             .any(|r| r["host"] == "192.0.2.10")
     );
 }
+
+#[test]
+fn expected_asset_worklist_distinguishes_freshness_and_recorded_coverage_gaps() {
+    let mut w = workspace();
+    let old = now() - 40 * 86400;
+    let recent = now() - 600;
+    w.tasks[0].finished_at = Some(old);
+    let mut current = w.tasks[0].clone();
+    current.id = "coverage-fixture".into();
+    current.targets = "192.0.2.64/26".into();
+    current.exclusions = "192.0.2.69".into();
+    current.finished_at = Some(recent);
+    current.assets.truncate(1);
+    current.assets[0].host = "192.0.2.66".into();
+    let mut auth_failed = current.assets[0].clone();
+    auth_failed.host = "192.0.2.70".into();
+    auth_failed.services[0].fingerprint.web_scans.push(
+        serde_json::from_value(json!({
+            "version": 1,
+            "assessed_at": recent,
+            "origin": "http://192.0.2.70",
+            "root": "/",
+            "status": "unassessed",
+            "requests": 1,
+            "bytes": 0,
+            "blocked": 0,
+            "pages": [],
+            "surfaces": [],
+            "limitations": [],
+            "session": {
+                "reference": {"id": "fixture-role", "role": "reviewer"},
+                "initial_generation": 1,
+                "final_generation": 1,
+                "asserted_at": null,
+                "state": "unavailable",
+                "reason": "Explicit session success assertion failed; HTTP 200 alone is not login proof"
+            }
+        })).unwrap(),
+    );
+    let mut auth_unavailable = auth_failed.clone();
+    auth_unavailable.host = "192.0.2.71".into();
+    auth_unavailable.services[0].fingerprint.web_scans[0]
+        .session
+        .as_mut()
+        .unwrap()
+        .reason = "Session reference or its source observation is no longer live".into();
+    current.assets.extend([auth_failed, auth_unavailable]);
+    w.assurance.coverage.insert(
+        current.id.clone(),
+        crate::coverage::Run {
+            started_at: recent - 60,
+            finished_at: recent,
+            hosts: [
+                (
+                    "192.0.2.67".into(),
+                    crate::coverage::Host {
+                        silent: vec![443],
+                        ..Default::default()
+                    },
+                ),
+                (
+                    "192.0.2.68".into(),
+                    crate::coverage::Host {
+                        silent: vec![443],
+                        reasons: [(
+                            443,
+                            crate::scan_runtime::Probe {
+                                state: "unreachable".into(),
+                                reason: "network_unreachable".into(),
+                                attempts: 1,
+                                rtt_ms: None,
+                            },
+                        )]
+                        .into(),
+                        ..Default::default()
+                    },
+                ),
+            ]
+            .into(),
+            ..Default::default()
+        },
+    );
+    w.tasks.push(current);
+    let inventory = [
+        ("192.0.2.10", "stale"),
+        ("192.0.2.66", "current"),
+        ("192.0.2.67", "no_response"),
+        ("192.0.2.68", "unreachable"),
+        ("192.0.2.69", "out_of_scope"),
+        ("192.0.2.70", "authentication_failed"),
+        ("192.0.2.71", "current"),
+        ("192.0.2.72", "unknown"),
+        ("203.0.113.10", "never_seen"),
+    ];
+    let rows: Vec<_> = inventory
+        .iter()
+        .map(|(host, _)| ExpectedAsset {
+            external_id: (*host).into(),
+            addresses: vec![(*host).into()],
+            ..Default::default()
+        })
+        .collect();
+    let result = reconcile(&w, &rows);
+    let results = result["rows"].as_array().unwrap();
+    for (row, (host, reason)) in results.iter().zip(inventory) {
+        assert_eq!(row["coverage"]["reason"], reason, "{host}: {row}");
+    }
+    assert_eq!(results[0]["coverage"]["last_seen_at"], old);
+    assert_eq!(results[5]["coverage"]["source_task_id"], "coverage-fixture");
+    assert!(results[2]["coverage"]["last_seen_at"].is_null());
+}
 #[test]
 fn drift_notification_deduplication_survives_alert_eviction() {
     let mut w = workspace();

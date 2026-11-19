@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 //! Persistent local operations. Network delivery and verification are separate workers.
+mod closure;
 use crate::{
     model::*,
     store::{Store, now},
@@ -7,6 +8,10 @@ use crate::{
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
+
+mod identity;
+
+mod remediation;
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(default)]
@@ -57,6 +62,9 @@ pub struct Case {
     pub epss_percentile: Option<f32>,
     pub first_seen: u64,
     pub last_seen: u64,
+    /// Timestamp of the observed evidence used to resolve this case.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub verified_through: u64,
     pub state: String,
     pub assignee: String,
     pub due_at: u64,
@@ -64,12 +72,18 @@ pub struct Case {
     pub expires_at: u64,
     pub history: Vec<CaseEvent>,
     pub ticket: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub remediation_change: String,
 }
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct CaseEvent {
     pub timestamp: u64,
     pub action: String,
     pub note: String,
+}
+
+fn is_zero(value: &u64) -> bool {
+    *value == 0
 }
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(default)]
@@ -135,6 +149,10 @@ pub struct Verification {
     pub previous_evidence: String,
     pub current_evidence: String,
     pub error: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub evidence_task_id: Option<String>,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub change_note: String,
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default)]
@@ -260,6 +278,7 @@ pub fn validate(o: &Operations) -> Result<(), String> {
             || !bounded(&c.assignee, 200)
             || !bounded(&c.rationale, 4000)
             || !bounded(&c.ticket, 1000)
+            || !remediation::valid_change(&c.remediation_change)
             || c.history.len() > 128
             || ![
                 "open",
@@ -474,13 +493,14 @@ pub fn ingest(w: &mut Workspace, task: &Task, notify: bool) {
                 first_seen: timestamp,
                 ..Default::default()
             });
-        if timestamp < c.last_seen {
+        if timestamp < c.last_seen || (c.verified_through > 0 && timestamp <= c.verified_through) {
             continue;
         }
         let reopened =
             !fresh && timestamp > c.last_seen && c.state == "resolved" && f.status == "open";
         if reopened {
             c.state = "open".into();
+            c.verified_through = 0;
             event(
                 &mut c.history,
                 "reopened",
@@ -848,6 +868,7 @@ pub fn in_window(time: u64, start: u8, end: u8) -> bool {
 }
 
 pub fn snapshot(db: &Store) -> Value {
+    let time = now();
     let mut cases = db
         .workspace
         .operations
@@ -856,7 +877,7 @@ pub fn snapshot(db: &Store) -> Value {
         .map(|c| {
             let mut v = json!(c);
             v["priority"] = priority(&db.workspace.operations, c);
-            v["sla"] = crate::assurance::sla_case(&db.workspace, c, now());
+            v["sla"] = crate::assurance::sla_case(&db.workspace, c, time);
             v
         })
         .collect::<Vec<_>>();
@@ -870,13 +891,14 @@ pub fn snapshot(db: &Store) -> Value {
                     .cmp(&a["priority"]["score"].as_u64())
             })
     });
+    let remediation_groups = remediation::groups(&cases, time);
     let certificates = certificates(&db.workspace);
-    let suggestions = identity_suggestions(&db.workspace);
+    let suggestions = identity::suggestions(&db.workspace);
     let (backups, backup_error) = match crate::backup::list(db) {
         Ok(v) => (v, None),
         Err(e) => (vec![], Some(e)),
     };
-    json!({"operations":public(&db.workspace.operations),"cases":cases,"certificates":certificates,"identity_suggestions":suggestions,"backups":backups,"backup_list_error":backup_error,"now":now()})
+    json!({"operations":public(&db.workspace.operations),"cases":cases,"remediation_groups":remediation_groups,"certificates":certificates,"identity_suggestions":suggestions,"backups":backups,"backup_list_error":backup_error,"now":time})
 }
 pub fn certificates(w: &Workspace) -> Vec<Value> {
     certificates_at(w, now())
@@ -896,28 +918,6 @@ pub fn certificates_at(w: &Workspace, time: u64) -> Vec<Value> {
     }
     rows.into_values().collect()
 }
-fn identity_suggestions(w: &Workspace) -> Vec<Value> {
-    let mut keys: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
-    for t in &w.tasks {
-        for a in &t.assets {
-            for s in &a.services {
-                let f = &s.fingerprint;
-                if let Some(mac) = &f.mac_address {
-                    keys.entry(format!("Observed MAC: {mac}"))
-                        .or_default()
-                        .insert(a.host.clone());
-                }
-                if let Some(c) = &f.certificate {
-                    keys.entry(format!("Shared certificate: {}", c.sha256))
-                        .or_default()
-                        .insert(a.host.clone());
-                }
-            }
-        }
-    }
-    keys.into_iter().filter(|(_,h)|h.len()>1&&h.len()<=32).take(100).map(|(basis,hosts)|json!({"basis":basis,"aliases":hosts,"confidence":"Suggestion only; shared certificates can identify load balancers or unrelated hosts"})).collect()
-}
-
 pub fn mutate(db: &mut Store, action: &str, value: Value) -> Result<Value, String> {
     match action {
         "monitor" => {
@@ -971,6 +971,7 @@ pub fn mutate(db: &mut Store, action: &str, value: Value) -> Result<Value, Strin
         }
         "case" => {
             let key = value["key"].as_str().ok_or("Missing case key")?.to_owned();
+            let remediation_change = remediation::parse_change(value.get("remediation_change"))?;
             let c = db
                 .workspace
                 .operations
@@ -991,6 +992,17 @@ pub fn mutate(db: &mut Store, action: &str, value: Value) -> Result<Value, Strin
             c.assignee = value["assignee"].as_str().unwrap_or("").into();
             c.due_at = value["due_at"].as_u64().unwrap_or(0);
             c.ticket = value["ticket"].as_str().unwrap_or("").into();
+            if let Some(change) =
+                remediation_change.filter(|change| *change != c.remediation_change)
+            {
+                let (action, note) = if change.is_empty() {
+                    ("remediation_change_removed", c.remediation_change.as_str())
+                } else {
+                    ("remediation_change_assigned", change)
+                };
+                event(&mut c.history, action, note, now());
+                c.remediation_change = change.into();
+            }
             event(
                 &mut c.history,
                 "case_updated",
@@ -1054,6 +1066,19 @@ pub fn mutate(db: &mut Store, action: &str, value: Value) -> Result<Value, Strin
             db.workspace.operations.assets.push(a);
             validate(&db.workspace.operations)?;
             Ok(json!({"id":id}))
+        }
+        "asset-link" => {
+            let review = value["review_id"]
+                .as_str()
+                .ok_or("Missing identity review")?;
+            identity::link(&mut db.workspace, review)?;
+            Ok(json!({"ok":true}))
+        }
+        "asset-unlink" => {
+            let id = value["id"].as_str().ok_or("Missing profile")?;
+            let alias = value["alias"].as_str().ok_or("Missing alias")?;
+            identity::unlink(&mut db.workspace.operations, id, alias)?;
+            Ok(json!({"ok":true}))
         }
         "asset-merge" => {
             let target = value["target"].as_str().ok_or("Missing target profile")?;
@@ -1175,6 +1200,7 @@ pub fn mutate(db: &mut Store, action: &str, value: Value) -> Result<Value, Strin
             d.next_attempt = now();
             Ok(json!({"ok":true}))
         }
+        "verify-recorded" => closure::verify(&mut db.workspace, &value),
         "verify" => {
             if db
                 .workspace

@@ -33,6 +33,142 @@ impl Drop for Fixture {
         let _ = std::fs::remove_dir_all(&self.directory);
     }
 }
+
+#[test]
+fn recorded_fix_requires_positive_endpoint_evidence_and_reopens_on_recurrence() {
+    let mut fixture = Fixture::new();
+    let db = fixture.db();
+    let mut assessment = db.workspace.tasks[0].clone();
+    let finding = assessment.findings[0].clone();
+    let key = finding_key(&finding);
+    assert_eq!(finding.rule_id, "exposure-telnet");
+    let baseline = db.workspace.operations.cases[&key].last_seen;
+
+    assessment.id = "unanswered".into();
+    assessment.created_at = baseline + 1;
+    assessment.finished_at = Some(baseline + 2);
+    assessment.findings.clear();
+    assessment.assets.clear();
+    db.workspace.tasks.push(assessment.clone());
+    let ledger = |address: &str, refused: bool| crate::coverage::Run {
+        started_at: baseline + 1,
+        finished_at: baseline + 2,
+        hosts: [(
+            finding.host.clone(),
+            crate::coverage::Host {
+                address: address.into(),
+                refused: refused.then_some(finding.port).into_iter().collect(),
+                silent: (!refused).then_some(finding.port).into_iter().collect(),
+                ..Default::default()
+            },
+        )]
+        .into(),
+        ..Default::default()
+    };
+    db.workspace
+        .assurance
+        .coverage
+        .insert(assessment.id.clone(), ledger(&finding.host, false));
+    let review = |id: &str| json!({"key":key,"task_id":id,"note":"Retired the old listener"});
+    let silent = mutate(db, "verify-recorded", review(&assessment.id)).unwrap();
+    assert_eq!(silent["status"], "inconclusive");
+    assert_eq!(db.workspace.operations.cases[&key].state, "open");
+
+    assessment.id = "different-peer".into();
+    db.workspace.tasks.push(assessment.clone());
+    db.workspace
+        .assurance
+        .coverage
+        .insert(assessment.id.clone(), ledger("192.0.2.99", true));
+    assert_eq!(
+        mutate(db, "verify-recorded", review(&assessment.id)).unwrap()["status"],
+        "inconclusive"
+    );
+
+    assessment.id = "refused".into();
+    db.workspace.tasks.push(assessment.clone());
+    db.workspace
+        .assurance
+        .coverage
+        .insert(assessment.id.clone(), ledger(&finding.host, true));
+    let fixed = mutate(db, "verify-recorded", review(&assessment.id)).unwrap();
+    assert_eq!(fixed["status"], "fixed");
+    assert_eq!(db.workspace.operations.cases[&key].state, "resolved");
+    assert_eq!(db.workspace.tasks[0].findings[0].status, "resolved");
+    assert_eq!(
+        mutate(db, "verify-recorded", review(&assessment.id)).unwrap(),
+        fixed
+    );
+    assert_eq!(db.workspace.operations.verifications.len(), 3);
+
+    let mut recurrence = db.workspace.tasks[0].clone();
+    recurrence.id = "recurrence".into();
+    recurrence.finished_at = Some(baseline + 2);
+    recurrence.findings = vec![finding.clone()];
+    ingest(&mut db.workspace, &recurrence, false);
+    assert_eq!(db.workspace.operations.cases[&key].state, "resolved");
+
+    recurrence.created_at = baseline + 3;
+    recurrence.finished_at = Some(baseline + 4);
+    recurrence.findings = vec![finding];
+    ingest(&mut db.workspace, &recurrence, false);
+    let reopened = &db.workspace.operations.cases[&key];
+    assert_eq!(reopened.state, "open");
+    assert_eq!(reopened.history.last().unwrap().action, "reopened");
+}
+
+#[test]
+fn recorded_tls_fix_uses_certificate_validity_and_the_pinned_peer() {
+    let mut fixture = Fixture::new();
+    let db = fixture.db();
+    let time = now();
+    let mut source = db.workspace.tasks[0].clone();
+    source.created_at = time - 40;
+    source.finished_at = Some(time - 30);
+    let finding = &mut source.findings[0];
+    finding.rule_id = "tls-cert-expired".into();
+    let key = finding_key(finding);
+    let host = finding.host.clone();
+    let port = finding.port;
+    let mut assessment = source.clone();
+    assessment.id = "replacement-certificate".into();
+    assessment.created_at = time - 20;
+    assessment.finished_at = Some(time - 10);
+    assessment.findings.clear();
+    let service = assessment
+        .assets
+        .iter_mut()
+        .find(|asset| asset.host == host)
+        .unwrap()
+        .services
+        .iter_mut()
+        .find(|service| service.port == port)
+        .unwrap();
+    service.fingerprint.resolved_address = Some(host);
+    service.fingerprint.certificate = Some(crate::tls::CertificateInfo {
+        sha256: "ab".repeat(32),
+        not_before: Some(time as i64 - 15),
+        not_after: Some(time as i64 + 86400),
+        ..Default::default()
+    });
+    db.workspace.tasks = vec![source.clone(), assessment.clone()];
+    ingest(&mut db.workspace, &source, false);
+    let result = mutate(
+        db,
+        "verify-recorded",
+        json!({
+            "key":key, "task_id":assessment.id, "note":"Renewed the certificate"
+        }),
+    )
+    .unwrap();
+    assert_eq!(result["status"], "fixed");
+    assert_eq!(db.workspace.operations.cases[&key].state, "resolved");
+    assert!(
+        db.workspace.operations.verifications[0]
+            .current_evidence
+            .contains("notAfter")
+    );
+}
 #[test]
 fn monitor_coalesces_missed_runs_and_never_copies_credentials() {
     let mut f = Fixture::new();
