@@ -978,6 +978,15 @@ pub(crate) fn valid_product_record(record: &ProductRecord) -> bool {
 }
 
 pub fn validate_fingerprint(result: &Fingerprint) -> Result<(), String> {
+    if result.web_probe_exchanges.iter().any(|(scheme, exchange)| {
+        !matches!(scheme.as_str(), "http" | "https")
+            || !matches!(exchange.method.as_str(), "HEAD" | "GET")
+            || exchange.request_body_prefix.is_some()
+            || exchange.response_body_prefix.is_some()
+            || exchange.validate().is_err()
+    }) {
+        return Err("Invalid HTTP discovery evidence".into());
+    }
     if result.rule_evaluations.len() > 10000
         || result
             .rule_evaluations

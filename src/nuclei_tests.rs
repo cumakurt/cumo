@@ -96,7 +96,9 @@ fn validation_and_cli_keep_settings_typed_and_bounded() {
 }
 #[test]
 fn evidence_is_scoped_redacted_and_deduplicable() {
-    let record = matched();
+    let mut record = matched();
+    record["extractor-name"] = json!("contact");
+    record["extracted-results"] = json!(["synthetic-secret"]);
     let finding = parse_finding(&record, &[target()], "info")
         .unwrap()
         .unwrap();
@@ -107,6 +109,12 @@ fn evidence_is_scoped_redacted_and_deduplicable() {
     );
     assert_eq!(finding.finding_type, "nuclei_template_match");
     assert_eq!(finding.port, 8443);
+    assert!(
+        finding
+            .evidence
+            .contains("Extractor contact reported 1 result")
+    );
+    assert!(finding.http_exchange.is_none());
     assert_eq!(finding.vulnerability_id.as_deref(), Some("CVE-2024-12345"));
     assert_eq!(finding.references.len(), 1);
     assert!(

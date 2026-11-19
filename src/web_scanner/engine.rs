@@ -2383,9 +2383,7 @@ impl State<'_> {
             // prefix would copy page content (and reflected user values) into the
             // workspace. Keep the request line/headers, status, response headers
             // and digest; probe families keep their own bounded redacted prefix.
-            Some(super::evidence::build_with_body_policy(
-                "GET", &shown, &response, false,
-            ))
+            Some(super::evidence::policy_page(&shown, &response))
         } else {
             None
         };

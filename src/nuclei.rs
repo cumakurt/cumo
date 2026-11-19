@@ -925,8 +925,24 @@ fn parse_finding(
     }
     let matcher = bounded(&value["matcher-name"], 100);
     let rule_id = format!("nuclei-{id}");
+    let extractor = bounded(&value["extractor-name"], 100);
+    let extracted = value["extracted-results"].as_array().map_or(0, |values| {
+        values.iter().filter(|item| item.is_string()).count()
+    });
+    let outcome = if extracted > 0 {
+        let label = if extractor.is_empty() {
+            "unnamed"
+        } else {
+            &extractor
+        };
+        format!("Extractor {label} reported {extracted} result(s); extracted values are omitted.")
+    } else if !matcher.is_empty() {
+        format!("Matcher {matcher} reported a match.")
+    } else {
+        "Engine reported a match without a matcher or extractor name.".into()
+    };
     let evidence = format!(
-        "Nuclei template {id}; matcher: {matcher}; observed endpoint: {}. A template matcher reported this observation; exploitability requires review. Response bodies and extracted values are not retained.",
+        "Nuclei template {id}; scoped endpoint: {}. {outcome} Raw HTTP evidence is unavailable for this template observation.",
         target.url.split('?').next().unwrap_or(&target.url)
     );
     let mut references = Vec::new();

@@ -2036,11 +2036,18 @@ pub fn retain_previous(current: &mut Vec<Report>, previous: &[Report]) {
     }
 }
 pub fn findings(host: &str, service: &crate::model::Service) -> Vec<crate::model::Finding> {
-    let mut findings = Vec::new();
+    let mut published = Vec::new();
     let mut view = service.clone();
     view.fingerprint.web_scans.clear();
     for report in &service.fingerprint.web_scans {
+        let mut findings = Vec::new();
         for page in &report.pages {
+            let Some(exchange) = page.http_exchange.as_ref().filter(|exchange| {
+                exchange.status == page.status
+                    && exchange.path == evidence::redact_query(&page.path)
+            }) else {
+                continue;
+            };
             for check in &page.checks {
                 if check.status != "risk_indicator" {
                     continue;
@@ -2125,7 +2132,7 @@ pub fn findings(host: &str, service: &crate::model::Service) -> Vec<crate::model
                     }
                     // Passive, exposure and policy checks are derived from this page's
                     // response; quote the same bounded exchange as proof.
-                    finding.http_exchange = page.http_exchange.clone();
+                    finding.http_exchange = Some(exchange.clone());
                     findings.push(finding);
                 }
             }
@@ -2934,13 +2941,17 @@ pub fn findings(host: &str, service: &crate::model::Service) -> Vec<crate::model
                 });
             }
         }
+        // Candidate assessments remain in the scan report. Only publish an
+        // actionable finding when the detector retained its own valid exchange.
+        findings.retain(|finding| {
+            finding.http_exchange.as_ref().is_some_and(|exchange| {
+                !exchange.request_headers.is_empty() && !exchange.response_headers.is_empty()
+            }) && !finding.evidence.trim().is_empty()
+                && finding.validate().is_ok()
+        });
+        published.extend(deduplicate_findings(findings));
     }
-    let findings = deduplicate_findings(findings);
-    debug_assert!(
-        findings.iter().all(|finding| finding.validate().is_ok()),
-        "a generated web finding carries invalid structured evidence"
-    );
-    findings
+    published
 }
 
 /// Rule identity without the trailing per-location digest.
@@ -2999,8 +3010,8 @@ const HOST_WIDE_POLICY_RULES: [&str; 3] = [
 ///
 /// A policy rule such as wildcard CORS is reported once per scanned page even
 /// though the policy is identical; the old rows differed only by the internal
-/// location digest appended to `rule_id`. The strongest row wins and the first
-/// retained bounded exchange is preserved. Distinct rules, hosts and
+/// location digest appended to `rule_id`. The strongest row wins with its own
+/// exchange. Distinct rules, hosts and
 /// location-specific observations stay separate.
 fn deduplicate_findings(findings: Vec<crate::model::Finding>) -> Vec<crate::model::Finding> {
     let mut deduplicated: Vec<crate::model::Finding> = Vec::new();
@@ -3027,9 +3038,7 @@ fn deduplicate_findings(findings: Vec<crate::model::Finding>) -> Vec<crate::mode
             confidence_rank(&existing.confidence),
         );
         if replacement_rank > existing_rank {
-            let mut replacement = finding;
-            replacement.http_exchange = existing.http_exchange.take().or(replacement.http_exchange);
-            *existing = replacement;
+            *existing = finding;
         }
     }
     deduplicated

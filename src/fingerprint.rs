@@ -65,6 +65,9 @@ pub struct Fingerprint {
     pub edge_services: Vec<crate::identification::EdgeSignal>,
     pub fid: Option<String>,
     pub web_fids: std::collections::BTreeMap<String, String>,
+    /// Redacted wire-header evidence from discovery, keyed by the observed scheme.
+    #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub web_probe_exchanges: std::collections::BTreeMap<String, crate::model::HttpExchange>,
     pub hostname: Option<String>,
     pub technologies: Vec<Technology>,
     /// Package observations with ecosystem+name+version (OSV candidates).

@@ -710,6 +710,9 @@ fn finding_exchanges<'a>(
     task: &'a Task,
     finding: &Finding,
 ) -> Vec<&'a crate::web_scanner::http_evidence::Exchange> {
+    if finding.finding_type == "nuclei_template_match" {
+        return Vec::new();
+    }
     task.assets
         .iter()
         .filter(|asset| asset.host == finding.host)
@@ -856,27 +859,36 @@ fn cve_description_block(finding: &Finding) -> String {
 
 fn pentest_finding(task: &Task, finding: &Finding, include_legacy_evidence: bool) -> String {
     let exchanges = finding_exchanges(task, finding);
+    let direct = finding
+        .http_exchange
+        .as_ref()
+        .filter(|exchange| exchange.validate().is_ok());
     let observation = if include_legacy_evidence || !exchanges.is_empty() {
         esc(&finding.evidence)
     } else {
-        "Historical free-form evidence is represented by its digest. No structured HTTP exchange was retained.".into()
+        "Free-form observation is represented by its digest in this report.".into()
     };
     let evidence = if exchanges.is_empty() {
-        "<p class=\"note\">No HTTP exchange was retained for this finding's recorded location. Historical scans, non-HTTP checks and external template observations may contain summary evidence only. Run a new authorized scan to collect additional evidence.</p>".into()
+        if direct.is_none() {
+            "<p class=\"note\">No HTTP exchange is linked to this finding.</p>".into()
+        } else {
+            String::new()
+        }
     } else {
-        exchanges
-            .iter()
-            .enumerate()
-            .map(|(index, exchange)| {
-                format!(
-                    "<p><a href=\"#{}\">HTTP exchange {} · {} · status {}</a></p>",
-                    exchange_anchor(exchange),
-                    index + 1,
-                    esc(&exchange.path),
-                    exchange.status
-                )
-            })
-            .collect::<String>()
+        "<h5>Related HTTP records (origin and path)</h5>".to_owned()
+            + &exchanges
+                .iter()
+                .enumerate()
+                .map(|(index, exchange)| {
+                    format!(
+                        "<p><a href=\"#{}\">HTTP exchange {} · {} · status {}</a></p>",
+                        exchange_anchor(exchange),
+                        index + 1,
+                        esc(&exchange.path),
+                        exchange.status
+                    )
+                })
+                .collect::<String>()
     };
     let references = finding
         .references
@@ -885,12 +897,7 @@ fn pentest_finding(task: &Task, finding: &Finding, include_legacy_evidence: bool
         .map(|url| format!("<li><a href=\"{}\">{}</a></li>", esc(url), esc(url)))
         .collect::<String>();
     let cve_block = cve_description_block(finding);
-    let structured_exchange = finding
-        .http_exchange
-        .as_ref()
-        .filter(|exchange| exchange.validate().is_ok())
-        .map(finding_exchange_detail)
-        .unwrap_or_default();
+    let structured_exchange = direct.map(finding_exchange_detail).unwrap_or_default();
     format!(
         "<article class=\"finding-detail\"><p class=\"finding-id\">Finding {id} · source scan {task}</p><h3><span class=\"severity {tone}\">{severity}</span> {title}</h3><table class=\"facts\"><tbody><tr><th>Affected location</th><td>{location}</td></tr><tr><th>Review status</th><td>{status}</td></tr><tr><th>Classification / rule</th><td>{kind} / {rule}</td></tr><tr><th>Confidence</th><td>{confidence}</td></tr><tr><th>CVE / CVSS</th><td>{cve} / {cvss}</td></tr></tbody></table>{cve_block}<h4>Observation and technical evidence</h4><pre>{observation}</pre><p class=\"evidence-hash\">Observation SHA-256: {hash}</p><h4>Impact and verification</h4><p>Recorded classification: {kind}. Confidence: {confidence}. Severity reflects the recorded assessment; business impact and exploitability require validation against the affected application's context.</p><h4>HTTP request and response evidence</h4>{structured_exchange}{evidence}<h4>Remediation</h4><p>{remediation}</p><h4>Retest and review history</h4><p>{recheck}</p><h4>References</h4><ul>{references}</ul></article>",
         id = esc(&finding.id),

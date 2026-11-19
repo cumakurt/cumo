@@ -150,6 +150,22 @@ fn response_headers(text: &str) -> Option<(u16, String, String)> {
         .last()
 }
 
+fn discovery_exchange(
+    output: &std::process::Output,
+    method: &str,
+    path: &str,
+    status: u16,
+) -> Option<crate::model::HttpExchange> {
+    let head = std::str::from_utf8(&output.stdout)
+        .ok()?
+        .rsplit("\r\n\r\n")
+        .find(|block| block.starts_with("HTTP/"))?;
+    if head.split_whitespace().nth(1)?.parse::<u16>().ok()? != status {
+        return None;
+    }
+    crate::web_scanner::evidence::discovery(method, path, status, head)
+}
+
 fn discovery_headers(output: &std::process::Output) -> Result<(u16, String, String), String> {
     if !output.status.success() {
         return Err(format!(
@@ -201,6 +217,8 @@ fn web_probe_command(
         "3",
         "--user-agent",
         "Cumo/0.1",
+        "--header",
+        "Accept: */*",
         "--url",
         url,
     ]);
@@ -214,6 +232,7 @@ pub fn discover(
     timeout: Duration,
     proxy: &str,
 ) {
+    service.fingerprint.web_probe_exchanges.clear();
     let Ok(target) = crate::targets::Target::parse(host) else {
         service.web_probe_error = Some("Invalid web target".into());
         return;
@@ -225,7 +244,8 @@ pub fn discover(
         .map_or_else(|| vec!["http", "https"], |scheme| vec![scheme]);
     for scheme in schemes {
         let url = crate::targets::http_url(scheme, host, address.port(), &target.path);
-        let output = match web_probe_command(host, address, proxy, timeout, &url, true).output() {
+        let mut output = match web_probe_command(host, address, proxy, timeout, &url, true).output()
+        {
             Ok(output) => output,
             Err(error) => {
                 service.web_probe_error = Some(format!("Web discovery requires curl: {error}"));
@@ -233,6 +253,7 @@ pub fn discover(
             }
         };
         let mut parsed = discovery_headers(&output);
+        let mut method = "HEAD";
         // Some servers answer HEAD with 405/501 while serving GET normally.
         // Falling back keeps the recorded page status and screenshot consistent
         // with what a browser actually receives.
@@ -243,9 +264,19 @@ pub fn discover(
             && let Ok(next) = discovery_headers(&retry)
         {
             parsed = Ok(next);
+            method = "GET";
+            output = retry;
         }
         match parsed {
             Ok((status_code, content_type, evidence)) => {
+                if let Some(exchange) =
+                    discovery_exchange(&output, method, &target.path, status_code)
+                {
+                    service
+                        .fingerprint
+                        .web_probe_exchanges
+                        .insert(scheme.into(), exchange);
+                }
                 service.web_probe_error = None;
                 service.web_pages.push(WebPage {
                     url: url.clone(),
@@ -2312,7 +2343,7 @@ mod tests {
                     );
                 } else {
                     let _ = stream.write_all(
-                        b"HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: 7\r\nConnection: close\r\n\r\nfixture",
+                        b"HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nSet-Cookie: session=fixture-private\r\nContent-Length: 7\r\nConnection: close\r\n\r\nfixture",
                     );
                 }
             }
@@ -2341,6 +2372,26 @@ mod tests {
         assert_eq!(service.web_pages.len(), 1);
         assert_eq!(service.web_pages[0].status_code, 200);
         assert_eq!(service.web_pages[0].content_type, "text/html");
+        let exchange = &service.fingerprint.web_probe_exchanges["http"];
+        assert_eq!((exchange.method.as_str(), exchange.status), ("GET", 200));
+        assert!(
+            exchange
+                .request_headers
+                .iter()
+                .any(|(name, value)| name == "Range" && value == "bytes=0-0")
+        );
+        assert!(
+            !serde_json::to_string(exchange)
+                .unwrap()
+                .contains("fixture-private")
+        );
+        assert!(exchange.response_body_prefix.is_none());
+        let findings = crate::vulnerability::analyze("127.0.0.1", &service);
+        assert!(
+            findings
+                .iter()
+                .any(|finding| finding.http_exchange.as_ref() == Some(exchange))
+        );
     }
     #[test]
     fn discovery_rejects_failed_curl_even_with_partial_http_headers() {

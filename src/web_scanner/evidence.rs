@@ -122,6 +122,112 @@ fn response_headers(
     (redacted, truncated)
 }
 
+/// Discovery captures response headers only. Include policy headers relevant
+/// to defensive configuration findings, along with the configured request fields.
+pub(crate) fn discovery(method: &str, path: &str, status: u16, head: &str) -> Option<HttpExchange> {
+    let headers = head.lines().skip(1).filter_map(|line| line.split_once(':'));
+    let mut exchange = build_from_parts(method, path, status, &[], &[]);
+    exchange.response_body_prefix = None;
+    exchange.response_sha256 = crate::operations::hash(head.as_bytes());
+    exchange.response_length = head.len();
+    if method == "GET" {
+        exchange
+            .request_headers
+            .push(("Range".into(), "bytes=0-0".into()));
+    }
+    append_policy_headers(&mut exchange, headers);
+    exchange.validate().ok()?;
+    Some(exchange)
+}
+
+pub(super) fn policy_page(
+    path: &str,
+    response: &crate::native_http::WorkflowResponse,
+) -> HttpExchange {
+    let mut exchange = build_with_body_policy("GET", path, response, false);
+    exchange
+        .response_headers
+        .retain(|(name, _)| name != "www-authenticate");
+    append_policy_headers(
+        &mut exchange,
+        response
+            .headers
+            .iter()
+            .map(|(name, value)| (name.as_str(), value.as_str())),
+    );
+    exchange
+}
+
+fn append_policy_headers<'a>(
+    exchange: &mut HttpExchange,
+    headers: impl Iterator<Item = (&'a str, &'a str)>,
+) {
+    for (name, value) in headers {
+        let name = name.to_ascii_lowercase();
+        let value = value.trim();
+        if !matches!(
+            name.as_str(),
+            "content-type"
+                | "content-length"
+                | "server"
+                | "x-powered-by"
+                | "allow"
+                | "strict-transport-security"
+                | "content-security-policy"
+                | "x-frame-options"
+                | "x-content-type-options"
+                | "referrer-policy"
+                | "permissions-policy"
+                | "access-control-allow-origin"
+                | "access-control-allow-credentials"
+                | "vary"
+                | "www-authenticate"
+        ) {
+            continue;
+        }
+        // CSP nonces and authentication challenges may be request-specific.
+        let value = match name.as_str() {
+            "content-security-policy" => value
+                .split_whitespace()
+                .map(|part| {
+                    if part.trim_start_matches('\'').starts_with("nonce-") {
+                        if part.ends_with(';') {
+                            "'nonce-<redacted>';"
+                        } else {
+                            "'nonce-<redacted>'"
+                        }
+                    } else {
+                        part
+                    }
+                })
+                .collect::<Vec<_>>()
+                .join(" "),
+            "www-authenticate" => value.split_whitespace().next().unwrap_or_default().into(),
+            _ => value.into(),
+        };
+        if crate::model::contains_unredacted_secret(&value) || value.chars().any(char::is_control) {
+            exchange.truncated = true;
+            continue;
+        }
+        if exchange
+            .response_headers
+            .iter()
+            .any(|(present, part)| present == &name && part == &value)
+        {
+            continue;
+        }
+        if exchange.response_headers.len() >= MAX_HEADERS {
+            exchange.truncated = true;
+            break;
+        }
+        exchange.truncated |= value.len() > MAX_HEADER_VALUE;
+        exchange.response_headers.push((
+            name,
+            sensitive_evidence::truncate_utf8(&value, MAX_HEADER_VALUE).into(),
+        ));
+    }
+}
+
 /// Redact every query value while keeping parameter names and the route.
 pub(crate) fn redact_query(path: &str) -> String {
     let path = path.split('#').next().unwrap_or(path);

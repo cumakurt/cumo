@@ -124,17 +124,19 @@ mod tests {
         };
         let mut report = crate::web_scanner::run(endpoint, "/", false, "", &config, &mut || false);
         let response = WorkflowResponse {
-            request_wire: Vec::new(),
+            request_wire: b"GET /.git/config HTTP/1.1\r\nUser-Agent: Cumo/0.1\r\n\r\n".to_vec(),
             response_wire: Vec::new(),
             collected_bytes: 0,
             status: 200,
-            headers: Default::default(),
+            headers: [("content-type".into(), "text/plain".into())]
+                .into_iter()
+                .collect(),
             ambiguous: Default::default(),
             cookies: vec![],
             body: b"[core] repositoryformatversion = 0".to_vec(),
         };
         report.requests = 1;
-        report.pages.push(serde_json::from_value(serde_json::json!({"path":"/.git/config","status":200,"media_type":"text/plain","depth":1,"bytes":0,"body_hash":crate::operations::hash(&response.body),"body_complete":true,"checks":evaluate("/.git/config", &response, true, true)})).unwrap());
+        report.pages.push(serde_json::from_value(serde_json::json!({"path":"/.git/config","status":200,"media_type":"text/plain","depth":1,"bytes":0,"body_hash":crate::operations::hash(&response.body),"body_complete":true,"checks":evaluate("/.git/config", &response, true, true),"http_exchange":crate::web_scanner::evidence::policy_page("/.git/config", &response)})).unwrap());
         report.surfaces.push(serde_json::from_value(serde_json::json!({"path":"/.git/config","source":"cumo-rule","method":"GET","inputs":[],"insertions":[],"password":false})).unwrap());
         assert!(report.validate().is_ok(), "{:?}", report.validate());
         let mut service = crate::model::Service {
