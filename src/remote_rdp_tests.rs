@@ -425,16 +425,55 @@ fn real_private_xrdp_logon_pixels_are_captured_without_credentials_or_input() {
         assert!(Instant::now() < until, "private xrdp never listened");
         thread::sleep(Duration::from_millis(30));
     }
-    let image = super::super::capture(
-        endpoint(address),
-        super::super::Protocol::Rdp,
-        Duration::from_secs(15),
+    let detected = crate::service_probe::desktop(
+        address,
+        "127.0.0.1",
+        "",
+        Duration::from_secs(1),
+        &Default::default(),
+        &mut || true,
+    );
+    assert_eq!(detected.service_name.as_deref(), Some("RDP"));
+    let mut db = crate::store::Store::open(&work.file("workspace")).unwrap();
+    let document: serde_json::Value =
+        serde_json::from_str(include_str!("../examples/sample-tasks.json")).unwrap();
+    let mut task: crate::model::Task =
+        serde_json::from_value(document["tasks"][0].clone()).unwrap();
+    task.status = "running".into();
+    task.targets = "127.0.0.1".into();
+    task.ports = port.to_string();
+    task.assets.truncate(1);
+    task.assets[0].host = "127.0.0.1".into();
+    task.assets[0].services.truncate(1);
+    let service = &mut task.assets[0].services[0];
+    service.port = port;
+    service.fingerprint = detected;
+    service.web_pages.clear();
+    let id = task.id.clone();
+    db.workspace.tasks.push(task);
+    let store = std::sync::Arc::new(std::sync::Mutex::new(db));
+    crate::desktop_capture::capture_services(
+        &store,
+        &id,
+        &[((String::from("127.0.0.1"), port), address)]
+            .into_iter()
+            .collect(),
+        Duration::from_secs(12),
         &mut || true,
     )
     .unwrap();
-    assert_eq!(image.protocol, "RDP");
-    assert_eq!((image.width, image.height), (WIDTH as u32, HEIGHT as u32));
-    let (_, _, rgb) = super::super::png::tests::decode(&image.png);
+    let db = store.lock().unwrap();
+    let capture = &db.workspace.tasks[0].assets[0].services[0].desktop_captures[0];
+    assert_eq!(capture.kind, "rdp");
+    assert_eq!(capture.screenshot_error, None);
+    assert_eq!(
+        (capture.width, capture.height),
+        (Some(WIDTH as u32), Some(HEIGHT as u32))
+    );
+    let image = db
+        .read_screenshot(capture.screenshot.as_deref().unwrap())
+        .unwrap();
+    let (_, _, rgb) = super::super::png::tests::decode(&image);
     // The remote server's configured background, not the private Xvfb black root.
     assert_eq!(&rgb[..3], &[0x12, 0x34, 0x56]);
     assert!(rgb.chunks_exact(3).any(|pixel| pixel != [0x12, 0x34, 0x56]));

@@ -12,6 +12,10 @@ struct Lab {
 }
 impl Lab {
     fn new(ip: &str, body: String, extra_headers: &str) -> Self {
+        Self::with_status(ip, "200 OK", body, extra_headers)
+    }
+
+    fn with_status(ip: &str, status: &'static str, body: String, extra_headers: &str) -> Self {
         let listener = TcpListener::bind((ip, 0)).unwrap();
         let address = listener.local_addr().unwrap();
         listener.set_nonblocking(true).unwrap();
@@ -41,7 +45,7 @@ impl Lab {
                     .unwrap()
                     .push(String::from_utf8_lossy(&bytes).into_owned());
                 let response = format!(
-                    "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n{extra}\r\n{body}",
+                    "HTTP/1.1 {status}\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n{extra}\r\n{body}",
                     body.len()
                 );
                 let _ = socket.write_all(response.as_bytes());
@@ -60,6 +64,44 @@ impl Lab {
     fn seen(&self) -> Vec<String> {
         self.requests.lock().unwrap().clone()
     }
+}
+
+#[test]
+fn screenshot_renders_repeated_policy_headers_and_labels_empty_error_bodies() {
+    let target = Lab::with_status(
+        "127.0.0.1",
+        "406 Not Acceptable",
+        "<title>Observed device response</title><p>Device error page</p>".into(),
+        "X-Frame-Options: SAMEORIGIN\r\nX-Frame-Options: SAMEORIGIN\r\nContent-Security-Policy: default-src 'none'\r\nContent-Security-Policy: frame-ancestors 'none'\r\n",
+    );
+    let empty = Lab::with_status("127.0.0.1", "404 Not Found", String::new(), "");
+    let ambiguous = Lab::with_status(
+        "127.0.0.1",
+        "302 Found",
+        String::new(),
+        "Location: /one\r\nLocation: /two\r\n",
+    );
+    let mut browser = Browser::launch().unwrap();
+    let output = std::env::temp_dir().join(crate::operations::id("capture-policy-headers"));
+    let (title, error) = browser.capture(&target.url(), &output, None, None).unwrap();
+    assert_eq!(error, None);
+    assert_eq!(title, "Observed device response");
+    assert!(fs::read(&output).unwrap().starts_with(PNG_SIGNATURE));
+    fs::remove_file(&output).unwrap();
+    let (_, error) = browser.capture(&empty.url(), &output, None, None).unwrap();
+    assert_eq!(
+        error.as_deref(),
+        Some("HTTP 404 returned an empty response body")
+    );
+    assert!(!output.exists());
+    let (_, error) = browser
+        .capture(&ambiguous.url(), &output, None, None)
+        .unwrap();
+    assert_eq!(
+        error.as_deref(),
+        Some("Unsupported screenshot response framing")
+    );
+    assert!(!output.exists());
 }
 impl Drop for Lab {
     fn drop(&mut self) {

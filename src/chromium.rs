@@ -295,7 +295,12 @@ impl Browser {
         if started.get("errorText").is_some() {
             return Ok((
                 String::new(),
-                Some("Navigation returned no HTTP response".into()),
+                Some(
+                    self.capture_network
+                        .as_ref()
+                        .and_then(|network| network.navigation_error.clone())
+                        .unwrap_or_else(|| "Navigation returned no HTTP response".into()),
+                ),
             ));
         }
         if self.wait_dom(Duration::from_secs(10)).is_err() {
@@ -516,6 +521,7 @@ impl Browser {
                 && matches!(scheme.as_str(), "http" | "https")
                 && network_origin(url) != self.capture_origin;
             if !allowed || cross_host || cross_origin {
+                self.note_capture_block(message);
                 let _ = self.dispatch(
                     session.as_deref(),
                     "Fetch.failRequest",

@@ -746,6 +746,7 @@ assert.ok(run('screenshotsView()').includes('&lt;img src=x'));assert.ok(!run('sc
 run('screenshotFilter="ok"');assert.ok(run('screenshotsView()').includes('No matching screenshots'));
 run('screenshotKind="rdp";screenshotFilter="all";taskFilter=state.tasks[0].id');assert.ok(!run('screenshotsView()').includes('baseline-rdp.png'));
 run('taskFilter="all";query="not-a-capture"');assert.ok(run('screenshotsView()').includes('No matching screenshots'));
+assert.match(run('(()=>{const tasks=state.tasks;state.tasks=[];try{return screenshotsView();}finally{state.tasks=tasks;}})()'),/No confirmed RDP service in this scan/);
 run('query="";openCapture(state.tasks[0].id,state.tasks[0].assets[0].host,state.tasks[0].assets[0].services[0].port,"","rdp")');
 assert.ok(node('dialog-content').innerHTML.includes('current-rdp.png'));assert.ok(node('dialog-content').innerHTML.includes('baseline-rdp.png'));
 assert.ok(node('dialog-content').innerHTML.includes('remote desktop protocol'));assert.ok(!node('dialog-content').innerHTML.includes('HTTP undefined'));

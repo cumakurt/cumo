@@ -7,6 +7,8 @@ pub(super) struct Network {
     deadline: Instant,
     requests: usize,
     bytes: usize,
+    main_frame: Option<String>,
+    pub(super) navigation_error: Option<String>,
 }
 impl Network {
     pub(super) fn new(url: &str) -> Result<Self, String> {
@@ -18,10 +20,32 @@ impl Network {
             deadline: Instant::now() + Duration::from_secs(15),
             requests: 0,
             bytes: 0,
+            main_frame: None,
+            navigation_error: None,
         })
+    }
+
+    fn main_document(&mut self, message: &Value) -> bool {
+        let params = &message["params"];
+        if params["resourceType"] != "Document" {
+            return false;
+        }
+        let Some(frame) = params["frameId"].as_str() else {
+            return false;
+        };
+        self.main_frame.get_or_insert_with(|| frame.into()) == frame
     }
 }
 impl Browser {
+    pub(super) fn note_capture_block(&mut self, message: &Value) {
+        if let Some(network) = &mut self.capture_network
+            && network.main_document(message)
+        {
+            network.navigation_error =
+                Some("Navigation was blocked outside the capture scope".into());
+        }
+    }
+
     pub(super) fn capture_response(&mut self, message: &Value) -> Option<Value> {
         let request = message.pointer("/params/request")?;
         if request["method"].as_str()? != "GET" {
@@ -32,6 +56,7 @@ impl Browser {
         let port = target.port?;
         let same_origin = network_origin(url) == self.capture_origin;
         let network = self.capture_network.as_mut()?;
+        let main_document = network.main_document(message);
         if network.requests >= 64
             || network.bytes >= 8 * 1024 * 1024
             || Instant::now() >= network.deadline
@@ -53,7 +78,7 @@ impl Browser {
         if same_origin && let Some(auth) = &self.authorization {
             headers.push(("authorization".into(), auth.clone()));
         }
-        let response = crate::native_http::capture_resource(
+        let response = match crate::native_http::capture_resource(
             crate::native_wire::Endpoint {
                 address: std::net::SocketAddr::new(network.address.ip(), port),
                 host: &target.host,
@@ -63,9 +88,26 @@ impl Browser {
             &target.path,
             &headers,
             network.deadline,
-        )
-        .ok()?;
-        network.bytes = network.bytes.saturating_add(response.response_wire.len());
+        ) {
+            Ok(response) => response,
+            Err(error) => {
+                if main_document {
+                    network.navigation_error = Some(error);
+                }
+                return None;
+            }
+        };
+        if main_document
+            && response.body.is_empty()
+            && (matches!(response.status, 204 | 205) || response.status >= 400)
+        {
+            network.navigation_error = Some(format!(
+                "HTTP {} returned an empty response body",
+                response.status
+            ));
+            return None;
+        }
+        network.bytes = network.bytes.saturating_add(response.wire_bytes);
         if network.bytes > 8 * 1024 * 1024 {
             return None;
         }
@@ -88,12 +130,6 @@ impl Browser {
             })
             .map(|(n, v)| json!({"name":n,"value":v}))
             .collect();
-        headers.extend(
-            response
-                .cookies
-                .into_iter()
-                .map(|v| json!({"name":"Set-Cookie","value":v})),
-        );
         headers.push(json!({"name":"Content-Length","value":response.body.len().to_string()}));
         Some(
             json!({"requestId":message["params"]["requestId"],"responseCode":response.status,"responseHeaders":headers,"body":crate::digest::base64_encode(&response.body)}),

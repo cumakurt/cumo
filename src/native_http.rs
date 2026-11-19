@@ -1185,12 +1185,19 @@ pub(crate) fn workflow_resource(
     workflow_request(endpoint, path, method, budget, active)
 }
 /// Read-only screenshot broker: caller pins peer and checks origin before each request.
+pub(crate) struct CaptureResponse {
+    pub status: u16,
+    pub headers: Vec<(String, String)>,
+    pub wire_bytes: usize,
+    pub body: Vec<u8>,
+}
+
 pub(crate) fn capture_resource(
     endpoint: crate::native_wire::Endpoint<'_>,
     path: &str,
     headers: &[(String, String)],
     deadline: Instant,
-) -> Result<WorkflowResponse, String> {
+) -> Result<CaptureResponse, String> {
     if !endpoint.is_unicast()
         || path.len() > 1024
         || !path.starts_with('/')
@@ -1234,22 +1241,30 @@ pub(crate) fn capture_resource(
         },
         &mut || Instant::now() < deadline,
     )?;
-    if !response.ambiguous_headers.is_empty()
-        || response
-            .headers
-            .get("content-encoding")
-            .is_some_and(|v| !v.eq_ignore_ascii_case("identity"))
+    // Preserve repeatable policy headers for Chromium. Keep rejecting
+    // ambiguous framing, redirects and any other ambiguous header.
+    if response.ambiguous_headers.iter().any(|name| {
+        !matches!(
+            name.as_str(),
+            "x-frame-options" | "content-security-policy" | "content-security-policy-report-only"
+        )
+    }) || response
+        .headers
+        .get("content-encoding")
+        .is_some_and(|v| !v.eq_ignore_ascii_case("identity"))
     {
         return Err("Unsupported screenshot response framing".into());
     }
-    Ok(WorkflowResponse {
-        request_wire: response.request_wire,
-        response_wire: response.response_wire,
-        collected_bytes: response.collected_bytes,
+    Ok(CaptureResponse {
+        wire_bytes: response.response_wire.len(),
         status: response.status,
-        headers: response.headers,
-        ambiguous: response.ambiguous_headers,
-        cookies: response.cookies,
+        headers: response
+            .headers
+            .into_iter()
+            .chain(response.raw_headers.into_iter().filter(|(name, _)| {
+                name == "set-cookie" || response.ambiguous_headers.contains(name)
+            }))
+            .collect(),
         body: response.body,
     })
 }
