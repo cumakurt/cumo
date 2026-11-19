@@ -729,6 +729,18 @@ fn search_request(id: u32, query: Query, base: &str) -> Result<Vec<u8>, String> 
             equal("objectClass", b"msDS-PasswordSettings"),
             vec!["msDS-MinimumPasswordLength", "msDS-LockoutThreshold"],
         ),
+        Query::VisibleUsers => {
+            let mut filter = equal("objectCategory", b"person");
+            filter.extend(equal("objectClass", b"user"));
+            (2, tlv(0xa0, &filter), vec!["1.1"])
+        }
+        Query::VisibleComputers => (2, equal("objectCategory", b"computer"), vec!["1.1"]),
+        Query::VisibleGroups => (2, equal("objectClass", b"group"), vec!["1.1"]),
+        Query::VisibleGroupPolicies => (
+            2,
+            equal("objectClass", b"groupPolicyContainer"),
+            vec!["1.1"],
+        ),
     };
     let mut body = tlv(4, base.as_bytes());
     body.extend(integer(0x0a, scope));

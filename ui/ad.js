@@ -1,56 +1,164 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 'use strict';
-let adScanOpen=false;
-let adLastRefresh=0,adStatusFilter='all',adSeverityFilter='all';
+let adLastRefresh=0,adReportSelection='';
 let adData=null,adLoading=false,adWorkspace='',adMessage='',adBusy=false,adRequestGeneration=0;
 function currentAdReports(){return adWorkspace===detectionContext()?adData?.reports||[]:[];}
 function adText(en,turkish){return state.settings.language==='tr'?turkish:en;}
-async function refreshAd(force=false){if(adLoading||(!force&&Date.now()-adLastRefresh<5000))return;const workspace=detectionContext(),generation=adRequestGeneration;adLoading=true;try{const result=await api('/api/ad');if(generation===adRequestGeneration&&workspace===detectionContext()){const changed=JSON.stringify(adData)!==JSON.stringify(result);adData=result;adWorkspace=workspace;adLastRefresh=Date.now();if(changed&&(page==='tasks'||page==='analysis'))render();}}catch(error){if(generation===adRequestGeneration&&workspace===detectionContext()){adMessage=error.message;adLastRefresh=Date.now();}}finally{if(generation===adRequestGeneration)adLoading=false;}}
+async function refreshAd(force=false){
+ if(adLoading||(!force&&Date.now()-adLastRefresh<5000))return;
+ const workspace=detectionContext(),generation=adRequestGeneration;
+ adLoading=true;
+ try{
+  const result=await api('/api/ad');
+  if(generation!==adRequestGeneration||workspace!==detectionContext())return;
+  const changed=adWorkspace!==workspace||JSON.stringify(adData)!==JSON.stringify(result);
+  adData=result;adWorkspace=workspace;
+  if(changed&&(page==='active-directory'||page==='analysis'))render();
+ }catch(error){
+  if(generation!==adRequestGeneration||workspace!==detectionContext())return;
+  adMessage=error.message;
+  if(page==='active-directory'||page==='analysis')render();
+ }finally{
+  if(generation===adRequestGeneration){adLoading=false;adLastRefresh=Date.now();}
+ }
+}
 function adStatus(status){return {confirmed_misconfiguration:adText('Confirmed misconfiguration','Doğrulanmış yanlış yapılandırma'),risk_indicator:adText('Risk indicator','Risk göstergesi'),not_assessed:adText('Not assessed','Denetlenemedi')}[status]||status;}
 function adScanView(){
- if(adWorkspace!==detectionContext()){adData=null;adWorkspace=detectionContext();adMessage='';}
- if(!adData&&!adLoading&&Date.now()-adLastRefresh>=5000)refreshAd().then(()=>{if(page==='tasks'&&!document.activeElement?.closest('#ad-form'))render();});
- return `<details class="panel space-top" id="ad-scan-section" ${adScanOpen?'open':''}><summary class="panel-header">${adText('Active Directory scan','Active Directory taraması')}</summary><div class="panel-body"><p><button class="button" data-ad-analysis-action="open">${adText('Analyze AD findings','AD bulgularını analiz et')}</button></p>`+`<div class="notice">${icon('shield')}<span>${adText('Use only in authorized AD environments. Discovered controller addresses must match the DC IP allowlist. No password guessing, ticket requests, directory changes or remote execution are performed.','Yalnızca yetkili olduğunuz AD ortamlarında kullanın. Keşfedilen DC adresleri IP izin listesine uymalıdır. Parola denemesi, ticket isteği, dizin değişikliği veya uzaktan kod çalıştırma yapılmaz.')}</span></div><section class="panel"><div class="panel-header"><h2>${adText('Discover AD and other services in an IP/subnet','IP/subnet içinde AD ve diğer servisleri keşfet')}</h2></div><div class="panel-body"><form id="ad-subnet-form"><div class="field"><label for="ad-subnet">${adText('IP addresses, CIDRs or ranges · maximum 4096 targets per task','IP, CIDR veya aralık · görev başına en fazla 4096 hedef')}</label><textarea id="ad-subnet" name="targets" required rows="2" placeholder="192.0.2.0/24"></textarea></div><div class="field"><label for="ad-subnet-exclusions">${adText('Excluded IPs/networks','Hariç IP/ağlar')}</label><textarea id="ad-subnet-exclusions" name="exclusions" rows="2"></textarea></div><div class="field"><label for="ad-subnet-ports">${adText('TCP ports · blank uses AD and common service ports','TCP portları · boşsa AD ve yaygın servis portları')}</label><input id="ad-subnet-ports" name="ports" placeholder="22,53,80,88,135,139,389,443,445,464,636,1433,3268,3269,3389,5985,5986,8080,8443"></div><label class="check-row"><input type="checkbox" name="authorized" required>${adText('I am authorized to scan every included IP.','Kapsamdaki tüm IP adreslerini taramaya yetkiliyim.')}</label><button class="button primary space-top" type="submit">${adText('Queue subnet discovery','Subnet keşfini kuyruğa ekle')}</button><p role="status" aria-live="polite">${esc(adMessage)}</p></form><p>${adText('Every selected IP is checked without an ICMP liveness gate. AD candidates are processed in batches and accumulated in one report. Other services and findings remain in Assets and Analysis. No credentials are used automatically.','Seçili her IP, ICMP canlılık şartı aranmadan kontrol edilir. AD adayları partiler halinde işlenip tek raporda birleştirilir. Diğer servisler ve bulgular Varlıklar ve Analiz ekranlarında kalır. Otomatik kimlik bilgisi kullanılmaz.')}</p>${(adData?.discoveries||[]).map(j=>`<p><strong>${esc(adJobStatus(j.status))}</strong> · ${esc(j.scope)} · ${j.processed}/${j.total} ${adText('AD candidates','AD adayı')} · ${adText('Network scan','Ağ taraması')}: ${esc(j.scan_status||'—')}<br>${esc(j.error||'')} <a href="#tasks">${adText('View scan task','Tarama görevini gör')}</a></p>`).join('')}</div></section><details class="panel space-top"><summary class="panel-header">${adText('Domain/DC discovery and credentialed configuration assessment','Domain/DC keşfi ve kimlik doğrulamalı yapılandırma denetimi')}</summary><div class="panel-body"><form id="ad-form"><div class="field"><label for="ad-domains">${adText('Authorized domains · one per line','Yetkili domainler · her satıra bir tane')}</label><textarea id="ad-domains" name="domains" rows="2" placeholder="example.test"></textarea></div><div class="field"><label for="ad-controllers">${adText('Explicit controllers · IP and optional certificate hostname, one per line','Açık DC listesi · IP ve isteğe bağlı sertifika sunucu adı, her satıra bir tane')}</label><textarea id="ad-controllers" name="controllers" rows="2" placeholder="192.0.2.10 dc.example.test"></textarea></div><div class="field"><label for="ad-scope">${adText('DC IP/network allowlist · required','DC IP/ağ izin listesi · zorunlu')}</label><textarea id="ad-scope" name="scope" required rows="2" placeholder="192.0.2.0/24"></textarea></div><div class="field"><label for="ad-dns">${adText('Authorized DNS resolver IP · required for domain discovery','Yetkili DNS çözümleyici IP · domain keşfinde zorunlu')}</label><input id="ad-dns" name="dns" placeholder="192.0.2.53"><small>${adText('This explicit resolver receives only DNS queries. DC connections still require the separate IP allowlist.','Bu açık çözümleyiciye yalnızca DNS sorguları gönderilir. DC bağlantıları için ayrıca IP izin listesi gereklidir.')}</small></div><div class="field"><label for="ad-ca">${adText('Optional enterprise CA certificates · PEM','İsteğe bağlı kurumsal CA sertifikaları · PEM')}</label><textarea id="ad-ca" name="ca_certificate" rows="3" maxlength="65536" placeholder="-----BEGIN CERTIFICATE-----"></textarea><small>${adText('Public CA certificates only, maximum 8. Used for this assessment without changing system trust.','Yalnızca açık CA sertifikaları, en fazla 8 adet. Sistem güven deposu değişmeden bu denetimde kullanılır.')}</small></div><details data-view-key="ad-credentials"><summary>${adText('Optional authorized LDAP credentials','İsteğe bağlı yetkili LDAP kimlik bilgileri')}</summary><p>${adText('Use a dedicated directory read account. Simple bind occurs only over verified LDAPS or StartTLS; no password retry after a rejected bind. Leave empty for discovery and anonymous RootDSE only. Credentials are not saved.','Özel bir dizin okuma hesabı kullanın. Simple bind yalnızca doğrulanmış LDAPS veya StartTLS üzerinden yapılır; reddedilen bind sonrasında parola tekrar denenmez. Yalnızca keşif ve anonim RootDSE için boş bırakın. Kimlik bilgileri kaydedilmez.')}</p><div class="field"><label for="ad-user">${adText('LDAP bind identity · UPN or DN','LDAP bind kimliği · UPN veya DN')}</label><input id="ad-user" name="username" autocomplete="off" maxlength="512"></div><div class="field"><label for="ad-password">${adText('Password · current assessment only','Parola · yalnızca geçerli denetim')}</label><input id="ad-password" name="password" type="password" autocomplete="new-password" maxlength="1024"></div></details><label class="check-row"><input name="authorized" type="checkbox" required>${adText('I am authorized to assess these domains, controllers and the DNS resolver.','Bu domainleri, DC adreslerini ve DNS çözümleyiciyi denetlemeye yetkiliyim.')}</label><button class="button primary space-top" type="submit" ${adBusy?'disabled':''}>${adText('Run read-only assessment','Salt okunur denetimi çalıştır')}</button><p role="status" aria-live="polite">${esc(adMessage)}</p></form></div></details>
- </div></details>`;
+ const workspace=detectionContext();
+ if((!adData||adWorkspace!==workspace)&&!adLoading)refreshAd();
+ return heading('Active Directory scan','Assess domain controllers, discover directory services and review saved AD reports.',
+  '<button type="button" class="button" data-ad-analysis-action="open">'+adText('Analyze AD findings','AD bulgularını analiz et')+'</button>')+
+  `<section class="panel"><div class="panel-header"><h2>${adText('Domain controller assessment','Etki alanı denetleyicisi değerlendirmesi')}</h2></div>
+  <form id="ad-form" class="panel-body">
+   <p>${adText('Enter a DC IP and a directory read account. Leave both credentials empty for unauthenticated discovery.','DC IP adresini ve bir dizin okuma hesabını girin. Kimlik doğrulamasız keşif için iki kimlik bilgisi alanını da boş bırakın.')}</p>
+   <div class="field"><label for="ad-dc-ip">${adText('DC IP address','DC IP adresi')}</label><input id="ad-dc-ip" name="dc_ip" placeholder="192.0.2.10" maxlength="45" spellcheck="false"></div>
+   <div class="field-row">
+    <div class="field"><label for="ad-user">${adText('Username (LDAP UPN or DN)','Kullanıcı adı (LDAP UPN veya DN)')}</label><input id="ad-user" name="username" autocomplete="off" maxlength="512" spellcheck="false"></div>
+    <div class="field"><label for="ad-password">${adText('Password','Parola')}</label><input id="ad-password" name="password" type="password" autocomplete="new-password" maxlength="1024"></div>
+   </div>
+   <details data-view-key="ad-tls"><summary>${adText('TLS certificate settings','TLS sertifika ayarları')}</summary>
+    <p>${adText('LDAP credentials are sent only over verified TLS. Supply the certificate DNS name when it identifies the DC by hostname, and add the public enterprise CA for a private trust chain.','LDAP kimlik bilgileri yalnızca doğrulanmış TLS üzerinden gönderilir. Sertifika DC’yi DNS adıyla tanımlıyorsa bu adı, özel güven zinciri kullanılıyorsa kurumsal CA’nın açık sertifikasını girin.')}</p>
+    <div class="field"><label for="ad-dc-hostname">${adText('DC certificate DNS name','DC sertifikasının DNS adı')}</label><input id="ad-dc-hostname" name="hostname" placeholder="dc.example.test" maxlength="253" spellcheck="false"></div>
+    <div class="field"><label for="ad-ca">${adText('Enterprise CA certificates (PEM)','Kurumsal CA sertifikaları (PEM)')}</label><textarea id="ad-ca" name="ca_certificate" rows="3" maxlength="65536"></textarea></div>
+   </details>
+   <details data-view-key="ad-discovery-options"><summary>${adText('Domain discovery and additional controllers','Domain keşfi ve ek denetleyiciler')}</summary>
+    <div class="field"><label for="ad-domains">${adText('Authorized domains, one per line','Yetkili domainler, her satıra bir tane')}</label><textarea id="ad-domains" name="domains" rows="2" placeholder="example.test"></textarea></div>
+    <div class="field"><label for="ad-controllers">${adText('Additional controllers (IP and optional certificate DNS name per line)','Ek denetleyiciler (her satıra IP ve isteğe bağlı sertifika DNS adı)')}</label><textarea id="ad-controllers" name="controllers" rows="2" placeholder="192.0.2.11 dc2.example.test"></textarea></div>
+    <div class="field"><label for="ad-scope">${adText('DC IP/network allowlist (required for domain discovery)','DC IP/ağ izin listesi (domain keşfinde zorunlu)')}</label><textarea id="ad-scope" name="scope" rows="2" placeholder="192.0.2.0/24"></textarea></div>
+    <div class="field"><label for="ad-dns">${adText('Authorized DNS resolver IP','Yetkili DNS çözümleyici IP adresi')}</label><input id="ad-dns" name="dns" maxlength="45" placeholder="192.0.2.53"></div>
+   </details>
+   <label class="checkbox-label"><input name="directory_inventory" type="checkbox">${adText('Count visible users, computers, groups, and group policies','Görünür kullanıcı, bilgisayar, grup ve grup ilkelerini say')}</label>
+   <label class="checkbox-label"><input name="authorized" type="checkbox" required>${adText('I am authorized to assess these targets.','Bu hedefleri denetlemeye yetkiliyim.')}</label>
+   <button class="button primary space-top" type="submit" ${adBusy?'disabled':''}>${adText('Run read-only assessment','Salt okunur denetimi çalıştır')}</button>
+  </form></section>${adSubnetPanel(workspace)}
+  <p role="status" id="ad-status" aria-live="polite">${esc(adMessage||(!adData&&adLoading?adText('Loading AD reports…','AD raporları yükleniyor…'):''))}</p>${adReportsPanel()}`;
+}
+function adSubnetPanel(workspace){
+ const discoveries=adWorkspace===workspace?adData?.discoveries||[]:[];
+ return `<details class="panel space-top" data-view-key="ad-subnet-discovery" ${discoveries.some(j=>!['completed','failed','blocked_policy'].includes(j.status))?'open':''}>
+  <summary class="panel-header">${adText('IP/subnet discovery','IP/subnet keşfi')}</summary><div class="panel-body">
+   <form id="ad-subnet-form">
+    <div class="field"><label for="ad-subnet">${adText('IP addresses, CIDRs or ranges (up to 4096 targets)','IP, CIDR veya aralık (en fazla 4096 hedef)')}</label><textarea id="ad-subnet" name="targets" required rows="2" placeholder="192.0.2.0/24"></textarea></div>
+    <div class="field"><label for="ad-subnet-exclusions">${adText('Excluded IPs/networks','Hariç IP/ağlar')}</label><textarea id="ad-subnet-exclusions" name="exclusions" rows="2"></textarea></div>
+    <div class="field"><label for="ad-subnet-ports">${adText('TCP ports (blank uses AD and common service ports)','TCP portları (boşsa AD ve yaygın servis portları)')}</label><input id="ad-subnet-ports" name="ports" placeholder="53,88,389,445,636,3268"></div>
+    <label class="checkbox-label"><input type="checkbox" name="authorized" required>${adText('I am authorized to scan every included IP.','Kapsamdaki tüm IP adreslerini taramaya yetkiliyim.')}</label>
+    <button class="button primary space-top" type="submit" ${adBusy?'disabled':''}>${adText('Queue subnet discovery','Subnet keşfini kuyruğa ekle')}</button>
+   </form>
+   ${discoveries.map(j=>`<p><strong>${esc(adJobStatus(j.status))}</strong> · ${esc(j.scope)} · ${j.processed}/${j.total} ${adText('AD candidates','AD adayı')} · ${esc(j.scan_status||'—')}<br>${esc(j.error||'')} <button type="button" class="text-link" data-action="task-detail" data-id="${attr(j.task_id)}">${adText('View scan task','Tarama görevini gör')}</button></p>`).join('')}
+  </div></details>`;
+}
+function adAssessmentRequest(fields){
+ const lines=value=>String(value||'').split(/\r?\n/).map(s=>s.trim()).filter(Boolean);
+ const controllers=lines(fields.get('controllers')).map(line=>{
+  const [address,hostname='',...extra]=line.split(/\s+/);
+  if(extra.length)throw new Error(adText('Use one IP and optional certificate DNS name per line.','Her satırda bir IP ve isteğe bağlı sertifika DNS adı kullanın.'));
+  return {address,hostname};
+ });
+ const address=fields.get('dc_ip').trim(),hostname=fields.get('hostname').trim();
+ if(hostname&&!address)throw new Error(adText('Enter the DC IP for this certificate DNS name.','Bu sertifika DNS adı için DC IP adresini girin.'));
+ if(address)controllers.unshift({address,hostname});
+ const domains=lines(fields.get('domains')),scope=fields.get('scope').trim();
+ if(!domains.length&&!controllers.length)throw new Error(adText('Enter a DC IP or an authorized domain.','DC IP adresini veya yetkili bir domain girin.'));
+ if(domains.length&&!scope)throw new Error(adText('Domain discovery requires a DC IP/network allowlist.','Domain keşfi için DC IP/ağ izin listesi gereklidir.'));
+ return {authorized:fields.has('authorized'),domains,controllers,
+  allowed_networks:scope||controllers.map(dc=>dc.address).join('\n'),dns_server:fields.get('dns').trim()||null,
+  username:fields.get('username'),password:fields.get('password'),ca_certificate:fields.get('ca_certificate'),
+  directory_inventory:fields.has('directory_inventory')};
 }
 document.addEventListener('submit',async event=>{
- if(event.target.id==='ad-subnet-form'){event.preventDefault();const form=event.target;const workspace=detectionContext();const button=form.querySelector('button[type="submit"]');button.disabled=true;try{const result=await api('/api/ad/discover',{authorized:form.elements.authorized.checked,targets:form.elements.targets.value,exclusions:form.elements.exclusions.value,ports:form.elements.ports.value});if(workspace===detectionContext()){adMessage=adText('Discovery queued: ','Keşif kuyruğa alındı: ')+result.id;await refreshAd(true);await refresh();}}catch(error){if(workspace===detectionContext())adMessage=error.message;}finally{button.disabled=false;document.activeElement?.blur();if(page==='tasks')render();}return;}
- if(event.target.id!=='ad-form')return;event.preventDefault();if(adBusy)return;
- const form=event.target,workspace=detectionContext();
- const lines=s=>s.split(/\r?\n/).map(s=>s.trim()).filter(Boolean);
- let body;try{body={authorized:form.elements.authorized.checked,domains:lines(form.elements.domains.value),controllers:lines(form.elements.controllers.value).map(line=>{const parts=line.split(/\s+/);if(parts.length>2)throw new Error('Use IP and optional certificate hostname');return {address:parts[0],hostname:parts[1]||''};}),allowed_networks:form.elements.scope.value,dns_server:form.elements.dns.value.trim()||null,username:form.elements.username.value,password:form.elements.password.value,ca_certificate:form.elements.ca_certificate.value};}catch(error){adMessage=error.message;form.querySelector('[role="status"]').textContent=adMessage;return;}
- adBusy=true;adMessage=adText('Assessment running; maximum 90 seconds.','Denetim çalışıyor; en fazla 90 saniye.');form.querySelector('[role="status"]').textContent=adMessage;form.querySelector('button[type="submit"]').disabled=true;
- try{await api('/api/ad/assess',body,120000);if(workspace===detectionContext()){await refreshAd(true);adMessage=adText('Read-only assessment completed.','Salt okunur denetim tamamlandı.');}}
- catch(error){if(workspace===detectionContext())adMessage=error.message;}
- finally{body.password='';body.username='';if(form.elements.password)form.elements.password.value='';if(form.elements.username)form.elements.username.value='';adBusy=false;if(page==='tasks'){document.activeElement?.blur();render();}}
+ const form=event.target,direct=form.id==='ad-form';
+ if(!direct&&form.id!=='ad-subnet-form')return;
+ event.preventDefault();
+ if(adBusy)return;
+ const generation=adRequestGeneration,workspace=detectionContext(),fields=new FormData(form);
+ const current=()=>generation===adRequestGeneration&&workspace===detectionContext();
+ const announce=message=>{
+  if(!current())return;
+  adMessage=message;
+  const status=document.getElementById('ad-status');
+  if(status&&page==='active-directory')status.textContent=message;
+ };
+ let body;
+ try{body=direct?adAssessmentRequest(fields):{authorized:fields.has('authorized'),targets:fields.get('targets'),exclusions:fields.get('exclusions'),ports:fields.get('ports')};}
+ catch(error){announce(error.message);return;}
+ fields.delete('password');fields.delete('username');
+ adBusy=true;
+ form.querySelector('[type=submit]').disabled=true;
+ if(direct){form.elements.password.value='';form.elements.username.value='';}
+ announce(direct?adText('Assessment running…','Denetim çalışıyor…'):adText('Queuing discovery…','Keşif kuyruğa alınıyor…'));
+ try{
+  const endpoint=direct?'/api/ad/assess':'/api/ad/discover';
+  const pending=api(endpoint,body,120000);
+  if(direct){body.password='';body.username='';}
+  const result=await pending;
+  if(!current())return;
+  if(direct){
+   adReportSelection=result.id;adHistoryPage=0;
+   adWorkspace=workspace;
+   adData={...adData,reports:[...(adData?.reports||[]).filter(report=>report.id!==result.id),result].slice(-10)};
+   announce(adText('Read-only assessment completed.','Salt okunur denetim tamamlandı.'));
+  }else{
+   announce(adText('Discovery queued.','Keşif kuyruğa alındı.'));
+   await refresh();
+  }
+  await refreshAd(true);
+ }catch(error){announce(error.message);}
+ finally{
+  if(current()){
+   adBusy=false;
+   form.querySelector('[type=submit]').disabled=false;
+   if(page==='active-directory'){if(form.contains(document.activeElement))document.activeElement.blur();render();}
+  }
+ }
 });
-document.addEventListener('click',event=>{const el=event.target.closest('[data-ad-export]');if(!el?.dataset?.adExport)return;const report=adData?.reports.find(r=>r.id===el.dataset.adExport);if(!report)return;const url=URL.createObjectURL(new Blob([JSON.stringify(report,null,2)],{type:'application/json'}));const a=document.createElement('a');a.href=url;a.download=`cumo-ad-${report.id}.json`;a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);});
 
-function adFindingsHtml(report){
- const findings=report.findings.filter(f=>(adStatusFilter==='all'||f.status===adStatusFilter)&&(adSeverityFilter==='all'||f.severity===adSeverityFilter));
- const groups=new Map();for(const f of findings){const key=f.controller||f.domain||adText('Discovery','Keşif');if(!groups.has(key))groups.set(key,[]);groups.get(key).push(f);}
- return Array.from(groups,([key,items])=>`<details class="space-top"><summary><strong>${esc(key)}</strong> · ${items.length} ${adText('control results','kontrol sonucu')}</summary>${adFindingList(items)}</details>`).join('');
-}
 function adFindingList(findings){
  return findings.map(f=>`<details class="ad-finding space-top" data-view-key="${attr(JSON.stringify(['ad-finding',f.reportId||'',f.controller,f.check_id,f.affected_object,f.index??0]))}"><summary><span class="ad-finding-title">${badge(f.severity)}<strong>${esc(f.title)}</strong></span><span class="ad-finding-status">${esc(adStatus(f.status))}</span></summary><div class="ad-finding-body"><p>${esc(f.description)}</p><dl class="ad-finding-context"><div><dt>Domain / DC</dt><dd>${esc(f.domain||'—')} · ${esc(f.controller||'—')}</dd></div><div><dt>${adText('Affected object','Etkilenen nesne')}</dt><dd>${esc(f.affected_object||'—')}</dd></div><div><dt>${adText('Severity rationale','Önem gerekçesi')}</dt><dd>${esc(f.severity_reason||'—')}</dd></div><div><dt>${adText('Read-only check','Salt okunur kontrol')}</dt><dd>${esc(f.readonly_check||'—')}</dd></div></dl><section class="ad-evidence"><h3>${adText('Observed evidence','Gözlenen kanıt')}</h3><pre>${esc(f.evidence)}</pre></section><div class="ad-finding-guidance"><section><h3>${adText('Impact','Etki')}</h3><p>${esc(f.impact||'—')}</p></section><section class="ad-remediation"><h3>${adText('Remediation','Düzeltme')}</h3><p>${esc(f.remediation||'—')}</p></section></div></div></details>`).join('');
 }
-document.addEventListener('change',event=>{if(event.target.id==='ad-status-filter'){adStatusFilter=event.target.value;render();}if(event.target.id==='ad-severity-filter'){adSeverityFilter=event.target.value;render();}});
-
-function adControllerHtml(dc,reportId,index){
+function adControllerHtml(dc,reportId,index,policy=''){
  const checks=Object.entries(dc.checks||{});
- const coverage=Object.entries(dc.coverage||{}).map(([name,c])=>`<p>${esc(name)}: ${Number(c.entries)||0} ${adText('entries','kayıt')} · ${Number(c.pages)||0} ${adText('pages','sayfa')} · ${Number(c.range_requests)||0} ${adText('membership continuations','üyelik devam sorgusu')} · ${Number(c.response_bytes)||0} B · ${esc(c.limit_reason||adText('complete','tamamlandı'))}</p>`).join('');
- return `<details open class="space-top"><summary><strong>${esc(dc.hostname||dc.address)}</strong> · ${esc(dc.domain)} · ${esc(dc.directory_type||'ldap_unconfirmed')}</summary><p>${adText('Forest','Forest')}: ${esc(dc.forest||'—')} · IP ${esc(dc.address)}</p>${Object.entries(dc.services||{}).map(([name,status])=>`<p>${esc(name)}: ${esc(status)}</p>`).join('')}<p>${adText('Directory searches completed','Tamamlanan dizin sorguları')}: ${checks.filter(([,status])=>status==='search_completed').length}/${checks.length||7}. ${adText('A completed search does not prove every object is visible or every policy is compliant.','Tamamlanan sorgu, tüm nesnelerin görünür olduğunu veya tüm politikaların uygun olduğunu kanıtlamaz.')}</p>${coverage}${checks.map(([name,status])=>`<p>${esc(name)}: ${esc({search_completed:adText('Search completed','Sorgu tamamlandı'),search_incomplete:adText('Partial search','Eksik sorgu'),not_assessed:adText('Not assessed','Denetlenemedi')}[status]||status)}</p>`).join('')}<button type="button" class="button" data-ad-controller="${index}" data-ad-report="${attr(reportId)}">${adText('Assess this controller','Bu DC için denetim aç')}</button><details><summary>RootDSE</summary><pre>${esc(JSON.stringify(dc.root_dse,null,2))}</pre></details></details>`;
+ const coverage=Object.entries(dc.coverage||{}).map(([name,c])=>`<p>${esc(name)}: ${Number(c.entries)||0} ${adText('entries','kayıt')} · ${Number(c.pages)||0} ${adText('pages','sayfa')} · ${Number(c.range_requests)||0} ${adText('membership continuations','üyelik devam sorgusu')} · ${Number(c.response_bytes)||0} B · ${esc(c.limit_reason||(c.complete?adText('complete','tamamlandı'):adText('partial','kısmi')))}</p>`).join('');
+ return `<details class="space-top" data-view-key="${attr(JSON.stringify(['ad-report-dc',reportId,dc.address]))}"><summary><strong>${esc(dc.hostname||dc.address)}</strong> · ${esc(dc.domain)} · ${esc(dc.directory_type||'ldap_unconfirmed')}</summary><p>${adText('Forest','Forest')}: ${esc(dc.forest||'—')} · IP ${esc(dc.address)}</p>${Object.entries(dc.services||{}).map(([name,status])=>`<p>${esc(name)}: ${esc(status)}</p>`).join('')}<p>${adText('Directory searches completed','Tamamlanan dizin sorguları')}: ${checks.filter(([,status])=>status==='search_completed').length}/${checks.length||7}. ${adText('A completed search does not prove every object is visible or every policy is compliant.','Tamamlanan sorgu, tüm nesnelerin görünür olduğunu veya tüm politikaların uygun olduğunu kanıtlamaz.')}</p>${coverage}${checks.map(([name,status])=>`<p>${esc(name)}: ${esc({search_completed:adText('Search completed','Sorgu tamamlandı'),search_incomplete:adText('Partial search','Eksik sorgu'),not_assessed:adText('Not assessed','Denetlenemedi')}[status]||status)}</p>`).join('')}${policy}<button type="button" class="button" data-ad-controller="${index}" data-ad-report="${attr(reportId)}">${adText('Assess this controller','Bu DC için denetim aç')}</button><details><summary>RootDSE</summary><pre>${esc(JSON.stringify(dc.root_dse,null,2))}</pre></details></details>`;
+}
+function adInventoryHtml(dc){
+ const categories=[['VisibleUsers','Users','Kullanıcılar'],['VisibleComputers','Computers','Bilgisayarlar'],
+  ['VisibleGroups','Groups','Gruplar'],['VisibleGroupPolicies','Group policies','Grup ilkeleri']];
+ if(!categories.some(([key])=>Object.hasOwn(dc.checks||{},key)))return '';
+ return `<h3>${adText('Visible directory objects','Görünür dizin nesneleri')}</h3><dl class="ad-finding-context">${categories.map(([key,en,tr])=>{
+  const result=dc.coverage?.[key],status=dc.checks?.[key];
+  const count=result?`${Number(result.entries)||0} · ${status==='search_completed'?adText('Completed search','Sorgu tamamlandı'):adText('Partial count','Kısmi sayı')}`:adText('Not assessed','Denetlenemedi');
+  return `<div><dt>${adText(en,tr)}</dt><dd>${count}</dd></div>`;
+ }).join('')}</dl>`;
 }
 document.addEventListener('click',event=>{
  const button=event.target.closest('[data-ad-controller]');if(!button)return;
  const report=currentAdReports().find(r=>r.id===button.dataset.adReport);
  const dc=report?.controllers[Number(button.dataset.adController)];if(!dc)return;
  const form=document.getElementById('ad-form');if(!form)return;
- form.closest('details').open=true;
- form.elements.controllers.value=[dc.address,dc.hostname].filter(Boolean).join(' ');
- form.elements.scope.value=dc.address;form.elements.domains.value='';form.elements.dns.value='';
+ form.elements.dc_ip.value=dc.address;
+ form.elements.hostname.value='';
+ for(const name of ['controllers','scope','domains','dns','username','password'])form.elements[name].value='';
  form.elements.authorized.checked=false;
- form.elements.username.closest('details').open=true;
  form.elements.username.focus();
 });
 
@@ -79,16 +187,125 @@ function buildAdOverview(reports,{status='all',severity='all'}={}){
   verifiedControllers:controllers.filter(dc=>dc.directory_type==='active_directory').length,
   queriesCompleted:controllers.reduce((n,dc)=>n+Object.values(dc.checks||{}).filter(v=>v==='search_completed').length,0)};
 }
-function adOverviewHtml(reports){
- const model=buildAdOverview(reports,{status:adStatusFilter,severity:adSeverityFilter});
- const metrics=[[adText('Verified DCs','Doğrulanmış DC'),model.verifiedControllers],[adText('Confirmed misconfigurations','Doğrulanmış yanlış yapılandırma'),model.confirmed],[adText('Risk indicators','Risk göstergesi'),model.indicators],[adText('Unassessed controls','Denetlenemeyen kontrol'),model.unassessed]];
- const reportButton=id=>`<button type="button" class="button" data-ad-open-report="${attr(id)}">${adText('View evidence','Kanıtı görüntüle')}</button>`;
- return `<section class="panel space-top ad-overview"><div class="panel-header"><div><h2>${adText('DC discovery and security summary','DC keşfi ve güvenlik özeti')}</h2><p>${adText('Latest report per controller IP. Historical reports remain below; a missing finding does not prove remediation.','Her DC IP adresinin son raporu. Geçmiş raporlar aşağıda korunur; bulgunun yokluğu giderildiğini kanıtlamaz.')}</p></div></div><div class="panel-body"><div class="analysis-metrics" role="list">${metrics.map(([label,value])=>`<div class="analysis-metric-card" role="listitem"><span class="analysis-metric-label">${esc(label)}</span><strong class="mono analysis-metric-value">${value}</strong></div>`).join('')}</div><p>${adText('Domains','Domainler')}: ${esc(model.domains.join(', ')||'—')} · ${adText('Completed directory searches','Tamamlanan dizin sorguları')}: ${model.queriesCompleted}</p>${!model.controllers.length?`<p>${adText('No controller evidence yet. Start IP/subnet discovery or an explicit DC assessment.','Henüz DC kanıtı yok. IP/subnet keşfi veya açık DC denetimi başlatın.')}</p>`:''}${model.controllers.map(dc=>`<details class="space-top"><summary>${esc(dc.hostname||dc.address)} · ${esc(dc.domain||dc.directory_type)} · ${date(dc.observedAt)}</summary><p>${esc(dc.address)} · ${adText('Identity evidence','Kimlik kanıtı')}: ${esc(dc.services?.root_dse_source||'—')}</p><p>LDAPS: ${esc(dc.services?.ldaps_verified||'not_assessed')} · StartTLS: ${esc(dc.services?.starttls_verified||'not_assessed')} · SMB: ${esc(dc.services?.smb_signing||'not_assessed')}</p><p>${adText('Initial synchronization completed','İlk senkronizasyon tamamlandı')}: ${esc(dc.services?.directory_synchronized||'—')} · ${adText('Global Catalog ready','Global Catalog hazır')}: ${esc(dc.services?.global_catalog_ready||'—')}</p>${dc.truncated?`<p>${adText('This report reached a collection limit.','Bu raporda veri toplama sınırına ulaşıldı.')}</p>`:''}${reportButton(dc.reportId)}</details>`).join('')}</div></section><section class="panel space-top"><div class="panel-header"><h2>${adText('Priority AD findings','Öncelikli AD bulguları')}</h2></div><div class="panel-body"><p>${adText('Severity and status filters apply to this list. Up to eight findings from the latest controller reports, ordered by severity.','Önem ve durum filtreleri bu listeye uygulanır. Son DC raporlarından önem sırasıyla en fazla sekiz bulgu.')}</p>${model.priorities.slice(0,8).map(f=>`<details class="space-top"><summary>${badge(f.severity)} ${esc(f.title)} · ${esc(f.controller)}</summary><p>${esc(adStatus(f.status))} · ${date(f.observedAt)}</p><p>${esc(f.evidence)}</p><p><strong>${adText('Remediation','Düzeltme')}:</strong> ${esc(f.remediation)}</p>${reportButton(f.reportId)}</details>`).join('')||`<p>${adText('No recorded risks match this selection. Unassessed controls remain unknown.','Bu seçimde kayıtlı risk bulgusu yok. Denetlenemeyen kontrollerin durumu bilinmiyor.')}</p>`}</div></section>`;
+const adExportFormats=[
+ ['technical-html','Technical HTML','Teknik HTML'],['executive-html','Executive HTML','Yönetici özeti HTML'],
+ ['technical-pdf','Technical PDF','Teknik PDF'],['executive-pdf','Executive PDF','Yönetici özeti PDF'],
+ ['technical-docx','Technical DOCX','Teknik DOCX'],['executive-docx','Executive DOCX','Yönetici özeti DOCX'],
+ ['json','JSON','JSON'],['csv','CSV','CSV'],['jsonl','JSONL','JSONL'],['cef','CEF','CEF'],['xml','XML','XML'],
+];
+function adPolicyFields(){
+ return [
+  ['minimum_length',adText('Minimum password length','Asgari parola uzunluğu')],
+  ['history_length',adText('Password history length','Parola geçmişi uzunluğu')],
+  ['lockout_threshold',adText('Account lockout threshold','Hesap kilitleme eşiği')],
+  ['maximum_age_seconds',adText('Maximum password age (seconds)','Azami parola yaşı (saniye)')],
+  ['lockout_duration_seconds',adText('Account lockout duration (seconds)','Hesap kilidi süresi (saniye)')],
+  ['machine_account_quota',adText('Machine account quota','Makine hesabı kotası')],
+ ];
 }
+function adPolicyHtml(dc,report,reports){
+ if(!dc.password_policy)return '';
+ const comparable=reports
+  .filter(other=>other.created_at<report.created_at&&other.scope===report.scope&&!other.truncated)
+  .sort((a,b)=>b.created_at-a.created_at)
+  .map(other=>({other,dc:other.controllers.find(previous=>previous.address===dc.address&&previous.domain===dc.domain&&previous.checks?.Policy==='search_completed'&&previous.password_policy)}))
+  .find(pair=>pair.dc);
+ const previous=!report.truncated&&dc.checks?.Policy==='search_completed'?comparable:null;
+ return `<h3>${adText('Recorded domain password policy','Kayıtlı domain parola ilkesi')}</h3>
+  <dl class="ad-finding-context">${adPolicyFields().filter(([key])=>dc.password_policy[key]!=null).map(([key,label])=>{
+    const current=dc.password_policy[key],before=previous?.dc.password_policy[key];
+    return `<div><dt>${esc(label)}</dt><dd>${esc(current)}${before!=null&&before!==current?` <small>${adText('Previous value','Önceki değer')} ${esc(before)} · ${date(previous.other.created_at)}</small>`:''}</dd></div>`;
+  }).join('')}</dl>`;
+}
+function adReportsPanel(){
+ const reports=currentAdReports().slice().sort((a,b)=>b.created_at-a.created_at||String(b.id).localeCompare(String(a.id)));
+ const report=reports.find(r=>r.id===adReportSelection)||reports[0];
+ if(!report)return '<section class="panel space-top">'+empty('reports',adText('No saved AD reports','Kayıtlı AD raporu yok'),adText('Run an assessment or IP/subnet discovery to collect evidence.','Kanıt toplamak için bir denetim veya IP/subnet keşfi çalıştırın.'))+'</section>';
+ const model=buildAdOverview(reports);
+ const counts=[
+  [adText('Verified DCs','Doğrulanmış DC'),model.verifiedControllers],
+  [adText('Confirmed misconfigurations','Doğrulanmış yanlış yapılandırma'),model.confirmed],
+  [adText('Risk indicators','Risk göstergesi'),model.indicators],
+  [adText('Unassessed controls','Denetlenemeyen kontrol'),model.unassessed],
+ ];
+ const controllers=report.controllers||[],findings=report.findings||[];
+ const pageCount=Math.max(1,Math.ceil(controllers.length/25));
+ adHistoryPage=Math.min(adHistoryPage,pageCount-1);
+ return `<section class="panel space-top" id="ad-history"><div class="panel-header"><div><h2>${adText('AD reports','AD raporları')}</h2><p>${adText('Summary from the latest report for each controller.','Her denetleyicinin son raporundan özet.')}</p></div></div>
+  <div class="panel-body">
+   <div class="analysis-metrics">${counts.map(([label,value])=>`<div class="analysis-metric-card"><span>${esc(label)}</span><strong class="analysis-metric-value">${value}</strong></div>`).join('')}</div>
+   ${model.priorities.length?`<details class="space-top" data-view-key="ad-latest-priorities"><summary>${adText('Priority findings from the latest controller reports','Denetleyicilerin son raporlarındaki öncelikli bulgular')}</summary>
+     ${model.priorities.slice(0,5).map(f=>`<button type="button" class="finding-row" data-ad-source-analysis="${attr(f.reportId)}">
+      ${badge(f.severity)}<span>${esc(f.title)}<small>${esc(f.controller)} · ${esc(adStatus(f.status))}</small></span>${icon('arrow')}</button>`).join('')}
+   </details>`:''}
+   <div class="toolbar"><div class="toolbar-left">
+    <label for="ad-report-select">${adText('Saved report','Kayıtlı rapor')}</label><select id="ad-report-select">${reports.map(r=>`<option value="${attr(r.id)}" ${r.id===report.id?'selected':''}>${date(r.created_at)} · ${esc(r.domains?.join(', ')||r.scope)} · ${r.controllers.length} DC</option>`).join('')}</select>
+    <button type="button" class="button" data-ad-source-analysis="${attr(report.id)}">${adText('Analyze this report','Bu raporu analiz et')}</button>
+   </div>
+   <form id="ad-report-export" class="actions" data-report="${attr(report.id)}">
+    <label for="ad-export-format">${adText('Report format','Rapor biçimi')}</label><select id="ad-export-format" name="format">${adExportFormats.map(([format,en,tr])=>`<option value="${format}">${adText(en,tr)}</option>`).join('')}</select>
+    <button class="button" type="submit">${adText('Download report','Raporu indir')}</button>
+   </form></div>
+   <p>${adText('Report scope','Rapor kapsamı')} <span class="mono">${esc(report.scope||'—')}</span> · ${controllers.length} DC · ${findings.length} ${adText('control results','kontrol sonucu')}</p>
+   ${report.truncated?`<p role="note">${adText('This report reached a collection limit.','Bu raporda veri toplama sınırına ulaşıldı.')} ${Number(report.omitted_findings)||0} ${adText('omitted control results','atlanmış kontrol sonucu')}</p>`:''}
+   ${controllers.slice(adHistoryPage*25,(adHistoryPage+1)*25).map((dc,index)=>adControllerHtml(dc,report.id,adHistoryPage*25+index,adPolicyHtml(dc,report,reports)+adInventoryHtml(dc))).join('')}
+   ${pageCount>1?`<div class="panel-footer"><span>${adHistoryPage+1} / ${pageCount}</span><div class="actions">
+     <button type="button" class="button" data-ad-history-page="-1" ${adHistoryPage===0?'disabled':''}>${adText('Previous','Önceki')}</button>
+     <button type="button" class="button" data-ad-history-page="1" ${adHistoryPage+1===pageCount?'disabled':''}>${adText('Next','Sonraki')}</button>
+   </div></div>`:''}
+  </div></section>`;
+}
+let adHistoryPage=0;
+document.addEventListener('change',event=>{
+ if(event.target.id!=='ad-report-select')return;
+ adReportSelection=event.target.value;adHistoryPage=0;render();
+});
 document.addEventListener('click',event=>{
- const button=event.target.closest('[data-ad-open-report]');if(!button?.dataset?.adOpenReport)return;
- const report=document.getElementById('ad-report-'+button.dataset.adOpenReport);
- report?.scrollIntoView({behavior:'smooth',block:'start'});report?.focus({preventScroll:true});
+ const step=event.target.closest('[data-ad-history-page]')?.dataset.adHistoryPage;
+ if(step){adHistoryPage+=Number(step);render();return;}
+ const report=event.target.closest('[data-ad-source-analysis]')?.dataset.adSourceAnalysis;
+ if(!report)return;
+ adAnalysisFilters={...adAnalysisDefaults(),history:'all',report};
+ adAnalysisPage=0;adCoveragePage=0;analysisTab='ad';location.hash='analysis';
+});
+async function downloadAdReport(id,format){
+ const language=state.settings.language==='tr'?'tr':'en',workspace=currentWorkspaceId();
+ const route='/api/ad/reports/'+encodeURIComponent(id);
+ if(format==='json'){
+  const report=await api(route);
+  if(workspace===currentWorkspaceId())download('cumo-ad-'+id+'.json','application/json',JSON.stringify(report,null,2));
+  return;
+ }
+ const exportRoute=route+'/export/'+format+'?language='+language;
+ if(format.endsWith('-pdf')||format.endsWith('-docx')){
+  const headers={'X-Cumo-Token':token};
+  if(workspace)headers['X-Cumo-Workspace']=workspace;
+  const response=await fetch(exportRoute,{headers,signal:AbortSignal.timeout(120000)});
+  if(!response.ok)throw new Error((await response.text()).slice(0,300)||adText('Report export failed.','Rapor dışa aktarılamadı.'));
+  const blob=await response.blob();
+  if(workspace!==currentWorkspaceId())return;
+  const url=URL.createObjectURL(blob),link=document.createElement('a');
+  link.href=url;link.download='cumo-ad-'+id+'-'+format.replace(/-(pdf|docx)$/,'.$1');
+  link.click();setTimeout(()=>URL.revokeObjectURL(url),1000);
+  return;
+ }
+ const result=await api(exportRoute,undefined,120000);
+ if(workspace===currentWorkspaceId())download(result.filename,result.mime,result.document);
+}
+document.addEventListener('submit',async event=>{
+ const form=event.target;
+ if(form.id!=='ad-report-export')return;
+ event.preventDefault();
+ const submit=form.querySelector('[type=submit]'),format=form.elements.format.value,workspace=currentWorkspaceId();
+ if(submit.disabled||!adExportFormats.some(([id])=>id===format))return;
+ submit.disabled=true;
+ try{await downloadAdReport(form.dataset.report,format);}
+ catch(error){if(workspace===currentWorkspaceId())toast(error.message);}
+ finally{submit.disabled=false;}
+});
+document.addEventListener('click',event=>{
+ const report=event.target.closest('[data-ad-export]')?.dataset.adExport;
+ if(report)downloadAdReport(report,'json').catch(error=>toast(error.message));
 });
 
 const adAnalysisDefaults=()=>({history:'latest',report:'all',days:'all',domain:'all',controller:'all',check:'all',status:'all',severity:'all'});
@@ -135,7 +352,7 @@ function adAnalysisView(){
  const all=adText('All','Tümü'),options=key=>[['all',all],...Array.from(new Set([...model.options[key],...(f[key]==='all'?[]:[f[key]])])).map(value=>[value,value])];
  const coveragePages=Math.max(1,Math.ceil(model.controllers.length/25));adCoveragePage=Math.min(adCoveragePage,coveragePages-1);
  const pages=Math.max(1,Math.ceil(model.rows.length/25));adAnalysisPage=Math.min(adAnalysisPage,pages-1);
- return `<section class="panel ad-analysis-controls"><div class="panel-header"><h2>${adText('AD findings analysis','AD bulgu analizi')}</h2><a class="button" href="#tasks">${adText('DC discovery and assessment','DC keşfi ve denetimi')}</a></div><div class="panel-body"><p>${adText('Analyze saved AD reports. Global search searches AD evidence; the controls below scope this view independently of network scan filters.','Kayıtlı AD raporlarını inceleyin. Genel arama AD kanıtlarını arar; aşağıdaki filtreler bu görünümü ağ taraması filtrelerinden bağımsız sınırlar.')}</p><p>${adText('Latest uses the newest report per DC within the selected time window. Missing findings do not prove remediation. History shows separate observations, not unique risks.','Son durum, seçili zaman aralığındaki her DC’nin en yeni raporunu kullanır. Eksik bulgu giderildiğini kanıtlamaz. Geçmiş, tekil riskleri değil ayrı gözlemleri gösterir.')}</p><div class="analysis-controls">
+ return `<section class="panel ad-analysis-controls"><div class="panel-header"><h2>${adText('AD findings analysis','AD bulgu analizi')}</h2><a class="button" href="#active-directory">${adText('DC discovery and assessment','DC keşfi ve denetimi')}</a></div><div class="panel-body"><p>${adText('Analyze saved AD reports. Global search searches AD evidence; the controls below scope this view independently of network scan filters.','Kayıtlı AD raporlarını inceleyin. Genel arama AD kanıtlarını arar; aşağıdaki filtreler bu görünümü ağ taraması filtrelerinden bağımsız sınırlar.')}</p><p>${adText('Latest uses the newest report per DC within the selected time window. Missing findings do not prove remediation. History shows separate observations, not unique risks.','Son durum, seçili zaman aralığındaki her DC’nin en yeni raporunu kullanır. Eksik bulgu giderildiğini kanıtlamaz. Geçmiş, tekil riskleri değil ayrı gözlemleri gösterir.')}</p><div class="analysis-controls">
  ${select('history',adText('Report mode','Rapor görünümü'),[['latest',adText('Latest per DC','DC başına son rapor')],['all',adText('All observations','Tüm gözlemler')]])}
  ${select('report',adText('Source report','Kaynak rapor'),[['all',all],...reports.map(r=>[r.id,`${date(r.created_at)} · ${r.scope} · ${r.id}`])])}
  ${select('days',adText('AD observation window','AD gözlem aralığı'),[['all',all],['7',adText('Last 7 days','Son 7 gün')],['30',adText('Last 30 days','Son 30 gün')],['90',adText('Last 90 days','Son 90 gün')]])}
@@ -170,5 +387,3 @@ document.addEventListener('click',event=>{
  if(action==='coverage-next')adCoveragePage++;
  render();
 });
-
-document.addEventListener('toggle',event=>{if(event.target.id==='ad-scan-section')adScanOpen=event.target.open;},true);

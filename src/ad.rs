@@ -24,6 +24,8 @@ pub struct Request {
     pub password: String,
     #[serde(default)]
     pub ca_certificate: String,
+    #[serde(default)]
+    pub directory_inventory: bool,
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -56,6 +58,45 @@ pub struct DcReport {
     pub services: BTreeMap<String, String>,
     pub checks: BTreeMap<String, String>,
     pub coverage: BTreeMap<String, Coverage>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub password_policy: Option<PasswordPolicy>,
+}
+/// Readable domain defaults from the authenticated LDAP policy query.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default)]
+pub struct PasswordPolicy {
+    pub minimum_length: Option<u32>,
+    pub history_length: Option<u32>,
+    pub lockout_threshold: Option<u32>,
+    pub maximum_age_seconds: Option<u64>,
+    pub lockout_duration_seconds: Option<u64>,
+    pub machine_account_quota: Option<u32>,
+}
+
+impl PasswordPolicy {
+    fn from_search(search: &Search) -> Option<Self> {
+        // A base-scope search must return exactly the domain object. A failed
+        // or ambiguous result cannot be used as the recorded baseline.
+        if search.code != 0 || !search.complete || search.entries.len() != 1 {
+            return None;
+        }
+        let entry = &search.entries[0];
+        let unsigned = |attr| entry.number(attr).and_then(|n| u32::try_from(n).ok());
+        let interval = |attr| {
+            entry.text(attr)?.parse::<i64>().ok().and_then(|ticks| {
+                (i64::MIN < ticks && ticks <= 0).then(|| ticks.unsigned_abs() / 10_000_000)
+            })
+        };
+        let policy = Self {
+            minimum_length: unsigned("minPwdLength"),
+            history_length: unsigned("pwdHistoryLength"),
+            lockout_threshold: unsigned("lockoutThreshold"),
+            maximum_age_seconds: interval("maxPwdAge"),
+            lockout_duration_seconds: interval("lockoutDuration"),
+            machine_account_quota: unsigned("ms-DS-MachineAccountQuota"),
+        };
+        (policy != Self::default()).then_some(policy)
+    }
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Finding {
@@ -111,7 +152,7 @@ pub struct Srv {
     pub target: String,
     pub port: u16,
 }
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Query {
     RootDse,
     Policy,
@@ -121,6 +162,10 @@ pub enum Query {
     Encryption,
     PrivilegedGroups,
     FineGrainedPolicy,
+    VisibleUsers,
+    VisibleComputers,
+    VisibleGroups,
+    VisibleGroupPolicies,
 }
 pub const QUERIES: [Query; 7] = [
     Query::Policy,
@@ -131,6 +176,17 @@ pub const QUERIES: [Query; 7] = [
     Query::PrivilegedGroups,
     Query::FineGrainedPolicy,
 ];
+const INVENTORY_QUERIES: [Query; 4] = [
+    Query::VisibleUsers,
+    Query::VisibleComputers,
+    Query::VisibleGroups,
+    Query::VisibleGroupPolicies,
+];
+impl Query {
+    fn is_inventory(self) -> bool {
+        INVENTORY_QUERIES.contains(&self)
+    }
+}
 pub trait Transport {
     fn configure_ca(&mut self, pem: &str) -> Result<(), String> {
         if pem.is_empty() {
@@ -417,6 +473,9 @@ fn evaluate(report: &mut Report, dc: &DcReport, q: Query, s: &Search) {
         );
         report.truncated |= !s.complete;
     }
+    if q.is_inventory() {
+        return;
+    }
     if s.entries.is_empty() {
         if s.code == 0 && s.complete {
             incomplete(
@@ -626,7 +685,11 @@ fn evaluate(report: &mut Report, dc: &DcReport, q: Query, s: &Search) {
                 "fine_grained_policy",
                 "Fine-grained password policy objects are present; resultant per-user policy requires additional administrator review",
             ),
-            Query::RootDse => {}
+            Query::RootDse
+            | Query::VisibleUsers
+            | Query::VisibleComputers
+            | Query::VisibleGroups
+            | Query::VisibleGroupPolicies => {}
         }
     }
 }
@@ -980,7 +1043,12 @@ fn assess_with_budget(
             .get("defaultnamingcontext")
             .and_then(|v| v.first())
             .cloned();
-        for query in QUERIES {
+        let inventory = if r.directory_inventory {
+            &INVENTORY_QUERIES[..]
+        } else {
+            &[]
+        };
+        for query in QUERIES.into_iter().chain(inventory.iter().copied()) {
             let check = format!("{query:?}");
             result.checks.insert(check.clone(), "not_assessed".into());
             if started.elapsed() >= deadline {
@@ -1027,6 +1095,9 @@ fn assess_with_budget(
                 &r.password,
             ) {
                 Ok(search) => {
+                    if matches!(query, Query::Policy) {
+                        result.password_policy = PasswordPolicy::from_search(&search);
+                    }
                     result
                         .coverage
                         .insert(check.clone(), search.coverage.clone());
@@ -1175,12 +1246,21 @@ mod tests {
                         ("minPwdLength", "7"),
                         ("pwdHistoryLength", "0"),
                         ("lockoutThreshold", "0"),
+                        ("maxPwdAge", "-864000000000"),
+                        ("lockoutDuration", "0"),
                     ],
                 )],
+                Query::VisibleComputers => {
+                    vec![entry("CN=private-computer,DC=example,DC=test", &[])]
+                }
                 _ => vec![],
             };
             Ok(Search {
-                coverage: Coverage::default(),
+                coverage: Coverage {
+                    entries: entries.len(),
+                    complete: !self.denied || matches!(q, Query::RootDse),
+                    ..Default::default()
+                },
                 entries: if self.denied && !matches!(q, Query::RootDse) {
                     vec![]
                 } else {
@@ -1239,6 +1319,7 @@ mod tests {
             username: "audit@example.test".into(),
             password: "ephemeral-test-value".into(),
             ca_certificate: String::new(),
+            directory_inventory: false,
         }
     }
     #[test]
@@ -1280,6 +1361,11 @@ mod tests {
     #[test]
     fn reports_redact_directory_objects_and_never_persist_credentials() {
         let report = assess(request(), &mut Mock::default()).unwrap();
+        let policy = report.controllers[0].password_policy.as_ref().unwrap();
+        assert_eq!(policy.minimum_length, Some(7));
+        assert_eq!(policy.lockout_threshold, Some(0));
+        assert_eq!(policy.maximum_age_seconds, Some(86400));
+        assert_eq!(policy.lockout_duration_seconds, Some(0));
         let text = serde_json::to_string(&report).unwrap();
         assert!(!text.contains("secret-name"));
         assert!(!text.contains("ephemeral-test-value"));
@@ -1309,6 +1395,7 @@ mod tests {
         )
         .unwrap();
         assert!(!report.findings.iter().any(|f| f.check_id == "no_preauth"));
+        assert!(report.controllers[0].password_policy.is_none());
         let dc = DcReport::default();
         let mut report = Report::default();
         evaluate(
@@ -1323,6 +1410,33 @@ mod tests {
             },
         );
         assert!(report.findings.iter().all(|f| f.status == "not_assessed"));
+    }
+    #[test]
+    fn optional_inventory_records_only_visible_counts() {
+        let default = assess(request(), &mut Mock::default()).unwrap();
+        assert!(
+            !default.controllers[0]
+                .coverage
+                .contains_key("VisibleComputers")
+        );
+        let mut request = request();
+        request.directory_inventory = true;
+        let report = assess(request, &mut Mock::default()).unwrap();
+        let dc = &report.controllers[0];
+        assert_eq!(dc.coverage["VisibleComputers"].entries, 1);
+        assert_eq!(dc.coverage["VisibleUsers"].entries, 0);
+        assert_eq!(dc.checks["VisibleUsers"], "search_completed");
+        assert!(
+            !report
+                .findings
+                .iter()
+                .any(|f| f.check_id.starts_with("Visible"))
+        );
+        assert!(
+            !serde_json::to_string(&report)
+                .unwrap()
+                .contains("private-computer")
+        );
     }
     #[test]
     fn verified_starttls_enables_directory_checks_after_ldaps_failure() {

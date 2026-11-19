@@ -248,6 +248,7 @@ pub fn pending(store: &SharedStore) -> Result<(), String> {
         username: String::new(),
         password: String::new(),
         ca_certificate: String::new(),
+        directory_inventory: false,
     };
     let result = crate::ad::assess(request, &mut crate::ad_transport::Native::new());
     let mut db = store.lock().map_err(|_| "Workspace lock failed")?;
@@ -429,6 +430,7 @@ mod tests {
                 username: String::new(),
                 password: String::new(),
                 ca_certificate: String::new(),
+                directory_inventory: false,
             },
             &mut crate::ad_transport::Native::new(),
         )

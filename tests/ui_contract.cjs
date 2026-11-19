@@ -696,7 +696,25 @@ assert.equal(run('buildAdOverview(adOverviewFixtures).priorities.length'),1);
 assert.equal(run("buildAdOverview(adOverviewFixtures,{severity:'critical'}).priorities.length"),0);
 assert.equal(run("buildAdOverview(adOverviewFixtures,{status:'risk_indicator'}).priorities.length"),0);
 assert.equal(run('buildAdOverview(adOverviewFixtures.slice().reverse()).controllers[0].reportId'),'new');
-assert.ok(!run("adOverviewHtml([{id:'<img src=x>',created_at:1,controllers:[{address:'<script>bad</script>',hostname:'<img src=x>',services:{}}],findings:[]}])").includes('<img src=x>'));
+run(`adWorkspace=detectionContext();adData={reports:[{id:'ad-test',created_at:20,scope:'192.0.2.10',
+ controllers:[{address:'192.0.2.10',hostname:'<img src=x>',services:{}}],findings:[]}]};`);
+const adHtml=run('adScanView()');
+assert.ok(adHtml.includes('id="ad-dc-ip"')&&adHtml.includes('id="ad-subnet-form"'));
+assert.ok(adHtml.includes('technical-html')&&adHtml.includes('executive-pdf'));
+assert.ok(adHtml.includes('&lt;img src=x&gt;')&&!adHtml.includes('<img src=x>'));
+assert.ok(!run('tasksView()').includes('id="ad-form"'));
+assert.ok(run('renderNavigation()').includes('href="#active-directory"'));
+const adDirect=JSON.parse(JSON.stringify(run(`adAssessmentRequest(new Map(Object.entries({
+ dc_ip:'192.0.2.10',hostname:'dc.example.test',scope:'',dns:'',username:'reader@example.test',
+ password:'ephemeral-fixture',ca_certificate:'',directory_inventory:'on',authorized:'on'
+})))`)));
+assert.equal(adDirect.allowed_networks,'192.0.2.10');
+assert.deepEqual(adDirect.controllers,[{address:'192.0.2.10',hostname:'dc.example.test'}]);
+assert.equal(adDirect.directory_inventory,true);
+assert.equal(adDirect.dns_server,null);
+assert.equal(adDirect.domains.length,0);
+assert.throws(()=>run(`adAssessmentRequest(new Map(Object.entries({dc_ip:'',hostname:'',scope:'',domains:'example.test'})))`),/allowlist/);
+run("adWorkspace='';adData=null;");
 // Desktop captures share recorded evidence, workspace-scoped images and a
 // protocol-specific history; legacy services without the field remain valid.
 sandbox.screenshotFixtures=[structuredClone(fixture.tasks[0]),structuredClone(fixture.tasks[0])];
@@ -864,7 +882,7 @@ assert.ok(!run("webScanTimeline({status:'failed',phase:'crawling'})").includes('
 
 assert.equal(run("webScanEffectiveState({effective:{crawl:{paths:true}}}).crawl"),true);
 assert.deepEqual(JSON.parse(JSON.stringify(run("webScanEffectiveState({request:{targets:'a.test\\nb.test'}}).targets"))),['a.test','b.test']);
-for(const route of ['overview','tasks','assets','findings','web-scan','analysis','network','remote-desktop','screenshots','web-security','operations','assurance','web','accounts','reports','activity','rules','nvd','icons','capabilities','services']){
+for(const route of ['overview','tasks','active-directory','assets','findings','web-scan','analysis','network','remote-desktop','screenshots','web-security','operations','assurance','web','accounts','reports','activity','rules','nvd','icons','capabilities','services']){
  assert.equal((run('renderNavigation()').match(new RegExp('href="#'+route+'"','g'))||[]).length,1,route);
 }
 // Profile policy derives all non-fixture families for `full` and crawl-only for `discovery`.

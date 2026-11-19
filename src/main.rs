@@ -2,6 +2,7 @@
 mod ad;
 mod ad_api;
 mod ad_discovery;
+mod ad_reporting;
 mod ad_transport;
 mod advanced;
 mod api;
@@ -997,7 +998,10 @@ fn serve(
         });
     let workspace_header = field("x-cumo-workspace").or(workspace_query);
     let path_base = path.split_once('?').map(|(base, _)| base).unwrap_or(path);
-    if method == "GET" && (path_base == "/api/report.html" || path_base == "/api/report.pdf") {
+    let ad_attachment = method == "GET" && ad_reporting::binary_route(path_base);
+    if method == "GET"
+        && (path_base == "/api/report.html" || path_base == "/api/report.pdf" || ad_attachment)
+    {
         stream.set_write_timeout(Some(Duration::from_secs(180)))?;
         let _slot = match LongJobSlot::acquire() {
             Ok(slot) => slot,
@@ -1012,7 +1016,15 @@ fn serve(
                 return respond(stream, 400, "text/plain; charset=utf-8", error.as_bytes());
             }
         };
-        let rendered = if pdf {
+        let rendered = if ad_attachment {
+            ad_reporting::binary_export(&store, path).map(|attachment| {
+                (
+                    attachment.mime.to_owned(),
+                    attachment.filename.to_owned(),
+                    attachment.bytes,
+                )
+            })
+        } else if pdf {
             report::pdf_report(&store, path).map(|bytes| {
                 (
                     "application/pdf".to_owned(),

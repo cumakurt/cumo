@@ -8,6 +8,9 @@ pub fn dispatch(
     body: &[u8],
 ) -> Result<Value, String> {
     if method == "GET" {
+        if let Some(result) = crate::ad_reporting::text_export(store, path) {
+            return result;
+        }
         let db = store.lock().map_err(|_| "Workspace lock failed")?;
         if path == "/api/ad" {
             return Ok(
