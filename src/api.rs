@@ -2422,6 +2422,7 @@ pub fn dispatch(
             }
             db.event(format!("Bulk finding triage: {updated} → {status}"));Ok(json!({"ok":true,"updated":updated}))
         },
+        "/api/import/remote-desktop"=> crate::desktop_import::import(db,body),
         "/api/import"=> {
             let mut value:Value=decode(body)?;
             crate::import_migrate::normalize_cumo_import(&mut value)?;
@@ -2482,7 +2483,11 @@ pub fn dispatch(
                 // reconstruction only needs scope/limit validation. The audit is
                 // validated separately above (`validate_imported_audit`).
                 let (hosts,ports)=preview_task_endpoints(&NewTask{web_scan:task.web_scan,safe_discovery:None,ad_discovery:false,nuclei:Some(false),name:task.name.clone(),targets:task.targets.clone(),ports:task.ports.clone(),exclusions:task.exclusions.clone(),scheduled_at:0,assessments:true,rule_ids:None,advanced:task.advanced.clone(),audit:Default::default()})?;
-                task.total=hosts.iter().map(|host| if task.advanced.tcp {crate::targets::port_count(host,&ports)}else{0}).sum::<usize>()+hosts.len()*crate::advanced::probe_count(&task.advanced)+hosts.len()*crate::advanced::liveness_probe_budget(&task.advanced,&ports);
+                if crate::desktop_import::is_imported_evidence(task) {
+                    task.total=task.assets.iter().map(|asset|asset.services.len()).sum();
+                }else{
+                    task.total=hosts.iter().map(|host| if task.advanced.tcp {crate::targets::port_count(host,&ports)}else{0}).sum::<usize>()+hosts.len()*crate::advanced::probe_count(&task.advanced)+hosts.len()*crate::advanced::liveness_probe_budget(&task.advanced,&ports);
+                }
                 if task.checked>task.total {return Err("Imported progress exceeds task size".into());}
                 for asset in &mut task.assets {
                     crate::advanced::validate_report(&asset.discovery)?;

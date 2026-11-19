@@ -116,7 +116,7 @@ run('applyTableColumns')({querySelectorAll(){return [columnTable];}});
 assert.equal(columnTable.__appends,0,'an already-ordered table must not be re-appended');
 checks+=1;
 
-for(const view of ['assuranceView','operationsView','analysisView','iconCatalogView','overviewView','assetsView','findingsView','webSecurityView','webScanView','nvdView','accountsView','tasksView','networkView','webView','screenshotsView','rulesView','reportsView','activityView','settingsView','capabilitiesView','connectedServicesView','aboutView']) {
+for(const view of ['assuranceView','operationsView','analysisView','iconCatalogView','overviewView','assetsView','findingsView','webSecurityView','webScanView','nvdView','accountsView','tasksView','networkView','webView','remoteDesktopView','screenshotsView','rulesView','reportsView','activityView','settingsView','capabilitiesView','connectedServicesView','aboutView']) {
   const html=run(`${view}()`);assert.ok(html.includes('<h1>'),view);assert.ok(!html.includes('undefined'),view);checks++;
 }
 // The operations view uses scoped, observed records and actionable priority order.
@@ -181,7 +181,7 @@ fixture.tasks[0].assets[0].notes='</textarea><script>alert(1)</script>';
 fixture.tasks[0].assets[0].tags='=HYPERLINK("bad")';
 sandbox.fixture=fixture;
 run('state.tasks=fixture.tasks;state.events=[{timestamp:1,message:"<script>bad</script>"}];');
-for(const view of ['assuranceView','operationsView','analysisView','iconCatalogView','overviewView','assetsView','findingsView','webSecurityView','webScanView','tasksView','networkView','webView','screenshotsView','activityView']) {
+for(const view of ['assuranceView','operationsView','analysisView','iconCatalogView','overviewView','assetsView','findingsView','webSecurityView','webScanView','tasksView','networkView','webView','remoteDesktopView','screenshotsView','activityView']) {
   const html=run(`${view}()`);assert.ok(!html.includes('<img src=x'),view);assert.ok(!html.includes('<script>'),view);assert.ok(!html.includes('undefined'),view);checks++;
 }
 {
@@ -712,6 +712,16 @@ const rdpGallery=run('screenshotsView()');
 assert.ok(rdpGallery.includes('current-rdp.png'));assert.ok(rdpGallery.includes('baseline-rdp.png'));
 assert.ok(rdpGallery.includes('data-kind="rdp"'));assert.ok(rdpGallery.includes('id="screenshots-tab-vnc"'));assert.ok(rdpGallery.includes('1280 × 720'));
 assert.ok(run('renderNavigation()').includes('href="#screenshots"'));
+assert.ok(run('renderNavigation()').includes('href="#remote-desktop"'));
+assert.ok(run('remoteDesktopView()').includes('data-action="capture-open"'));
+run(`state.tasks[0].assets[0].services[0].fingerprint={protocol_checks:[
+  {id:'imported-vncshot',details:{'Reported security advertisements':['<img src=x>']}}
+]};remoteDesktopSource='vncshot'`);
+const desktopInventory=run('remoteDesktopView()');
+assert.match(desktopInventory,/Imported report · vncshot/);
+assert.ok(desktopInventory.includes('&lt;img src=x&gt;')&&!desktopInventory.includes('<img src=x>'));
+assert.ok(!desktopInventory.includes('data-id="capture-baseline"'));
+run("remoteDesktopSource='all';delete state.tasks[0].assets[0].services[0].fingerprint");
 assert.equal(run('captureRecords(state.tasks[0].assets[0].host,state.tasks[0].assets[0].services[0].port,"","rdp").length'),2);
 run('screenshotKind="vnc";screenshotFilter="error"');
 assert.ok(run('screenshotsView()').includes('&lt;img src=x'));assert.ok(!run('screenshotsView()').includes('<img src=x'));
@@ -854,7 +864,7 @@ assert.ok(!run("webScanTimeline({status:'failed',phase:'crawling'})").includes('
 
 assert.equal(run("webScanEffectiveState({effective:{crawl:{paths:true}}}).crawl"),true);
 assert.deepEqual(JSON.parse(JSON.stringify(run("webScanEffectiveState({request:{targets:'a.test\\nb.test'}}).targets"))),['a.test','b.test']);
-for(const route of ['overview','tasks','assets','findings','web-scan','analysis','network','screenshots','web-security','operations','assurance','web','accounts','reports','activity','rules','nvd','icons','capabilities','services']){
+for(const route of ['overview','tasks','assets','findings','web-scan','analysis','network','remote-desktop','screenshots','web-security','operations','assurance','web','accounts','reports','activity','rules','nvd','icons','capabilities','services']){
  assert.equal((run('renderNavigation()').match(new RegExp('href="#'+route+'"','g'))||[]).length,1,route);
 }
 // Profile policy derives all non-fixture families for `full` and crawl-only for `discovery`.

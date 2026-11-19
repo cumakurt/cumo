@@ -43,6 +43,7 @@ const paths = {
 
 // Hand-drawn Cumo circuit symbols; familiar action icons remain unchanged.
 const cumoSymbols = {"overview": "M8 7h7v4H8zM8 15h3m4 0h3m-7 0v3m4-3v3", "findings": "m9 8 4-2 4 2v5l-4 4-4-4zM13 9v3m0 2v.1", "tasks": "M9 6h8v12H9zM11 9h4m-4 3h4m-4 3h2", "assets": "M8 7h10v4H8zM8 14h10v4H8zM11 9h.1m0 7h.1", "web-scan": "M8 12h11m-6-5v10M9 8l8 8M17 8l-8 8", "web-security": "M8 9l5-3 5 3v5l-5 4-5-4zM11 12l2 2 3-4", "analysis": "M9 17V11m4 6V6m4 11v-7M8 18h11", "network": "M9 7h4v4H9zM7 15h4v4H7zM16 14h4v4h-4zM11 11v2H9v2m2-2h7v1", "web": "M8 8h11v9H8zM8 11h11M11 9.5h.1m2 4-2 2m3-2 2 2", "screenshots": "M8 7h11v11H8zM8 14l3-3 3 4 2-2 3 3M16 10h.1", "accounts": "M9 17v-2l4-2 4 2v2M13 7a2 2 0 1 0 0 4 2 2 0 0 0 0-4M17 10h3m-1-1v2", "operations": "M8 8h4v4H8zM15 13h4v4h-4zM12 10h5v3M10 12v5h5", "assurance": "M8 8l5-2 5 2v6l-5 4-5-4zM11 11h4m-4 3h4", "reports": "M9 6h6l3 3v9H9zM15 6v4h3M11 13h4m-4 3h3", "activity": "M8 8h3m3 0h4M8 12h7m2 0h2M8 16h2m3 0h5", "rules": "M9 6v12m8-12v12M7 9h4m4 6h4M13 8v8m-2-4h4", "nvd": "m13 6 5 3-5 3-5-3zM8 9v7l5 3 5-3V9M13 12v7", "icons": "M8 7h4v4H8zM15 7h4v4h-4zM8 14h4v4H8zm9 0 3 2-3 3-3-3z", "capabilities": "M8 8h3v3H8zM15 8h3v3h-3zM8 15h3v3H8zM15 16l2 2 3-5", "services": "M8 9h4v6H8zM16 9h4v6h-4zM12 12h4M10 7v2m8-2v2", "settings": "M8 8h11M8 16h11M11 6v4m5 4v4M8 12h11", "about": "M9 8l4-2 5 4-5 8-4-4zM13 10v4m0-6v.1"};
+cumoSymbols['remote-desktop']='M8 7h11v8H8zM11 18h5m-2-3v3';
 for(const [name,drawing] of Object.entries(cumoSymbols)){
   paths["cumo-"+name]=`<path d="M20 4h-9L4 11v6l3 3h13"/><path d="${drawing}"/>`;
 }
@@ -403,8 +404,8 @@ Object.assign(trText,{
  'Server family attributions use recorded product and technology evidence; they are not a guaranteed inventory of installed software.':'Sunucu ailesi atıfları kayıtlı ürün ve teknoloji kanıtına dayanır; kurulu yazılımın kesin envanteri değildir.',
  'Interface captures belong on Screenshots. This view ranks how discovered web applications present themselves.':'Arayüz görüntüleri Ekran Görüntüleri’ndedir. Bu görünüm keşfedilen web uygulamalarının nasıl göründüğünü sıralar.'
 });
-const pageNames={assurance:'Control and assurance',operations:'Operations center',analysis:'Analysis',icons:'Technology icon catalog',about:'About Cumo',overview:'Overview',assets:'Assets',findings:'Findings & exposure','web-security':'Web security','web-scan':'Web scan',nvd:'NVD catalog',accounts:'Accounts',tasks:'Scan tasks',network:'Network map',screenshots:'Screenshots',web:'Web landscape',rules:'Exposure rules',reports:'Reports',activity:'Activity log',capabilities:'Capabilities',services:'Connected services',settings:'Settings'};
-const navigation=[['overview','overview','Overview'],['analysis','analysis','Analysis'],['operations','tasks','Operations center'],['assurance','shield','Control and assurance'],['tasks','tasks','Scan tasks'],['network','network','Network map'],['assets','assets','Assets'],['web','globe','Web landscape'],['screenshots','screenshots','Screenshots'],null,['findings','shield','Findings & exposure'],['web-security','globe','Web security'],['web-scan','globe','Web scan'],['accounts','shield','Accounts'],['reports','reports','Reports'],['activity','activity','Activity log'],null,['rules','rules','Exposure rules'],['nvd','download','NVD catalog'],['icons','layers','Technology icon catalog'],['capabilities','layers','Capabilities'],['services','globe','Connected services']];
+const pageNames={assurance:'Control and assurance',operations:'Operations center',analysis:'Analysis',icons:'Technology icon catalog',about:'About Cumo',overview:'Overview',assets:'Assets',findings:'Findings & exposure','web-security':'Web security','web-scan':'Web scan',nvd:'NVD catalog',accounts:'Accounts',tasks:'Scan tasks',network:'Network map','remote-desktop':'Remote desktop',screenshots:'Screenshots',web:'Web landscape',rules:'Exposure rules',reports:'Reports',activity:'Activity log',capabilities:'Capabilities',services:'Connected services',settings:'Settings'};
+const navigation=[['overview','overview','Overview'],['analysis','analysis','Analysis'],['operations','tasks','Operations center'],['assurance','shield','Control and assurance'],['tasks','tasks','Scan tasks'],['network','network','Network map'],['assets','assets','Assets'],['web','globe','Web landscape'],['screenshots','screenshots','Screenshots'],['remote-desktop','screenshots','Remote desktop'],null,['findings','shield','Findings & exposure'],['web-security','globe','Web security'],['web-scan','globe','Web scan'],['accounts','shield','Accounts'],['reports','reports','Reports'],['activity','activity','Activity log'],null,['rules','rules','Exposure rules'],['nvd','download','NVD catalog'],['icons','layers','Technology icon catalog'],['capabilities','layers','Capabilities'],['services','globe','Connected services']];
 // Frequency-ranked port numbers are a frozen snapshot, not a runtime Nmap dependency.
 // See docs/SCAN-PROFILES.md for provenance. UDP discovery is always an explicit opt-in
 // and is never merged into a TCP port profile.
@@ -651,7 +652,7 @@ function applyDensity(){
   control.setAttribute('aria-label',tr('Compact tables'));control.title=tr('Compact tables');
   control.innerHTML=icon('layers')+`<span>${tr(visualDensity==='compact'?'Compact':'Comfortable')}</span>`;
 }
-const NAV_GROUPS=[['workspace','Workspace',['overview','findings','tasks','assets']],['investigate','Investigate',['web-scan','web-security','analysis','network','web','screenshots','accounts']],['operate','Operate',['operations','assurance','reports','activity']],['reference','Reference',['rules','nvd','icons','capabilities','services']]];
+const NAV_GROUPS=[['workspace','Workspace',['overview','findings','tasks','assets']],['investigate','Investigate',['web-scan','web-security','analysis','network','web','remote-desktop','screenshots','accounts']],['operate','Operate',['operations','assurance','reports','activity']],['reference','Reference',['rules','nvd','icons','capabilities','services']]];
 // Short navigation labels; the full page name stays in breadcrumbs and headings.
 // Every short label is a substring of the full page name so the accessible
 // name still contains the visible text (WCAG 2.5.3 Label in Name).
@@ -737,6 +738,10 @@ function handleWorkspaceAction(element){
   if(action==='web-focus-server'||action==='web-focus-technology'||action==='web-focus-scheme'||action==='web-focus-edge'||action==='web-focus-port'){webFocus={kind:action.replace('web-focus-',''),value:element.dataset.value||''};webLandscapeTab='endpoints';render();return true;}
   if(action==='web-focus-clear'){webFocus={kind:'',value:''};render();return true;}
   if(action==='go-screenshots'){screenshotKind='web';location.hash='screenshots';return true;}
+  if(action==='go-remote-desktop'){location.hash='remote-desktop';return true;}
+  if(action==='desktop-gallery'){screenshotKind=element.dataset.kind;screenshotPage=0;screenshotFilter='all';location.hash='screenshots';return true;}
+  if(action==='desktop-import'){openRemoteDesktopImport();return true;}
+  if(action==='desktop-page'){remoteDesktopPage=Math.max(0,remoteDesktopPage+Number(element.dataset.delta));render();return true;}
   if(action==='screenshots-page'){screenshotPage=Math.max(0,screenshotPage+Number(element.dataset.delta));render();return true;}
   if(action==='screenshots-kind'){if(['web','rdp','vnc'].includes(element.dataset.kind)){screenshotKind=element.dataset.kind;screenshotPage=0;render();document.getElementById('screenshots-tab-'+screenshotKind)?.focus({preventScroll:true});}return true;}
   if(action==='screenshots-filter'){if(['all','ok','error'].includes(element.dataset.filter)){screenshotFilter=element.dataset.filter;screenshotPage=0;render();}return true;}
@@ -1091,7 +1096,7 @@ function scanActions(task,omitPrimary=false){
   if(!omitPrimary&&task.status==='paused')parts.push(button('task-resume',tr('Resume scan'),'scan-start',true,`data-id="${attr(task.id)}" data-keep-visible="1"`));
   if(active&&!omitPrimary)parts.push(button('task-stop',tr('Stop scan'),'scan-stop',false,`data-id="${attr(task.id)}" data-keep-visible="1"`));
   if(active&&!omitPrimary)parts.push(button('task-restart',tr('Restart scan'),'refresh',false,`data-id="${attr(task.id)}" ${task.restart_pending?'disabled':''}`));
-  if(!active)parts.push(`<button type="button" class="icon-button" title="Run again" aria-label="Run ${attr(task.name)} again" data-action="task-rerun" data-id="${attr(task.id)}">${icon('refresh')}</button>`);
+  if(!active&&!(task.status==='imported'&&task.phase===desktopReportPhase))parts.push(`<button type="button" class="icon-button" title="Run again" aria-label="Run ${attr(task.name)} again" data-action="task-rerun" data-id="${attr(task.id)}">${icon('refresh')}</button>`);
   if(!['running','paused'].includes(task.status))parts.push(`<button type="button" class="icon-button" title="Delete task" aria-label="Delete ${attr(task.name)}" data-action="task-delete" data-id="${attr(task.id)}">${icon('trash')}</button>`);
   return parts.length?`<div class="actions">${parts.join('')}</div>`:'';
 }
@@ -1135,7 +1140,7 @@ function render(){
   document.getElementById('breadcrumb').textContent=tr(pageNames[page]);document.title=`${tr(pageNames[page])} · Cumo · ${tr("Attack Surface Mapping")}`;
   document.getElementById('navigation').innerHTML=renderNavigation();
   document.querySelectorAll('.sidebar-bottom [data-page]').forEach(link=>{const active=link.dataset.page===page;link.classList.toggle('active',active);if(active)link.setAttribute('aria-current','page');else link.removeAttribute('aria-current');});
-  const views={assurance:assuranceView,operations:operationsView,analysis:analysisView,icons:iconCatalogView,about:aboutView,overview:overviewView,assets:assetsView,findings:findingsView,'web-security':webSecurityView,'web-scan':webScanView,nvd:nvdView,accounts:accountsView,tasks:tasksView,network:networkView,web:webView,screenshots:screenshotsView,rules:rulesView,reports:reportsView,activity:activityView,settings:settingsView,capabilities:capabilitiesView,services:connectedServicesView};
+  const views={assurance:assuranceView,operations:operationsView,analysis:analysisView,icons:iconCatalogView,about:aboutView,overview:overviewView,assets:assetsView,findings:findingsView,'web-security':webSecurityView,'web-scan':webScanView,nvd:nvdView,accounts:accountsView,tasks:tasksView,network:networkView,web:webView,'remote-desktop':remoteDesktopView,screenshots:screenshotsView,rules:rulesView,reports:reportsView,activity:activityView,settings:settingsView,capabilities:capabilitiesView,services:connectedServicesView};
   // Keep the settings form intact while the user edits it.
   if(page==='settings' && renderedLanguage===state.settings.language && content.querySelector('#settings-form') && document.activeElement?.closest('#settings-form, #nuclei-settings-form'))return;
   content.innerHTML=(disconnected?`<div class="error-box connection-error">The engine is disconnected. Displayed data may be out of date. ${button('refresh','Reconnect','refresh')}</div>`:'')+views[page]();
@@ -2704,6 +2709,129 @@ function desktopScreenshotCard(capture,taskId,host,port,index=0){
 function screenshotGalleryRecords(kind){
   return selectedTasks().flatMap(task=>task.assets.flatMap(asset=>asset.services.flatMap(service=>kind==='web'?(service.web_pages||[]).map(capture=>({task,asset,service,capture,index:0})):desktopCaptureEntries(service).filter(({capture})=>capture.kind===kind).map(({capture,index})=>({task,asset,service,capture,index}))))).sort((a,b)=>(Number(b.capture.captured_at)||b.task.finished_at||b.task.created_at)-(Number(a.capture.captured_at)||a.task.finished_at||a.task.created_at));
 }
+Object.assign(trText,{
+ 'Remote desktop':'Uzak masaüstü','Remote desktop inventory':'Uzak masaüstü envanteri',
+ 'Review recorded RDP and VNC security evidence and saved captures.':'Kayıtlı RDP ve VNC güvenlik kanıtlarını ve ekran görüntülerini inceleyin.',
+ 'Import desktop report':'Masaüstü raporunu içe aktar','Report source':'Rapor kaynağı','Report JSON file':'JSON rapor dosyası',
+ 'Import recorded metadata':'Kayıtlı üst veriyi içe aktar','Importing desktop report…':'Masaüstü raporu içe aktarılıyor…',
+ 'Select a report of at most 4 MiB.':'En fazla 4 MiB boyutunda bir rapor seçin.','Invalid report JSON.':'Geçersiz JSON raporu.',
+ 'Use rdpshot hosts.json or a vncshot JSON results report. Images and credentials are excluded. No connection is started.':'rdpshot hosts.json dosyasını veya vncshot JSON sonuç raporunu kullanın. Görüntüler ve kimlik bilgileri kapsam dışıdır. Bağlantı başlatılmaz.',
+ 'Desktop protocol':'Masaüstü protokolü','Evidence source':'Kanıt kaynağı','Cumo observations':'Cumo gözlemleri',
+ 'Capture status':'Görüntü durumu','No capture recorded':'Görüntü kaydı yok','Capture unavailable':'Görüntü alınamadı',
+ 'Recorded security evidence':'Kayıtlı güvenlik kanıtı','No remote desktop observations':'Uzak masaüstü gözlemi yok',
+ 'Change the filters, open an existing scan, or import a desktop report.':'Filtreleri değiştirin, mevcut bir taramayı açın veya bir masaüstü raporu içe aktarın.',
+ 'Imported report':'İçe aktarılan rapor','Observed endpoint':'Gözlemlenen uç nokta','Source scan':'Kaynak tarama',
+ 'Selected protocol and advertisements describe the recorded exchange. Review policy and certificate trust independently.':'Seçilen protokol ve duyurular, kayıtlı alışverişi açıklar. Erişim politikasını ve sertifika güvenini ayrıca inceleyin.',
+ 'Desktop report imported':'Masaüstü raporu içe aktarıldı','Skipped rows':'Atlanan satırlar',
+ 'Reported as open':'Açık olarak raporlandı','Capture evidence':'Görüntü alma kanıtı',
+ 'Recorded security selection':'Kayıtlı güvenlik seçimi','Recorded negotiation rejection':'Kayıtlı müzakere reddi',
+ 'Reported TLS version':'Bildirilen TLS sürümü','Reported TLS cipher':'Bildirilen TLS şifre takımı',
+ 'Reported standard RDP encryption level':'Bildirilen standart RDP şifreleme düzeyi',
+ 'Reported security advertisements':'Bildirilen güvenlik seçenekleri','Reported access outcome':'Bildirilen erişim sonucu',
+ 'Reported encrypted security option':'Bildirilen şifreli güvenlik seçeneği','Reported screen size':'Bildirilen ekran boyutu',
+ 'Source observation (UTC)':'Kaynak gözlem zamanı (UTC)',
+ 'Remote desktop report must contain 1–1024 rows':'Uzak masaüstü raporu 1–1024 satır içermelidir.',
+ 'No observed RDP or VNC endpoints with valid IP addresses and ports were found':'Geçerli IP adresi ve bağlantı noktası olan bir RDP veya VNC gözlemi bulunamadı.',
+ 'Expected an rdpshot hosts.json array or a vncshot JSON results document matching the selected source':'Seçilen kaynağa uygun rdpshot hosts.json veya vncshot JSON sonuç dosyası yükleyin.'
+});
+let remoteDesktopPage=0,remoteDesktopProtocol='all',remoteDesktopSource='all',remoteDesktopCapture='all';
+const desktopReportPhase='imported desktop evidence';
+function remoteDesktopRows(){
+ const rows=[];
+ for(const task of selectedTasks())for(const asset of task.assets||[])for(const service of asset.services||[]){
+  if(!service.port||String(service.protocol).toLowerCase()!=='tcp')continue;
+  const fingerprint=service.fingerprint||{},checks=fingerprint.protocol_checks||[];
+  const legacy=checks.find(row=>['imported-rdpshot','imported-vncshot'].includes(row.id));
+  const detection=fingerprint.service_detection?.status==='confirmed'?String(fingerprint.service_detection.protocol).toLowerCase():'';
+  const captures=desktopCaptureEntries(service);
+  const kind=legacy?.id==='imported-rdpshot'?'rdp':legacy?.id==='imported-vncshot'?'vnc':
+   ['rdp','vnc'].includes(detection)?detection:captures[0]?.capture.kind||
+   (checks.some(row=>row.id==='native-vnc-info'&&Object.keys(row.details||{}).length)?'vnc':
+    checks.some(row=>row.id==='native-rdp-ntlm-info'&&row.status==='observed')?'rdp':'');
+  if(!kind)continue;
+  const captured=captures.find(row=>row.capture.kind===kind);
+  const source=legacy?legacy.id.slice('imported-'.length):'cumo';
+  const postureCheck=kind==='rdp'?'native-rdp-ntlm-info':'native-vnc-info';
+  const checksForProtocol=legacy?[legacy]:checks.filter(row=>row.id===postureCheck||row.id===`native-${kind}-screenshot`);
+  const status=captured?.capture.screenshot?'saved':captured?.capture.screenshot_error?'error':'missing';
+  rows.push({task,asset,service,kind,source,status,captured,checksForProtocol});
+ }
+ return rows;
+}
+function remoteDesktopSelect(key,label,options,value){
+ return `<label class="mono">${tr(label)} <select id="desktop-${key}">${options.map(([id,title])=>`<option value="${id}" ${id===value?'selected':''}>${esc(tr(title))}</option>`).join('')}</select></label>`;
+}
+function remoteDesktopView(){
+ const records=remoteDesktopRows().filter(row=>(remoteDesktopProtocol==='all'||row.kind===remoteDesktopProtocol)&&
+  (remoteDesktopSource==='all'||row.source===remoteDesktopSource)&&(remoteDesktopCapture==='all'||row.status===remoteDesktopCapture)&&
+  matches(row.task.name,row.asset.host,row.kind,row.source,String(row.service.port)));
+ const pages=Math.max(1,Math.ceil(records.length/25));
+ remoteDesktopPage=Math.min(remoteDesktopPage,pages-1);
+ const statusNames={saved:'Saved screenshot',error:'Capture unavailable',missing:'No capture recorded'};
+ const filters=remoteDesktopSelect('protocol','Desktop protocol',[['all','All'],['rdp','RDP'],['vnc','VNC']],remoteDesktopProtocol)+
+  remoteDesktopSelect('source','Evidence source',[['all','All'],['cumo','Cumo observations'],['rdpshot','rdpshot'],['vncshot','vncshot']],remoteDesktopSource)+
+  remoteDesktopSelect('capture','Capture status',[['all','All'],...Object.entries(statusNames)],remoteDesktopCapture);
+ const rows=records.slice(remoteDesktopPage*25,(remoteDesktopPage+1)*25).map(({task,asset,service,kind,source,status,captured,checksForProtocol})=>{
+  const endpoint=dataAttrs(task.id,asset.host)+` data-port="${service.port}"`;
+  const capture=captured?.capture;
+  const evidence=checksForProtocol.flatMap(check=>check.id===`native-${kind}-screenshot`&&check.evidence?
+   [['Capture evidence',[check.evidence]]]:Object.entries(check.details||{})).filter(([key])=>key!=='Source');
+  const detail=evidence.length?`<details><summary>${tr('Recorded security evidence')}</summary><dl>${evidence.map(([key,values])=>`<dt>${esc(tr(key))}</dt><dd data-no-translate>${esc(values.join(' · '))}</dd>`).join('')}</dl></details>`:'';
+  const image=capture?.screenshot?button('capture-open',tr('Open screenshot'),'screenshots',false,`${endpoint} data-kind="${kind}" data-capture-key="${attr(desktopCaptureKey(task.id,asset.host,service.port,capture,captured.index))}" data-keep-visible="1"`):'';
+  return `<tr><td><strong data-no-translate>${esc(asset.host)} · ${service.port}</strong><small>${kind.toUpperCase()}</small></td>
+  <td><button type="button" class="text-link" data-action="task-detail" data-id="${attr(task.id)}">${esc(task.name)}</button><small>${source==='cumo'?'Cumo':tr('Imported report')+' · '+esc(source)}</small></td>
+  <td>${detail||tr('Not recorded')}${service.fingerprint?.certificate?.not_after?`<small>${tr('Expires')} · ${date(service.fingerprint.certificate.not_after)}</small>`:''}</td>
+  <td>${tr(statusNames[status])}${capture?.screenshot_error?`<small>${esc(capture.screenshot_error)}</small>`:''}</td>
+  <td><div class="actions">${button('port-detail',tr('Inspect port'),'search',false,endpoint)}${image}</div></td></tr>`;
+ });
+ const pager=pages>1?`<div class="panel-footer"><span>${remoteDesktopPage+1} / ${pages}</span><div class="actions">${button('desktop-page',tr('Previous'),'arrow',false,`data-delta="-1" ${remoteDesktopPage===0?'disabled':''}`)}${button('desktop-page',tr('Next'),'arrow',false,`data-delta="1" ${remoteDesktopPage+1===pages?'disabled':''}`)}</div></div>`:'';
+ return heading('Remote desktop inventory','Review recorded RDP and VNC security evidence and saved captures.',button('desktop-import',tr('Import desktop report'),'upload',true))+
+  `<section class="panel">${toolbar(filters,button('desktop-gallery','RDP · '+tr('Screenshots'),'screenshots',false,'data-kind="rdp"')+button('desktop-gallery','VNC · '+tr('Screenshots'),'screenshots',false,'data-kind="vnc"'))}
+  <p class="panel-body muted">${tr('Selected protocol and advertisements describe the recorded exchange. Review policy and certificate trust independently.')}</p>
+  ${rows.length?table(['Observed endpoint','Source scan','Recorded security evidence','Capture status','Actions'],rows,'analysis-record-table'):empty('screenshots','No remote desktop observations','Change the filters, open an existing scan, or import a desktop report.')}${pager}</section>`;
+}
+function openRemoteDesktopImport(){
+ showDialog(dialogHeader('Import desktop report','Remote desktop inventory')+
+  `<form id="desktop-import-form"><div class="dialog-body"><p>${tr('Use rdpshot hosts.json or a vncshot JSON results report. Images and credentials are excluded. No connection is started.')}</p>
+  <div class="field"><label for="desktop-report-source">${tr('Report source')}</label><select name="source" id="desktop-report-source"><option value="rdpshot">rdpshot</option><option value="vncshot">vncshot</option></select></div>
+  <div class="field"><label for="desktop-report-file">${tr('Report JSON file')}</label><input type="file" name="report" id="desktop-report-file" accept=".json,application/json" required></div>
+  <p id="desktop-import-status" class="error-inline" role="status" aria-live="polite"></p></div>
+  <div class="dialog-footer">${button('close',tr('Cancel'),'close')}<button class="button primary" type="submit">${tr('Import recorded metadata')}</button></div></form>`);
+}
+document.addEventListener('change',event=>{
+ switch(event.target.id){
+  case 'desktop-protocol':remoteDesktopProtocol=event.target.value;break;
+  case 'desktop-source':remoteDesktopSource=event.target.value;break;
+  case 'desktop-capture':remoteDesktopCapture=event.target.value;break;
+  default:return;
+ }
+ remoteDesktopPage=0;render();
+});
+document.addEventListener('submit',async event=>{
+ const form=event.target;
+ if(form.id!=='desktop-import-form')return;
+ event.preventDefault();
+ const submit=form.querySelector('[type=submit]');
+ if(submit.disabled)return;
+ const status=form.querySelector('#desktop-import-status'),workspace=currentWorkspaceId(),generation=refreshGeneration;
+ const source=form.elements.source.value,file=form.elements.report.files[0];
+ submit.disabled=true;
+ try{
+  if(!file||file.size>4*1024*1024)throw new Error(tr('Select a report of at most 4 MiB.'));
+  status.textContent=tr('Importing desktop report…');
+  let report;
+  try{report=JSON.parse(await file.text());}catch{throw new Error(tr('Invalid report JSON.'));}
+  if(!form.isConnected||!dialog.open||workspace!==currentWorkspaceId()||generation!==refreshGeneration)return;
+  const result=await api('/api/import/remote-desktop',{source,document:report});
+  if(workspace!==currentWorkspaceId()||generation!==refreshGeneration)return;
+  if(form.isConnected&&dialog.open)dialog.close();
+  taskFilter=result.task_id;remoteDesktopPage=0;remoteDesktopProtocol='all';remoteDesktopSource='all';remoteDesktopCapture='all';
+  await refresh(true,true);
+  toast(`${tr('Desktop report imported')} · ${result.imported} · ${tr('Skipped rows')} ${result.skipped}`);
+ }catch(error){
+  if(form.isConnected)status.textContent=localizeText(error.message);
+ }finally{submit.disabled=false;}
+});
 function screenshotsView(){
   const all={web:screenshotGalleryRecords('web'),rdp:screenshotGalleryRecords('rdp'),vnc:screenshotGalleryRecords('vnc')};
   const selected=all[screenshotKind]||all.web;
@@ -2714,7 +2842,7 @@ function screenshotsView(){
   const filters=`<div class="gallery-filters" role="group" aria-label="${attr(tr('Screenshot state'))}">${[['all','All'],['ok','Captured'],['error','Missing / error']].map(([value,label])=>`<button class="button small ${screenshotFilter===value?'primary':''}" aria-pressed="${screenshotFilter===value}" data-action="screenshots-filter" data-filter="${value}">${tr(label)}</button>`).join('')}</div>`;
   const cards=filtered.slice(screenshotPage*24,(screenshotPage+1)*24).map(({task,asset,service,capture,index})=>screenshotKind==='web'?screenshotCard(capture,task.id,asset.host,service.port):desktopScreenshotCard(capture,task.id,asset.host,service.port,index)).join('');
   const pagination=pages>1?`<div class="panel-footer"><span>${screenshotPage+1} / ${pages}</span><div class="actions">${button('screenshots-page',tr('Previous'),'arrow',false,`data-delta="-1" ${screenshotPage===0?'disabled':''}`)}${button('screenshots-page',tr('Next'),'arrow',false,`data-delta="1" ${screenshotPage+1>=pages?'disabled':''}`)}</div></div>`:'';
-  return heading('Screenshots','Review recorded Web, RDP and VNC interfaces, capture errors and changes across scans.')+`<div class="screenshots-summary" aria-label="${attr(tr('Capture summary'))}"><span>${icon('screenshots')}<strong>${saved}</strong> ${tr('Saved captures')}</span><span><strong>${errors}</strong> ${tr('Capture errors')}</span><span><strong>${selected.length-saved}</strong> ${tr('Missing captures')}</span></div>${tabs}<section class="panel screenshot-gallery"><div class="panel-header">${filters}<span class="muted">${countLabel(filtered.length,'recorded observation')}</span></div>${toolbar()}<div id="screenshots-results" role="tabpanel" aria-labelledby="screenshots-tab-${screenshotKind}">${cards?`<div class="web-grid">${cards}</div>`:empty('screenshots','No matching screenshots','Change the scan, search or capture filter. Remote captures appear here after an authorized screenshot attempt.')}</div>${pagination}</section>`;
+  return heading('Screenshots','Review recorded Web, RDP and VNC interfaces, capture errors and changes across scans.',button('go-remote-desktop',tr('Remote desktop'),'screenshots'))+`<div class="screenshots-summary" aria-label="${attr(tr('Capture summary'))}"><span>${icon('screenshots')}<strong>${saved}</strong> ${tr('Saved captures')}</span><span><strong>${errors}</strong> ${tr('Capture errors')}</span><span><strong>${selected.length-saved}</strong> ${tr('Missing captures')}</span></div>${tabs}<section class="panel screenshot-gallery"><div class="panel-header">${filters}<span class="muted">${countLabel(filtered.length,'recorded observation')}</span></div>${toolbar()}<div id="screenshots-results" role="tabpanel" aria-labelledby="screenshots-tab-${screenshotKind}">${cards?`<div class="web-grid">${cards}</div>`:empty('screenshots','No matching screenshots','Change the scan, search or capture filter. Remote captures appear here after an authorized screenshot attempt.')}</div>${pagination}</section>`;
 }
 
 function ruleDetail(id){const rule=rules.find(r=>r.id===id);if(!rule)return;const hits=findings().filter(f=>f.rule_id===id);showDialog(dialogHeader(esc(rule.name),esc(rule.id))+`<div class="dialog-body"><div class="dialog-meta">${badge(rule.severity)}<span class="badge outline">${esc(rule.category)}</span></div><p>${esc(rule.description)}</p><h3>Evidence required</h3><p>${esc(rule.evidence_basis)}</p><h3>Matcher definition</h3><pre>${esc(JSON.stringify(rule.matcher,null,2))}</pre><h3>Review guidance</h3><p>${esc(rule.recommendation)}</p><h3>Findings in current task scope · ${hits.length}</h3>${hits.map(f=>`<p>${esc(f.host)}:${f.port} · ${esc(f.status)}</p><pre>${esc(f.evidence)}</pre>`).join('')||'<p>No matching observations.</p>'}</div><div class="dialog-footer">${button('close','Close','close')}</div>`);}
@@ -3717,8 +3845,11 @@ function assetDetail(taskId,host,selectedPort=null,tab='evidence'){
   const web=((service.web_pages||[]).map(w=>screenshotCard(w,taskId,host,port)).join('')+desktopCaptureEntries(service).map(({capture,index})=>desktopScreenshotCard(capture,taskId,host,port,index)).join(''))||`<div class="empty compact"><h3>${tr('No saved interface captures')}</h3><p>${tr('Run an authorized scan with screenshot capture enabled to record Web, RDP or VNC interfaces.')}</p></div>`;
   const risk=related.length?related.map(f=>`<button class="finding-row" data-action="finding-detail" data-task="${attr(taskId)}" data-id="${attr(f.id)}">${badge(f.severity)}<span>${esc(f.title)}</span>${badge(f.status)}${icon('arrow')}</button>`).join(''):`<div class="notice">${icon('shield')}<span>No built-in exposure rule matched this port. This does not establish the absence of vulnerabilities.</span></div>`;
   const history=analyses.length?analyses.map(t=>`<button class="finding-row" data-action="task-detail" data-id="${attr(t.id)}">${icon('tasks')}<span>${esc(t.name)}<small>${date(t.created_at)}</small></span>${badge(t.status)}${icon('arrow')}</button>`).join(''):'<p class="muted">No additional single-port analysis yet. Analyze this port again to create a separate task and preserve the current evidence.</p>';
-  const tabs={discovery:'Discovery',evidence:'Evidence',fingerprint:'Vendor & technologies',credentials:'Credential audit',web:'Web & screenshots',findings:`Findings (${related.length})`,history:'Analysis history'};
-  showInspection({kind:'asset',taskId,host,port,tab},dialogHeader(esc(host),`Asset workspace · ${esc(task.name)}`)+`${assetIdentity(task,asset)}<div class="asset-workbench"><aside class="port-sidebar"><h3>Open TCP ports</h3>${asset.services.map(s=>{const svc=protocolServiceKey(s.fingerprint?.service_name||s.name);const fam=protocolFamilyKey(s.fingerprint?.service_name||s.name);return `<button class="port-choice protocol-tint ${s.port===port?'selected':''}" data-action="port-detail" data-protocol="${attr(svc)}" data-family="${attr(fam)}" ${dataAttrs(taskId,host)} data-port="${s.port}" ${s.port===port?'aria-current="true"':''}>${serviceIdentityIcon(s)}<strong>${s.port}</strong><span>${esc(s.name)}<small>${(s.web_pages||[]).length?`${s.web_pages.length} web endpoint(s)`:'TCP service'}</small></span>${icon('arrow')}</button>`;}).join('')}</aside><section class="port-analysis"><div class="port-heading"><div><span class="eyebrow">TCP PORT ${port}</span><h2>${serviceIdentityIcon(service)}${esc(service.name)}</h2>${serviceTechnologyBadges(service)}<span class="status-line"><span class="online-dot"></span>Open in this assessment</span></div><div class="actions">${button('reanalyze-port','Analyze port again','refresh',true,attrs)}${button('asset-refresh','Reload results','refresh',false,attrs)}${button('export-port','Export evidence','download',false,attrs)}</div></div><div class="port-tabs" role="tablist" aria-label="Port analysis">${Object.entries(tabs).map(([key,label])=>`<button role="tab" aria-selected="${tab===key}" data-action="port-tab" ${attrs} data-tab="${key}">${label}</button>`).join('')}</div><div class="port-tab-content" role="tabpanel" aria-label="${tabs[tab]}">${({discovery:discoveryPanel(asset),evidence,fingerprint:fingerprintPanel(service,attrs),credentials:credentialPanel(task,service,host),web,findings:risk,history})[tab]||evidence}</div></section></div><form id="asset-form" data-task="${attr(taskId)}" data-host="${attr(host)}"><div class="dialog-body"><div class="form-section">ASSET CONTEXT · SHARED ACROSS PORTS</div><div class="field-row"><div class="field"><label for="asset-tags">Tags</label><input id="asset-tags" name="tags" maxlength="300" placeholder="production, infrastructure" value="${attr(draftTags)}"></div><div class="field"><label for="asset-notes">Notes</label><textarea id="asset-notes" name="notes" maxlength="8000" placeholder="Add ownership or follow-up actions…">${esc(draftNotes)}</textarea></div></div><p class="error-inline" id="asset-error" role="alert"></p></div><div class="dialog-footer"><button class="button" type="button" data-action="close">Close</button><button class="button primary" type="submit">${icon('check')}Save context</button></div></form>`);
+  const historical=task.status==='imported'&&task.phase===desktopReportPhase;
+  const tabs={discovery:'Discovery',evidence:'Evidence',fingerprint:'Vendor & technologies',
+    ...(!historical?{credentials:'Credential audit'}:{}),web:'Web & screenshots',findings:`Findings (${related.length})`,history:'Analysis history'};
+  if(!Object.hasOwn(tabs,tab))tab='evidence';
+  showInspection({kind:'asset',taskId,host,port,tab},dialogHeader(esc(host),`Asset workspace · ${esc(task.name)}`)+`${assetIdentity(task,asset)}<div class="asset-workbench"><aside class="port-sidebar"><h3>Open TCP ports</h3>${asset.services.map(s=>{const svc=protocolServiceKey(s.fingerprint?.service_name||s.name);const fam=protocolFamilyKey(s.fingerprint?.service_name||s.name);return `<button class="port-choice protocol-tint ${s.port===port?'selected':''}" data-action="port-detail" data-protocol="${attr(svc)}" data-family="${attr(fam)}" ${dataAttrs(taskId,host)} data-port="${s.port}" ${s.port===port?'aria-current="true"':''}>${serviceIdentityIcon(s)}<strong>${s.port}</strong><span>${esc(s.name)}<small>${(s.web_pages||[]).length?`${s.web_pages.length} web endpoint(s)`:'TCP service'}</small></span>${icon('arrow')}</button>`;}).join('')}</aside><section class="port-analysis"><div class="port-heading"><div><span class="eyebrow">TCP PORT ${port}</span><h2>${serviceIdentityIcon(service)}${esc(service.name)}</h2>${serviceTechnologyBadges(service)}<span class="status-line"><span class="online-dot"></span>${tr(historical?'Reported as open':'Open in this assessment')}</span></div><div class="actions">${historical?'':button('reanalyze-port','Analyze port again','refresh',true,attrs)}${button('asset-refresh','Reload results','refresh',false,attrs)}${button('export-port','Export evidence','download',false,attrs)}</div></div><div class="port-tabs" role="tablist" aria-label="Port analysis">${Object.entries(tabs).map(([key,label])=>`<button role="tab" aria-selected="${tab===key}" data-action="port-tab" ${attrs} data-tab="${key}">${label}</button>`).join('')}</div><div class="port-tab-content" role="tabpanel" aria-label="${tabs[tab]}">${({discovery:discoveryPanel(asset),evidence,fingerprint:fingerprintPanel(service,attrs),credentials:credentialPanel(task,service,host),web,findings:risk,history})[tab]||evidence}</div></section></div><form id="asset-form" data-task="${attr(taskId)}" data-host="${attr(host)}"><div class="dialog-body"><div class="form-section">ASSET CONTEXT · SHARED ACROSS PORTS</div><div class="field-row"><div class="field"><label for="asset-tags">Tags</label><input id="asset-tags" name="tags" maxlength="300" placeholder="production, infrastructure" value="${attr(draftTags)}"></div><div class="field"><label for="asset-notes">Notes</label><textarea id="asset-notes" name="notes" maxlength="8000" placeholder="Add ownership or follow-up actions…">${esc(draftNotes)}</textarea></div></div><p class="error-inline" id="asset-error" role="alert"></p></div><div class="dialog-footer"><button class="button" type="button" data-action="close">Close</button><button class="button primary" type="submit">${icon('check')}Save context</button></div></form>`);
   dialog.classList.add('asset-dialog');assetContext={taskId,host,port,tab};
 }
 

@@ -22,6 +22,7 @@ mod comparison;
 mod coverage;
 mod datagram_discovery;
 mod desktop_capture;
+mod desktop_import;
 #[cfg(test)]
 mod desktop_storage_tests;
 mod detection;

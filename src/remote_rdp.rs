@@ -390,11 +390,40 @@ fn response(
     }
     Ok(bytes)
 }
+#[derive(Debug, PartialEq, Eq)]
+enum CaptureSecurity {
+    Tls { flags: u8 },
+    StandardRdp { flags: Option<u8> },
+}
+
+impl CaptureSecurity {
+    fn renderer_profile(&self) -> &'static str {
+        match self {
+            Self::Tls { .. } => "tls",
+            Self::StandardRdp { .. } => "rdp",
+        }
+    }
+
+    fn preflight_evidence(&self) -> String {
+        match self {
+            Self::Tls { flags } => {
+                format!("X.224 preflight selected TLS (1, flags 0x{flags:02x})")
+            }
+            Self::StandardRdp { flags: Some(flags) } => {
+                format!("X.224 preflight selected standard RDP (0, flags 0x{flags:02x})")
+            }
+            Self::StandardRdp { flags: None } => {
+                "X.224 preflight returned a legacy confirmation without security flags".into()
+            }
+        }
+    }
+}
+
 fn selected_security(
     endpoint: Endpoint<'_>,
     deadline: Instant,
     active: &mut dyn FnMut() -> bool,
-) -> Result<&'static str, String> {
+) -> Result<CaptureSecurity, String> {
     let budget = check(deadline, active)?.min(Duration::from_millis(650));
     let mut stream = crate::net_policy::tcp_connect(endpoint.address, budget, endpoint.interface)
         .map_err(|_| "RDP capture connection failed")?;
@@ -407,12 +436,20 @@ fn selected_security(
         .write_all(&crate::native_rdp::negotiation_request(1))
         .map_err(|_| "RDP capture negotiation failed")?;
     let bytes = response(&mut stream, deadline, active)?;
-    match crate::native_rdp::negotiation(&bytes,1).map_err(|_|"The selected endpoint did not confirm a supported RDP protocol")? {
-        crate::native_rdp::Negotiation::Selected{protocol:1,..}=>Ok("tls"),
-        crate::native_rdp::Negotiation::Legacy|crate::native_rdp::Negotiation::Selected{protocol:0,..}=>Ok("rdp"),
-        crate::native_rdp::Negotiation::Rejected(5)=>Err("RDP server requires NLA authentication before it sends a logon screen; unauthenticated screenshot unavailable".into()),
-        crate::native_rdp::Negotiation::Rejected(_)=>Err("RDP server rejected credential-free security negotiation; NLA or another access policy may require credentials".into()),
-        _=>Err("RDP selected an unsupported capture security profile".into()),
+    use crate::native_rdp::Negotiation;
+    match crate::native_rdp::negotiation(&bytes, 1)
+        .map_err(|_| "The selected endpoint did not confirm a supported RDP protocol")?
+    {
+        Negotiation::Selected { protocol: 1, flags } => Ok(CaptureSecurity::Tls { flags }),
+        Negotiation::Selected { protocol: 0, flags } => {
+            Ok(CaptureSecurity::StandardRdp { flags: Some(flags) })
+        }
+        Negotiation::Legacy => Ok(CaptureSecurity::StandardRdp { flags: None }),
+        Negotiation::Rejected(5) => Err("RDP server requires NLA authentication for the tested connection (X.224 rejection 5); unauthenticated screenshot unavailable".into()),
+        Negotiation::Rejected(code) => Err(format!(
+            "RDP server rejected the credential-free security offer (X.224 rejection 0x{code:08x}); effective access policy is unknown"
+        )),
+        _ => Err("RDP selected an unsupported capture security profile".into()),
     }
 }
 fn xauthority(display: u16, cookie: &[u8; 16]) -> Vec<u8> {
@@ -695,7 +732,7 @@ pub(super) fn capture(
             "/log-level:WARN",
             "/log-filters:com.freerdp.core.update:TRACE",
         ])
-        .arg(format!("/sec:{security}"))
+        .arg(format!("/sec:{}", security.renderer_profile()))
         .arg(format!("/t:{TITLE}"))
         .arg(format!(
             "/timeout:{}",
@@ -787,7 +824,9 @@ pub(super) fn capture(
                         &rgb,
                         "RDP",
                         format!(
-                            "Actual {width}x{height} software-rendered FreeRDP client content window on an isolated authenticated X display. A received RDP BitmapUpdate and the exact mapped client content window were required before capture; blank/uniform surfaces and client failures are not saved. The helper used only an inherited preconnected selected-peer socket with new Internet sockets denied, native {security} security and no supplied credentials; TLS certificate trust was not asserted. Keyboard, pointer motion, clipboard, drive/audio redirection and reconnect were disabled. Processes are terminated and reaped and private display/log/image files removed after capture."
+                            "{}. The renderer used the {} profile on a separate preconnected socket to the same selected peer. A received RDP BitmapUpdate and the exact mapped FreeRDP client window were required before recording the {width}x{height} content on a private authenticated X display. No credentials were supplied. TLS certificate trust and endpoint-wide NLA policy were not assessed. Keyboard, pointer motion, clipboard, drive/audio redirection and reconnect were disabled.",
+                            security.preflight_evidence(),
+                            security.renderer_profile(),
                         ),
                     );
                 }

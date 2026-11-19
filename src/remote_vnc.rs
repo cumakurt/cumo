@@ -16,6 +16,7 @@ struct Wire<'a> {
     deadline: Instant,
     active: &'a mut dyn FnMut() -> bool,
     remaining: usize,
+    transport_evidence: String,
 }
 impl<'a> Wire<'a> {
     fn connect(
@@ -29,20 +30,28 @@ impl<'a> Wire<'a> {
         let control = stream
             .try_clone()
             .map_err(|_| "VNC capture connection failed")?;
-        let io: Box<dyn Io> = if endpoint.tls {
-            Box::new(
-                crate::tls::TlsStream::wrap_socket_cancellable(
-                    stream,
-                    endpoint.host,
-                    deadline,
-                    &mut *active,
-                )
-                .map_err(
-                    |_| "VNC capture TLS handshake failed; no plaintext fallback was attempted",
-                )?,
+        let (io, transport_evidence): (Box<dyn Io>, String) = if endpoint.tls {
+            let tls = crate::tls::TlsStream::wrap_socket_cancellable(
+                stream,
+                endpoint.host,
+                deadline,
+                &mut *active,
             )
+            .map_err(|_| "VNC capture TLS handshake failed; no plaintext fallback was attempted")?;
+            let (version, cipher) = tls.description();
+            let mut evidence = format!(
+                "Outer TLS established with {version} and {cipher}; certificate trust was not assessed."
+            );
+            if let Some(peer) = tls.peer_certificate(endpoint.host) {
+                let sha256 = crate::operations::hash(&peer.der);
+                evidence.push_str(&format!(" Peer certificate SHA-256 {sha256}."));
+            }
+            (Box::new(tls), evidence)
         } else {
-            Box::new(stream)
+            (
+                Box::new(stream),
+                "Direct RFB transport without outer TLS.".into(),
+            )
         };
         Ok(Self {
             io,
@@ -50,6 +59,7 @@ impl<'a> Wire<'a> {
             deadline,
             active,
             remaining: 40 * 1024 * 1024,
+            transport_evidence,
         })
     }
     fn exact(&mut self, output: &mut [u8]) -> Result<(), String> {
@@ -142,9 +152,9 @@ pub(super) fn capture(
         _ => return Err("Unsupported RFB protocol version".into()),
     };
     wire.send(format!("RFB 003.{version:03}\n").as_bytes())?;
-    if version == 3 {
+    let security = if version == 3 {
         match u32be(&wire.bytes(4)?) {
-            1 => (),
+            1 => vec![1],
             0 => return Err("VNC server refused the capture connection".into()),
             _ => return Err("VNC screenshot requires authentication; no credential or unadvertised None selector was sent".into()),
         }
@@ -171,7 +181,8 @@ pub(super) fn capture(
         if version == 8 && u32be(&wire.bytes(4)?) != 0 {
             return Err("VNC server rejected the advertised None security type".into());
         }
-    }
+        types
+    };
     wire.send(&[1])?; // Shared ClientInit: do not disconnect other viewers.
     let init = wire.bytes(24)?;
     let (width, height) = (u16be(&init[..2]), u16be(&init[2..4]));
@@ -254,6 +265,12 @@ pub(super) fn capture(
                     }
                 }
                 if covered == pixels {
+                    let security = security
+                        .iter()
+                        .map(u8::to_string)
+                        .collect::<Vec<_>>()
+                        .join(", ");
+                    let transport = std::mem::take(&mut wire.transport_evidence);
                     drop(wire);
                     return finish(
                         width,
@@ -261,7 +278,7 @@ pub(super) fn capture(
                         &rgb,
                         "VNC",
                         format!(
-                            "Fresh RFB 3.{version} session selected only explicitly advertised None, shared ClientInit, fixed true-color Raw encoding and one full framebuffer request. All {width}x{height} source pixels were received in {rectangles} bounded rectangles before image creation; output may be resized to at most1600x1000. No password, keyboard/pointer input, clipboard request, exclusive viewer, returned endpoint or additional framebuffer request was sent. Desktop name and unsolicited clipboard contents are discarded; image pixels are the actual remote display."
+                            "RFB server 3.{minor:03}, selected 3.{version:03}; recorded security types {security}, selected None. {transport} Shared ClientInit and one Raw framebuffer request returned all {width}x{height} source pixels in {rectangles} rectangles. No credentials or input were sent; desktop name and unsolicited clipboard data were discarded."
                         ),
                     );
                 }

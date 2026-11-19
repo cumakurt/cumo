@@ -105,6 +105,15 @@ fn production_capture_gets_complete_custom_port_frame_without_input_for_all_thre
         server.join().unwrap();
         assert_eq!((screenshot.width, screenshot.height), (2, 2));
         assert_eq!(screenshot.protocol, "VNC");
+        let security_types = if version == 3 { "1" } else { "2, 1" };
+        assert!(screenshot.evidence.contains(&format!(
+            "recorded security types {security_types}, selected None"
+        )));
+        assert!(
+            screenshot
+                .evidence
+                .contains("Direct RFB transport without outer TLS")
+        );
         let (_, _, rgb) = super::super::png::tests::decode(&screenshot.png);
         assert_eq!(rgb, [255, 0, 0, 0, 255, 0, 0, 0, 255, 250, 128, 13]);
         assert!(!screenshot.evidence.contains("PRIVATE"));

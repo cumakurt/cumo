@@ -147,7 +147,7 @@ fn tls_only_offer_allows_servers_that_prefer_nla_when_it_is_offered() {
             &mut || true
         )
         .unwrap(),
-        "tls"
+        CaptureSecurity::Tls { flags: 0 }
     );
     server.join().unwrap();
 }

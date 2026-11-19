@@ -59,6 +59,29 @@ pub fn http_date(value: &str, reference: u64) -> Option<i64> {
     .iter()
     .position(|name| *name == month)? as i64
         + 1;
+    let days = civil_days(year, month, day)?;
+    let weekday_index = (days + 4).rem_euclid(7) as usize;
+    if weekday != ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"][weekday_index]
+        && weekday
+            != [
+                "Sunday",
+                "Monday",
+                "Tuesday",
+                "Wednesday",
+                "Thursday",
+                "Friday",
+                "Saturday",
+            ][weekday_index]
+    {
+        return None;
+    }
+    Some(days * 86400 + clock_seconds(time)?)
+}
+
+fn civil_days(year: i32, month: i64, day: i64) -> Option<i64> {
+    if !(1..=12).contains(&month) {
+        return None;
+    }
     let leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0);
     let month_days = if month == 2 {
         if leap { 29 } else { 28 }
@@ -67,7 +90,20 @@ pub fn http_date(value: &str, reference: u64) -> Option<i64> {
     } else {
         31
     };
-    if !(1..=month_days).contains(&day) || time.len() != 8 {
+    if !(1..=month_days).contains(&day) {
+        return None;
+    }
+    let year = i64::from(year) - i64::from(month <= 2);
+    let era = year.div_euclid(400);
+    let year_of_era = year - era * 400;
+    let month_part = month + if month > 2 { -3 } else { 9 };
+    let day_of_year = (153 * month_part + 2) / 5 + day - 1;
+    let day_of_era = year_of_era * 365 + year_of_era / 4 - year_of_era / 100 + day_of_year;
+    Some(era * 146097 + day_of_era - 719468)
+}
+
+fn clock_seconds(time: &str) -> Option<i64> {
+    if time.len() != 8 {
         return None;
     }
     let clock: Vec<_> = time.split(':').collect();
@@ -84,29 +120,52 @@ pub fn http_date(value: &str, reference: u64) -> Option<i64> {
     if hour > 23 || minute > 59 || second > 59 {
         return None;
     }
-    let year = i64::from(year) - i64::from(month <= 2);
-    let era = year.div_euclid(400);
-    let year_of_era = year - era * 400;
-    let month_part = month + if month > 2 { -3 } else { 9 };
-    let day_of_year = (153 * month_part + 2) / 5 + day - 1;
-    let day_of_era = year_of_era * 365 + year_of_era / 4 - year_of_era / 100 + day_of_year;
-    let days = era * 146097 + day_of_era - 719468;
-    let weekday_index = (days + 4).rem_euclid(7) as usize;
-    if weekday != ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"][weekday_index]
-        && weekday
-            != [
-                "Sunday",
-                "Monday",
-                "Tuesday",
-                "Wednesday",
-                "Thursday",
-                "Friday",
-                "Saturday",
-            ][weekday_index]
+    Some(hour * 3600 + minute * 60 + second)
+}
+
+/// Parse the RFC 3339 timestamps emitted in Go report JSON, at second precision.
+pub(crate) fn report_timestamp(value: &str) -> Option<i64> {
+    if !value.is_ascii() || value.len() > 35 {
+        return None;
+    }
+    let (date, rest) = value.split_once('T')?;
+    let parts: Vec<_> = date.split('-').collect();
+    if parts.len() != 3
+        || parts.iter().map(|part| part.len()).ne([4, 2, 2])
+        || parts.iter().any(|p| !p.bytes().all(|b| b.is_ascii_digit()))
     {
         return None;
     }
-    Some(days * 86400 + hour * 3600 + minute * 60 + second)
+    let days = civil_days(
+        parts[0].parse().ok()?,
+        parts[1].parse().ok()?,
+        parts[2].parse().ok()?,
+    )?;
+    let clock = clock_seconds(rest.get(..8)?)?;
+    let suffix = rest.get(8..)?;
+    let zone = if let Some(fraction) = suffix.strip_prefix('.') {
+        let end = fraction.find(|c: char| !c.is_ascii_digit())?;
+        if !(1..=9).contains(&end) {
+            return None;
+        }
+        fraction.get(end..)?
+    } else {
+        suffix
+    };
+    let offset = if zone == "Z" {
+        0
+    } else {
+        let sign = match zone.as_bytes().first()? {
+            b'+' => 1,
+            b'-' => -1,
+            _ => return None,
+        };
+        if zone.len() != 6 {
+            return None;
+        }
+        sign * clock_seconds(&format!("{}:00", &zone[1..]))?
+    };
+    Some(days * 86400 + clock - offset)
 }
 pub fn unix_utc(seconds: impl Into<i128>) -> String {
     let seconds = seconds.into();

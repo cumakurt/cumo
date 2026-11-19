@@ -56,6 +56,9 @@ fn validate_selection(db: &Store, id: &str, action: &str) -> Result<(), String> 
             .iter()
             .find(|task| task.id == id)
             .ok_or("Task not found")?;
+        if crate::desktop_import::is_imported_evidence(task) {
+            return Err("Imported remote desktop reports are historical. Create a new scan with an explicit scope".into());
+        }
         crate::rules::validate_selection(task.rule_ids.as_deref(), &task.custom_rule_snapshot)?;
         crate::scan_policy::task(&db.workspace.assurance.policy, task, None)?;
     }

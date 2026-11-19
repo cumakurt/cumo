@@ -822,6 +822,13 @@ pub fn maintenance(w: &mut Workspace, time: u64) -> bool {
             changed = true;
             continue;
         };
+        if crate::desktop_import::is_imported_evidence(&source) {
+            w.operations.monitors[index].enabled = false;
+            w.operations.monitors[index].error =
+                Some("Imported remote desktop evidence cannot be scheduled".into());
+            changed = true;
+            continue;
+        }
         source.audit = Default::default();
         if let Err(error) = crate::scan_policy::task(&w.assurance.policy, &source, None) {
             w.operations.monitors[index].error = Some(error);
@@ -905,7 +912,13 @@ pub fn certificates(w: &Workspace) -> Vec<Value> {
 }
 pub fn certificates_at(w: &Workspace, time: u64) -> Vec<Value> {
     let mut rows = BTreeMap::new();
-    let mut tasks = w.tasks.iter().collect::<Vec<_>>();
+    let mut tasks = w
+        .tasks
+        .iter()
+        // This inventory also feeds expiry notifications. Imported report
+        // certificates belong to their historical endpoint evidence.
+        .filter(|task| !crate::desktop_import::is_imported_evidence(task))
+        .collect::<Vec<_>>();
     tasks.sort_by_key(|t| t.finished_at.unwrap_or(t.created_at));
     for t in tasks {
         for a in &t.assets {
@@ -922,8 +935,14 @@ pub fn mutate(db: &mut Store, action: &str, value: Value) -> Result<Value, Strin
     match action {
         "monitor" => {
             let mut m: Monitor = serde_json::from_value(value).map_err(|e| e.to_string())?;
-            if !db.workspace.tasks.iter().any(|t| t.id == m.source_task) {
-                return Err("Source scan not found".into());
+            let source = db
+                .workspace
+                .tasks
+                .iter()
+                .find(|task| task.id == m.source_task)
+                .ok_or("Source scan not found")?;
+            if crate::desktop_import::is_imported_evidence(source) {
+                return Err("Imported remote desktop evidence cannot be scheduled".into());
             }
             if m.id.is_empty() {
                 m.id = id("monitor");
