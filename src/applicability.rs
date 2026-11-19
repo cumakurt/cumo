@@ -5,6 +5,58 @@ use crate::{
     vuln_intel::{TargetPlatform, VulnerabilityRecord, product_matches, version_match_state},
 };
 use serde_json::Value;
+
+/// Bind an affected CPE to branches that actually contain it. A sibling OR
+/// branch must not satisfy prerequisites for the selected product.
+pub(crate) fn bind(root: &Value, affected: &Value) -> Option<Value> {
+    if root["negate"] == true {
+        return None;
+    }
+    let mut selected = Vec::new();
+    let mut prerequisites = Vec::new();
+    for row in root["cpeMatch"].as_array().into_iter().flatten() {
+        let leaf = serde_json::json!({"cpeMatch":[row]});
+        if row == affected {
+            selected.push(leaf.clone());
+        }
+        prerequisites.push(leaf);
+    }
+    for key in ["nodes", "children"] {
+        for child in root[key].as_array().into_iter().flatten() {
+            if let Some(bound) = bind(child, affected) {
+                selected.push(bound);
+            }
+            prerequisites.push(child.clone());
+        }
+    }
+    let branches = match selected.len() {
+        0 => return None,
+        1 => selected.pop()?,
+        _ => serde_json::json!({"operator":"OR","nodes":selected}),
+    };
+    if root["operator"] != "AND" {
+        return Some(branches);
+    }
+    // With conjunctive siblings, each matching subtree is required in its
+    // entirety; at least one path through those subtrees must cover this CPE.
+    if prerequisites.iter().any(|node| node == &branches) {
+        return Some(root.clone());
+    }
+    prerequisites.push(branches);
+    Some(serde_json::json!({"operator":"AND","nodes":prerequisites}))
+}
+
+pub(crate) fn repair_legacy_binding(condition: &Value) -> Option<Value> {
+    let nodes = condition["nodes"].as_array()?;
+    if condition["operator"] != "AND" || nodes.len() != 2 {
+        return None;
+    }
+    let rows = nodes[1]["cpeMatch"].as_array()?;
+    if nodes[1]["operator"] != "OR" || rows.len() != 1 || rows[0]["vulnerable"] != true {
+        return None;
+    }
+    bind(&nodes[0], &rows[0]).filter(|tree| validate(tree).is_ok())
+}
 pub fn validate(root: &Value) -> Result<(), String> {
     fn node(v: &Value, depth: usize, total: &mut usize) -> Result<(), String> {
         *total += 1;
@@ -63,7 +115,7 @@ pub fn validate(root: &Value) -> Result<(), String> {
     }
     node(root, 0, &mut 0)
 }
-fn criterion(row: &Value, fp: &Fingerprint) -> Option<bool> {
+fn criterion(row: &Value, fp: &Fingerprint, inventory_only: bool) -> Option<bool> {
     let cpe = row.get("criteria")?.as_str()?;
     let required: Vec<_> = cpe.split(':').collect();
     let range = VulnerabilityRecord {
@@ -132,7 +184,7 @@ fn criterion(row: &Value, fp: &Fingerprint) -> Option<bool> {
             incomplete_match = true;
         }
     }
-    if required[2] == "a" {
+    if !inventory_only && required[2] == "a" {
         let mut products = fp
             .technologies
             .iter()
@@ -183,18 +235,49 @@ fn criterion(row: &Value, fp: &Fingerprint) -> Option<bool> {
     }
 }
 pub fn evaluate(root: &Value, fp: &Fingerprint) -> Option<bool> {
-    fn walk(v: &Value, fp: &Fingerprint, depth: usize) -> Option<bool> {
+    evaluate_with(root, fp, false)
+}
+
+pub fn evaluate_inventory(root: &Value, fp: &Fingerprint) -> Option<bool> {
+    evaluate_with(root, fp, true)
+}
+
+pub fn missing_criteria(root: &Value, fp: &Fingerprint) -> Vec<String> {
+    fn collect(root: &Value, fp: &Fingerprint, rows: &mut std::collections::BTreeSet<String>) {
+        for item in root["cpeMatch"].as_array().into_iter().flatten() {
+            if rows.len() == 8 {
+                return;
+            }
+            if criterion(item, fp, true).is_none()
+                && let Some(cpe) = item["criteria"].as_str()
+            {
+                rows.insert(cpe.to_owned());
+            }
+        }
+        for key in ["nodes", "children"] {
+            for child in root[key].as_array().into_iter().flatten() {
+                collect(child, fp, rows);
+            }
+        }
+    }
+    let mut rows = std::collections::BTreeSet::new();
+    collect(root, fp, &mut rows);
+    rows.into_iter().collect()
+}
+
+fn evaluate_with(root: &Value, fp: &Fingerprint, inventory_only: bool) -> Option<bool> {
+    fn walk(v: &Value, fp: &Fingerprint, inventory_only: bool, depth: usize) -> Option<bool> {
         if depth > 8 {
             return None;
         }
         let mut values = Vec::new();
         for key in ["nodes", "children"] {
             if let Some(nodes) = v.get(key).and_then(Value::as_array) {
-                values.extend(nodes.iter().map(|n| walk(n, fp, depth + 1)));
+                values.extend(nodes.iter().map(|n| walk(n, fp, inventory_only, depth + 1)));
             }
         }
         if let Some(rows) = v.get("cpeMatch").and_then(Value::as_array) {
-            values.extend(rows.iter().map(|r| criterion(r, fp)));
+            values.extend(rows.iter().map(|r| criterion(r, fp, inventory_only)));
         }
         if values.is_empty() {
             return None;
@@ -220,7 +303,7 @@ pub fn evaluate(root: &Value, fp: &Fingerprint) -> Option<bool> {
             result
         }
     }
-    walk(root, fp, 0)
+    walk(root, fp, inventory_only, 0)
 }
 #[cfg(test)]
 mod tests {

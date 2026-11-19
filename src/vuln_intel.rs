@@ -292,9 +292,13 @@ fn collect_compound(
             if let Some(record) = out.get_mut(before) {
                 // Ordinary simple OR records retain existing platform confidence behavior.
                 if constrained || contains_compound(root) {
-                    record.applicability = Some(
-                        serde_json::json!({"operator":"AND","nodes":[root,{"operator":"OR","cpeMatch":[row]}]}),
-                    );
+                    let Some(condition) = crate::applicability::bind(root, row)
+                        .filter(|tree| crate::applicability::validate(tree).is_ok())
+                    else {
+                        out.pop();
+                        continue;
+                    };
+                    record.applicability = Some(condition);
                 } else {
                     record.platform = criteria
                         .split(':')
@@ -816,8 +820,135 @@ pub struct IndexedCatalog {
     products: BTreeMap<String, Vec<usize>>,
     pub cves: usize,
 }
+
+#[derive(Clone, Debug, Serialize)]
+pub struct ApplicabilityReview {
+    pub cve_id: String,
+    pub product: String,
+    pub status: &'static str,
+    pub reason: &'static str,
+    pub affected_range: String,
+    pub evidence: Vec<String>,
+    pub missing_criteria: Vec<String>,
+}
+impl ApplicabilityReview {
+    pub(crate) fn rank(&self) -> u8 {
+        match self.status {
+            "affected" => 2,
+            "unknown" => 1,
+            _ => 0,
+        }
+    }
+}
+
+fn review_record(record: &VulnerabilityRecord, fp: &Fingerprint) -> Option<ApplicabilityReview> {
+    let mut evidence = Vec::new();
+    let mut versions = Vec::new();
+    for cpe in &fp.inventory_cpes {
+        if !crate::inventory::valid_cpe(cpe) {
+            continue;
+        }
+        let parts: Vec<_> = cpe.split(':').collect();
+        if parts[2] == "a" && parts[3] == record.vendor && parts[4] == record.product {
+            evidence.push(cpe.clone());
+            versions.push(match parts[5] {
+                "*" | "-" => None,
+                version if version_looks_distro_packaged(version) => None,
+                version => version_match_state(version, record),
+            });
+        }
+    }
+    let candidate = fp.product.as_ref().is_some_and(|product| {
+        fp.vendor
+            .as_deref()
+            .is_none_or(|vendor| vendor_matches(&record.vendor, vendor))
+            && product_matches(&record.vendor, &record.product, product)
+    }) || fp
+        .technologies
+        .iter()
+        .any(|tech| product_matches(&record.vendor, &record.product, &tech.name));
+    if versions.is_empty() && !candidate {
+        return None;
+    }
+    let has_affected_version = versions.contains(&Some(true));
+    let outside_range = !versions.is_empty() && versions.iter().all(|state| *state == Some(false));
+    let mut missing_criteria = Vec::new();
+    let (status, reason) = if outside_range {
+        (
+            "not_affected",
+            "Recorded versions for this product fall outside the catalog range",
+        )
+    } else if !has_affected_version {
+        (
+            "unknown",
+            "An exact comparable version from structured product inventory is required",
+        )
+    } else {
+        let condition = record
+            .applicability
+            .as_ref()
+            .map(|condition| {
+                // Use declared inventory for an affirmative decision. Fingerprints and
+                // banner hints continue to support the separate candidate engine.
+                missing_criteria = crate::applicability::missing_criteria(condition, fp);
+                crate::applicability::evaluate_inventory(condition, fp)
+            })
+            .unwrap_or_else(|| {
+                record.platform.map_or(Some(true), |platform| {
+                    let observed: BTreeSet<_> = fp
+                        .inventory_cpes
+                        .iter()
+                        .filter_map(|cpe| {
+                            if !crate::inventory::valid_cpe(cpe) {
+                                return None;
+                            }
+                            let parts: Vec<_> = cpe.split(':').collect();
+                            if parts[2] != "o" {
+                                return None;
+                            }
+                            TargetPlatform::from_cpe(parts[4])
+                        })
+                        .collect();
+                    (observed.len() == 1).then(|| observed.contains(&platform))
+                })
+            });
+        match condition {
+            Some(true) => (
+                "affected",
+                "Recorded product, version and applicable catalog prerequisites match",
+            ),
+            Some(false) => (
+                "not_affected",
+                "Recorded inventory contradicts a catalog prerequisite",
+            ),
+            None => (
+                "unknown",
+                "A platform or configuration prerequisite could not be verified",
+            ),
+        }
+    };
+    evidence.truncate(8);
+    Some(ApplicabilityReview {
+        cve_id: record.cve_id.clone(),
+        product: format!("{}:{}", record.vendor, record.product),
+        status,
+        reason,
+        affected_range: range_summary(record),
+        evidence,
+        missing_criteria,
+    })
+}
 impl IndexedCatalog {
-    pub fn new(records: Vec<VulnerabilityRecord>) -> Self {
+    pub fn new(mut records: Vec<VulnerabilityRecord>) -> Self {
+        for record in &mut records {
+            if let Some(repaired) = record
+                .applicability
+                .as_ref()
+                .and_then(crate::applicability::repair_legacy_binding)
+            {
+                record.applicability = Some(repaired);
+            }
+        }
         let mut products: BTreeMap<String, Vec<usize>> = BTreeMap::new();
         let mut cves = BTreeSet::new();
         for (i, record) in records.iter().enumerate() {
@@ -924,6 +1055,40 @@ impl IndexedCatalog {
                 unknown
             })
             .count()
+    }
+    pub fn applicability_review(
+        &self,
+        service: &crate::model::Service,
+    ) -> Vec<ApplicabilityReview> {
+        let fp = &service.fingerprint;
+        let products = fp
+            .product
+            .iter()
+            .map(String::as_str)
+            .chain(fp.technologies.iter().map(|tech| tech.name.as_str()))
+            .chain(fp.inventory_cpes.iter().filter_map(|cpe| {
+                crate::inventory::valid_cpe(cpe)
+                    .then(|| cpe.split(':').nth(4))
+                    .flatten()
+            }));
+        let indices: BTreeSet<_> = products
+            .filter_map(|name| self.products.get(&norm(name)))
+            .flatten()
+            .copied()
+            .collect();
+        let mut by_cve = BTreeMap::<String, ApplicabilityReview>::new();
+        for review in indices
+            .into_iter()
+            .filter_map(|index| review_record(&self.records[index], fp))
+        {
+            if by_cve
+                .get(&review.cve_id)
+                .is_none_or(|current| review.rank() > current.rank())
+            {
+                by_cve.insert(review.cve_id.clone(), review);
+            }
+        }
+        by_cve.into_values().collect()
     }
     pub fn len(&self) -> usize {
         self.records.len()

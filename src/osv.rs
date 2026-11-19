@@ -75,6 +75,7 @@ pub fn packages_from_fingerprint(fp: &Fingerprint) -> Vec<PackageEvidence> {
             name: name.into(),
             version: version.into(),
             evidence: proof.chars().take(1000).collect(),
+            purl: None,
         });
         if out.len() >= MAX_PACKAGES_PER_SERVICE {
             break;

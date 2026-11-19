@@ -5,6 +5,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{collections::BTreeMap, thread, time::Duration};
 
+pub mod vex;
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Schedule {
@@ -32,6 +34,8 @@ pub struct Detection {
     pub reports: Vec<Report>,
     pub inventory: Vec<crate::inventory::Inventory>,
     pub web_reports: Vec<crate::web_assessment::Report>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub vex_documents: Vec<vex::Document>,
 }
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(default)]
@@ -43,6 +47,8 @@ pub struct Report {
     pub outcome: String,
     pub reason: String,
     pub observed_at: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub inventory_observed_at: Option<u64>,
     pub evaluated_at: u64,
     pub revision: String,
     pub new_findings: usize,
@@ -55,6 +61,7 @@ pub struct ProbeOutcome {
 }
 pub const FEEDS: [&str; 4] = ["nvd", "kev", "epss", "nuclei"];
 pub const MAX_REPORTS: usize = 2000;
+const EVIDENCE_FRESHNESS_SECONDS: u64 = 30 * 86400;
 pub fn validate(d: &Detection) -> Result<(), String> {
     if d.schedules
         .iter()
@@ -71,15 +78,15 @@ pub fn validate(d: &Detection) -> Result<(), String> {
     for i in &d.inventory {
         crate::inventory::validate(i)?;
     }
+    vex::validate(&d.vex_documents)?;
     Ok(())
 }
-pub fn revision(db: &crate::store::Store) -> Result<String, String> {
-    let s = db.nvd_mirror.status()?;
+fn revision_for_catalog(
+    db: &crate::store::Store,
+    catalog_revision: &str,
+) -> Result<String, String> {
     Ok(format!(
-        "{}:{}:{}:{}:{}:{}:{}",
-        s.last_success.unwrap_or(0),
-        s.ranges,
-        s.source_cves,
+        "replay-v2:{catalog_revision}:{}:{}:{}:{}",
         db.workspace.nvd_imported_at.unwrap_or(0),
         db.workspace.kev_imported_at.unwrap_or(0),
         db.workspace.epss_imported_at.unwrap_or(0),
@@ -88,53 +95,174 @@ pub fn revision(db: &crate::store::Store) -> Result<String, String> {
                 &db.workspace
                     .tasks
                     .iter()
-                    .map(|t| (
-                        &t.id,
-                        &t.status,
-                        t.finished_at,
-                        t.assets.len(),
-                        t.findings.len()
-                    ))
+                    .map(|t| (&t.id, &t.status, t.finished_at, t.assets.len()))
                     .collect::<Vec<_>>()
             )
             .map_err(|e| e.to_string())?
         )
     ))
 }
+
+fn replay_wait_reason(db: &crate::store::Store, mirror_running: bool) -> Option<&'static str> {
+    if db.has_active_scan()
+        || db
+            .workspace
+            .operations
+            .verifications
+            .iter()
+            .any(|v| ["queued", "running"].contains(&v.status.as_str()))
+    {
+        Some("workspace_busy")
+    } else if mirror_running {
+        Some("catalog_updating")
+    } else {
+        None
+    }
+}
+
+pub fn reassessment_status(db: &crate::store::Store) -> Result<Value, String> {
+    let (catalog_revision, mirror_running) = db.nvd_mirror.catalog_state()?;
+    let revision = revision_for_catalog(db, &catalog_revision)?;
+    let detection = &db.workspace.detection;
+    let pending = revision != detection.evaluated_revision || mirror_running;
+    Ok(json!({
+        "revision": revision,
+        "evaluated_revision": detection.evaluated_revision,
+        "evaluated_at": detection.evaluated_at,
+        "pending": pending,
+        "waiting_for": pending.then(|| replay_wait_reason(db, mirror_running)).flatten(),
+    }))
+}
+
+fn evidence_freshness(observed_at: u64, time: u64) -> &'static str {
+    match time.checked_sub(observed_at).filter(|_| observed_at != 0) {
+        Some(age) if age >= EVIDENCE_FRESHNESS_SECONDS => "stale",
+        Some(_) => "recent",
+        None => "unknown",
+    }
+}
+
+fn public_report(report: &Report, time: u64) -> Value {
+    let mut value = json!(report);
+    value["evidence_freshness"] = json!(evidence_freshness(report.observed_at, time));
+    if let Some(observed_at) = report.inventory_observed_at {
+        value["inventory_freshness"] = json!(evidence_freshness(observed_at, time));
+    }
+    value
+}
+
 pub fn snapshot(db: &crate::store::Store) -> Result<Value, String> {
     let mut schedules = db.workspace.detection.schedules.clone();
     for name in FEEDS {
         schedules.entry(name.into()).or_default();
     }
+    let status = reassessment_status(db)?;
+    let time = now();
+    let reports: Vec<_> = db
+        .workspace
+        .detection
+        .reports
+        .iter()
+        .map(|report| public_report(report, time))
+        .collect();
     Ok(
         json!({"schedules":schedules,"evaluated_at":db.workspace.detection.evaluated_at,
-        "revision":revision(db)?,"reports":db.workspace.detection.reports,
+        "revision":status["revision"],"reassessment":status,"reports":reports,
+        "evidence_freshness_seconds":EVIDENCE_FRESHNESS_SECONDS,
         "inventory":db.workspace.detection.inventory,"web_reports":db.workspace.detection.web_reports,
         "web_sessions":db.web_sessions.list()?,
+        "vex_documents":db.workspace.detection.vex_documents.iter().map(vex::Document::summary).collect::<Vec<_>>(),
         "nvd":db.nvd_mirror.status()?,"nuclei":db.nuclei.status()?}),
     )
 }
 /// Replay retains review state and historical observations. It does not resolve missing matches.
 pub fn reassess(db: &mut crate::store::Store) -> Result<Value, String> {
-    if db.has_active_scan() {
-        return Err("Wait for queued and active scans before retrospective evaluation".into());
+    let (_, mirror_running) = db.nvd_mirror.catalog_state()?;
+    match replay_wait_reason(db, mirror_running) {
+        Some("workspace_busy") => {
+            return Err("Wait for scans and verification before retrospective evaluation".into());
+        }
+        Some(_) => {
+            return Err("Wait for the NVD catalog update before retrospective evaluation".into());
+        }
+        None => {}
     }
     let catalog = db.nvd_mirror.snapshot(
         db.workspace.vulnerability_intel.clone(),
         db.workspace.kev_ids.clone(),
         db.workspace.epss_scores.clone(),
     )?;
-    let revision = revision(db)?;
+    let revision = revision_for_catalog(db, &catalog.catalog_revision)?;
     let time = now();
+    let inventory_dates: BTreeMap<_, _> = db
+        .workspace
+        .detection
+        .inventory
+        .iter()
+        .map(|inventory| {
+            (
+                (
+                    inventory.task_id.as_str(),
+                    inventory.host.as_str(),
+                    inventory.port,
+                ),
+                inventory.observed_at,
+            )
+        })
+        .collect();
     let mut reports = db
         .workspace
         .detection
         .reports
         .iter()
-        .filter(|r| r.engine != "nvd_replay" && r.engine != "probe_coverage")
+        .filter(|r| {
+            !matches!(
+                r.engine.as_str(),
+                "nvd_replay" | "probe_coverage" | "vex_replay"
+            )
+        })
         .cloned()
         .collect::<Vec<_>>();
     let mut added = 0;
+    for inventory in &db.workspace.detection.inventory {
+        let Some(task) = db
+            .workspace
+            .tasks
+            .iter()
+            .find(|task| task.id == inventory.task_id && task.assessments)
+        else {
+            continue;
+        };
+        let review = vex::assess(
+            &db.workspace.detection.vex_documents,
+            &inventory.packages,
+            None,
+        );
+        if review.total == 0 {
+            continue;
+        }
+        reports.push(Report {
+            engine: "vex_replay".into(),
+            task_id: task.id.clone(),
+            host: inventory.host.clone(),
+            port: inventory.port,
+            outcome: if review.conflicts > 0 {
+                "conflicting_advisories"
+            } else {
+                "advisory_assertions"
+            }
+            .into(),
+            reason: format!(
+                "{} exact package/CVE advisory matches; {} conflicts",
+                review.total, review.conflicts
+            ),
+            observed_at: task.finished_at.unwrap_or(task.created_at),
+            inventory_observed_at: Some(inventory.observed_at),
+            evaluated_at: time,
+            revision: revision.clone(),
+            new_findings: 0,
+        });
+    }
     for task in &mut db.workspace.tasks {
         if !task.assessments {
             continue;
@@ -147,6 +275,9 @@ pub fn reassess(db: &mut crate::store::Store) -> Result<Value, String> {
                     port: service.port,
                     engine: "nvd_replay".into(),
                     observed_at: task.finished_at.unwrap_or(task.created_at),
+                    inventory_observed_at: inventory_dates
+                        .get(&(task.id.as_str(), asset.host.as_str(), service.port))
+                        .copied(),
                     evaluated_at: time,
                     revision: revision.clone(),
                     ..Default::default()
@@ -210,6 +341,21 @@ pub fn reassess(db: &mut crate::store::Store) -> Result<Value, String> {
                         report.outcome = "insufficient_evidence".into();
                     }
                 }
+                if !service.fingerprint.inventory_cpes.is_empty() {
+                    let mut counts = [0; 3];
+                    for row in catalog.applicability_review(service) {
+                        counts[usize::from(row.rank())] += 1;
+                    }
+                    let [outside, unknown, applicable] = counts;
+                    if counts.iter().sum::<usize>() > 0 {
+                        report.reason.push_str(&format!(
+                            " Structured inventory: {applicable} applicable, {outside} excluded, {unknown} unverified CVEs."
+                        ));
+                    }
+                    if unknown > 0 && report.outcome == "no_match" {
+                        report.outcome = "insufficient_evidence".into();
+                    }
+                }
                 reports.push(report);
                 for check in &service.fingerprint.detection_checks {
                     reports.push(Report {
@@ -220,6 +366,7 @@ pub fn reassess(db: &mut crate::store::Store) -> Result<Value, String> {
                         outcome: check.outcome.clone(),
                         reason: check.detector.clone(),
                         observed_at: check.observed_at,
+                        inventory_observed_at: None,
                         evaluated_at: time,
                         revision: "builtin-probe-v1".into(),
                         new_findings: 0,
@@ -248,7 +395,9 @@ pub fn reassess(db: &mut crate::store::Store) -> Result<Value, String> {
     reports.truncate(MAX_REPORTS);
     db.workspace.detection.reports = reports;
     db.workspace.detection.evaluated_at = time;
-    db.workspace.detection.evaluated_revision = self::revision(db)?;
+    // The mirror publishes on a different lock. Mark only the captured generation
+    // as evaluated so a publication between replay and commit still queues another pass.
+    db.workspace.detection.evaluated_revision = revision;
     db.event(format!(
         "Intelligence reassessment: {added} new candidates from historical observations"
     ));
@@ -258,6 +407,15 @@ fn due(s: &Schedule, time: u64) -> bool {
     s.interval_hours > 0
         && time.saturating_sub(s.last_success) >= s.interval_hours * 3600
         && time.saturating_sub(s.last_attempt) >= 3600
+}
+fn reassess_if_pending(db: &mut crate::store::Store) -> Result<(), String> {
+    let (catalog_revision, mirror_running) = db.nvd_mirror.catalog_state()?;
+    if replay_wait_reason(db, mirror_running).is_none()
+        && revision_for_catalog(db, &catalog_revision)? != db.workspace.detection.evaluated_revision
+    {
+        db.change(reassess)?;
+    }
+    Ok(())
 }
 pub fn start(store: SharedStore) {
     thread::spawn(move || {
@@ -375,17 +533,77 @@ fn tick(store: &SharedStore) -> Result<(), String> {
         }
     }
     let mut db = store.lock().map_err(|_| "Workspace lock failed")?;
-    if !db.has_active_scan()
-        && !db.nvd_mirror.status()?.running
-        && revision(&db)? != db.workspace.detection.evaluated_revision
-    {
-        db.change(reassess)?;
-    }
-    Ok(())
+    reassess_if_pending(&mut db)
 }
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn report_freshness_distinguishes_scan_age_from_attached_inventory_age() {
+        let time = 100 * 86400;
+        let report = Report {
+            outcome: "no_match".into(),
+            observed_at: time - EVIDENCE_FRESHNESS_SECONDS,
+            evaluated_at: time,
+            inventory_observed_at: Some(time - 3600),
+            ..Default::default()
+        };
+        let published = public_report(&report, time);
+        assert_eq!(published["outcome"], "no_match");
+        assert_eq!(published["evidence_freshness"], "stale");
+        assert_eq!(published["inventory_freshness"], "recent");
+        assert_eq!(
+            public_report(&Report::default(), time)["evidence_freshness"],
+            "unknown"
+        );
+        assert_eq!(evidence_freshness(time + 1, time), "unknown");
+    }
+
+    #[test]
+    fn pending_catalog_change_replays_historical_inventory_once_without_scan_workers() {
+        let directory = std::env::temp_dir().join(crate::operations::id("cumo-detection-replay"));
+        let mut db = crate::store::Store::open(&directory).unwrap();
+        let sample: Value =
+            serde_json::from_str(include_str!("../examples/sample-tasks.json")).unwrap();
+        db.workspace.tasks = serde_json::from_value(sample["tasks"].clone()).unwrap();
+        let task = &mut db.workspace.tasks[0];
+        task.assessments = true;
+        let service = &mut task.assets[0].services[0];
+        service.fingerprint.product = Some("Replay Fixture".into());
+        service.fingerprint.vendor = Some("Example".into());
+        service.fingerprint.version = Some("1.2.3".into());
+
+        reassess_if_pending(&mut db).unwrap();
+        assert_eq!(reassessment_status(&db).unwrap()["pending"], false);
+        db.workspace
+            .vulnerability_intel
+            .push(crate::vuln_intel::VulnerabilityRecord {
+                cve_id: "CVE-2099-12345".into(),
+                vendor: "example".into(),
+                product: "replay_fixture".into(),
+                exact_version: Some("1.2.3".into()),
+                severity: "medium".into(),
+                ..Default::default()
+            });
+        db.workspace.nvd_imported_at = Some(now());
+        assert_eq!(reassessment_status(&db).unwrap()["pending"], true);
+        reassess_if_pending(&mut db).unwrap();
+        assert_eq!(reassessment_status(&db).unwrap()["pending"], false);
+        let findings = &db.workspace.tasks[0].findings;
+        let added = findings
+            .iter()
+            .find(|f| f.vulnerability_id.as_deref() == Some("CVE-2099-12345"))
+            .unwrap();
+        assert_eq!(added.history[0].action, "intelligence_reassessment");
+        assert_eq!(added.history[0].status, "open");
+
+        let recorded = db.revision();
+        reassess_if_pending(&mut db).unwrap();
+        assert_eq!(db.revision(), recorded);
+        drop(db);
+        std::fs::remove_dir_all(directory).unwrap();
+    }
     #[test]
     fn retries_are_bounded_and_disable_is_supported() {
         let s = Schedule {

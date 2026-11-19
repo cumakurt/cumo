@@ -68,6 +68,20 @@ struct Runtime {
     shards: BTreeMap<u16, (Manifest, Arc<IndexedCatalog>)>,
 }
 
+impl Runtime {
+    fn catalog_revision(&self) -> String {
+        // Annual generations may be replaced without changing their CVE or range counts.
+        // Include the completeness bit because it affects retrospective result explanations.
+        let mut generations = Vec::with_capacity(self.shards.len() * 66 + 1);
+        generations.push(u8::from(self.status.catalog_complete));
+        for (year, (manifest, _)) in &self.shards {
+            generations.extend_from_slice(&year.to_be_bytes());
+            generations.extend_from_slice(manifest.index_sha256.as_bytes());
+        }
+        crate::operations::hash(&generations)
+    }
+}
+
 /// Each task owns immutable catalog handles. Updates never change a running scan's rules.
 pub struct Snapshot {
     shards: Vec<Arc<IndexedCatalog>>,
@@ -77,9 +91,32 @@ pub struct Snapshot {
     pub source_cves: usize,
     pub catalog_complete: bool,
     pub last_success: Option<u64>,
+    pub(crate) catalog_revision: String,
 }
 
 impl Snapshot {
+    pub fn applicability_review(
+        &self,
+        service: &crate::model::Service,
+    ) -> Vec<crate::vuln_intel::ApplicabilityReview> {
+        let mut by_cve = BTreeMap::<String, crate::vuln_intel::ApplicabilityReview>::new();
+        for review in self
+            .shards
+            .iter()
+            .map(AsRef::as_ref)
+            .chain(std::iter::once(&self.manual))
+            .flat_map(|catalog| catalog.applicability_review(service))
+        {
+            if by_cve
+                .get(&review.cve_id)
+                .is_none_or(|current| review.rank() > current.rank())
+            {
+                by_cve.insert(review.cve_id.clone(), review);
+            }
+        }
+        by_cve.into_values().collect()
+    }
+
     pub fn applicability_gaps(&self, service: &crate::model::Service) -> usize {
         self.shards
             .iter()
@@ -138,6 +175,14 @@ impl Mirror {
             .map_err(|_| "NVD update lock failed".into())
     }
 
+    /// Read the catalog identity and update gate from the same publication lock.
+    pub(crate) fn catalog_state(&self) -> Result<(String, bool), String> {
+        self.runtime
+            .lock()
+            .map(|runtime| (runtime.catalog_revision(), runtime.status.running))
+            .map_err(|_| "NVD update lock failed".into())
+    }
+
     pub fn snapshot(
         &self,
         manual: Vec<VulnerabilityRecord>,
@@ -162,6 +207,7 @@ impl Mirror {
             source_cves: r.status.source_cves,
             catalog_complete: r.status.catalog_complete,
             last_success: r.status.last_success,
+            catalog_revision: r.catalog_revision(),
         })
     }
 
@@ -1044,6 +1090,32 @@ mod tests {
     fn sync(mirror: &Mirror, source: &Fixture) {
         assert!(mirror.begin(1).unwrap());
         mirror.update(&[2002], source);
+    }
+    #[test]
+    fn catalog_revision_changes_with_index_content_and_is_pinned_to_snapshot() {
+        let directory = TestDirectory::new();
+        let mirror = Mirror::new(&directory.0);
+        let initial = feed();
+        sync(&mirror, &Fixture::new(&initial));
+        let snapshot = mirror
+            .snapshot(vec![], BTreeSet::new(), BTreeMap::new())
+            .unwrap();
+        let original = mirror.status().unwrap();
+        assert_eq!(snapshot.catalog_revision, mirror.catalog_state().unwrap().0);
+
+        let mut updated = initial;
+        updated["vulnerabilities"][0]["cve"]["descriptions"][0]["value"] =
+            json!("Updated description with identical CVE and range counts");
+        sync(&mirror, &Fixture::new(&updated));
+        let changed = mirror.status().unwrap();
+        assert_eq!(changed.source_cves, original.source_cves);
+        assert_eq!(changed.ranges, original.ranges);
+        let (revision, running) = mirror.catalog_state().unwrap();
+        assert!(!running);
+        assert_ne!(revision, snapshot.catalog_revision);
+
+        sync(&mirror, &Fixture::new(&updated));
+        assert_eq!(mirror.catalog_state().unwrap().0, revision);
     }
     #[test]
     fn full_sync_retains_all_source_cves_and_reuses_verified_cache_after_restart() {

@@ -38,6 +38,9 @@ pub fn validate(i: &Inventory) -> Result<(), String> {
                 || p.version.len() > 160
                 || p.ecosystem.len() > 100
                 || p.evidence.len() > 1000
+                || p.purl
+                    .as_deref()
+                    .is_some_and(|purl| !crate::detection::vex::valid_package_id(purl))
                 || [&p.name, &p.version, &p.ecosystem]
                     .iter()
                     .any(|s| s.chars().any(char::is_control))
@@ -103,6 +106,10 @@ fn package(purl: &str, fallback: &str) -> Result<Option<PackageEvidence>, String
         "gem" => "RubyGems",
         "composer" => "Packagist",
         "nuget" => "NuGet",
+        // These retain exact package URLs for VEX without guessing an OSV distribution.
+        "apk" => "PURL:apk",
+        "deb" => "PURL:deb",
+        "rpm" => "PURL:rpm",
         _ => return Ok(None),
     };
     let name = decode_purl(name)?;
@@ -120,6 +127,7 @@ fn package(purl: &str, fallback: &str) -> Result<Option<PackageEvidence>, String
         name,
         version,
         evidence: "Imported SBOM package URL; installed state is operator supplied".into(),
+        purl: crate::detection::vex::valid_package_id(purl).then(|| purl.to_owned()),
     }))
 }
 pub fn parse_sbom(root: &Value) -> Result<Inventory, String> {
@@ -213,8 +221,14 @@ pub fn parse_sbom(root: &Value) -> Result<Inventory, String> {
     }
     visit(items, spdx, 0, &mut 0, &mut i)?;
     let mut seen = BTreeSet::new();
-    i.packages
-        .retain(|p| seen.insert((p.ecosystem.clone(), p.name.clone(), p.version.clone())));
+    i.packages.retain(|p| {
+        seen.insert((
+            p.ecosystem.clone(),
+            p.name.clone(),
+            p.version.clone(),
+            p.purl.clone(),
+        ))
+    });
     i.cpes.sort();
     i.cpes.dedup();
     validate(&i)?;

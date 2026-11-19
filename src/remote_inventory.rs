@@ -225,6 +225,7 @@ fn parse(r: &Request, bytes: &[u8]) -> Result<Inventory, String> {
                     evidence:
                         "Authenticated fixed package-manager inventory; installed state observed"
                             .into(),
+                    purl: None,
                 });
             } else if row[0] == "CHECK" {
                 values.insert(row[1], row[2]);
@@ -292,6 +293,7 @@ fn parse(r: &Request, bytes: &[u8]) -> Result<Inventory, String> {
                 evidence:
                     "Authenticated fixed uninstall-registry inventory; OSV mapping unavailable"
                         .into(),
+                purl: None,
             });
         }
         if r.configuration {

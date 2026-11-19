@@ -1,0 +1,174 @@
+{
+  "vulnerabilities": [
+    {
+      "cve": {
+        "id": "CVE-2099-90001",
+        "descriptions": [{"lang": "en", "value": "Synthetic package range for the offline classification benchmark."}],
+        "configurations": [
+          {
+            "operator": "OR",
+            "nodes": [
+              {
+                "operator": "OR",
+                "cpeMatch": [
+                  {"vulnerable": true, "criteria": "cpe:2.3:a:fixtureco:widget:*:*:*:*:*:*:x64:*", "versionStartIncluding": "1.0", "versionEndExcluding": "2.0"}
+                ]
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "cve": {
+        "id": "CVE-2099-90002",
+        "descriptions": [{"lang": "en", "value": "Synthetic companion requirement for the offline classification benchmark."}],
+        "configurations": [
+          {
+            "operator": "AND",
+            "nodes": [
+              {
+                "operator": "OR",
+                "cpeMatch": [
+                  {"vulnerable": true, "criteria": "cpe:2.3:a:fixtureco:collector:1.0:*:*:*:*:*:*:*"}
+                ]
+              },
+              {
+                "operator": "OR",
+                "cpeMatch": [
+                  {"vulnerable": false, "criteria": "cpe:2.3:o:fixtureco:os:2.0:*:*:*:*:*:*:*"}
+                ]
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "cve": {
+        "id": "CVE-2099-90003",
+        "descriptions": [{"lang": "en", "value": "Synthetic OR branches with independent companion requirements."}],
+        "configurations": [
+          {
+            "operator": "OR",
+            "nodes": [
+              {
+                "operator": "AND",
+                "cpeMatch": [
+                  {"vulnerable": true, "criteria": "cpe:2.3:a:fixtureco:worker:1.0:*:*:*:*:*:*:*"},
+                  {"vulnerable": false, "criteria": "cpe:2.3:o:fixtureco:os:2.0:*:*:*:*:*:*:*"}
+                ]
+              },
+              {
+                "operator": "AND",
+                "cpeMatch": [
+                  {"vulnerable": false, "criteria": "cpe:2.3:a:fixtureco:helper:1.0:*:*:*:*:*:*:*"},
+                  {"vulnerable": false, "criteria": "cpe:2.3:o:fixtureco:os:3.0:*:*:*:*:*:*:*"}
+                ]
+              }
+            ]
+          }
+        ]
+      }
+    }
+  ],
+  "cases": [
+    {
+      "id": "affected-at-inclusive-start",
+      "cve": "CVE-2099-90001",
+      "expected": "affected",
+      "inventory_cpes": ["cpe:2.3:a:fixtureco:widget:1.0:*:*:*:*:*:x64:*"]
+    },
+    {
+      "id": "patched-at-exclusive-end",
+      "cve": "CVE-2099-90001",
+      "expected": "not_affected",
+      "inventory_cpes": ["cpe:2.3:a:fixtureco:widget:2.0:*:*:*:*:*:x64:*"]
+    },
+    {
+      "id": "version-before-affected-range",
+      "cve": "CVE-2099-90001",
+      "expected": "not_affected",
+      "inventory_cpes": ["cpe:2.3:a:fixtureco:widget:0.9:*:*:*:*:*:x64:*"]
+    },
+    {
+      "id": "different-architecture",
+      "cve": "CVE-2099-90001",
+      "expected": "not_affected",
+      "inventory_cpes": ["cpe:2.3:a:fixtureco:widget:1.5:*:*:*:*:*:arm64:*"]
+    },
+    {
+      "id": "missing-architecture",
+      "cve": "CVE-2099-90001",
+      "expected": "unknown",
+      "inventory_cpes": ["cpe:2.3:a:fixtureco:widget:1.5:*:*:*:*:*:*:*"]
+    },
+    {
+      "id": "missing-version",
+      "cve": "CVE-2099-90001",
+      "expected": "unknown",
+      "inventory_cpes": ["cpe:2.3:a:fixtureco:widget:*:*:*:*:*:*:x64:*"]
+    },
+    {
+      "id": "incomparable-version",
+      "cve": "CVE-2099-90001",
+      "expected": "unknown",
+      "inventory_cpes": ["cpe:2.3:a:fixtureco:widget:unknown-1:*:*:*:*:*:x64:*"]
+    },
+    {
+      "id": "banner-without-inventory",
+      "cve": "CVE-2099-90001",
+      "expected": "unknown",
+      "banner": {"vendor": "fixtureco", "product": "widget", "version": "1.5"}
+    },
+    {
+      "id": "different-vendor-same-product",
+      "cve": "CVE-2099-90001",
+      "expected": "no_review",
+      "inventory_cpes": ["cpe:2.3:a:unrelated:widget:1.5:*:*:*:*:*:x64:*"]
+    },
+    {
+      "id": "required-companion-present",
+      "cve": "CVE-2099-90002",
+      "expected": "affected",
+      "inventory_cpes": [
+        "cpe:2.3:a:fixtureco:collector:1.0:*:*:*:*:*:*:*",
+        "cpe:2.3:o:fixtureco:os:2.0:*:*:*:*:*:*:*"
+      ]
+    },
+    {
+      "id": "required-companion-incompatible",
+      "cve": "CVE-2099-90002",
+      "expected": "not_affected",
+      "inventory_cpes": [
+        "cpe:2.3:a:fixtureco:collector:1.0:*:*:*:*:*:*:*",
+        "cpe:2.3:o:fixtureco:os:3.0:*:*:*:*:*:*:*"
+      ]
+    },
+    {
+      "id": "required-companion-not-observed",
+      "cve": "CVE-2099-90002",
+      "expected": "unknown",
+      "inventory_cpes": ["cpe:2.3:a:fixtureco:collector:1.0:*:*:*:*:*:*:*"]
+    },
+    {
+      "id": "unrelated-or-branch-does-not-satisfy-vulnerable-branch",
+      "cve": "CVE-2099-90003",
+      "expected": "not_affected",
+      "inventory_cpes": [
+        "cpe:2.3:a:fixtureco:worker:1.0:*:*:*:*:*:*:*",
+        "cpe:2.3:a:fixtureco:helper:1.0:*:*:*:*:*:*:*",
+        "cpe:2.3:o:fixtureco:os:3.0:*:*:*:*:*:*:*"
+      ]
+    },
+    {
+      "id": "vulnerable-or-branch-satisfies-its-own-prerequisite",
+      "cve": "CVE-2099-90003",
+      "expected": "affected",
+      "inventory_cpes": [
+        "cpe:2.3:a:fixtureco:worker:1.0:*:*:*:*:*:*:*",
+        "cpe:2.3:o:fixtureco:os:2.0:*:*:*:*:*:*:*"
+      ]
+    }
+  ]
+}

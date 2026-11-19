@@ -22,6 +22,10 @@ pub struct PackageEvidence {
     pub name: String,
     pub version: String,
     pub evidence: String,
+    /// Exact versioned identifier supplied by the original inventory document,
+    /// including any qualifiers. A network guess must not populate this field.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub purl: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]

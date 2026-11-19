@@ -26,6 +26,8 @@ mod desktop_capture;
 mod desktop_storage_tests;
 mod detection;
 mod detection_api;
+#[cfg(test)]
+mod detection_quality_tests;
 mod digest;
 mod engine;
 mod epss;

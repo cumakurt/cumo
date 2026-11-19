@@ -78,10 +78,124 @@ pub fn dispatch(
         let db = store.lock().map_err(|_| "Workspace lock failed")?;
         return crate::detection::snapshot(&db);
     }
+    if method == "GET" && path == "/api/detection/reassessment" {
+        let db = store.lock().map_err(|_| "Workspace lock failed")?;
+        return crate::detection::reassessment_status(&db);
+    }
     if method != "POST" {
         return Err("Method not allowed".into());
     }
     match path {
+        "/api/detection/vex/import" => {
+            use crate::detection::vex;
+            let input = vex::decode_import(body)?;
+            let (document, skipped) = vex::parse(input, now())?;
+            let mut db = store.lock().map_err(|_| "Workspace lock failed")?;
+            db.change(|db| {
+                let detection = &mut db.workspace.detection;
+                let summary = json!(vex::insert(&mut detection.vex_documents, document)?);
+                detection.evaluated_revision.clear();
+                Ok(json!({"document":summary,"skipped":skipped}))
+            })
+        }
+        "/api/detection/vex/remove" => {
+            #[derive(Deserialize)]
+            #[serde(deny_unknown_fields)]
+            struct Remove {
+                id: String,
+                digest: String,
+            }
+            let request: Remove = decode(body)?;
+            let mut db = store.lock().map_err(|_| "Workspace lock failed")?;
+            db.change(|db| {
+                let detection = &mut db.workspace.detection;
+                crate::detection::vex::remove(
+                    &mut detection.vex_documents,
+                    &request.id,
+                    &request.digest,
+                )?;
+                detection.evaluated_revision.clear();
+                Ok(json!({"ok":true}))
+            })
+        }
+        "/api/detection/vex/assess" => {
+            let request: Endpoint = decode(body)?;
+            let db = store.lock().map_err(|_| "Workspace lock failed")?;
+            service(&db, &request)?;
+            // Match against the retained inventory attachment, not banner-derived packages.
+            let inventory = db.workspace.detection.inventory.iter().find(|i| {
+                i.task_id == request.task_id && i.host == request.host && i.port == request.port
+            });
+            Ok(json!({
+                "observed_at": inventory.map(|i| i.observed_at),
+                "assessment": crate::detection::vex::assess(
+                    &db.workspace.detection.vex_documents,
+                    inventory.map_or(&[], |i| i.packages.as_slice()),
+                    None
+                ),
+            }))
+        }
+        "/api/detection/applicability" => {
+            let endpoint: Endpoint = decode(body)?;
+            let (service, catalog, observed_at, inventory_observed_at) = {
+                let db = store.lock().map_err(|_| "Workspace lock failed")?;
+                let task = db
+                    .workspace
+                    .tasks
+                    .iter()
+                    .find(|task| {
+                        task.id == endpoint.task_id
+                            && !matches!(task.status.as_str(), "queued" | "running" | "paused")
+                    })
+                    .ok_or("Recorded scan not found or still in progress")?;
+                let service = service(&db, &endpoint)?;
+                let catalog = db.nvd_mirror.snapshot(
+                    db.workspace.vulnerability_intel.clone(),
+                    db.workspace.kev_ids.clone(),
+                    db.workspace.epss_scores.clone(),
+                )?;
+                let inventory_observed_at = db
+                    .workspace
+                    .detection
+                    .inventory
+                    .iter()
+                    .find(|row| {
+                        row.task_id == endpoint.task_id
+                            && row.host == endpoint.host
+                            && row.port == endpoint.port
+                    })
+                    .map(|row| row.observed_at);
+                (
+                    service,
+                    catalog,
+                    task.finished_at.unwrap_or(task.created_at),
+                    inventory_observed_at,
+                )
+            };
+            let mut rows = catalog.applicability_review(&service);
+            let mut counts = std::collections::BTreeMap::<&str, usize>::from([
+                ("affected", 0),
+                ("not_affected", 0),
+                ("unknown", 0),
+            ]);
+            for row in &rows {
+                *counts.entry(row.status).or_default() += 1;
+            }
+            rows.sort_unstable_by(|a, b| {
+                b.rank()
+                    .cmp(&a.rank())
+                    .then_with(|| a.cve_id.cmp(&b.cve_id))
+            });
+            let total = rows.len();
+            rows.truncate(100);
+            Ok(json!({
+                "task_id":endpoint.task_id,"host":endpoint.host,"port":endpoint.port,
+                "observed_at":observed_at,"inventory_observed_at":inventory_observed_at,"evaluated_at":now(),
+                "catalog_revision":catalog.catalog_revision,
+                "catalog_complete":catalog.catalog_complete,"total":total,
+                "counts":counts,"rows":rows
+            }))
+        }
         "/api/detection/schedules" => {
             #[derive(Deserialize)]
             #[serde(deny_unknown_fields)]
@@ -346,6 +460,7 @@ pub fn dispatch(
                     Err(e) => e,
                 },
                 observed_at: observed,
+                inventory_observed_at: None,
                 evaluated_at: now(),
                 revision,
                 new_findings: 0,
@@ -391,6 +506,92 @@ mod tests {
             ..Default::default()
         }];
         Arc::new(Mutex::new(db))
+    }
+    #[test]
+    fn applicability_review_uses_attached_inventory_without_changing_findings() {
+        let store = fixture();
+        let endpoint = {
+            let mut db = store.lock().unwrap();
+            let task = &mut db.workspace.tasks[0];
+            let asset = &mut task.assets[0];
+            let service = &mut asset.services[1];
+            service.fingerprint.inventory_cpes =
+                vec!["cpe:2.3:a:nginx:nginx:1.0:*:*:*:*:*:*:*".into()];
+            serde_json::to_vec(&json!({"task_id":task.id,"host":asset.host,"port":service.port}))
+                .unwrap()
+        };
+        let before = store.lock().unwrap().workspace.tasks[0].findings.len();
+        let report = dispatch(&store, "POST", "/api/detection/applicability", &endpoint).unwrap();
+        assert_eq!(
+            report["counts"],
+            json!({"affected":1,"not_affected":0,"unknown":0})
+        );
+        assert_eq!(report["rows"][0]["cve_id"], "CVE-2026-12345");
+        assert_eq!(report["rows"][0]["status"], "affected");
+        assert_eq!(
+            store.lock().unwrap().workspace.tasks[0].findings.len(),
+            before
+        );
+        {
+            let mut db = store.lock().unwrap();
+            db.workspace.tasks[0].assets[0].services[1]
+                .fingerprint
+                .inventory_cpes
+                .clear();
+        }
+        let report = dispatch(&store, "POST", "/api/detection/applicability", &endpoint).unwrap();
+        assert_eq!(report["rows"][0]["status"], "unknown");
+    }
+    #[test]
+    fn reviewed_vex_replays_exact_package_identity_and_preserves_conflicts() {
+        let store = fixture();
+        let endpoint = json!({"task_id":"sample-offline","host":"192.0.2.10","port":80});
+        let mut inventory = endpoint.clone();
+        inventory["document"] = json!({"bomFormat":"CycloneDX","components":[
+            {"purl":"pkg:npm/test-package@1.2.3"}, {"purl":"pkg:npm/test-package@1.2.4"}
+        ]});
+        let post = |path, value: &Value| {
+            dispatch(&store, "POST", path, &serde_json::to_vec(value).unwrap())
+        };
+        post("/api/detection/inventory/import", &inventory).unwrap();
+        let advisory = |id, status| {
+            json!({
+                "@context":"https://openvex.dev/ns/v0.2.0", "@id":id, "author":"Fixture assertions",
+                "timestamp":"2025-01-01T00:00:00Z","version":1,
+                "statements":[{
+                    "vulnerability":{"name":"CVE-2099-12345"},
+                    "products":[{"@id":"pkg:npm/test-package@1.2.3"}],
+                    "status":status,"justification":"vulnerable_code_not_present"
+                }]
+            })
+        };
+        let import = |reviewed, document: Value| json!({"reviewed":reviewed,"document":document.to_string()});
+        let first = advisory("urn:fixture:a", "not_affected");
+        assert!(post("/api/detection/vex/import", &import(false, first.clone())).is_err());
+        post("/api/detection/vex/import", &import(true, first)).unwrap();
+        let assessment = post("/api/detection/vex/assess", &endpoint).unwrap();
+        assert_eq!(assessment["assessment"]["total"], 1);
+        assert_eq!(
+            assessment["assessment"]["rows"][0]["package_id"],
+            "pkg:npm/test-package@1.2.3"
+        );
+        assert_eq!(
+            assessment["assessment"]["rows"][0]["status"],
+            "not_affected"
+        );
+        post(
+            "/api/detection/vex/import",
+            &import(true, advisory("urn:fixture:b", "affected")),
+        )
+        .unwrap();
+        let assessment = post("/api/detection/vex/assess", &endpoint).unwrap();
+        assert_eq!(assessment["assessment"]["conflicts"], 1);
+        assert!(assessment["assessment"]["rows"][0]["status"].is_null());
+        post("/api/detection/reassess", &json!({})).unwrap();
+        let db = store.lock().unwrap();
+        assert!(db.workspace.detection.reports.iter().any(|report| {
+            report.engine == "vex_replay" && report.outcome == "conflicting_advisories"
+        }));
     }
     #[test]
     fn replay_is_idempotent_preserves_review_and_marks_historical_evidence() {
