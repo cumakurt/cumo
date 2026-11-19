@@ -39,6 +39,7 @@ vm.runInContext(fs.readFileSync(path.join(root,'ui/operations.js'),'utf8'),sandb
 vm.runInContext(fs.readFileSync(path.join(root,'ui/assurance.js'),'utf8'),sandbox);
 vm.runInContext(fs.readFileSync(path.join(root,'ui/detection.js'),'utf8'),sandbox);
 vm.runInContext(fs.readFileSync(path.join(root,'ui/ad.js'),'utf8'),sandbox);
+vm.runInContext(fs.readFileSync(path.join(root,'ui/smb-review.js'),'utf8'),sandbox);
 vm.runInContext(fs.readFileSync(path.join(root,'ui/surface.js'),'utf8'),sandbox);
 vm.runInContext(fs.readFileSync(path.join(root,'ui/web-findings.js'),'utf8'),sandbox);
 const source=fs.readFileSync(path.join(root,'ui/app.js'),'utf8');
@@ -116,7 +117,7 @@ run('applyTableColumns')({querySelectorAll(){return [columnTable];}});
 assert.equal(columnTable.__appends,0,'an already-ordered table must not be re-appended');
 checks+=1;
 
-for(const view of ['assuranceView','operationsView','analysisView','iconCatalogView','overviewView','assetsView','findingsView','webSecurityView','webScanView','nvdView','accountsView','tasksView','networkView','webView','remoteDesktopView','screenshotsView','rulesView','reportsView','activityView','settingsView','capabilitiesView','connectedServicesView','aboutView']) {
+for(const view of ['assuranceView','operationsView','analysisView','iconCatalogView','overviewView','assetsView','findingsView','webSecurityView','webScanView','nvdView','accountsView','tasksView','networkView','webView','remoteDesktopView','smbReviewView','screenshotsView','rulesView','reportsView','activityView','settingsView','capabilitiesView','connectedServicesView','aboutView']) {
   const html=run(`${view}()`);assert.ok(html.includes('<h1>'),view);assert.ok(!html.includes('undefined'),view);checks++;
 }
 // The operations view uses scoped, observed records and actionable priority order.
@@ -181,7 +182,7 @@ fixture.tasks[0].assets[0].notes='</textarea><script>alert(1)</script>';
 fixture.tasks[0].assets[0].tags='=HYPERLINK("bad")';
 sandbox.fixture=fixture;
 run('state.tasks=fixture.tasks;state.events=[{timestamp:1,message:"<script>bad</script>"}];');
-for(const view of ['assuranceView','operationsView','analysisView','iconCatalogView','overviewView','assetsView','findingsView','webSecurityView','webScanView','tasksView','networkView','webView','remoteDesktopView','screenshotsView','activityView']) {
+for(const view of ['assuranceView','operationsView','analysisView','iconCatalogView','overviewView','assetsView','findingsView','webSecurityView','webScanView','tasksView','networkView','webView','remoteDesktopView','smbReviewView','screenshotsView','activityView']) {
   const html=run(`${view}()`);assert.ok(!html.includes('<img src=x'),view);assert.ok(!html.includes('<script>'),view);assert.ok(!html.includes('undefined'),view);checks++;
 }
 {
@@ -883,7 +884,7 @@ assert.ok(!run("webScanTimeline({status:'failed',phase:'crawling'})").includes('
 
 assert.equal(run("webScanEffectiveState({effective:{crawl:{paths:true}}}).crawl"),true);
 assert.deepEqual(JSON.parse(JSON.stringify(run("webScanEffectiveState({request:{targets:'a.test\\nb.test'}}).targets"))),['a.test','b.test']);
-for(const route of ['overview','tasks','active-directory','assets','findings','web-scan','analysis','network','remote-desktop','screenshots','web-security','operations','assurance','web','accounts','reports','activity','rules','nvd','icons','capabilities','services']){
+for(const route of ['overview','tasks','active-directory','assets','findings','web-scan','analysis','network','remote-desktop','smb-review','screenshots','web-security','operations','assurance','web','accounts','reports','activity','rules','nvd','icons','capabilities','services']){
  assert.equal((run('renderNavigation()').match(new RegExp('href="#'+route+'"','g'))||[]).length,1,route);
 }
 // Profile policy derives all non-fixture families for `full` and crawl-only for `discovery`.
