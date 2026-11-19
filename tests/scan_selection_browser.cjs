@@ -46,7 +46,7 @@ const root=path.resolve(__dirname,'..');
    await page.waitForFunction(()=>document.querySelector('.native-preflight-result').textContent.includes('SOCKET'));
    const preview=posts.at(-1).body;assert(preview.advanced.tcp);assert(!preview.advanced.udp);
    assert.equal(preview.ports,await input('ports').inputValue());assert.equal(preview.advanced.udp_ports,await input('advanced_udp_ports').inputValue());
-   assert(!preview.advanced.extended_checks);assert(!preview.advanced.execution_checks);assert(!preview.audit.enabled);
+   assert(preview.advanced.extended_checks);assert(!preview.advanced.execution_checks);assert(!preview.audit.enabled);
    const udpBefore=await input('advanced_udp_ports').inputValue();
    await page.locator('[data-preset=Minimal]').click();
    assert.equal(await input('advanced_udp_ports').inputValue(),udpBefore);assert(!(await input('advanced_udp').isChecked()));

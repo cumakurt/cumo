@@ -2409,7 +2409,7 @@ mod tests {
             .find(|row| row.area == "local_storage")
             .unwrap();
         assert_eq!(local.outcome, "observed");
-        assert!(local.key_names.contains(&"theme".to_string()));
+        assert!(local.key_names.contains(&"key-3cb8201e7ff1".to_string()));
         assert!(
             local.key_names.contains(&"[credential]".to_string()),
             "{:?}",
@@ -2420,9 +2420,11 @@ mod tests {
             .iter()
             .find(|row| row.area == "session_storage")
             .unwrap();
-        assert!(session.key_names.contains(&"view".to_string()));
+        assert!(session.key_names.contains(&"key-2bcb43cbc8f6".to_string()));
         let storage_dump = format!("{local:?} {session:?}");
         assert!(!storage_dump.contains("TOP_SECRET"), "{storage_dump}");
         assert!(!storage_dump.contains("dark"), "{storage_dump}");
+        assert!(!storage_dump.contains("theme"), "{storage_dump}");
+        assert!(!storage_dump.contains("view"), "{storage_dump}");
     }
 }

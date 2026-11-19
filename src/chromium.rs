@@ -11,6 +11,9 @@ use std::{
     time::{Duration, Instant},
 };
 
+mod capture_network;
+#[cfg(test)]
+mod capture_tests;
 mod discovery;
 mod egress;
 pub(crate) mod interaction;
@@ -38,6 +41,7 @@ pub struct Browser {
     authorization: Option<String>,
     allow_local: bool,
     network_isolated: bool,
+    capture_network: Option<capture_network::Network>,
 }
 
 pub fn render_pdf(html: &str) -> Result<Vec<u8>, String> {
@@ -76,7 +80,7 @@ impl Drop for ProfileCleanup {
 
 impl Browser {
     pub fn launch() -> Result<Self, String> {
-        Self::launch_mode(false)
+        Self::launch_mode(true)
     }
     fn launch_discovery() -> Result<Self, String> {
         Self::launch_mode(true)
@@ -199,6 +203,7 @@ impl Browser {
             authorization: None,
             allow_local: false,
             network_isolated: isolated,
+            capture_network: None,
         };
         if !isolated {
             browser
@@ -223,10 +228,36 @@ impl Browser {
         if !matches!(scheme.as_str(), "http" | "https" | "data") {
             return Ok((String::new(), Some("Unsupported page URL".into())));
         }
-        let (target_id, session) = self.attach("about:blank")?;
-        self.allow_local = false;
-        let result = self.capture_session(&session, url, &host, output, username, password);
-        let _ = self.call(None, "Target.closeTarget", json!({"targetId": target_id}));
+        self.capture_network = if matches!(scheme.as_str(), "http" | "https") {
+            Some(capture_network::Network::new(url)?)
+        } else {
+            None
+        };
+        // The process-wide screenshot worker is shared across tasks/workspaces.
+        // A fresh context isolates cookies, storage, service workers and HTTP auth.
+        let context = self.call(None, "Target.createBrowserContext", json!({}))?;
+        let context_id = context
+            .get("browserContextId")
+            .and_then(Value::as_str)
+            .filter(|id| !id.is_empty())
+            .ok_or("Chromium did not create an isolated capture context")?;
+        let result = (|| {
+            let (target_id, session) = self.attach_in_context("about:blank", Some(context_id))?;
+            self.allow_local = false;
+            let result = self.capture_session(&session, url, &host, output, username, password);
+            let _ = self.call(None, "Target.closeTarget", json!({"targetId": target_id}));
+            result
+        })();
+        self.authorization = None;
+        self.capture_network = None;
+        self.capture_origin = None;
+        self.host_guard.clear();
+        // Dispose on both navigation/capture failure and success; never reuse it.
+        self.call(
+            None,
+            "Target.disposeBrowserContext",
+            json!({"browserContextId": context_id}),
+        )?;
         result
     }
 
@@ -307,6 +338,7 @@ impl Browser {
     }
 
     pub fn print_html(&mut self, html: &str) -> Result<Vec<u8>, String> {
+        self.capture_network = None;
         let (_target, session) = self.attach("about:blank")?;
         self.call(Some(&session), "Page.enable", json!({}))?;
         self.call(
@@ -356,7 +388,19 @@ impl Browser {
     }
 
     fn attach(&mut self, url: &str) -> Result<(String, String), String> {
-        let target = self.call(None, "Target.createTarget", json!({"url": url}))?;
+        self.attach_in_context(url, None)
+    }
+
+    fn attach_in_context(
+        &mut self,
+        url: &str,
+        context: Option<&str>,
+    ) -> Result<(String, String), String> {
+        let mut params = json!({"url": url});
+        if let Some(context) = context {
+            params["browserContextId"] = json!(context);
+        }
+        let target = self.call(None, "Target.createTarget", params)?;
         let target_id = target
             .get("targetId")
             .and_then(|value| value.as_str())
@@ -462,19 +506,13 @@ impl Browser {
                 .pointer("/params/request/url")
                 .and_then(|value| value.as_str())
                 .unwrap_or("");
-            let resource = message
-                .pointer("/params/resourceType")
-                .and_then(|value| value.as_str())
-                .unwrap_or("");
             let (scheme, host) = split_origin(url);
             let allowed = matches!(scheme.as_str(), "http" | "https" | "data" | "blob")
                 || (self.allow_local && matches!(scheme.as_str(), "about" | "file"));
-            let cross_host = resource == "Document"
-                && !self.host_guard.is_empty()
+            let cross_host = !self.host_guard.is_empty()
                 && !host.is_empty()
                 && !host.eq_ignore_ascii_case(&self.host_guard);
             let cross_origin = self.strict_origin
-                && resource == "Document"
                 && matches!(scheme.as_str(), "http" | "https")
                 && network_origin(url) != self.capture_origin;
             if !allowed || cross_host || cross_origin {
@@ -484,29 +522,23 @@ impl Browser {
                     json!({"requestId": request_id, "errorReason": "BlockedByClient"}),
                 );
             } else {
-                let mut params = json!({"requestId": request_id});
-                if let Some(authorization) = &self.authorization
-                    && self.capture_origin.is_some()
-                    && network_origin(url) == self.capture_origin
-                {
-                    let mut headers = Vec::new();
-                    if let Some(existing) = message
-                        .pointer("/params/request/headers")
-                        .and_then(|value| value.as_object())
-                    {
-                        for (name, value) in existing {
-                            if name.eq_ignore_ascii_case("authorization") {
-                                continue;
-                            }
-                            if let Some(value) = value.as_str() {
-                                headers.push(json!({"name": name, "value": value}));
-                            }
-                        }
+                if matches!(scheme.as_str(), "http" | "https") {
+                    if let Some(response) = self.capture_response(message) {
+                        self.dispatch(session.as_deref(), "Fetch.fulfillRequest", response)?;
+                    } else {
+                        self.dispatch(
+                            session.as_deref(),
+                            "Fetch.failRequest",
+                            json!({"requestId":request_id,"errorReason":"BlockedByClient"}),
+                        )?;
                     }
-                    headers.push(json!({"name": "Authorization", "value": authorization}));
-                    params["headers"] = Value::Array(headers);
+                } else {
+                    self.dispatch(
+                        session.as_deref(),
+                        "Fetch.continueRequest",
+                        json!({"requestId":request_id}),
+                    )?;
                 }
-                let _ = self.dispatch(session.as_deref(), "Fetch.continueRequest", params);
             }
         }
         Ok(())
@@ -532,10 +564,37 @@ impl Browser {
     fn send(&mut self, message: &Value) -> Result<(), String> {
         let mut bytes = serde_json::to_vec(message).map_err(|error| error.to_string())?;
         bytes.push(0);
-        self.writer
-            .write_all(&bytes)
-            .and_then(|_| self.writer.flush())
-            .map_err(|error| format!("Browser pipe write: {error}"))
+        let deadline = Instant::now() + Duration::from_secs(20);
+        let mut sent = 0;
+        while sent < bytes.len() {
+            if Instant::now() >= deadline {
+                return Err("Browser pipe write timed out".into());
+            }
+            match self.writer.write(&bytes[sent..]) {
+                Ok(0) => return Err("Browser closed the DevTools pipe".into()),
+                Ok(n) => sent += n,
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
+                    let mut chunk = [0u8; 65536];
+                    match self.reader.read(&mut chunk) {
+                        Ok(0) => return Err("Browser closed the DevTools pipe".into()),
+                        Ok(n) => self.buffer.extend_from_slice(&chunk[..n]),
+                        Err(e)
+                            if matches!(
+                                e.kind(),
+                                io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted
+                            ) => {}
+                        Err(e) => return Err(format!("Browser pipe read: {e}")),
+                    }
+                    if self.buffer.len() > 32 * 1024 * 1024 {
+                        return Err("Browser message is too large".into());
+                    }
+                    thread::sleep(Duration::from_millis(1));
+                }
+                Err(e) => return Err(format!("Browser pipe write: {e}")),
+            }
+        }
+        Ok(())
     }
 
     fn try_recv(&mut self) -> Result<Option<Value>, String> {
@@ -735,6 +794,47 @@ mod tests {
             network_origin("http://127.0.0.1:8080/")
         );
         assert!(network_origin("data:text/html,fixture").is_none());
+    }
+    #[test]
+    fn strict_screenshot_blocks_cross_origin_subresources() {
+        assert_screenshot_scope(true, "127.0.0.1");
+    }
+    #[test]
+    fn screenshot_blocks_cross_host_subresources_without_strict_mode() {
+        assert_screenshot_scope(false, "127.0.0.2");
+    }
+    fn assert_screenshot_scope(strict: bool, foreign_host: &str) {
+        use std::net::TcpListener;
+        let foreign = TcpListener::bind((foreign_host, 0)).unwrap();
+        foreign.set_nonblocking(true).unwrap();
+        let origin = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/", origin.local_addr().unwrap());
+        let body = format!(
+            "<title>ScopedFixture</title><img src='http://{}/outside.png'>",
+            foreign.local_addr().unwrap()
+        );
+        let server = thread::spawn(move || {
+            let (mut stream, _) = origin.accept().unwrap();
+            stream
+                .set_read_timeout(Some(Duration::from_secs(3)))
+                .unwrap();
+            let mut request = [0; 4096];
+            let _ = stream.read(&mut request);
+            write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
+        });
+        let output =
+            std::env::temp_dir().join(format!("cumo-scoped-shot-{}.png", std::process::id()));
+        let mut browser = Browser::launch().expect("chromium");
+        browser.set_strict_capture_origin(strict);
+        let (title, error) = browser.capture(&url, &output, None, None).unwrap();
+        server.join().unwrap();
+        assert!(error.is_none(), "{error:?}");
+        assert_eq!(title, "ScopedFixture");
+        assert!(
+            foreign.accept().is_err(),
+            "screenshot contacted a foreign origin"
+        );
+        let _ = fs::remove_file(output);
     }
     #[test]
     fn screenshot_and_pdf_use_chromium_directly() {

@@ -333,3 +333,318 @@ mod progress_tests {
         fs::remove_dir_all(directory).unwrap();
     }
 }
+
+#[cfg(test)]
+mod legacy_evidence_tests {
+    use super::*;
+    use crate::store::Store;
+    use crate::web_scanner::browser::{
+        MAX_POSTMESSAGE, MAX_POSTMESSAGE_PER_STATE, MAX_STORAGE, PostMessage, Report,
+    };
+
+    fn row() -> PostMessage {
+        PostMessage {
+            state: 1,
+            context: "page".into(),
+            outcome: "unassessed".into(),
+            confidence: "unassessed".into(),
+            origin_shape: "unobserved".into(),
+            data_shape: "unobserved".into(),
+            origin_checked: false,
+            evidence_hash: "a".repeat(64),
+        }
+    }
+
+    #[test]
+    fn bounding_client_observations_drops_the_excess_and_discloses_it() {
+        let mut report = Report {
+            status: "complete".into(),
+            postmessage: (0..MAX_POSTMESSAGE + 8).map(|_| row()).collect(),
+            storage: Vec::new(),
+            ..Default::default()
+        };
+        let summary = Report::bound_client_observations(&mut report)
+            .expect("an oversized array must be reported");
+        assert_eq!(report.postmessage.len(), MAX_POSTMESSAGE);
+        assert!(
+            summary.contains("postMessage"),
+            "summary must name what was dropped: {summary}"
+        );
+        assert!(
+            report
+                .limitations
+                .iter()
+                .any(|line| line.contains("incomplete")),
+            "the report must say its client-side evidence is incomplete: {:?}",
+            report.limitations
+        );
+        assert_eq!(
+            report.status, "limited",
+            "a run that lost evidence cannot stay 'complete'"
+        );
+        // Nothing to do on a compliant report.
+        assert!(Report::bound_client_observations(&mut report).is_none());
+    }
+
+    #[test]
+    fn storage_rows_are_bounded_the_same_way() {
+        let mut report = Report {
+            status: "complete".into(),
+            storage: (0..MAX_STORAGE + 5)
+                .map(|_| crate::web_scanner::browser::Storage {
+                    state: 1,
+                    area: "local_storage".into(),
+                    outcome: "unassessed".into(),
+                    confidence: "unassessed".into(),
+                    key_names: Vec::new(),
+                    omitted_keys: 0,
+                    evidence_hash: "a".repeat(64),
+                })
+                .collect(),
+            ..Default::default()
+        };
+        assert!(Report::bound_client_observations(&mut report).is_some());
+        assert_eq!(report.storage.len(), MAX_STORAGE);
+        assert_eq!(report.status, "limited");
+    }
+
+    /// The operator-visible defect: one oversized legacy evidence array aborted the
+    /// whole process with "Invalid browser client-observation envelope", leaving no
+    /// GUI and no recovery path. That specific failure must be gone; a genuinely
+    /// corrupt row may still fail its own integrity check, which is correct.
+    #[test]
+    fn oversized_client_observations_no_longer_abort_startup_with_the_envelope_error() {
+        let directory = std::env::temp_dir().join(crate::operations::id("legacy-client-obs"));
+        fs::create_dir_all(&directory).unwrap();
+        let sample: serde_json::Value =
+            serde_json::from_str(include_str!("../../examples/sample-tasks.json")).unwrap();
+        let mut document = serde_json::json!({
+            "version": 1,
+            "tasks": [sample["tasks"][0].clone()],
+        });
+        let task = &mut document["tasks"][0];
+        task["assets"].as_array_mut().unwrap().truncate(1);
+        let asset = &mut task["assets"][0];
+        asset["services"].as_array_mut().unwrap().truncate(1);
+        let service = &mut asset["services"][0];
+        let rows: Vec<serde_json::Value> = (0..MAX_POSTMESSAGE + 8)
+            .map(|_| serde_json::to_value(row()).unwrap())
+            .collect();
+        service["fingerprint"]["web_scans"] = serde_json::json!([{
+            "version": 1, "assessed_at": 1, "origin": "http://fixture.test:80", "root": "/",
+            "status": "complete", "requests": 0, "bytes": 0, "blocked": 0,
+            "pages": [], "surfaces": [], "limitations": [], "coverage": {}, "api": {},
+            "browser": {
+                "version": 1, "status": "complete", "isolation": "unix-ipc-only",
+                "requests": 0, "bytes": 0, "peak_memory_mib": 1, "cpu_ms": 1,
+                "interactions": 0, "omitted_events": 0, "states": [], "events": [],
+                "limitations": [], "postmessage": rows,
+            },
+        }]);
+        fs::write(
+            directory.join("workspace.json"),
+            serde_json::to_vec(&document).unwrap(),
+        )
+        .unwrap();
+
+        // The operator-visible guarantee: this workspace opens. Fabricated rows fail
+        // their own integrity check, so the correct outcome is quarantine (set the
+        // report aside, keep the workspace) rather than a refusal to start.
+        let store = Store::open(&directory)
+            .expect("startup must not fail with the client-observation envelope error");
+        let scans = &store.workspace.tasks[0].assets[0].services[0]
+            .fingerprint
+            .web_scans;
+        assert!(
+            scans.len() <= 1,
+            "at most the bounded report may be retained, found {}",
+            scans.len()
+        );
+        if let Some(browser) = scans.first().and_then(|scan| scan.browser.as_ref()) {
+            assert!(browser.postmessage.len() <= MAX_POSTMESSAGE);
+        } else {
+            assert!(
+                store
+                    .workspace
+                    .quarantine
+                    .iter()
+                    .any(|entry| entry.kind == "web_scan_report"),
+                "a rejected report must be recorded in the quarantine list"
+            );
+            assert!(
+                store
+                    .workspace
+                    .events
+                    .iter()
+                    .any(|event| event.message.contains("set aside")),
+                "the repair must be visible in the activity log"
+            );
+        }
+        drop(store);
+        fs::remove_dir_all(directory).unwrap();
+    }
+
+    /// The realistic operator case: rows are individually valid, there are simply
+    /// more of them than this build retains. Startup must succeed and bound them.
+    #[test]
+    fn valid_but_excessive_client_observations_open_and_are_bounded() {
+        let directory = std::env::temp_dir().join(crate::operations::id("legacy-valid-obs"));
+        fs::create_dir_all(&directory).unwrap();
+        let sample: serde_json::Value =
+            serde_json::from_str(include_str!("../../examples/sample-tasks.json")).unwrap();
+        let mut document = serde_json::json!({
+            "version": 1,
+            "tasks": [sample["tasks"][0].clone()],
+        });
+        let task = &mut document["tasks"][0];
+        task["assets"].as_array_mut().unwrap().truncate(1);
+        let asset = &mut task["assets"][0];
+        asset["services"].as_array_mut().unwrap().truncate(1);
+        let service = &mut asset["services"][0];
+
+        // Eight rows per state, ten states worth of history, all individually valid.
+        let mut rows = Vec::new();
+        for state in 1..=5usize {
+            for _ in 0..MAX_POSTMESSAGE_PER_STATE {
+                rows.push(
+                    serde_json::to_value(PostMessage::observe(
+                        state,
+                        "page",
+                        "same-origin",
+                        "string",
+                        false,
+                    ))
+                    .unwrap(),
+                );
+            }
+        }
+        let states: Vec<serde_json::Value> = (1..=5usize)
+            .map(|sequence| {
+                serde_json::json!({
+                    "sequence": sequence,
+                    "id": format!("{sequence:064x}"),
+                    "source": "navigation",
+                    "path": "/",
+                    "query_names": [],
+                    "client_route": null,
+                    "dom_hash": null,
+                    "dom_complete": false,
+                    "outcome": "not_assessed",
+                })
+            })
+            .collect();
+        service["fingerprint"]["web_scans"] = serde_json::json!([{
+            "version": 1, "assessed_at": 1, "origin": "http://127.0.0.1:8080", "root": "/",
+            "status": "complete", "requests": 0, "bytes": 0, "blocked": 0,
+            "pages": [], "surfaces": [], "limitations": [], "coverage": {}, "api": {},
+            "browser": {
+                "version": 1, "status": "complete", "isolation": "unix-ipc-only",
+                "requests": 0, "bytes": 0, "peak_memory_mib": 1, "cpu_ms": 1,
+                "interactions": 0, "omitted_events": 0,
+                "states": states, "events": [], "limitations": [],
+                "postmessage": rows,
+            },
+        }]);
+        fs::write(
+            directory.join("workspace.json"),
+            serde_json::to_vec(&document).unwrap(),
+        )
+        .unwrap();
+
+        let store =
+            Store::open(&directory).expect("valid-but-excessive rows must not block startup");
+        let report = store.workspace.tasks[0].assets[0].services[0]
+            .fingerprint
+            .web_scans[0]
+            .browser
+            .as_ref()
+            .expect("browser report retained");
+        assert!(
+            report.postmessage.len() <= MAX_POSTMESSAGE,
+            "not bounded: {}",
+            report.postmessage.len()
+        );
+        assert_eq!(report.status, "limited", "coverage must not claim complete");
+        assert!(
+            report
+                .limitations
+                .iter()
+                .any(|line| line.contains("incomplete")),
+            "{:?}",
+            report.limitations
+        );
+        assert!(
+            store
+                .workspace
+                .events
+                .iter()
+                .any(|event| event.message.contains("postMessage")),
+            "the repair must appear in the activity log"
+        );
+        drop(store);
+        fs::remove_dir_all(directory).unwrap();
+    }
+
+    /// Exact operator regression: a persisted report whose page rows no longer
+    /// satisfy the native-web page gate ("Invalid native web page evidence") must
+    /// not abort startup. The report is quarantined and the workspace opens.
+    #[test]
+    fn invalid_native_web_page_evidence_is_quarantined_not_fatal() {
+        let directory = std::env::temp_dir().join(crate::operations::id("legacy-page-evidence"));
+        fs::create_dir_all(&directory).unwrap();
+        let sample: serde_json::Value =
+            serde_json::from_str(include_str!("../../examples/sample-tasks.json")).unwrap();
+        let mut document = serde_json::json!({
+            "version": 1,
+            "tasks": [sample["tasks"][0].clone()],
+        });
+        let task = &mut document["tasks"][0];
+        task["assets"].as_array_mut().unwrap().truncate(1);
+        let asset = &mut task["assets"][0];
+        asset["services"].as_array_mut().unwrap().truncate(1);
+        let service = &mut asset["services"][0];
+        // A page row with an impossible status: the native web page gate rejects it.
+        service["fingerprint"]["web_scans"] = serde_json::json!([{
+            "version": 1, "assessed_at": 1, "origin": "http://127.0.0.1:8080", "root": "/",
+            "status": "complete", "requests": 0, "bytes": 0, "blocked": 0,
+            "pages": [{
+                "path": "/", "kind": "page", "status": 99, "media_type": "text/html",
+                "depth": 0, "bytes": 0, "body_complete": true, "body_hash": null,
+                "checks": []
+            }],
+            "surfaces": [], "limitations": [], "coverage": {}, "api": {},
+        }]);
+        fs::write(
+            directory.join("workspace.json"),
+            serde_json::to_vec(&document).unwrap(),
+        )
+        .unwrap();
+
+        let store = Store::open(&directory)
+            .expect("startup must not fail with the native web page evidence error");
+        let scans = &store.workspace.tasks[0].assets[0].services[0]
+            .fingerprint
+            .web_scans;
+        assert!(
+            scans.is_empty(),
+            "the invalid report must be set aside, not kept"
+        );
+        let entry = store
+            .workspace
+            .quarantine
+            .iter()
+            .find(|entry| entry.kind == "web_scan_report")
+            .expect("the rejected report must be recorded");
+        assert!(
+            entry.reason.contains("native web"),
+            "the recorded reason must name the native-web gate that fired: {}",
+            entry.reason
+        );
+        assert!(
+            entry.payload.contains("\"status\":99"),
+            "the rejected payload must be recoverable from the entry"
+        );
+        drop(store);
+        fs::remove_dir_all(directory).unwrap();
+    }
+}

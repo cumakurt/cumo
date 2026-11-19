@@ -122,29 +122,92 @@ impl ReportScope {
     }
 }
 
+/// Render a report pack from a workspace snapshot.
+///
+/// The workspace is cloned under the lock and the pack is rendered after the
+/// lock is released so a large report cannot block scan or API traffic.
+pub fn render_scope_snapshot(
+    store: &SharedStore,
+    scope: ReportScope,
+    task_id: Option<&str>,
+    baseline_id: Option<&str>,
+) -> Result<String, String> {
+    let workspace = {
+        let db = store
+            .lock()
+            .map_err(|_| "Workspace lock failed".to_string())?;
+        db.workspace.clone()
+    };
+    // Runs inside the lock-free section on purpose: the assertion hook checks
+    // that the workspace mutex is already released. See `lock_scope` in api.rs.
+    #[cfg(test)]
+    test_hooks::after_snapshot();
+    render_scope_workspace(&workspace, scope, task_id, baseline_id)
+}
+
+/// Test-only instrumentation for lock-scope assertions. Compiled out of the
+/// production binary. A timing-based test cannot tell "lock released before the
+/// render" from "render never started", so the hook runs a caller-supplied
+/// closure from inside the lock-free section and asserts the mutex is free there.
+#[cfg(test)]
+pub(crate) mod test_hooks {
+    use std::sync::Mutex;
+
+    type Probe = Box<dyn FnOnce() + Send>;
+
+    static PROBE: Mutex<Option<Probe>> = Mutex::new(None);
+
+    pub(crate) fn set_after_snapshot(probe: Option<Probe>) {
+        *PROBE.lock().unwrap_or_else(|error| error.into_inner()) = probe;
+    }
+
+    pub(crate) fn after_snapshot() {
+        let probe = PROBE
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .take();
+        if let Some(probe) = probe {
+            probe();
+        }
+    }
+}
+
 /// Pure scope renderer over an already locked store.
 ///
 /// `task_id` restricts the pack to one task; `baseline_id` adds an executive
 /// trend against an existing task.
+///
+/// Test-only: production callers use [`render_scope_snapshot`] so the lock is
+/// released before rendering.
+#[cfg(test)]
 pub fn render_scope(
     db: &Store,
     scope: ReportScope,
     task_id: Option<&str>,
     baseline_id: Option<&str>,
 ) -> Result<String, String> {
+    render_scope_workspace(&db.workspace, scope, task_id, baseline_id)
+}
+
+fn render_scope_workspace(
+    workspace: &Workspace,
+    scope: ReportScope,
+    task_id: Option<&str>,
+    baseline_id: Option<&str>,
+) -> Result<String, String> {
     let tasks: Vec<&Task> = match task_id {
         Some(id) => vec![
-            db.workspace
+            workspace
                 .tasks
                 .iter()
                 .find(|task| task.id == id)
                 .ok_or_else(|| "Task not found".to_string())?,
         ],
-        None => db.workspace.tasks.iter().collect(),
+        None => workspace.tasks.iter().collect(),
     };
     let baseline = match baseline_id {
         Some(id) => Some(
-            db.workspace
+            workspace
                 .tasks
                 .iter()
                 .find(|task| task.id == id)
@@ -156,7 +219,7 @@ pub fn render_scope(
         return Err("Baseline comparison requires one current task".into());
     }
     let mut document = String::from(STYLE);
-    document.push_str(&scope_cover(&db.workspace, scope, &tasks));
+    document.push_str(&scope_cover(workspace, scope, &tasks));
     match scope {
         ReportScope::Executive => document.push_str(&executive_pack(&tasks, baseline)),
         ReportScope::Developer => document.push_str(&developer_pack(&tasks)),
@@ -191,7 +254,10 @@ fn scope_cover(workspace: &Workspace, scope: ReportScope, tasks: &[&Task]) -> St
 const REPORT_PACK_LIMITATIONS: &str = "UDP discovery is opt-in; silence means unknown, not open. ICMP silence does not establish a down host. A conventional port name or version header is not proof of the service. Exposure findings are observations; only evidence classes recorded as verified are presented as independently confirmed. Absence of a finding does not establish absence of a vulnerability.";
 
 fn severity_index(value: &str) -> usize {
-    match value {
+    // Findings can arrive through JSON import or Nuclei output, where the
+    // severity spelling is not normalised. Reports and SARIF must agree on the
+    // same classification, so trim and fold case here.
+    match value.trim().to_ascii_lowercase().as_str() {
         "critical" => 0,
         "high" => 1,
         "medium" => 2,
@@ -290,7 +356,7 @@ fn executive_pack(tasks: &[&Task], baseline: Option<&Task>) -> String {
         None => "<p class=\"note\">No baseline task was supplied. Pass <code>baseline=&lt;task-id&gt;</code> to add a trend.</p>".to_owned(),
     };
     format!(
-        "<section class=\"chapter\"><h2>Executive pack · risk summary</h2><div class=\"stats\">{tasks}{hosts}{services}{findings}{verified}{unconfirmed}</div><h3>Findings by severity</h3><table><thead><tr><th>Critical</th><th>High</th><th>Medium</th><th>Low</th><th>Info</th></tr></thead><tbody><tr><td>{c0}</td><td>{c1}</td><td>{c2}</td><td>{c3}</td><td>{c4}</td></tr></tbody></table><h3>Findings by family</h3><table><thead><tr><th>Family</th><th>Total</th><th>Verified</th><th>Unconfirmed</th></tr></thead><tbody>{family_rows}</tbody></table><h3>Findings by task</h3><table><thead><tr><th>Task</th><th>Status</th><th>Findings</th><th>Critical</th><th>High</th><th>Medium</th><th>Low</th><th>Verified</th><th>Unconfirmed</th></tr></thead><tbody>{task_rows}</tbody></table><h3>Coverage and limitations</h3><p>{completed} of {tasks_len} tasks completed or imported; {assessed} of {tasks_len} ran vulnerability assessment.</p><p class=\"note\">{limitations}</p>{trend}</section>",
+        "<section class=\"chapter\"><h2>Executive pack · risk summary</h2><div class=\"stats\">{tasks}{hosts}{services}{findings}{verified}{unconfirmed}</div><h3>Findings by severity</h3><table><thead><tr><th>Critical</th><th>High</th><th>Medium</th><th>Low</th><th>Info</th></tr></thead><tbody><tr><td>{c0}</td><td>{c1}</td><td>{c2}</td><td>{c3}</td><td>{c4}</td></tr></tbody></table><h3>Findings by family</h3><table><thead><tr><th>Family</th><th>Total</th><th>Verified</th><th>Unconfirmed</th></tr></thead><tbody>{family_rows}</tbody></table><h3>Findings by task</h3><table><thead><tr><th>Task</th><th>Status</th><th>Findings</th><th>Critical</th><th>High</th><th>Medium</th><th>Low</th><th>Verified</th><th>Unconfirmed</th></tr></thead><tbody>{task_rows}</tbody></table><h3>Coverage and limitations</h3><p>{completed} of {tasks_len} tasks completed or imported; {assessed} of {tasks_len} requested vulnerability assessment. A request flag records operator intent, not completed check evidence.</p><p class=\"note\">{limitations}</p>{trend}</section>",
         tasks = hallmark(tasks.len(), "Tasks"),
         hosts = hallmark(hosts, "Target evidence records"),
         services = hallmark(services, "Open services"),
@@ -888,6 +954,10 @@ fn http_evidence_appendix(tasks: &[&Task]) -> String {
 fn web_finding_details(tasks: &[&Task]) -> String {
     let mut detail = String::new();
     let mut count = 0;
+    let total: usize = tasks
+        .iter()
+        .map(|task| web_report_findings(task).len())
+        .sum();
     for task in tasks {
         let mut rows = web_report_findings(task);
         rows.sort_by_key(|(finding, _)| severity_index(&finding.severity));
@@ -902,8 +972,17 @@ fn web_finding_details(tasks: &[&Task]) -> String {
     if detail.is_empty() {
         detail.push_str("<p>No web findings were recorded in the selected scope.</p>");
     }
+    // The register chapter already states its own limit; without this note the
+    // details chapter silently dropped every finding after the limit.
+    let note = if total > count {
+        format!(
+            "<p class=\"warn\">Finding details are limited to the first {count} of {total} findings. The register above lists the remaining findings.</p>"
+        )
+    } else {
+        String::new()
+    };
     format!(
-        "<section class=\"chapter\"><h2>Finding details and HTTP evidence</h2>{detail}</section>"
+        "<section class=\"chapter\"><h2>Finding details and HTTP evidence</h2>{note}{detail}</section>"
     )
 }
 fn report_contents(document: String) -> String {
@@ -1033,6 +1112,7 @@ fn web_scanner_report_config(config: &crate::web_scanner::Config) -> String {
 
 fn advanced_report_config(options: &crate::advanced::Options) -> String {
     let mut value = serde_json::to_value(options).unwrap_or_default();
+    crate::advanced::redact_export_secrets(&mut value);
     if let Some(web_scanner) = value.get_mut("web_scanner") {
         sanitize_web_scanner_value(web_scanner);
     }
@@ -1140,7 +1220,11 @@ fn web_report_pages(service: &crate::model::Service) -> Vec<WebReportPage> {
     for report in &service.fingerprint.web_scans {
         for page in &report.pages {
             let url = web_report_page_url(report, &page.path);
-            let authenticated = report.session.is_some() || page.session_generation > 0;
+            // A report-level session only says that *some* requests were
+            // authenticated. The per-page generation is the evidence that this
+            // particular response came from a logged-in context; the anonymous
+            // baseline pages must keep reading "no".
+            let authenticated = page.session_generation > 0;
             rows.entry(url.clone())
                 .and_modify(|row: &mut WebReportPage| {
                     row.authenticated |= authenticated;
@@ -1157,8 +1241,78 @@ fn web_report_pages(service: &crate::model::Service) -> Vec<WebReportPage> {
     rows.into_values().collect()
 }
 
+fn web_family_coverage(task: &Task, remaining_rows: &mut usize) -> (String, usize, usize) {
+    let coverage = crate::web_coverage::summarize(task);
+    if coverage.state == crate::web_coverage::State::NotRequested {
+        return (String::new(), 0, 0);
+    }
+    let mut rows = String::new();
+    let mut total = 0usize;
+    let mut shown = 0usize;
+    for service in task.assets.iter().flat_map(|asset| &asset.services) {
+        for report in &service.fingerprint.web_scans {
+            for family in crate::scan_runtime::web_progress::families(
+                report,
+                &task.advanced.web_scanner,
+                None,
+                true,
+            ) {
+                total += 1;
+                // The row budget spans every selected task, so a large task set
+                // cannot multiply the table into an unbounded document.
+                if *remaining_rows == 0 {
+                    continue;
+                }
+                *remaining_rows -= 1;
+                shown += 1;
+                let state = match family.state {
+                    "disabled" => "Not selected",
+                    "no_candidates" => "No eligible inputs",
+                    "not_assessed" => "Not assessed",
+                    "partial" => "Partial",
+                    "evaluated" => "Executed",
+                    _ => "Not assessed",
+                };
+                let number =
+                    |value: Option<usize>| value.map_or_else(|| "—".into(), |n| n.to_string());
+                rows.push_str(&format!(
+                    "<tr><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td></tr>",
+                    esc(&report.origin),
+                    esc(report.session.as_ref().map(|session|session.reference.role.as_str()).unwrap_or("anonymous")),
+                    esc(&report.status), esc(family.id), state,
+                    number(family.evaluated), number(family.candidates), number(family.omitted),
+                ));
+            }
+        }
+    }
+    let matrix = if rows.is_empty() && total > 0 {
+        "<p class=\"warn\">Family rows for this task are omitted because the report-wide row limit is already exhausted.</p>".into()
+    } else if rows.is_empty() {
+        "<p>No family execution ledger is available. Coverage remains unassessed.</p>".into()
+    } else {
+        format!(
+            "<table><thead><tr><th>Origin</th><th>Role</th><th>Engine outcome</th><th>Check family</th><th>Assessment state</th><th>Evaluated</th><th>Eligible inputs</th><th>Omitted</th></tr></thead><tbody>{rows}</tbody></table>"
+        )
+    };
+    (
+        format!(
+            "<li><h3>Assessment coverage · {}</h3><p><strong>{}</strong> · {} recorded engine reports · {} recorded responses. Task lifecycle and assessment coverage are separate. This matrix summarizes recorded native family ledgers; browser, typed-input, sensitive-discovery and external-engine detail remains in individual reports. Executed checks and zero findings do not prove the absence of vulnerabilities. No eligible inputs means the family had no inputs to assess.</p>{matrix}</li>",
+            esc(&task.name),
+            coverage.state.label(),
+            coverage.reports,
+            coverage.responses,
+        ),
+        shown,
+        total,
+    )
+}
+
 fn web_discovery_coverage(tasks: &[&Task]) -> String {
+    const MAX_FAMILY_ROWS: usize = 256;
     let mut items = String::new();
+    let mut remaining_rows = MAX_FAMILY_ROWS;
+    let mut family_rows_shown = 0usize;
+    let mut family_rows_total = 0usize;
     for task in tasks {
         let mut endpoints = 0usize;
         let mut pages = 0usize;
@@ -1198,6 +1352,10 @@ fn web_discovery_coverage(tasks: &[&Task]) -> String {
                 &task.phase
             }),
         ));
+        let (family_coverage, shown, total) = web_family_coverage(task, &mut remaining_rows);
+        family_rows_shown += shown;
+        family_rows_total += total;
+        items.push_str(&family_coverage);
         if !matches!(task.status.as_str(), "completed" | "imported") {
             items.push_str(&format!(
                 "<li class=\"warn\">Task {} is {}; this report is partial and discovery coverage is incomplete.</li>",
@@ -1219,6 +1377,12 @@ fn web_discovery_coverage(tasks: &[&Task]) -> String {
                 esc(error)
             ));
         }
+    }
+    if family_rows_total > family_rows_shown {
+        items.push_str(&format!(
+            "<li class=\"warn\">Family coverage table shows {family_rows_shown} of {family_rows_total} recorded family rows across selected tasks; {} rows are omitted.</li>",
+            family_rows_total - family_rows_shown
+        ));
     }
     if items.is_empty() {
         items.push_str("<li>No tasks were selected.</li>");
@@ -1268,7 +1432,19 @@ fn web_surfaces(tasks: &[&Task]) -> String {
     let mut endpoints_shown = 0usize;
     let mut endpoints_total = 0usize;
     let mut families_shown = 0usize;
+    let mut families_truncated = false;
     for task in tasks {
+        // A task can hold thousands of findings and hundreds of web endpoints.
+        // Re-deriving the web scope (and its rule catalog index) for every
+        // endpoint made this chapter quadratic, so group the findings once.
+        let mut findings_by_endpoint: BTreeMap<(&str, u16), Vec<(&Finding, &'static str)>> =
+            BTreeMap::new();
+        for (finding, source) in web_report_findings(task) {
+            findings_by_endpoint
+                .entry((finding.host.as_str(), finding.port))
+                .or_default()
+                .push((finding, source));
+        }
         for asset in &task.assets {
             for service in asset
                 .services
@@ -1309,12 +1485,11 @@ fn web_surfaces(tasks: &[&Task]) -> String {
                     ));
                 }
                 let mut families: BTreeMap<(&str, &str), (usize, usize)> = BTreeMap::new();
-                for (finding, source) in
-                    web_report_findings(task)
-                        .into_iter()
-                        .filter(|(finding, _)| {
-                            finding.host == asset.host && finding.port == service.port
-                        })
+                for (finding, source) in findings_by_endpoint
+                    .get(&(asset.host.as_str(), service.port))
+                    .into_iter()
+                    .flatten()
+                    .copied()
                 {
                     let entry = families
                         .entry((finding_family(finding), source))
@@ -1332,6 +1507,7 @@ fn web_surfaces(tasks: &[&Task]) -> String {
                 }
                 for ((family, source), (count, severity)) in families {
                     if families_shown >= WEB_FAMILY_LIMIT {
+                        families_truncated = true;
                         break;
                     }
                     families_shown += 1;
@@ -1356,9 +1532,9 @@ fn web_surfaces(tasks: &[&Task]) -> String {
     } else {
         String::new()
     };
-    let family_note = if families_shown >= WEB_FAMILY_LIMIT {
+    let family_note = if families_truncated {
         format!(
-            "<p class=\"warn\">The per-family table is limited to the first {WEB_FAMILY_LIMIT} rows.</p>"
+            "<p class=\"warn\">The per-family table is limited to the first {WEB_FAMILY_LIMIT} rows; additional rows were omitted.</p>"
         )
     } else {
         String::new()
@@ -1409,7 +1585,7 @@ fn web_findings_table(tasks: &[&Task]) -> String {
         String::new()
     };
     if rows.is_empty() {
-        rows.push_str("<tr><td>—</td><td>—</td><td>—</td><td>No web finding was recorded. This does not establish the absence of vulnerabilities.</td><td>—</td><td>—</td><td>—</td><td>—</td></tr>");
+        rows.push_str("<tr><td>—</td><td>—</td><td>—</td><td>No web finding was recorded. This does not establish the absence of vulnerabilities.</td><td>—</td></tr>");
     }
     format!(
         "<section class=\"chapter\"><h2>Findings</h2><p><strong>Source</strong> distinguishes first-party Cumo web findings from Nuclei template observations. The register summarizes findings. Detailed observations, remediation and retained HTTP request/response evidence follow in the next chapter.</p>{note}<table><thead><tr><th>Source</th><th>Severity</th><th>Endpoint</th><th>Title</th><th>Verification</th></tr></thead><tbody>{rows}</tbody></table></section>"
@@ -1421,12 +1597,25 @@ fn web_limitations() -> &'static str {
 }
 
 fn bounded(text: &str, limit: usize) -> String {
-    if text.chars().count() <= limit {
-        return text.to_owned();
+    bounded_with_flag(text, limit).0
+}
+
+/// Bounded rendering that also reports whether anything was dropped.
+///
+/// Callers that must *state* a truncation cannot infer it from the lengths: the
+/// appended marker can make the bounded string longer than the input when the
+/// input only just exceeds the limit.
+fn bounded_with_flag(text: &str, limit: usize) -> (String, bool) {
+    // Compare on characters (the rendered unit) without scanning the whole string:
+    // count at most `limit + 1` characters and stop. The previous version walked the
+    // entire input twice for large inputs, which matters for multi-megabyte evidence.
+    let fits = text.chars().take(limit + 1).count() <= limit;
+    if fits {
+        return (text.to_owned(), false);
     }
     let mut bounded: String = text.chars().take(limit).collect();
     bounded.push_str(" … (truncated)");
-    bounded
+    (bounded, true)
 }
 
 fn remediation_chapter(tasks: &[&Task]) -> String {
@@ -1606,14 +1795,7 @@ fn assessment_summary(_db: &ReportSnapshot, tasks: &[&Task], web_only: bool) -> 
         .collect();
     let mut counts = [0usize; 5];
     for finding in &findings {
-        let index = match finding.severity.as_str() {
-            "critical" => 0,
-            "high" => 1,
-            "medium" => 2,
-            "low" => 3,
-            _ => 4,
-        };
-        counts[index] += 1;
+        counts[severity_index(&finding.severity)] += 1;
     }
     let matches: usize = tasks
         .iter()
@@ -1623,13 +1805,7 @@ fn assessment_summary(_db: &ReportSnapshot, tasks: &[&Task], web_only: bool) -> 
         .sum();
     let mut highlights = String::new();
     let mut ranked = findings.clone();
-    ranked.sort_by_key(|finding| match finding.severity.as_str() {
-        "critical" => 0,
-        "high" => 1,
-        "medium" => 2,
-        "low" => 3,
-        _ => 4,
-    });
+    ranked.sort_by_key(|finding| severity_index(&finding.severity));
     for finding in ranked.iter().take(8) {
         highlights.push_str(&format!(
             "<li><strong>{}</strong> · {}:{} · {}</li>",
@@ -1648,9 +1824,7 @@ fn assessment_summary(_db: &ReportSnapshot, tasks: &[&Task], web_only: bool) -> 
         .count();
     let urgent = findings
         .iter()
-        .filter(|finding| {
-            finding.status == "open" && ["critical", "high"].contains(&finding.severity.as_str())
-        })
+        .filter(|finding| finding.status == "open" && severity_index(&finding.severity) <= 1)
         .count();
     let verified = findings
         .iter()
@@ -1839,7 +2013,7 @@ fn task_section(db: &ReportSnapshot, task: &Task) -> String {
         } else {
             "TCP discovery disabled"
         }),
-        advanced = esc(&advanced_report_config(&task.advanced)),
+        advanced = esc(&bounded(&advanced_report_config(&task.advanced), 4000)),
         mode = esc(if task.discovery_mode.is_empty() {
             "Not started"
         } else {
@@ -1850,6 +2024,74 @@ fn task_section(db: &ReportSnapshot, task: &Task) -> String {
         assessments = on_off(task.assessments),
         nuclei = esc(&serde_json::to_string_pretty(&task.nuclei_report).unwrap_or_default()),
         error = esc(task.error.as_deref().unwrap_or("None")),
+    )
+}
+
+// The technical report is the evidence-of-record, so API catalog observations,
+// browser state events and hash routes must stay readable. The raw dump is kept
+// but bounded: a large workspace must not produce an unbounded document, and a
+// truncated block says so explicitly instead of silently losing detail.
+const WEB_SCAN_EVIDENCE_LIMIT: usize = 24_000;
+
+fn web_scan_summary(reports: &[crate::web_scanner::Report]) -> String {
+    if reports.is_empty() {
+        return "<p>No native web scan report was retained for this service.</p>".to_owned();
+    }
+    let mut rows = String::new();
+    for report in reports {
+        let limitations = if report.limitations.is_empty() {
+            "None recorded".to_owned()
+        } else {
+            report.limitations.join("; ")
+        };
+        rows.push_str(&format!(
+            "<tr><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td></tr>",
+            esc(&report.origin),
+            esc(&report.status),
+            report.requests,
+            report.bytes,
+            report.blocked,
+            report.pages.len(),
+            report.exchanges.len(),
+            esc(&limitations),
+        ));
+    }
+    // The body is the largest field and is rendered once, in the HTTP evidence
+    // appendix (keyed by hash). Keeping it here too doubled the document size and
+    // made "seen once" evidence auditing harder, so the block points at the
+    // appendix instead of repeating the body.
+    let has_bodies = reports
+        .iter()
+        .any(|report| report.exchanges.iter().any(|e| !e.response_body.is_empty()));
+    let evidence = if has_bodies {
+        // Clone only when a body actually has to be replaced; otherwise serialise
+        // the borrowed reports and skip copying every page and exchange.
+        let mut evidence_reports = reports.to_vec();
+        for report in &mut evidence_reports {
+            for exchange in &mut report.exchanges {
+                if !exchange.response_body.is_empty() {
+                    exchange.response_body =
+                        "[body retained; see the HTTP evidence appendix]".to_owned();
+                }
+            }
+        }
+        serde_json::to_string_pretty(&evidence_reports).unwrap_or_default()
+    } else {
+        serde_json::to_string_pretty(reports).unwrap_or_default()
+    };
+    let (bounded_evidence, evidence_truncated) =
+        bounded_with_flag(&evidence, WEB_SCAN_EVIDENCE_LIMIT);
+    let note = if evidence_truncated {
+        format!(
+            "<p class=\"warn\">Recorded evidence for this service is bounded to {WEB_SCAN_EVIDENCE_LIMIT} characters; the remainder is omitted from this document. Request and response pairs remain in the HTTP evidence appendix.</p>"
+        )
+    } else {
+        "<p class=\"note\">Recorded evidence. Request and response pairs also appear in the HTTP evidence appendix.</p>"
+            .to_owned()
+    };
+    format!(
+        "<table><thead><tr><th>Origin</th><th>Status</th><th>Requests</th><th>Bytes</th><th>Blocked</th><th>Pages</th><th>Exchanges</th><th>Limitations</th></tr></thead><tbody>{rows}</tbody></table>{note}<pre class=\"web-scan-evidence\">{}</pre>",
+        esc(&bounded_evidence)
     )
 }
 
@@ -1978,12 +2220,13 @@ fn service_detail(db: &ReportSnapshot, service: &crate::model::Service) -> Strin
         .map(|error| format!("<p class=\"warn\">{}</p>", esc(error)))
         .unwrap_or_default();
     format!(
-        "<section class=\"service\"><h4>TCP {port} · {name}</h4><p><strong>Identification basis:</strong> {basis}</p><pre>{evidence}</pre>{probe_error}<p><strong>Verified service:</strong> {verified}<br><strong>Software:</strong> {product}<br><strong>Operating system:</strong> {os}<br><strong>Hostname:</strong> {hostname}<br><strong>MAC / interface registrant:</strong> {mac}</p><h5>Advanced identity evidence</h5><pre>{advanced_identity}</pre><h5>Technologies</h5>{technologies}<h5>Identification evidence</h5>{identification}{errors}<h5>Exposure probe observations</h5>{observations}<h5>Credential audit</h5><p>{attempts} attempts · {accepted} accepted sets</p><ul>{matches}</ul>{audit_errors}<h5>Web interfaces</h5>{pages}</section>",
+        "<section class=\"service\"><h4>TCP {port} · {name}</h4><p><strong>Identification basis:</strong> {basis}</p><pre>{evidence}</pre>{probe_error}<p><strong>Verified service:</strong> {verified}<br><strong>Software:</strong> {product}<br><strong>Operating system:</strong> {os}<br><strong>Hostname:</strong> {hostname}<br><strong>MAC / interface registrant:</strong> {mac}</p><h5>Advanced identity evidence</h5><pre>{advanced_identity}</pre><h5>Technologies</h5>{technologies}<h5>Identification evidence</h5>{identification}{errors}<h5>Exposure probe observations</h5>{observations}<h5>Credential audit</h5><p>{attempts} attempts · {accepted} accepted sets</p><ul>{matches}</ul>{audit_errors}<h5>Web scan summary</h5>{web_scans}<h5>Web interfaces</h5>{pages}</section>",
         port = service.port,
         name = esc(&service.name),
         basis = esc(&service.basis),
         evidence = esc(&service.evidence),
-        advanced_identity=esc(&serde_json::json!({"service_detection":fingerprint.service_detection,"tcp_stack":fingerprint.tcp_stack,"protocol_checks":fingerprint.protocol_checks,"native_web_scans":fingerprint.web_scans,"identity_evidence":fingerprint.identity_evidence,"os_hints":fingerprint.os_hints,"cdn_waf":fingerprint.edge_services,"web_feature_ids":fingerprint.web_fids,"safe_observation":fingerprint.safe_observation,"inventory_checks":fingerprint.inventory_checks}).to_string()),
+        advanced_identity=esc(&serde_json::json!({"service_detection":fingerprint.service_detection,"tcp_stack":fingerprint.tcp_stack,"protocol_checks":fingerprint.protocol_checks,"identity_evidence":fingerprint.identity_evidence,"os_hints":fingerprint.os_hints,"cdn_waf":fingerprint.edge_services,"web_feature_ids":fingerprint.web_fids,"safe_observation":fingerprint.safe_observation,"inventory_checks":fingerprint.inventory_checks}).to_string()),
+        web_scans = web_scan_summary(&fingerprint.web_scans),
         verified = esc(fingerprint.service_name.as_deref().unwrap_or("Unknown")),
         product = esc(if product.is_empty() {
             "Unknown"
@@ -2009,7 +2252,8 @@ fn activity(db: &ReportSnapshot, tasks: Option<&[&Task]>) -> String {
     if db.workspace.events.is_empty() {
         return "<section class=\"chapter\"><h2>Activity appendix</h2><p>No workspace events were recorded.</p></section>".into();
     }
-    let rows = db
+    const ACTIVITY_LIMIT: usize = 300;
+    let matching: Vec<_> = db
         .workspace
         .events
         .iter()
@@ -2021,7 +2265,10 @@ fn activity(db: &ReportSnapshot, tasks: Option<&[&Task]>) -> String {
                     .any(|task| crate::task_log::belongs(&event.message, &task.id))
             })
         })
-        .take(300)
+        .collect();
+    let rows = matching
+        .iter()
+        .take(ACTIVITY_LIMIT)
         .map(|event| {
             format!(
                 "<tr><td>{}</td><td>{}</td></tr>",
@@ -2030,8 +2277,16 @@ fn activity(db: &ReportSnapshot, tasks: Option<&[&Task]>) -> String {
             )
         })
         .collect::<String>();
+    let note = if matching.len() > ACTIVITY_LIMIT {
+        format!(
+            "<p class=\"warn\">This appendix shows the latest {ACTIVITY_LIMIT} of {} events.</p>",
+            matching.len()
+        )
+    } else {
+        String::new()
+    };
     format!(
-        "<section class=\"chapter\"><h2>Activity appendix</h2><p>The latest events within the report scope, in chronological order. Dictionary row text is not written to this log.</p><table><thead><tr><th>Time (UTC)</th><th>Event</th></tr></thead><tbody>{rows}</tbody></table></section>"
+        "<section class=\"chapter\"><h2>Activity appendix</h2><p>The latest events within the report scope, newest first. Dictionary row text is not written to this log.</p>{note}<table><thead><tr><th>Time (UTC)</th><th>Event</th></tr></thead><tbody>{rows}</tbody></table></section>"
     )
 }
 
@@ -2040,7 +2295,7 @@ fn on_off(value: bool) -> &'static str {
 }
 
 fn severity_class(value: &str) -> &'static str {
-    match value {
+    match value.trim().to_ascii_lowercase().as_str() {
         "critical" => "critical",
         "high" => "high",
         "medium" => "medium",
@@ -2051,11 +2306,22 @@ fn severity_class(value: &str) -> &'static str {
 }
 
 fn esc(value: &str) -> String {
-    value
-        .replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;")
-        .replace('"', "&quot;")
+    let mut escaped = String::with_capacity(value.len());
+    for character in value.chars() {
+        match character {
+            '&' => escaped.push_str("&amp;"),
+            '<' => escaped.push_str("&lt;"),
+            '>' => escaped.push_str("&gt;"),
+            '"' => escaped.push_str("&quot;"),
+            '\'' => escaped.push_str("&#39;"),
+            // Whitespace controls are meaningful inside <pre> evidence blocks.
+            '\n' | '\r' | '\t' => escaped.push(character),
+            // Imported evidence must not smuggle control bytes into the document.
+            control if control.is_control() => escaped.push(' '),
+            other => escaped.push(other),
+        }
+    }
+    escaped
 }
 
 fn format_unix(seconds: u64) -> String {
@@ -2125,6 +2391,298 @@ mod tests {
 
     fn snapshot(db: &Store) -> ReportSnapshot {
         ReportSnapshot::from_store(db)
+    }
+
+    fn provider_key_export_fixture() -> (SharedStore, PathBuf, String) {
+        let directory = std::env::temp_dir().join(crate::operations::id("provider-export-audit"));
+        let store = Arc::new(Mutex::new(Store::open(&directory).unwrap()));
+        let canary = "CANARY".repeat(4);
+        let mut task = empty_task();
+        task.advanced.external_service_queries = true;
+        task.advanced.extended_checks = true;
+        task.advanced.external_service_endpoint = "http://127.0.0.1/provider/{ip}".into();
+        task.advanced.external_service_api_key = canary.clone();
+        crate::advanced::validate(&task.advanced).unwrap();
+        store.lock().unwrap().workspace.tasks.push(task);
+        (store, directory, canary)
+    }
+
+    #[test]
+    fn provider_key_is_omitted_from_html_configuration() {
+        let (store, directory, canary) = provider_key_export_fixture();
+        let html = html_report(&store, "/api/report.html?tasks=task-1").unwrap();
+        assert!(
+            html.contains("Example assessment"),
+            "live task render positive control"
+        );
+        assert!(
+            html.contains("http://127.0.0.1/provider/{ip}"),
+            "ordinary configuration remains"
+        );
+        assert_eq!(
+            store.lock().unwrap().workspace.tasks[0]
+                .advanced
+                .external_service_api_key,
+            canary,
+            "export must not change runtime credentials"
+        );
+        let leaked = html.contains(&canary);
+        let _ = fs::remove_dir_all(directory);
+        assert!(!leaked, "provider API key leaked into operator-facing HTML");
+    }
+
+    #[test]
+    fn provider_key_is_omitted_from_json_export() {
+        let (store, directory, canary) = provider_key_export_fixture();
+        let export = crate::api::dispatch(&store, "GET", "/api/export", b"").unwrap();
+        assert_eq!(
+            export["tasks"][0]["name"], "Example assessment",
+            "live task export positive control"
+        );
+        assert_eq!(
+            export["tasks"][0]["advanced"]["external_service_endpoint"],
+            "http://127.0.0.1/provider/{ip}"
+        );
+        assert_eq!(
+            store.lock().unwrap().workspace.tasks[0]
+                .advanced
+                .external_service_api_key,
+            canary,
+            "export must not change runtime credentials"
+        );
+        let leaked = serde_json::to_string(&export).unwrap().contains(&canary);
+        let _ = fs::remove_dir_all(directory);
+        assert!(
+            !leaked,
+            "provider API key leaked into versioned JSON export"
+        );
+    }
+
+    #[test]
+    fn provider_export_preserves_schema_and_decodes_without_credentials() {
+        let (store, directory, canary) = provider_key_export_fixture();
+        let export = crate::api::dispatch(&store, "GET", "/api/export", b"").unwrap();
+        let exported = &export["tasks"][0]["advanced"];
+        assert_eq!(
+            exported["external_service_api_key"], "",
+            "preserve the existing field as an empty credential"
+        );
+        let mut expected =
+            serde_json::to_value(&store.lock().unwrap().workspace.tasks[0].advanced).unwrap();
+        expected["external_service_api_key"] = serde_json::json!("");
+        assert_eq!(
+            exported, &expected,
+            "every ordinary option remains unchanged"
+        );
+        let decoded: Task = serde_json::from_value(export["tasks"][0].clone()).unwrap();
+        crate::advanced::validate(&decoded.advanced).unwrap();
+        assert!(decoded.advanced.external_service_api_key.is_empty());
+        assert!(decoded.advanced.external_service_queries);
+        assert_eq!(
+            store.lock().unwrap().workspace.tasks[0]
+                .advanced
+                .external_service_api_key,
+            canary
+        );
+        let _ = fs::remove_dir_all(directory);
+    }
+
+    #[test]
+    fn completed_web_task_with_no_engine_evidence_stays_unassessed_in_html() {
+        let mut task = empty_task();
+        task.web_scan = true;
+        task.advanced.web_scanner.enabled = true;
+        let html = web_discovery_coverage(&[&task]);
+        assert!(html.contains("Coverage unassessed"));
+        assert!(html.contains("No family execution ledger"));
+        assert!(!html.contains("Selected assessment completed"));
+    }
+
+    #[test]
+    fn family_coverage_row_budget_is_global_across_tasks() {
+        let mut first = web_task();
+        first.status = "completed".into();
+        let report = first.assets[0].services[0].fingerprint.web_scans[0].clone();
+        first.assets[0].services[0].fingerprint.web_scans = vec![report; 20];
+        let mut second = first.clone();
+        second.name = "Second selected task".into();
+        let html = web_discovery_coverage(&[&first, &second]);
+        assert!(html.matches("<tr>").count() <= 257);
+        assert_eq!(html.matches("Family coverage table shows").count(), 1);
+        assert!(html.contains("Family coverage table shows 256 of "));
+        assert!(html.contains("rows are omitted"));
+        assert!(html.contains("report-wide row limit is already exhausted"));
+    }
+
+    #[test]
+    fn bounded_reports_truncation_exactly_at_the_limit() {
+        // The marker makes a truncated string longer than the input, so a caller that
+        // compares lengths can claim truncation for an input that fits exactly.
+        let exact = "ğ".repeat(32);
+        let (text, truncated) = bounded_with_flag(&exact, 32);
+        assert!(!truncated, "an input of exactly the limit is not truncated");
+        assert_eq!(text, exact);
+
+        let over = "ğ".repeat(33);
+        let (text, truncated) = bounded_with_flag(&over, 32);
+        assert!(truncated);
+        assert!(text.ends_with(" … (truncated)"));
+        // The marker must not smuggle a longer payload than the limit.
+        assert_eq!(text.chars().take(32).count(), 32);
+    }
+
+    #[test]
+    fn web_scan_evidence_states_truncation_only_when_it_truncates() {
+        // The truncation marker is appended after the cut, so a document whose
+        // serialised evidence lands in (limit, limit + marker] is *shorter* after
+        // truncation than before it. A caller that infers truncation from lengths
+        // therefore reports nothing for exactly that window. Size the fixture into
+        // that window instead of relying on incidental JSON overhead.
+        let directory = std::env::temp_dir().join(crate::operations::id("cumo-web-evidence-bound"));
+        let mut db = Store::open(&directory).unwrap();
+        let mut task = empty_task();
+        let mut report_value = serde_json::json!({
+            "version": 5,
+            "assessed_at": 0,
+            "origin": "https://203.0.113.10:443",
+            "root": "/",
+            "status": "complete",
+            "requests": 2,
+            "bytes": 128,
+            "blocked": 0,
+            "pages": [],
+            "surfaces": [],
+            "limitations": []
+        });
+        // Pretty-printing adds quotes, commas and indentation around the value, so
+        // the serialised length is not `baseline + padding`. Measure the slope from
+        // two samples and solve for the padding that lands just over the limit.
+        let mut serialised_len = |padding: usize| {
+            report_value["limitations"] = serde_json::json!(["x".repeat(padding)]);
+            let report: crate::web_scanner::Report =
+                serde_json::from_value(report_value.clone()).unwrap();
+            serde_json::to_string_pretty(&[report]).unwrap().len()
+        };
+        let first = serialised_len(1);
+        let slope = serialised_len(2) - first;
+        assert!(slope > 0, "padding must affect the serialised length");
+        // Truncation replaces the tail with a marker, so an input of up to
+        // `limit + marker` characters ends up no longer than the limit and a
+        // length comparison reports nothing. Aim 4 characters into that window.
+        let target = WEB_SCAN_EVIDENCE_LIMIT + 4;
+        let padding = 1 + target.saturating_sub(first) / slope;
+        let excess = serialised_len(padding).saturating_sub(WEB_SCAN_EVIDENCE_LIMIT);
+        assert!(
+            (1..=14).contains(&excess),
+            "fixture must sit inside the silent-truncation window, got {excess}"
+        );
+        let mut service: crate::model::Service = serde_json::from_value(serde_json::json!({
+            "port": 443,
+            "protocol": "tcp",
+            "name": "HTTPS",
+            "basis": "probe",
+            "evidence": "tls banner"
+        }))
+        .unwrap();
+        service
+            .fingerprint
+            .web_scans
+            .push(serde_json::from_value(report_value).unwrap());
+        task.assets.push(crate::model::Asset {
+            host: "203.0.113.10".into(),
+            services: vec![service],
+            notes: String::new(),
+            tags: String::new(),
+            discovery: Default::default(),
+        });
+        db.workspace.tasks.push(task);
+        let html = render_html(&snapshot(&db), "/api/report.html?template=technical").unwrap();
+        assert!(
+            html.contains("is bounded to"),
+            "evidence that exceeds the limit must say it was truncated"
+        );
+        drop(db);
+        std::fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn small_web_scan_evidence_does_not_warn_about_truncation() {
+        let directory = std::env::temp_dir().join(crate::operations::id("cumo-web-evidence-small"));
+        let mut db = Store::open(&directory).unwrap();
+        let mut task = empty_task();
+        let mut service: crate::model::Service = serde_json::from_value(serde_json::json!({
+            "port": 443,
+            "protocol": "tcp",
+            "name": "HTTPS",
+            "basis": "probe",
+            "evidence": "tls banner"
+        }))
+        .unwrap();
+        service.fingerprint.web_scans.push(
+            serde_json::from_value(serde_json::json!({
+                "version": 5,
+                "assessed_at": 0,
+                "origin": "https://203.0.113.10:443",
+                "root": "/",
+                "status": "complete",
+                "requests": 2,
+                "bytes": 128,
+                "blocked": 0,
+                "pages": [],
+                "surfaces": [],
+                "limitations": []
+            }))
+            .unwrap(),
+        );
+        task.assets.push(crate::model::Asset {
+            host: "203.0.113.10".into(),
+            services: vec![service],
+            notes: String::new(),
+            tags: String::new(),
+            discovery: Default::default(),
+        });
+        db.workspace.tasks.push(task);
+        let html = render_html(&snapshot(&db), "/api/report.html?template=technical").unwrap();
+        assert!(
+            !html.contains("is bounded to"),
+            "a small report must not warn about truncation"
+        );
+        assert!(html.contains("Recorded evidence."));
+        drop(db);
+        std::fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn esc_escapes_markup_and_strips_control_bytes() {
+        let escaped = esc("<script>alert('x') & \"y\"\u{7}</script>");
+        assert_eq!(
+            escaped,
+            "&lt;script&gt;alert(&#39;x&#39;) &amp; &quot;y&quot; &lt;/script&gt;"
+        );
+        assert!(!escaped.contains('\u{7}'));
+        assert_eq!(esc("line\nnext\tcell\r"), "line\nnext\tcell\r");
+    }
+
+    #[test]
+    fn report_coverage_retains_engine_outcome_and_never_turns_omissions_into_a_pass() {
+        let mut task = web_task();
+        task.status = "completed".into();
+        task.advanced.web_scanner.enabled = true;
+        task.advanced.web_scanner.redirect_checks = true;
+        task.assets[0].services[0].fingerprint.web_scans[0].status = "limited".into();
+        let before = serde_json::to_value(&task).unwrap();
+        let html = web_discovery_coverage(&[&task]);
+        assert!(html.contains("Partial coverage"));
+        assert!(html.contains("redirect"));
+        assert!(html.contains("Not assessed"));
+        assert!(html.contains("zero findings do not prove"));
+        assert!(!html.contains("Selected assessment completed"));
+        assert_eq!(serde_json::to_value(&task).unwrap(), before);
+        let report = task.assets[0].services[0].fingerprint.web_scans[0].clone();
+        task.assets[0].services[0].fingerprint.web_scans = vec![report; 20];
+        let bounded = web_discovery_coverage(&[&task]);
+        assert!(bounded.contains("Family coverage table shows 256"));
+        assert!(bounded.matches("<tr>").count() <= 257);
     }
 
     #[test]
@@ -2801,6 +3359,17 @@ mod tests {
         assert!(html.contains(&format!("id=\"{anchor}\"")));
         assert!(html.contains("&lt;script&gt;unsafe()&lt;/script&gt;"));
         assert!(!html.contains("<script>unsafe()"));
+        let technical = render_html(&snapshot(&db), "/api/report.html?template=technical").unwrap();
+        assert!(technical.contains("GET /role HTTP/1.1"));
+        assert!(technical.contains("Web scan summary"));
+        // Evidence stays available, but each request/response pair is rendered
+        // once: the retained report evidence block and the appendix must not both
+        // repeat the decoded body.
+        assert_eq!(
+            technical.matches("Recorded response&lt;/h1&gt;").count(),
+            1,
+            "retained response body must be rendered exactly once"
+        );
         assert_eq!(html.matches("Recorded response&lt;/h1&gt;").count(), 1);
         let pdf = crate::chromium::render_pdf(&html).unwrap();
         assert!(pdf.starts_with(b"%PDF"));
@@ -2838,6 +3407,65 @@ mod tests {
             html.matches("class=\"finding-detail\"").count(),
             WEB_FINDING_LIMIT
         );
+        assert!(
+            html.contains(&format!(
+                "Finding details are limited to the first {WEB_FINDING_LIMIT} of {} findings",
+                WEB_FINDING_LIMIT + 1
+            )),
+            "detail chapter must disclose its own truncation"
+        );
+        drop(db);
+        std::fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn anonymous_pages_are_not_labelled_authenticated() {
+        let mut task = web_task();
+        task.assets[0].services[0].fingerprint.web_scans[0].pages[0].session_generation = 0;
+        let pages = web_report_pages(&task.assets[0].services[0]);
+        let role = pages
+            .iter()
+            .find(|page| page.url.ends_with("/role"))
+            .expect("fixture page must be retained");
+        assert!(
+            !role.authenticated,
+            "a page fetched before login must not inherit the report-level session"
+        );
+        let baseline = pages
+            .iter()
+            .find(|page| page.url == "https://203.0.113.10/")
+            .expect("fixture baseline page must be retained");
+        assert!(!baseline.authenticated);
+    }
+
+    #[test]
+    fn imported_severity_spelling_is_normalised_like_sarif() {
+        // Nuclei and imported JSON can spell the severity with different case.
+        // HTML and PDF must bucket it exactly as the SARIF exporter does.
+        assert_eq!(severity_index("High"), 1);
+        assert_eq!(severity_index(" CRITICAL "), 0);
+        assert_eq!(severity_class("Medium"), "medium");
+        assert_eq!(severity_class("LOW"), "low");
+
+        let directory = std::env::temp_dir().join(crate::operations::id("cumo-report-severity"));
+        let db = Store::open(&directory).unwrap();
+        let mut task = empty_task();
+        let mut finding = web_finding(
+            "f-mixed-case",
+            "web_reflected_markup",
+            "native-http-reflected-markup",
+            "Mixed-case severity",
+            "evidence body",
+        );
+        finding.severity = "High".into();
+        task.findings.push(finding);
+        task.status = "completed".into();
+        let summary = assessment_summary(&snapshot(&db), &[&task], false);
+        assert!(
+            summary.contains("<td>0</td><td>1</td><td>0</td><td>0</td><td>0</td>"),
+            "mixed-case high severity must not fall into the info bucket"
+        );
+        assert!(summary.contains("1 have high or critical severity"));
         drop(db);
         std::fs::remove_dir_all(directory).unwrap();
     }

@@ -38,7 +38,11 @@
  function optionsHtml(){return `<option value="">${dt('Select a visible control','Görünür bir kontrol seçin')}</option>`+(preview?.controls||[]).map((control,index)=>`<option value="${index}">${esc(controlLabel(control))}</option>`).join('');}
  function update(){
   if(!document.getElementById('web-recorder')||workspace&&workspace!==detectionContext())return;
-  if(field('status'))field('status').textContent=message||(recording?`${stateLabel(recording.state)} · ${Number(recording.steps||0)}/8 · ${Number(recording.requests||0)} ${dt('requests','istek')} · ${Number(recording.bytes||0)} B · ${recording.reason||''}`:'');
+  if(field('status')){
+   // Join only the parts that exist so an absent reason cannot leave a dangling separator.
+   const parts=recording?[`${stateLabel(recording.state)}`,`${Number(recording.steps||0)}/8`,`${Number(recording.requests||0)} ${dt('requests','istek')}`,`${Number(recording.bytes||0)} B`,String(recording.reason||'').trim()].filter(Boolean):[];
+   field('status').textContent=message||parts.join(' · ');
+  }
   if(field('preview')){const html=previewHtml();if(field('preview').innerHTML!==html)field('preview').innerHTML=html;}
   if(field('control')){const select=field('control'),html=optionsHtml();if(select.innerHTML!==html)select.innerHTML=html;const index=selectedElement?(preview?.controls||[]).findIndex(control=>elementKey(control.element)===selectedElement):-1;select.value=index<0?'':String(index);if(index<0)selectedElement='';}
   const waiting=recording?.state==='waiting'&&!pending&&Number(recording.steps||0)<8;

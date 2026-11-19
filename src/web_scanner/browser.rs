@@ -878,6 +878,36 @@ impl Report {
         }
         self.validate_client_observations(parent.full_site)
     }
+    /// Bound retained client-observation rows for a report loaded from disk.
+    ///
+    /// A workspace written by an older build, or damaged by a bug, can carry more
+    /// rows than this build's ceiling. Refusing to open the whole application
+    /// because of one oversized evidence array leaves the operator with no GUI and
+    /// no recovery path, which is worse than keeping a bounded subset and saying
+    /// so. Rows are dropped from the end (oldest-first order is preserved for the
+    /// retained prefix) and the loss is disclosed on the report, so a truncated
+    /// record can never be mistaken for complete evidence.
+    ///
+    /// Returns a one-line summary when anything was dropped.
+    pub fn bound_client_observations(report: &mut Report) -> Option<String> {
+        let postmessage_dropped = report.postmessage.len().saturating_sub(MAX_POSTMESSAGE);
+        let storage_dropped = report.storage.len().saturating_sub(MAX_STORAGE);
+        if postmessage_dropped == 0 && storage_dropped == 0 {
+            return None;
+        }
+        report.postmessage.truncate(MAX_POSTMESSAGE);
+        report.storage.truncate(MAX_STORAGE);
+        let summary = format!(
+            "Retained client observations were bounded on load: dropped {postmessage_dropped} postMessage row(s) and {storage_dropped} storage row(s) beyond the {MAX_POSTMESSAGE}/{MAX_STORAGE} limits. This run's client-side evidence is incomplete; run a new authorized scan to recollect it."
+        );
+        report.limitations.push(summary.clone());
+        // Coverage is no longer complete once evidence was discarded.
+        if report.status == "complete" {
+            report.status = "limited".into();
+        }
+        Some(summary)
+    }
+
     /// Reject forged or out-of-bounds postMessage/storage rows the same way
     /// markup/sql ledgers reject fabricated observations.
     fn validate_client_observations(&self, full_site: bool) -> Result<(), String> {

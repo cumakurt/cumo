@@ -4,7 +4,7 @@ const {chromium}=require(process.env.CUMO_PLAYWRIGHT_MODULE||'playwright');
 const fs=require('node:fs'),path=require('node:path'),assert=require('node:assert/strict');
 const root=path.resolve(__dirname,'..');
 const task=JSON.parse(fs.readFileSync(root+'/examples/sample-tasks.json','utf8')).tasks[0];task.assets[0].discovery={network_path:{status:'partial',target:'192.0.2.99',port:33434,hops:[{ttl:1,address:'192.0.2.1'}]}};
-(async()=>{const browser=await chromium.launch({headless:true,chromiumSandbox:true,executablePath:process.env.CUMO_CHROMIUM||undefined});try{
+(async()=>{const browser=await chromium.launch({headless:true,chromiumSandbox:true,executablePath:process.env.CUMO_CHROMIUM||'/usr/bin/chromium'});try{
  const page=await browser.newPage({viewport:{width:1440,height:1000}}),errors=[],posts=[];let failure=false,delay=false,release;
  page.on('pageerror',e=>errors.push(e.message));
  await page.route('**/*',async route=>{
@@ -26,14 +26,27 @@ const task=JSON.parse(fs.readFileSync(root+'/examples/sample-tasks.json','utf8')
  const panel=page.locator('.native-target-planner');await panel.locator('summary').click();
  const nativeOptions=await page.evaluate(()=>{
   const form=document.getElementById('scan-form');
+  const savedAudit=['audit_enabled','audit_factory_defaults','audit_users','audit_password'].map(name=>({name,checked:form.elements[name].checked,value:form.elements[name].value}));
+  form.elements.audit_enabled.checked=true;form.elements.audit_factory_defaults.checked=false;
+  form.elements.audit_users.value='fixture-user';form.elements.audit_password.value='fixture-password';
   for(const key of ['extended_checks','udp','irc_guest_inventory','smb_inventory','smb_server_inventory','smb_account_inventory','omp_target_inventory'])form.elements['advanced_'+key].checked=true;
   const values={known_tls_fingerprints:'spki-sha256:'+ 'ab'.repeat(32),dns_candidates:'www\nmail.dev',dns_ipv6_scope:'2001:db8::10/124',irc_channels:'#ops\n#support',tftp_filenames:'public.txt\nboot.cfg',tftp_transfer_ports:'50000,50001',smb_share:'Public',smb_directory:'reports'};
   for(const [key,value] of Object.entries(values))form.elements['advanced_'+key].value=value;
-  const result=nativeScanOptions(new FormData(form));
+  form.elements.audit_enabled.checked=false;updateScanSelection(form);
+  const auditAbsent=nativeScanOptions(scanFormData(form));
+  form.elements.audit_enabled.checked=true;updateScanSelection(form);
+  const result=nativeScanOptions(scanFormData(form));
+  form.elements.audit_enabled.checked=false;updateScanSelection(form);
+  const auditRevoked=nativeScanOptions(scanFormData(form));
+  window.__plannerAuditNegatives={auditAbsent,auditRevoked};
   for(const key of Object.keys(values))form.elements['advanced_'+key].value='';
   for(const key of ['extended_checks','udp','irc_guest_inventory','smb_inventory','smb_server_inventory','smb_account_inventory','omp_target_inventory'])form.elements['advanced_'+key].checked=false;
+  for(const {name,checked,value} of savedAudit){form.elements[name].checked=checked;form.elements[name].value=value;}
+  updateScanSelection(form);
   return result;
  });
+ const auditNegatives=await page.evaluate(()=>window.__plannerAuditNegatives);
+ for(const state of ['auditAbsent','auditRevoked'])for(const key of ['smb_server_inventory','smb_account_inventory','smb_inventory','omp_target_inventory'])assert.equal(auditNegatives[state][key],false,'audit gate must remain enforced: '+state+'/'+key);
  assert.equal(nativeOptions.smb_server_inventory,true);assert.equal(nativeOptions.smb_account_inventory,true);assert.equal(nativeOptions.omp_target_inventory,true);
  assert.equal(nativeOptions.smb_inventory,true);assert.equal(nativeOptions.irc_guest_inventory,true);
  assert.deepEqual(nativeOptions.dns_candidates,['www','mail.dev']);assert.equal(nativeOptions.dns_ipv6_scope,'2001:db8::10/124');
@@ -47,7 +60,8 @@ const task=JSON.parse(fs.readFileSync(root+'/examples/sample-tasks.json','utf8')
   await panel.locator('[data-plan=values]').fill(values);assert(await apply.isDisabled());await preview.click();
   await page.waitForFunction(()=>document.querySelector('[data-plan=output]').value==='2001:db8::2');
   assert.equal(posts.at(-1).mode,mode);assert.equal(posts.at(-1).prefix,prefix);assert.equal(posts.at(-1).values,values);
-  assert(await status.innerText().then(s=>s.includes('1 excluded')));
+  // textContent (not innerText) so a font-less browser cannot make the assertion vacuous (AUD-0016/0017).
+  assert(await status.textContent().then(s=>s.includes('1 excluded')));
  }
  await panel.locator('[data-plan=mode]').selectOption('xml');
  await panel.locator('[data-plan=host-state]').selectOption('down');await panel.locator('[data-plan=family]').selectOption('ipv6');

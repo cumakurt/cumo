@@ -53,12 +53,14 @@ for(const width of [1440,1024,1000,768,700,390]){
  await page.screenshot({path:screenshot(`overview-${width}.png`),fullPage:true});
  assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),`Overflow at ${width}: ${JSON.stringify(await page.evaluate(()=>Array.from(document.querySelectorAll('body *')).filter(e=>e.getBoundingClientRect().right>innerWidth+1&&e.getBoundingClientRect().width>0).slice(0,12).map(e=>({tag:e.tagName,class:e.className,right:e.getBoundingClientRect().right}))))}`);
 }
-await page.getByRole('button',{name:'Toggle navigation'}).click();
-assert.equal(await page.getByRole('button',{name:'Toggle navigation'}).getAttribute('aria-expanded'),'true');
+// The accessible name is state-dependent (Expand/Collapse navigation on desktop),
+// so locate the control by its stable data-action and assert the exposed state.
+await page.locator('[data-action=menu]').click();
+assert.equal(await page.locator('[data-action=menu]').getAttribute('aria-expanded'),'true');
 await page.locator('.sidebar a').last().focus();await page.keyboard.press('Tab');
 assert(await page.locator('.brand').evaluate(el=>el===document.activeElement));
 await page.keyboard.press('Escape');
-assert.equal(await page.getByRole('button',{name:'Toggle navigation'}).getAttribute('aria-expanded'),'false');
+assert.equal(await page.locator('[data-action=menu]').getAttribute('aria-expanded'),'false');
 await page.keyboard.press('Control+k');
 assert(await page.locator('#command-palette-input').evaluate(el=>el===document.activeElement));
 await page.keyboard.press('Escape');

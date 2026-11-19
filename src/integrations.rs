@@ -50,6 +50,7 @@ pub fn fofa_search(request: FofaRequest) -> Result<serde_json::Value, String> {
     );
     let mut child = Command::new("curl")
         .args([
+            "--disable",
             "--config",
             "-",
             "--silent",

@@ -4,15 +4,26 @@
 let findingFocusIndex=-1;
 let findingGroupByRule=false;
 let certExpiringOnly=false;
-let pocSupportedOnly=false;
 let commandPaletteOpen=false;
+// Findings are re-rendered from scratch every refresh. Keep the operator's
+// selection outside the DOM so a two-second refresh cannot silently drop it.
+const selectedFindingKeys=new Set();
+function findingKey(taskId,id){return `${taskId}\u0000${id}`;}
 
 function prefGet(key,fallback){try{const value=localStorage.getItem(key);return value==null?fallback:value;}catch{return fallback;}}
 function prefSet(key,value){try{localStorage.setItem(key,value);}catch{toast(tr('Could not save this browser preference'));}}
 function savedViews(){try{return JSON.parse(prefGet('cumo.savedViews','{}'))||{};}catch{return {};}}
 function storeSavedViews(map){prefSet('cumo.savedViews',JSON.stringify(map));}
 function focusModeEnabled(){return prefGet('cumo.focusMode','false')==='true';}
-function applyFocusMode(){document.documentElement.dataset.focus=focusModeEnabled()?'1':'';const control=document.getElementById('focus-control');if(control){control.setAttribute('aria-pressed',String(focusModeEnabled()));control.textContent=tr(focusModeEnabled()?'Focus on':'Focus');}}
+function applyFocusMode(){
+  document.documentElement.dataset.focus=focusModeEnabled()?'1':'';
+  const control=document.getElementById('focus-control');
+  if(!control)return;
+  control.setAttribute('aria-pressed',String(focusModeEnabled()));
+  // The density control collapses to an icon-only button below 1180px; the focus
+  // control keeps the same shape, so both render an icon plus a label span.
+  control.innerHTML=`${icon('focus')}<span>${tr(focusModeEnabled()?'Focus on':'Focus')}</span>`;
+}
 function onboardingDone(){return prefGet('cumo.onboardingDone','false')==='true';}
 
 function findingAgeDays(finding){
@@ -52,7 +63,7 @@ function scanHeartbeatCard(task){
 }
 
 function findingSlaMeta(f){
-  const c=(opsData?.cases||[]).find(item=>item.task_id===f.taskId&&item.finding_id===f.id);
+  const c=findingCaseFor(f.taskId,f.id);
   const deadline=Number(c?.sla?.deadline||c?.due_at||0);
   const now=Date.now()/1000;
   const age=findingAgeDays(f);
@@ -148,28 +159,41 @@ overviewView=function(){
 const _findingsView=findingsView;
 findingsView=function(){
   const filtered=findings().filter(f=>matches(f.title,f.host,f.taskName,f.rule_id)&&(severityFilter==='all'||f.severity===severityFilter)&&(statusFilter==='all'||f.status===statusFilter)&&(confidenceFilter==='all'||findingConfidenceBucket(f)===confidenceFilter));
+  // Hidden rows must not stay selected: a bulk triage would change findings the
+  // operator can no longer see after tightening a filter.
+  const visibleKeys=new Set(filtered.map(f=>findingKey(f.taskId,f.id)));
+  for(const key of selectedFindingKeys)if(!visibleKeys.has(key))selectedFindingKeys.delete(key);
   const groups=new Map();
   for(const f of filtered){const key=f.vulnerability_id||f.rule_id||f.title;if(!groups.has(key))groups.set(key,[]);groups.get(key).push(f);}
   const views=savedViews().findings||{};
   const viewControls=`<div class="saved-views" aria-label="${attr(tr('Saved views'))}">${Object.keys(views).map(name=>`<button class="button small" data-action="saved-view-load" data-scope="findings" data-name="${attr(name)}">${esc(name)}</button>`).join('')}${button('saved-view-save','Save view','download',false,'data-scope="findings"')}${Object.keys(views).length?button('saved-view-delete','Delete view','trash',false,'data-scope="findings"'):''}</div>`;
   const triageLabel={open:'Mark open',reviewed:'Mark reviewed',accepted:'Mark accepted',resolved:'Mark resolved',not_applicable:'Mark not applicable'};
-  const toolbarExtras=`<div class="bulk-triage" role="toolbar" aria-label="${attr(tr('Bulk triage'))}"><span class="bulk-triage-label">${tr('Selected')}</span>${['open','reviewed','accepted','resolved','not_applicable'].map(s=>button('bulk-triage',tr(triageLabel[s]),'check',false,`data-status="${s}"`)).join('')}${button('findings-group-toggle',findingGroupByRule?'Show list':'Group by rule','layers')}</div>`;
+  // Bulk actions only make sense when the current view actually lists findings;
+  // showing dead triage buttons above an empty register is noise.
+  const toolbarExtras=filtered.length?`<div class="bulk-triage" role="toolbar" aria-label="${attr(tr('Bulk triage'))}"><span class="bulk-triage-label">${tr('Selected')}</span>${['open','reviewed','accepted','resolved','not_applicable'].map(s=>button('bulk-triage',tr(triageLabel[s]),'check',false,`data-status="${s}"`)).join('')}${button('findings-group-toggle',findingGroupByRule?'Show list':'Group by rule','layers')}</div>`:'';
   let findingIndex=0;
   const rows=findingGroupByRule?[...groups.entries()].flatMap(([rule,items])=>[`<tr class="finding-group"><td colspan="9"><strong>${esc(rule)}</strong> · ${items.length} ${tr('hosts')}</td></tr>`,...items.map(f=>findingRow(f,findingIndex++))]):filtered.map((f,i)=>findingRow(f,i));
   if(findingFocusIndex>=filtered.length)findingFocusIndex=filtered.length?filtered.length-1:-1;
-  return heading('Findings & exposure','Review observations, inspect evidence, and track your decisions.',button('go-nvd','NVD catalog & updates','download',true)+button('go-rules','View detection rules','rules'))+`<div class="notice">${icon('info')}<span>Built-in rules flag exposed services. An open port does not establish exploitability, missing authentication, or a confirmed CVE. ${tr('Keyboard: j/k move, o/r/a set open/reviewed/accepted.')}</span></div>${priorityDistribution()}<section class="panel">${toolbar(`<select id="severity-filter" aria-label="Filter by severity"><option value="all">All severities</option>${['critical','high','medium','low','info'].map(s=>`<option value="${s}" ${s===severityFilter?'selected':''}>${tr(s)}</option>`).join('')}</select><select id="status-filter" aria-label="Filter by finding status"><option value="all">All statuses</option>${['open','reviewed','accepted','resolved','not_applicable'].map(s=>`<option value="${s}" ${s===statusFilter?'selected':''}>${tr(s)}</option>`).join('')}</select><select id="confidence-filter" aria-label="Filter by confidence"><option value="all" ${confidenceFilter==='all'?'selected':''}>All confidence</option><option value="high" ${confidenceFilter==='high'?'selected':''}>High confidence</option><option value="demoted" ${confidenceFilter==='demoted'?'selected':''}>Demoted candidates</option></select>${toolbarExtras}`,`<div class="toolbar-tail">${viewControls}<span class="muted">${filtered.length} ${tr('findings')}</span></div>`)}${filtered.length?table(['','Finding','Severity','Age','Affected endpoint','Triage','Owner','Effective SLA deadline',''],rows,'finding-register'):empty('shield','No findings in this view','All supported exposure checks run automatically. Adjust your filters or inspect a completed task.')}</section>`;
+  return heading('Findings & exposure','Review observations, inspect evidence, and track your decisions.',button('go-nvd','NVD catalog & updates','download',true)+button('go-rules','View detection rules','rules'))+`<div class="notice">${icon('info')}<span>${tr('Built-in rules flag exposed services. An open port does not establish exploitability, missing authentication, or a confirmed CVE.')} ${tr('Keyboard: j/k move, o/r/a set open/reviewed/accepted.')}</span></div>${priorityDistribution()}<section class="panel">${toolbar(`<select id="severity-filter" aria-label="Filter by severity"><option value="all">All severities</option>${['critical','high','medium','low','info'].map(s=>`<option value="${s}" ${s===severityFilter?'selected':''}>${tr(s)}</option>`).join('')}</select><select id="status-filter" aria-label="Filter by finding status"><option value="all">All statuses</option>${['open','reviewed','accepted','resolved','not_applicable'].map(s=>`<option value="${s}" ${s===statusFilter?'selected':''}>${tr(TRIAGE_LABELS[s])}</option>`).join('')}</select><select id="confidence-filter" aria-label="Filter by confidence"><option value="all" ${confidenceFilter==='all'?'selected':''}>All confidence</option><option value="high" ${confidenceFilter==='high'?'selected':''}>High confidence</option><option value="demoted" ${confidenceFilter==='demoted'?'selected':''}>Demoted candidates</option></select>${toolbarExtras}`,`<div class="toolbar-tail">${viewControls}<span class="muted">${countLabel(filtered.length,'finding')}</span></div>`)}${filtered.length?table(['','Finding','Severity','Age','Affected endpoint','Triage','Owner','Effective SLA deadline',''],rows,'finding-register'):empty('shield','No findings in this view','All supported exposure checks run automatically. Adjust your filters or inspect a completed task.')}</section>`;
 };
 
 function findingRow(f,index){
   const meta=findingSlaMeta(f),age=meta.age;
-  return `<tr class="finding-row-select heat-${attr(meta.heat)} ${findingFocusIndex===index?'focused':''}" data-finding-index="${index}" data-task="${attr(f.taskId)}" data-id="${attr(f.id)}"><td><input type="checkbox" class="finding-select" data-task="${attr(f.taskId)}" data-id="${attr(f.id)}" aria-label="${attr(tr('Select finding'))}"></td><td><button class="text-link" data-action="finding-detail" data-task="${attr(f.taskId)}" data-id="${attr(f.id)}"><strong>${esc(f.title)}</strong></button><div class="finding-row-meta">${findingTypeBadge(f)}${confidenceMeter(f)}</div><small>${esc(f.rule_id)}</small>${f.vulnerability_id?`<small>${esc(f.finding_type)} · CVSS ${esc(f.cvss_score??'n/a')}${f.known_exploited?' · CISA KEV':''}</small>`:''}</td><td><span class="severity-rail ${esc(f.severity)}"></span>${badge(f.severity)}</td><td class="mono age-cell heat-${attr(meta.heat)}">${age==null?'—':age+'d'}</td><td class="mono">${esc(f.host)}:${f.port}</td><td>${badge(f.status)}</td><td>${esc(currentOwner(f.host))}</td><td class="mono sla-cell heat-${attr(meta.heat)}">${date(meta.deadline)}${meta.heat==='overdue'?` <span class="sla-flag">${tr('Overdue')}</span>`:meta.heat==='due-soon'?` <span class="sla-flag soon">${tr('Due soon')}</span>`:''}</td><td><button class="icon-button" data-action="finding-detail" data-task="${attr(f.taskId)}" data-id="${attr(f.id)}" aria-label="Inspect ${attr(f.title)}">${icon('arrow')}</button></td></tr>`;
+  return `<tr class="finding-row-select heat-${attr(meta.heat)} ${findingFocusIndex===index?'focused':''}" data-finding-index="${index}" data-task="${attr(f.taskId)}" data-id="${attr(f.id)}"><td><input type="checkbox" class="finding-select" data-task="${attr(f.taskId)}" data-id="${attr(f.id)}" ${selectedFindingKeys.has(findingKey(f.taskId,f.id))?'checked':''} aria-label="${attr(tr('Select finding'))}"></td><td><button class="text-link" data-action="finding-detail" data-task="${attr(f.taskId)}" data-id="${attr(f.id)}"><strong>${esc(f.title)}</strong></button><div class="finding-row-meta">${findingTypeBadge(f)}${confidenceMeter(f)}</div><small>${esc(f.rule_id)}</small>${f.vulnerability_id?`<small>${esc(f.finding_type)} · CVSS ${esc(f.cvss_score??'n/a')}${f.known_exploited?' · CISA KEV':''}</small>`:''}</td><td><span class="severity-rail ${esc(f.severity)}"></span>${badge(f.severity)}</td><td class="mono age-cell heat-${attr(meta.heat)}">${age==null?'—':age+'d'}</td><td class="mono">${esc(f.host)}:${f.port}</td><td>${badge(f.status)}</td><td>${esc(currentOwner(f.host))}</td><td class="mono sla-cell heat-${attr(meta.heat)}">${date(meta.deadline)}${meta.heat==='overdue'?` <span class="sla-flag">${tr('Overdue')}</span>`:meta.heat==='due-soon'?` <span class="sla-flag soon">${tr('Due soon')}</span>`:''}</td><td><button class="icon-button" data-action="finding-detail" data-task="${attr(f.taskId)}" data-id="${attr(f.id)}" aria-label="Inspect ${attr(f.title)}">${icon('arrow')}</button></td></tr>`;
 }
 
 const _assetsView=assetsView;
 assetsView=function(){
   const views=savedViews().assets||{};
-  const viewControls=`<div class="saved-views">${Object.keys(views).map(name=>`<button class="button small" data-action="saved-view-load" data-scope="assets" data-name="${attr(name)}">${esc(name)}</button>`).join('')}${button('saved-view-save','Save view','download',false,'data-scope="assets"')}</div>`;
-  return viewControls+_assetsView();
+  const viewControls=`<div class="saved-views" aria-label="${attr(tr('Saved views'))}">${Object.keys(views).map(name=>`<button class="button small" data-action="saved-view-load" data-scope="assets" data-name="${attr(name)}">${esc(name)}</button>`).join('')}${button('saved-view-save','Save view','download',false,'data-scope="assets"')}</div>`;
+  let html=_assetsView();
+  // Saved views belong with the register they filter. Prepending them put a lone
+  // button above the page title; the inventory toolbar's action group is the
+  // first muted-span group after the heading, so they move in beside the count.
+  const marker='<div class="actions"><span class="muted">';
+  const at=html.indexOf(marker);
+  if(at>=0)html=html.slice(0,at)+'<div class="actions">'+viewControls+html.slice(at+marker.length);
+  return html;
 };
 
 const _renderScanReview=renderScanReview;
@@ -215,11 +239,6 @@ function openSavedViewDeleteDialog(scope){
   showDialog(dialogHeader(tr('Delete view'),tr('Choose a saved view to remove.'))+`<form id="saved-view-delete-form" data-scope="${attr(key)}"><div class="dialog-body"><div class="field"><label for="saved-view-delete-name">${tr('Saved view')}</label><select id="saved-view-delete-name" name="name" required>${options}</select></div></div><div class="dialog-footer"><button class="button" type="button" data-action="close">${tr('Cancel')}</button><button class="button primary" type="submit">${icon('trash')}${tr('Delete view')}</button></div></form>`);
 }
 
-const _rulesView=rulesView;
-rulesView=function(){
-  return _rulesView().replace('id="poc-filter"',`id="poc-filter"`)+`<p class="muted space-top"><label class="checkbox-label"><input type="checkbox" id="poc-supported-only" ${pocSupportedOnly?'checked':''}> ${tr('Show supported phases only')}</label></p>`;
-};
-
 function commandPaletteItems(queryText){
   const q=queryText.trim().toLowerCase();
   const pages=Object.entries(pageNames).map(([id,label])=>({id:`page:${id}`,label:tr(label),run:()=>{location.hash=id;}}));
@@ -261,13 +280,25 @@ if(_opsCertificates){
 
 function certificateFindingCase(host,port){return (opsData?.cases||[]).find(c=>c.host===host&&Number(c.port)===Number(port)&&state.tasks.some(t=>t.id===c.task_id&&t.findings.some(f=>f.id===c.finding_id&&String(f.rule_id||'').startsWith('tls-cert-'))));}
 
-async function bulkTriage(status){
-  const items=[...document.querySelectorAll('.finding-select:checked')].map(el=>({task_id:el.dataset.task,id:el.dataset.id}));
+async function applyTriage(status,items){
   if(!items.length){toast(tr('Select at least one finding'));return;}
   await api('/api/findings/bulk',{status,items});
   await refresh();
   toast(tr('Finding triaged'));
 }
+
+async function bulkTriage(status){
+  const items=[...document.querySelectorAll('.finding-select:checked')].map(el=>({task_id:el.dataset.task,id:el.dataset.id}));
+  for(const item of items)selectedFindingKeys.delete(findingKey(item.task_id,item.id));
+  await applyTriage(status,items);
+}
+
+document.addEventListener('change',event=>{
+  const el=event.target;
+  if(!el?.classList?.contains?.('finding-select'))return;
+  const key=findingKey(el.dataset.task,el.dataset.id);
+  if(el.checked)selectedFindingKeys.add(key);else selectedFindingKeys.delete(key);
+},true);
 
 function enhanceScanFormForUx(){
   const protocols=document.getElementById('audit-protocols')?.querySelector?.('.protocol-choices');
@@ -334,10 +365,6 @@ document.addEventListener('click',async event=>{
   }
 },true);
 
-document.addEventListener('change',event=>{
-  if(event.target.id==='poc-supported-only'){pocSupportedOnly=event.target.checked;if(typeof pocFilter!=='undefined'){pocFilter=pocSupportedOnly?'supported': 'all';}if(typeof renderPocRuntime==='function')renderPocRuntime();}
-},true);
-
 document.addEventListener('input',event=>{
   if(event.target.id==='command-palette-input')renderCommandPaletteResults(event.target.value);
 },true);
@@ -345,6 +372,9 @@ document.addEventListener('input',event=>{
 document.addEventListener('keydown',event=>{
   if((event.ctrlKey||event.metaKey)&&event.key.toLowerCase()==='k'){
     event.preventDefault();
+    // The palette replaces the whole dialog body. Opening it over an in-progress
+    // scan wizard or form would silently discard the operator's draft.
+    if(dialog.open)return;
     openCommandPalette();
     return;
   }
@@ -358,9 +388,12 @@ document.addEventListener('keydown',event=>{
   const focused=rows[findingFocusIndex];
   if(focused&&['o','r','a'].includes(event.key)){
     event.preventDefault();
+    // The keyboard sets the focused finding only; previously checked rows stay
+    // untouched so a single-key shortcut cannot become an accidental bulk action.
     const status={o:'open',r:'reviewed',a:'accepted'}[event.key];
-    const box=focused.querySelector('.finding-select');if(box)box.checked=true;
-    bulkTriage(status).catch(error=>toast(error.message));
+    selectedFindingKeys.delete(findingKey(focused.dataset.task,focused.dataset.id));
+    applyTriage(status,[{task_id:focused.dataset.task,id:focused.dataset.id}])
+      .catch(error=>toast(error.message));
   }
 },true);
 
@@ -417,3 +450,174 @@ if(document.getElementById('focus-control')==null){
     applyFocusMode();
   }
 }
+
+// Web landscape tabs declare roving tabindex like the other tablists, so they
+// must also answer the arrow keys; otherwise keyboard users cannot leave the
+// selected tab.
+document.addEventListener('keydown',event=>{
+  if(!event.target.matches?.('.web-landscape-tabs [role=tab]')||!['ArrowLeft','ArrowRight','Home','End'].includes(event.key))return;
+  const tabs=Array.from(document.querySelectorAll('.web-landscape-tabs [role=tab]'));
+  if(!tabs.length)return;
+  let index=tabs.indexOf(event.target);
+  index=event.key==='Home'?0:event.key==='End'?tabs.length-1:(index+(event.key==='ArrowRight'?1:-1)+tabs.length)%tabs.length;
+  event.preventDefault();
+  tabs[index].click();
+});
+
+// Strings owned by this module. They are registered last, which is why
+// `translationPattern` rebuilds itself when the dictionary size changes.
+Object.assign(trText,{
+  'View detection rules':'Tespit kurallarını görüntüle',
+  'Built-in rules flag exposed services. An open port does not establish exploitability, missing authentication, or a confirmed CVE.':'Yerleşik kurallar açık servisleri işaretler. Açık bir port; sömürülebilirlik, kimlik doğrulama eksikliği veya doğrulanmış bir CVE anlamına gelmez.',
+  'Selected':'Seçili',
+  'Mark open':'Açık olarak işaretle','Mark reviewed':'İncelendi olarak işaretle',
+  'Mark accepted':'Kabul edildi olarak işaretle','Mark resolved':'Çözüldü olarak işaretle',
+  'Mark not applicable':'Uygulanamaz olarak işaretle',
+  'Finding':'Bulgu','Severity':'Önem','Age':'Yaş','Triage':'İnceleme',
+  'Affected endpoint':'Etkilenen uç nokta','Effective SLA deadline':'Geçerli SLA son tarihi',
+  'Source task':'Kaynak görev','Services':'Servisler','Server / address':'Sunucu / adres',
+  'Tags':'Etiketler','All severities':'Tüm önem düzeyleri','All statuses':'Tüm durumlar',
+  // Reference and settings copy. These sentences used to be word-substituted
+  // one word at a time, which produced half-English output; they are translated
+  // as whole strings so the reference pages read consistently.
+  'AGPL-3.0-only · Local workspace.':'AGPL-3.0-only · Yerel çalışma alanı.',
+  'The full NVD catalog updates automatically. Supported product/version records run with vulnerability scanning; import CISA KEV and FIRST EPSS for triage priority. Observed package versions can also query OSV during scans.':'Tam NVD kataloğu otomatik olarak güncellenir. Desteklenen ürün/sürüm kayıtları zafiyet taramasıyla birlikte çalışır; önceliklendirme için CISA KEV ve FIRST EPSS içe aktarın. Gözlenen paket sürümleri tarama sırasında OSV de sorgulayabilir.',
+  'All CVEs are retained in the full source mirror. Automatic detectors use supported application CPE conditions; compound or unsupported platform conditions are skipped. Product/version matches remain candidates. EPSS and KEV are triage signals, not exploit proof. OSV runs only when a package ecosystem, name and version are observed. Manual imports have a 16 MiB file limit and 20,000 range limit; these do not limit the full mirror. EPSS CSV imports allow up to 48 MiB.':'Tüm CVE kayıtları tam kaynak aynasında saklanır. Otomatik dedektörler yalnızca desteklenen uygulama CPE koşullarını kullanır; bileşik veya desteklenmeyen platform koşulları atlanır. Ürün/sürüm eşleşmeleri aday olarak kalır. EPSS ve KEV önceliklendirme sinyalidir, sömürü kanıtı değildir. OSV yalnızca bir paket ekosistemi, adı ve sürümü gözlendiğinde çalışır. Elle içe aktarmalarda 16 MiB dosya ve 20.000 aralık sınırı vardır; bu sınırlar tam aynayı etkilemez. EPSS CSV içe aktarmaları 48 MiB’ye kadar kabul edilir.',
+  'Enable an authorized credential audit on a scan to review results here.':'Sonuçları burada görmek için bir taramada yetkili kimlik denetimini etkinleştirin.',
+  'Rust vulnerability checks · all when enabled':'Rust zafiyet kontrolleri · etkinleştirildiğinde tümü',
+  'Workspace passive rules · run when enabled':'Çalışma alanı pasif kuralları · etkinleştirildiğinde çalışır',
+  'Inspect compiled rule support and debug explicit local fixtures.':'Derlenmiş kural desteğini inceleyin ve açıkça belirtilen yerel fikstürlerde hata ayıklayın.',
+  'Edit, replace or restore any profile for this workspace. Credential auditing still has to be enabled on a scan. Reports do not include these rows.':'Bu çalışma alanındaki her profili düzenleyin, değiştirin veya geri yükleyin. Kimlik denetiminin yine de taramada etkinleştirilmesi gerekir. Raporlar bu satırları içermez.',
+  'A paged A4 report with a cover, executive summary, scope, every recorded service, evidence, findings, credential outcomes without passwords, web screenshots and the activity log.':'Kapak, yönetici özeti, kapsam, kayıtlı tüm servisler, kanıtlar, bulgular, parolasız kimlik sonuçları, web ekran görüntüleri ve etkinlik günlüğü içeren sayfalanmış A4 raporu.',
+  'The same assessment document as a self-contained HTML file, including embedded screenshots.':'Ekran görüntüleri gömülü olarak aynı değerlendirme belgesinin tek dosyalık HTML sürümü.',
+  'A versioned JSON export of the selected tasks. Import it into another Cumo workspace to revisit the same inventory and findings.':'Seçilen görevlerin sürümlenmiş JSON dışa aktarımı. Aynı envanter ve bulgulara dönmek için başka bir Cumo çalışma alanına aktarın.',
+  'Exports contain assessment data and omit passwords. JSON imports accept Cumo format version 1 (including bare task arrays). Proprietary third-party binaries and DOCX Word templates are not compatible; HTML/PDF covers can be branded in Settings.':'Dışa aktarımlar değerlendirme verisini içerir ve parolaları dışarıda bırakır. JSON içe aktarmaları Cumo biçim sürüm 1’i (yalnızca görev dizileri dahil) kabul eder. Üçüncü taraf tescilli ikili dosyalar ve DOCX Word şablonları uyumlu değildir; HTML/PDF kapakları Ayarlar’dan markalanabilir.',
+  'IPv4/IPv6, domains, CIDR and dotted netmasks, wildcard/octet ranges, exclusions (up to 65,536 targets after exclusions), custom TCP ports and focused TCP profiles including all 65,535 TCP ports. Host liveness races correlated ICMP and completed TCP handshakes before the full port scan by default. Pcap mode sends rate-limited SYN probes; socket mode uses a high in-flight connection pool. Without raw-socket permission, Pcap continues in socket mode. Service analysis stays on a bounded worker pool.':'IPv4/IPv6, alan adları, CIDR ve noktalı ağ maskeleri, joker/oktet aralıkları, hariç tutmalar (hariç tutmalardan sonra en fazla 65.536 hedef), özel TCP portları ve 65.535 TCP portunun tamamını içeren odaklı TCP profilleri. Hedef canlılığı varsayılan olarak tam port taramasından önce ilişkili ICMP ve tamamlanmış TCP el sıkışmalarını yarıştırır. Pcap modu hız sınırlı SYN yoklamaları gönderir; socket modu yüksek sayıda eşzamanlı bağlantı havuzu kullanır. Ham soket izni yoksa Pcap socket modunda devam eder. Servis analizi sınırlı bir işçi havuzunda kalır.',
+  'Queue, one-time scheduling, live progress, pause, resume, stop, rerun, delete, task import/export and restart recovery. Multiple local workspaces keep separate tasks and evidence; NVD and Nuclei templates are shared. Up to eight discovery scans can run at once per workspace, and workspaces can scan in parallel; Nuclei template execution remains one-at-a-time process-wide.':'Kuyruk, tek seferlik zamanlama, canlı ilerleme, duraklatma, sürdürme, durdurma, yeniden çalıştırma, silme, görev içe/dışa aktarma ve yeniden başlatma sonrası kurtarma. Birden fazla yerel çalışma alanı görevleri ve kanıtları ayrı tutar; NVD ve Nuclei şablonları paylaşılır. Çalışma alanı başına aynı anda sekiz keşif taraması çalışabilir ve çalışma alanları paralel tarayabilir; Nuclei şablon yürütmesi süreç genelinde tek seferde kalır.',
+  'Assets & evidence':'Varlıklar ve kanıtlar',
+  'Interactive port workspace, HTTP/HTTPS discovery on every open selected port, screenshots taken as soon as a web application is detected, SSH/banner evidence, re-analysis, tags, notes and search.':'Etkileşimli port çalışma alanı, açık seçili her portta HTTP/HTTPS keşfi, web uygulaması algılanır algılanmaz alınan ekran görüntüleri, SSH/banner kanıtı, yeniden analiz, etiketler, notlar ve arama.',
+  'The default-on scan option runs all 62 supported built-in evidence checks and validated workspace rules, including bounded unauthenticated management and repository-metadata probes. Optional credential auditing uses bundled protocol dictionaries when custom lists are absent, stays within the configured attempt and delay limits, and reports accepted accounts separately. Supported adapters include HTTP(S) Basic and HTTP(S) form login (no CSRF/SPA). Passwords are cleared after the task and omitted from reports. Built-in exposure checks are separate from the optional Nuclei template engine.':'Varsayılan olarak açık tarama seçeneği, sınırlı kimlik doğrulamasız yönetim ve depo üst verisi yoklamaları dahil desteklenen 62 yerleşik kanıt kontrolünün tamamını ve doğrulanmış çalışma alanı kurallarını çalıştırır. İsteğe bağlı kimlik denetimi, özel liste yoksa paketlenmiş protokol sözlüklerini kullanır, yapılandırılmış deneme ve gecikme sınırlarında kalır ve kabul edilen hesapları ayrı raporlar. Desteklenen bağdaştırıcılar HTTP(S) Basic ve HTTP(S) form girişidir (CSRF/SPA yok). Parolalar görev sonunda silinir ve raporlardan çıkarılır. Yerleşik maruziyet kontrolleri isteğe bağlı Nuclei şablon motorundan ayrıdır.',
+  'Paged PDF and self-contained HTML assessments with technical, executive and remediation templates, CSV inventory and versioned Cumo JSON task export/import.':'Teknik, yönetici ve düzeltme şablonlarıyla sayfalanmış PDF ve tek dosyalık HTML değerlendirmeleri, CSV envanteri ve sürümlenmiş Cumo JSON görev dışa/içe aktarımı.',
+  'IPv6 socket discovery and explicit HTTP(S) URL scope; opt-in UDP/ICMP and directed mDNS/UPnP. Evidence-based OS banner hints, per-endpoint Cumo FID v1 grouping and CDN/WAF header signatures. Silence remains unknown; no multicast scope expansion or verified OS/CVE claim.':'IPv6 socket keşfi ve açık HTTP(S) URL kapsamı; isteğe bağlı UDP/ICMP ve yönlendirilmiş mDNS/UPnP. Kanıta dayalı işletim sistemi banner ipuçları, uç nokta başına Cumo FID v1 gruplaması ve CDN/WAF başlık imzaları. Sessizlik bilinmeyen olarak kalır; çoklu yayın kapsam genişletmesi veya doğrulanmış işletim sistemi/CVE iddiası yoktur.',
+  'FOFA search and domain-based subdomain enrichment are available as an optional user-initiated integration. Credentials are never persisted, results are previewed before use, and no scan starts automatically. Remote Cumo servers, licensing/accounts, marketplace and AI provider/task-center APIs require their service contracts and credentials and are not connected.':'FOFA araması ve alan adına dayalı alt alan adı zenginleştirmesi, kullanıcının başlattığı isteğe bağlı entegrasyon olarak kullanılabilir. Kimlik bilgileri hiçbir zaman saklanmaz, sonuçlar kullanılmadan önce önizlenir ve hiçbir tarama otomatik başlamaz. Uzak Cumo sunucuları, lisans/hesap, pazar yeri ve yapay zekâ sağlayıcı/görev merkezi API’leri kendi servis sözleşmelerini ve kimlik bilgilerini gerektirir; bağlı değildir.',
+  'Recurring scan monitors with change alerts, a persistent finding work queue with targeted verification, stable asset profiles, explained priorities, TLS certificate inventory, authenticated encrypted backup/restore, opt-in HTTPS event delivery, central scan policy, coverage freshness, investigations, remediation SLAs, expected-state drift and CSV inventory reconciliation. Schedules and subscriptions are opt-in; the process must remain running for monitors and one-time starts.':'Değişiklik uyarılarıyla yinelenen tarama izleyicileri, hedefli doğrulamalı kalıcı bulgu iş kuyruğu, kararlı varlık profilleri, açıklanmış öncelikler, TLS sertifika envanteri, kimlik doğrulamalı şifreli yedekleme/geri yükleme, isteğe bağlı HTTPS olay iletimi, merkezi tarama politikası, kapsam tazeliği, incelemeler, düzeltme SLA’ları, beklenen durum sapması ve CSV envanteri mutabakatı. Zamanlamalar ve abonelikler isteğe bağlıdır; izleyiciler ve tek seferlik başlatmalar için süreç çalışır durumda kalmalıdır.',
+  'Network interface selection (Linux bind), printer exclusion, HTTP(S) proxy for web probes and Nuclei, tolerant Cumo JSON import, and branded HTML/PDF covers (organization, title, blurb, optional PNG logo). Proprietary third-party task binaries and DOCX Word templates remain unsupported. Append scan merge is available from task details.':'Ağ arayüzü seçimi (Linux bind), yazıcı hariç tutma, web yoklamaları ve Nuclei için HTTP(S) vekil sunucu, esnek Cumo JSON içe aktarma ve markalı HTML/PDF kapakları (kuruluş, başlık, kısa açıklama, isteğe bağlı PNG logo). Üçüncü taraf tescilli görev ikili dosyaları ve DOCX Word şablonları desteklenmez. Görev ayrıntılarından taramaya ekleme birleştirmesi kullanılabilir.',
+  'Responsive light/dark/system themes remain available, and the interface now offers selectable English and Turkish. Other interface languages and original theme packages are not included.':'Duyarlı açık/koyu/sistem temaları kullanılabilir ve arayüz artık seçilebilir İngilizce ve Türkçe sunar. Diğer arayüz dilleri ve özgün tema paketleri dahil değildir.',
+  'Bounded pool for banner, fingerprint, exposure and credential work after open ports are found. Up to eight scans can run at once in this workspace; other workspaces can scan in parallel too.':'Açık portlar bulunduktan sonra banner, parmak izi, maruziyet ve kimlik çalışmaları için sınırlı havuz. Bu çalışma alanında aynı anda sekiz tarama çalışabilir; diğer çalışma alanları da paralel tarayabilir.',
+  'TCP discovery, evidence and atomic JSON storage.':'TCP keşfi, kanıt ve atomik JSON depolama.',
+  'The application must stay running until the start time.':'Uygulama başlangıç saatine kadar çalışır durumda kalmalıdır.',
+  'Max host errors before skip':'Atlamadan önceki en fazla hedef hatası'
+});
+
+// Reference pages, report cards, activity footer, rule workbench and the
+// settings "about this workspace" panel. These are rendered without a tr()
+// wrapper, so they reach localizeText directly through localizeDom; without a
+// whole-string key the word-level fallback produced mixed output such as
+// "Raporlar & portability".
+Object.assign(trText,{
+  'Connected services':'Bağlı servisler',
+  'View feature coverage':'Özellik kapsamını görüntüle',
+  'A transparent view of what this independent edition can do.':'Bu bağımsız sürümün neler yapabildiğine şeffaf bir bakış.',
+  'This is a working independent replacement for core discovery and review flows. It does not provide complete feature parity with Cumo 2.9.32.':'Bu, temel keşif ve inceleme akışları için çalışan bağımsız bir alternatiftir. Cumo 2.9.32 ile tam özellik eşliği sağlamaz.',
+  'Vulnerability & credential analysis':'Zafiyet ve kimlik bilgisi analizi',
+  'Reports & portability':'Raporlar ve taşınabilirlik',
+  'Advanced PoC & exploit ecosystem':'Gelişmiş PoC ve sömürü ekosistemi',
+  'Connected Cumo services':'Bağlı Cumo servisleri',
+  'Operations center & assurance':'Operasyon merkezi ve güvence',
+  'Legacy workflows & formats':'Eski iş akışları ve biçimler',
+  'Original visual customization':'Özgün görsel özelleştirme',
+  'FOFA results are third-party observations, not proof of authorization.':'FOFA sonuçları üçüncü taraf gözlemleridir; yetkilendirme kanıtı değildir.',
+  'FOFA query':'FOFA sorgusu',
+  'Interactsh server address':'Interactsh sunucu adresi',
+  'Pcap is the default. It sends SYN probes at the selected speed and needs permission to open a raw TCP socket. Socket uses concurrent TCP connections.':'Pcap varsayılandır. Seçilen hızda SYN yoklamaları gönderir ve ham TCP soketi açma izni gerektirir. Socket eşzamanlı TCP bağlantıları kullanır.',
+  'About this workspace':'Bu çalışma alanı hakkında',
+  'Local by design':'Tasarımı gereği yerel',
+  'Bound to 127.0.0.1. No cloud account required.':'127.0.0.1 adresine bağlıdır. Bulut hesabı gerekmez.',
+  'Independent Rust backend':'Bağımsız Rust arka ucu',
+  'Scheduled tasks':'Zamanlanmış görevler',
+  'Independent implementation':'Bağımsız uygulama',
+  'Independent checks run locally. Original rule definitions are retained as inert reference data.':'Bağımsız kontroller yerel olarak çalışır. Özgün kural tanımları etkisiz referans verisi olarak saklanır.',
+  'Developer':'Geliştirici',
+  'Developer and maintainer of Cumo.':'Cumo geliştiricisi ve bakımcısı.',
+  'License':'Lisans',
+  'Read license':'Lisansı okuyun',
+  'Recent events':'Son olaylar',
+  'events':'olay',
+  'Create a task or update your settings to see workspace activity here.':'Çalışma alanı etkinliğini burada görmek için bir görev oluşturun veya ayarlarınızı güncelleyin.',
+  'The latest 300 events are retained':'En son 300 olay saklanır',
+  'Stored locally':'Yerel olarak saklanır',
+  'Exports use the selected task scope':'Dışa aktarımlar seçili görev kapsamını kullanır',
+  'Exports contain assessment data and omit passwords.':'Dışa aktarımlar değerlendirme verisini içerir ve parolaları dışarıda bırakır.',
+  'PDF assessment':'PDF değerlendirmesi',
+  'HTML assessment':'HTML değerlendirmesi',
+  'Download PDF':'PDF indir',
+  'Download HTML':'HTML indir',
+  'Download CSV':'CSV indir',
+  'Download JSON':'JSON indir',
+  'Download remediation CSV':'Düzeltme CSV dosyasını indir',
+  'Download executive pack':'Yönetici paketini indir',
+  'Download developer pack':'Geliştirici paketini indir',
+  'Download compliance pack':'Uyumluluk paketini indir',
+  'Download executive HTML':'Yönetici HTML indir',
+  'Download remediation HTML':'Düzeltme HTML indir',
+  'Prepare KML':'KML hazırla',
+  'Executive report pack':'Yönetici rapor paketi',
+  'Developer report pack':'Geliştirici rapor paketi',
+  'Compliance mapping pack':'Uyumluluk eşleme paketi',
+  'A spreadsheet-friendly CSV with one row per open service, including host, TCP port, identification basis, tags and source task.':'Açık servis başına bir satır, sunucu, TCP portu, tanımlama dayanağı, etiketler ve kaynak görevi içeren elektronik tablo dostu CSV.',
+  'Create a portable KML map from explicitly supplied IP coordinates. No geolocation lookup, network query or scan.':'Açıkça verilen IP koordinatlarından taşınabilir bir KML haritası oluşturun. Coğrafi konum sorgusu, ağ sorgusu veya tarama yapılmaz.',
+  'Risk summary by severity and task with verified versus unconfirmed counts, coverage limitations and an optional baseline trend. No per-finding payloads.':'Doğrulanmış ve doğrulanmamış sayılar, kapsam sınırlamaları ve isteğe bağlı bir başlangıç eğilimi ile önem ve göreve göre risk özeti. Bulgu başına veri yükü içermez.',
+  'Per-finding technical detail: location, evidence hashes, verification state, remediation, CWE references and recheck history. Bodies and secrets are omitted.':'Bulgu başına teknik ayrıntı: konum, kanıt özetleri, doğrulama durumu, düzeltme, CWE referansları ve yeniden kontrol geçmişi. Gövde ve gizli değerler dışarıda bırakılır.',
+  'OWASP Top 10 and WSTG family mapping derived from existing CWE references. Mapping aid only — not a certification or audit result. PCI/ISO controls are listed as unmapped.':'Mevcut CWE referanslarından türetilen OWASP Top 10 ve WSTG aile eşlemesi. Yalnızca eşleme yardımıdır — sertifika veya denetim sonucu değildir. PCI/ISO kontrolleri eşlenmemiş olarak listelenir.',
+  'Rule workbench':'Kural tezgâhı',
+  'Unified rule catalog':'Birleşik kural kataloğu',
+  'Load catalog':'Kataloğu yükle',
+  'Catalog not loaded':'Katalog yüklenmedi',
+  'Unified catalog not loaded':'Birleşik katalog yüklenmedi',
+  'Load 1,584 catalog entries':'1.584 katalog kaydını yükle',
+  'Rust DSL workbench':'Rust DSL tezgâhı',
+  'Load Rust capabilities':'Rust yeteneklerini yükle',
+  'Reload capabilities':'Yetenekleri yeniden yükle',
+  'Load the capability catalog to see which scan and exploit phases the Rust interpreter supports. No target requests are sent.':'Rust yorumlayıcısının hangi tarama ve sömürü aşamalarını desteklediğini görmek için yetenek kataloğunu yükleyin. Hedefe istek gönderilmez.',
+  'Bundled credential dictionaries':'Paketlenmiş kimlik bilgisi sözlükleri',
+  'files':'dosya',
+  'Profile':'Profil',
+  'Entries':'Kayıtlar',
+  'Adapter':'Bağdaştırıcı',
+  'Workspace copy':'Çalışma alanı kopyası',
+  'Bundled':'Paketlenmiş',
+  'Local fixture PoC interpreter · explicit loopback only':'Yerel fikstür PoC yorumlayıcısı · yalnızca açık loopback',
+  'Rule / source record':'Kural / kaynak kaydı',
+  'Class':'Sınıf',
+  'Execution status':'Yürütme durumu',
+  'Dependencies':'Bağımlılıklar',
+  'Recovered source records':'Kurtarılan kaynak kayıtları',
+  'accepted':'kabul edildi',
+  'resolved':'çözüldü',
+  'reviewed':'incelendi',
+  'info':'bilgi',
+  // Web-scan wizard. "Run scan"/"Review results" are deliberately distinct from
+  // the bare "Run"/"Review" words that also appear inside longer English
+  // sentences; a bare key would rewrite those sentences word by word.
+  'Configure':'Yapılandır',
+  'Run scan':'Taramayı çalıştır',
+  'Review results':'Sonuçları incele',
+  'Targets, profile and reachable scope':'Hedefler, profil ve erişilebilir kapsam',
+  'Phases, requests and live progress':'Aşamalar, istekler ve canlı ilerleme',
+  'Findings, pages and exports':'Bulgular, sayfalar ve dışa aktarımlar',
+  'Advanced options':'Gelişmiş seçenekler',
+  // countLabel() renders "1 task" / "3 tasks"; both forms need a key.
+  'task':'görev',
+  'file':'dosya','event':'olay','host record':'varlık kaydı','recorded observation':'kayıtlı gözlem',
+  'NVD vendor/product search':'NVD üretici/ürün araması',
+  'Search NVD (up to 2,000 results)':'NVD’de ara (en fazla 2.000 sonuç)',
+  'Discovered web endpoints are assessed with applicable HTTP and TLS templates at every severity. Findings retain template matches, not raw responses or extracted secrets. Cumo skips Nuclei httpx re-probing because targets were already captured as HTTP(S).':'Keşfedilen web uç noktaları, her önem düzeyinde uygun HTTP ve TLS şablonlarıyla değerlendirilir. Bulgular ham yanıtları veya çıkarılan gizli değerleri değil, şablon eşleşmelerini saklar. Hedefler zaten HTTP(S) olarak yakalandığı için Cumo, Nuclei httpx yeniden yoklamasını atlar.',
+  // Overview counters and attention strip. "Findings to review" and
+  // "Exposure observations" are separate English labels; translating them
+  // word by word produced "Bulgular to review".
+  'Targets with a TCP/UDP/ICMP response':'TCP/UDP/ICMP yanıtı veren hedefler',
+  'Observed open TCP endpoints':'Gözlenen açık TCP uç noktaları',
+  'Findings to review':'İncelenecek bulgular',
+  'Exposure observations':'Maruziyet gözlemleri',
+  'No active scans, failed scans, overdue work or high-severity open findings in this scope.':'Bu kapsamda etkin tarama, başarısız tarama, gecikmiş iş veya yüksek önemde açık bulgu yok.'
+});

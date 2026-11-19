@@ -98,6 +98,8 @@ pub fn families(
                 enabled: $enabled || section.is_some(),
                 state: if active == Some($id) && $enabled {
                     "running"
+                } else if report.status == "unassessed" && section.is_some() {
+                    "not_assessed"
                 } else if let Some(section) = section {
                     if section.candidates == 0 {
                         "no_candidates"
@@ -138,10 +140,13 @@ pub fn families(
     family!("xss_execution", config.xss_execution_checks, xss);
     family!("command", config.command_checks, command);
     family!("crlf", config.crlf_checks, crlf);
+    family!("redirect", config.redirect_checks, redirect);
     family!("ldap", config.ldap_checks, ldap);
     family!("xpath", config.xpath_checks, xpath);
     family!("xxe", config.xxe_checks, xxe);
     family!("stored_xss", config.stored_xss_checks, stored_xss);
+    family!("authorization", config.authorization_checks, authorization);
+    family!("bfla", config.bfla_checks, bfla);
     rows
 }
 #[derive(Clone, Debug, Serialize)]
@@ -247,6 +252,50 @@ impl Drop for Observer {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn redirect_authorization_and_historical_ledgers_have_explicit_states() {
+        let endpoint = crate::native_wire::Endpoint {
+            address: "127.0.0.1:80".parse().unwrap(),
+            host: "fixture.test",
+            interface: "",
+            tls: false,
+        };
+        let mut report =
+            crate::web_scanner::run(endpoint, "/", false, "", &Default::default(), &mut || false);
+        let config = crate::web_scanner::Config {
+            redirect_checks: true,
+            authorization_checks: true,
+            bfla_checks: true,
+            ..Default::default()
+        };
+        let rows = families(&report, &config, None, true);
+        for id in ["redirect", "authorization", "bfla"] {
+            assert_eq!(
+                rows.iter().find(|row| row.id == id).unwrap().state,
+                "not_assessed"
+            );
+        }
+        report.status = "complete".into();
+        report.redirect = Some(serde_json::from_value(serde_json::json!({"candidates":0,"evaluated":0,"omitted":0,"confirmed":0,"rows":[]})).unwrap());
+        assert_eq!(
+            families(&report, &config, None, true)
+                .iter()
+                .find(|row| row.id == "redirect")
+                .unwrap()
+                .state,
+            "no_candidates"
+        );
+        report.status = "unassessed".into();
+        assert_eq!(
+            families(&report, &config, None, true)
+                .iter()
+                .find(|row| row.id == "redirect")
+                .unwrap()
+                .state,
+            "not_assessed"
+        );
+    }
+
     #[test]
     fn execution_counts_do_not_invent_findings_or_repeat_pages() {
         let endpoint = crate::native_wire::Endpoint {

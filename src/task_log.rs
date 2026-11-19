@@ -5,6 +5,26 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::VecDeque;
 pub const LIMIT: usize = 1000;
+/// Maximum bytes retained from one log message.
+///
+/// The load path rejects a workspace whose logs exceed this bound, so the write
+/// path must enforce the same bound. Otherwise a single long error string (an OS
+/// error, a path, a target) is committed to disk and every later open fails.
+pub const MAX_MESSAGE_BYTES: usize = 8192;
+
+/// Truncate a message to [`MAX_MESSAGE_BYTES`] on a character boundary.
+pub fn bounded_message(message: &str) -> String {
+    if message.len() <= MAX_MESSAGE_BYTES {
+        return message.to_owned();
+    }
+    let mut end = MAX_MESSAGE_BYTES - '…'.len_utf8();
+    while end > 0 && !message.is_char_boundary(end) {
+        end -= 1;
+    }
+    let mut bounded = message[..end].to_owned();
+    bounded.push('…');
+    bounded
+}
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Log {
@@ -15,6 +35,10 @@ pub struct Log {
 impl Log {
     pub fn push(&mut self, event: Event) {
         self.total = self.total.saturating_add(1);
+        let event = Event {
+            message: bounded_message(&event.message),
+            ..event
+        };
         self.events.push_back(event);
         while self.events.len() > LIMIT {
             self.events.pop_front();
@@ -65,6 +89,38 @@ mod tests {
         assert_eq!(log.total, 0);
         assert!(log.events.is_empty());
     }
+
+    #[test]
+    fn an_oversized_message_is_truncated_instead_of_making_the_workspace_unopenable() {
+        // The workspace loader rejects a log event over MAX_MESSAGE_BYTES, so the
+        // writer must never store one: a single long error string used to be saved
+        // to disk and every later `Store::open` failed.
+        let mut log = Log::default();
+        log.push(Event {
+            timestamp: 1,
+            message: "x".repeat(MAX_MESSAGE_BYTES * 3),
+        });
+        let stored = &log.events[0].message;
+        assert!(
+            stored.len() <= MAX_MESSAGE_BYTES,
+            "stored message must respect the loader bound, got {} bytes",
+            stored.len()
+        );
+        assert!(stored.ends_with('…'));
+
+        // Multi-byte input must not be split mid-character.
+        let mut unicode = Log::default();
+        unicode.push(Event {
+            timestamp: 1,
+            message: "ğ".repeat(MAX_MESSAGE_BYTES),
+        });
+        assert!(
+            unicode.events[0]
+                .message
+                .chars()
+                .all(|c| c == 'ğ' || c == '…')
+        );
+    }
 }
 
 #[cfg(test)]
@@ -76,6 +132,43 @@ mod api_tests {
         sync::{Arc, Mutex},
         time::{SystemTime, UNIX_EPOCH},
     };
+
+    #[test]
+    fn oversized_task_events_remain_within_the_persisted_loader_limit() {
+        let directory = std::env::temp_dir().join(crate::operations::id("task-log-bounds"));
+        let mut store = Store::open(&directory).unwrap();
+        let sample: Value =
+            serde_json::from_str(include_str!("../examples/sample-tasks.json")).unwrap();
+        let task: Task = serde_json::from_value(sample["tasks"][0].clone()).unwrap();
+        let id = task.id.clone();
+        store.workspace.tasks.push(task);
+        for value in [
+            "x".repeat(MAX_MESSAGE_BYTES * 2),
+            "ğ".repeat(MAX_MESSAGE_BYTES),
+        ] {
+            store.event(format!("Task {id}: {value}"));
+        }
+        store.save().unwrap();
+        drop(store);
+
+        let store = Store::open(&directory)
+            .expect("a bounded event must not make a saved workspace unopenable");
+        let log = &store.workspace.task_logs[&id];
+        assert_eq!(log.events.len(), 2);
+        assert!(log.events.iter().all(|event| {
+            event.message.len() <= MAX_MESSAGE_BYTES && event.message.ends_with('…')
+        }));
+        assert!(
+            store
+                .workspace
+                .events
+                .iter()
+                .all(|event| event.message.len() <= MAX_MESSAGE_BYTES)
+        );
+        drop(store);
+        fs::remove_dir_all(directory).unwrap();
+    }
+
     #[test]
     fn logs_are_incremental_persisted_isolated_and_reset_on_rerun() {
         let directory = std::env::temp_dir().join(format!(

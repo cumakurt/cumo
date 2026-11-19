@@ -356,3 +356,29 @@ fn task_integration_snapshots_configuration_imports_results_and_reports_partial(
     assert!(disabled["id"].is_string());
     assert!(store.lock().unwrap().workspace.tasks[0].nuclei.is_none());
 }
+
+#[test]
+fn untrusted_executable_paths_are_refused() {
+    use std::os::unix::fs::PermissionsExt;
+    let directory = std::env::temp_dir().join(crate::operations::id("nuclei-trust"));
+    fs::create_dir_all(&directory).unwrap();
+    let binary = directory.join("nuclei");
+    fs::write(&binary, b"#!/bin/sh\nexit 0\n").unwrap();
+    let path = binary.to_string_lossy().into_owned();
+
+    // Group/other-writable executables are never trusted.
+    fs::set_permissions(&binary, fs::Permissions::from_mode(0o777)).unwrap();
+    let metadata = fs::metadata(&binary).unwrap();
+    let error = require_trusted_binary(&metadata, &path).unwrap_err();
+    assert!(
+        error.contains("writable by group or other"),
+        "unexpected error: {error}"
+    );
+
+    // An owner-only executable owned by this user is accepted.
+    fs::set_permissions(&binary, fs::Permissions::from_mode(0o700)).unwrap();
+    let metadata = fs::metadata(&binary).unwrap();
+    require_trusted_binary(&metadata, &path).unwrap();
+
+    fs::remove_dir_all(directory).unwrap();
+}

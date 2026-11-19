@@ -478,6 +478,31 @@ fn valid_report_task_id(value: &str) -> bool {
         })
 }
 
+/// Serialise the operator-facing JSON export from an owned workspace snapshot.
+///
+/// The caller clones the workspace under the lock and invokes this after
+/// releasing it so a large export cannot block scan or API traffic.
+fn export_document(workspace: &Workspace) -> Result<Value, String> {
+    // JSON export is operator-facing; redact proxy userinfo (encrypted backup keeps secrets).
+    let tasks = workspace
+        .tasks
+        .iter()
+        .map(|task| {
+            let mut value = serde_json::to_value(task).map_err(|e| e.to_string())?;
+            if let Some(advanced) = value.get_mut("advanced") {
+                crate::advanced::redact_export_secrets(advanced);
+            }
+            if let Some(proxy) = value.get("http_proxy").and_then(|v| v.as_str()) {
+                value["http_proxy"] = json!(crate::net_policy::redact_http_proxy(proxy));
+            }
+            Ok(value)
+        })
+        .collect::<Result<Vec<_>, String>>()?;
+    Ok(
+        json!({"version":1,"tasks":tasks,"custom_rules":workspace.custom_rules,"vulnerability_intel":workspace.vulnerability_intel,"kev_ids":workspace.kev_ids,"nvd_imported_at":workspace.nvd_imported_at,"kev_imported_at":workspace.kev_imported_at}),
+    )
+}
+
 /// Parse the optional `baseline` parameter of a report pack route.
 fn report_baseline(query: &str) -> Result<Option<&str>, String> {
     if query.is_empty() {
@@ -695,25 +720,56 @@ pub(crate) mod web_scan {
         families: &'static [&'static str],
     }
 
+    const FULL_FAMILIES: &[&str] = &[
+        "reflection",
+        "markup",
+        "sql",
+        "sql_diff",
+        "traversal",
+        "template",
+        "nosql",
+        "ssrf",
+        "xss_execution",
+        "command",
+        "ldap",
+        "xpath",
+        "crlf",
+        "redirect",
+    ];
+
+    /// Deep adds bounded sensitive discovery to every implemented family: the
+    /// backup, VCS, directory, configuration and archive classes are only
+    /// reachable through that corpus.
+    const DEEP_FAMILIES: &[&str] = &[
+        "reflection",
+        "markup",
+        "sql",
+        "sql_diff",
+        "traversal",
+        "template",
+        "nosql",
+        "ssrf",
+        "xss_execution",
+        "command",
+        "ldap",
+        "xpath",
+        "crlf",
+        "redirect",
+        "sensitive",
+    ];
+
     const PROFILES: &[Profile] = &[
         Profile {
             name: "full",
-            families: &[
-                "reflection",
-                "markup",
-                "sql",
-                "sql_diff",
-                "traversal",
-                "template",
-                "nosql",
-                "ssrf",
-                "xss_execution",
-                "command",
-                "ldap",
-                "xpath",
-                "crlf",
-                "redirect",
-            ],
+            families: FULL_FAMILIES,
+        },
+        // Every implemented family with bounded, path-scoped discovery. An
+        // operator who already knows the URLs to assess does not need a
+        // whole-site crawl per URL, and N documented paths must not cost N
+        // full-site crawls.
+        Profile {
+            name: "deep",
+            families: DEEP_FAMILIES,
         },
         Profile {
             name: "discovery",
@@ -954,6 +1010,19 @@ pub(crate) mod web_scan {
             config.max_query_variants = 2;
             config.max_path_probes = 8;
         }
+        if profile.name == "deep" {
+            // Path-scoped budgets sized for a documented endpoint rather than
+            // for a whole site: 256 pages, 8,192 requests, depth 8, 64 MiB and
+            // 600 seconds per target.
+            config.full_site = false;
+            config.max_pages = 256;
+            config.max_requests = 8_192;
+            config.max_depth = 8;
+            config.max_seconds = 600;
+            config.max_bytes = 64 * 1024 * 1024;
+            config.max_query_variants = 8;
+            config.max_path_probes = 32;
+        }
         config.validate()?;
         // The dedicated Web Scan keeps its own bounded native engine and does not
         // inherit the normal-scan default for extended protocol checks.
@@ -1097,6 +1166,7 @@ pub(crate) mod web_scan {
             "passive" => "Response policy review",
             "api" => "API review",
             "quick" => "Quick bounded scan",
+            "deep" => "Deep bounded scan",
             "owasp" => "OWASP web risk review",
             "xss" => "Reflected input review",
             "sqli" => "SQL injection indicators",
@@ -1125,6 +1195,12 @@ pub(crate) mod web_scan {
             "api" => notes.push("API declarations enable only eligible same-origin GET operations with bound required inputs. POST/PUT/PATCH/DELETE bodies and unbound object identifiers are not inferred or replayed."),
             "passive" | "headers" | "discovery" => notes.push("No query injection families are selected. Discovery still sends HTTP requests and evaluates observed response policies."),
             "owasp" => notes.push("This selects implemented Cumo checks for a web risk review; it is not complete OWASP Top 10 coverage or a compliance certification."),
+            "deep" => {
+                notes.push("Path-scoped budgets cover the supplied paths only. 256 pages, 8,192 requests, depth 8, 64 MiB and 600 seconds bound the native stage per target.");
+                notes.push("Sensitive discovery sends one HEAD/GET per generated candidate under the supplied paths; candidates that match the catch-all control are suppressed, never reported.");
+                notes.push("Bounded mode hands the crawl to the browser stage after the first page job, so a sensitive-discovery corpus that has not been fetched before that handover is omitted and reported.");
+                notes.push("Budget exhaustion is partial coverage, not a clean result.");
+            }
             "quick" => {
                 notes.push("Budget exhaustion is partial coverage, not a clean result. The quick preset omits timing and browser-execution verification families.");
                 notes.push("Quick budgets bound the native web stage; service identification, screenshots and optional Nuclei execution use their separate limits.");
@@ -1145,7 +1221,7 @@ pub(crate) mod web_scan {
                 "label": profile_label(profile.name),
                 "description": describe_profile(profile),
                 "families": profile.families,
-                "mode": if profile.name == "quick" { "bounded" } else { "whole_site" },
+                "mode": if matches!(profile.name, "quick" | "deep") { "bounded" } else { "whole_site" },
                 "limitations": profile_limitations(profile.name),
             })).collect::<Vec<_>>(),
             "capability_notes": [
@@ -1274,6 +1350,13 @@ pub(crate) mod web_scan {
             "redirect" => {
                 config.redirect_checks = true;
                 config.max_redirect_checks = 4;
+            }
+            // Bounded seed corpus of backup, archive, configuration, database,
+            // log, VCS, server and directory candidates. It is opt-in because it
+            // sends one HEAD/GET per candidate, so only an explicitly selected
+            // profile enables it.
+            "sensitive" => {
+                config.sensitive_checks = true;
             }
             // Marker only: passive cookie/header policy runs during discovery.
             "passive_policy" => {}
@@ -1580,6 +1663,54 @@ pub fn dispatch(
     {
         return crate::scan_runtime::live::update(store, id, body);
     }
+    // Read-only exports and report packs are rendered from an owned workspace
+    // snapshot: the lock is only held while cloning, so a large document cannot
+    // block scan or API traffic.
+    if method == "GET" && (path == "/api/export/sarif" || path.starts_with("/api/export/sarif/")) {
+        let task_id = path
+            .strip_prefix("/api/export/sarif/")
+            .filter(|value| !value.is_empty() && !value.contains('/'));
+        if path != "/api/export/sarif" && task_id.is_none() {
+            return Err("Task not found".into());
+        }
+        let workspace = {
+            let db = store.lock().map_err(|_| "Workspace lock failed")?;
+            db.workspace.clone()
+        };
+        return crate::sarif::export(&workspace, task_id);
+    }
+    if method == "GET" && path == "/api/export" {
+        let workspace = {
+            let db = store.lock().map_err(|_| "Workspace lock failed")?;
+            db.workspace.clone()
+        };
+        return export_document(&workspace);
+    }
+    if method == "GET"
+        && let Some(rest) = path.strip_prefix("/api/report/")
+    {
+        let (route, query) = rest.split_once('?').unwrap_or((rest, ""));
+        let mut segments = route.split('/');
+        let scope_text = segments.next().unwrap_or("");
+        let task_id = segments.next();
+        if segments.next().is_some() {
+            return Err("Route not found".into());
+        }
+        let scope = crate::report::ReportScope::parse(scope_text).ok_or("Unknown report scope")?;
+        let task_id = match task_id {
+            Some(id) if valid_report_task_id(id) => Some(id),
+            Some(_) => return Err("Task selection is invalid".into()),
+            None => None,
+        };
+        let baseline = report_baseline(query)?;
+        let document = crate::report::render_scope_snapshot(store, scope, task_id, baseline)?;
+        return Ok(json!({
+            "scope": scope.as_str(),
+            "content_type": "text/html; charset=utf-8",
+            "document": document,
+            "read_only": true,
+        }));
+    }
     let mut db = store.lock().map_err(|_| "Workspace lock failed")?;
     if method == "POST" && path == "/api/native/saved-analysis" {
         if body.len() > 2 * 1024 * 1024 {
@@ -1644,40 +1775,6 @@ pub fn dispatch(
     }
     if method == "GET" && path == "/api/network-interfaces" {
         return Ok(json!({"interfaces": crate::net_policy::list_interfaces()}));
-    }
-    if method == "GET" && (path == "/api/export/sarif" || path.starts_with("/api/export/sarif/")) {
-        let task_id = path
-            .strip_prefix("/api/export/sarif/")
-            .filter(|value| !value.is_empty() && !value.contains('/'));
-        if path != "/api/export/sarif" && task_id.is_none() {
-            return Err("Task not found".into());
-        }
-        return crate::sarif::export(&db.workspace, task_id);
-    }
-    if method == "GET"
-        && let Some(rest) = path.strip_prefix("/api/report/")
-    {
-        let (route, query) = rest.split_once('?').unwrap_or((rest, ""));
-        let mut segments = route.split('/');
-        let scope_text = segments.next().unwrap_or("");
-        let task_id = segments.next();
-        if segments.next().is_some() {
-            return Err("Route not found".into());
-        }
-        let scope = crate::report::ReportScope::parse(scope_text).ok_or("Unknown report scope")?;
-        let task_id = match task_id {
-            Some(id) if valid_report_task_id(id) => Some(id),
-            Some(_) => return Err("Task selection is invalid".into()),
-            None => None,
-        };
-        let baseline = report_baseline(query)?;
-        let document = crate::report::render_scope(&db, scope, task_id, baseline)?;
-        return Ok(json!({
-            "scope": scope.as_str(),
-            "content_type": "text/html; charset=utf-8",
-            "document": document,
-            "read_only": true,
-        }));
     }
     if method == "GET" {
         if let Some(tail) = path.strip_prefix("/api/tasks/") {
@@ -1854,7 +1951,12 @@ pub fn dispatch(
             })),
             "/api/state/revision" => Ok(json!({
                 "revision": db.revision(),
-                "tasks": db.workspace.tasks.len()
+                "tasks": db.workspace.tasks.len(),
+                // Background catalog updates do not commit workspace snapshots.
+                "runtime": {
+                    "nvd": db.nvd_mirror.status()?,
+                    "nuclei": db.nuclei.status()?
+                }
             })),
             "/api/state?view=summary" => {
                 let mut settings =
@@ -1902,6 +2004,10 @@ pub fn dispatch(
                     "nvd_imported_at": db.workspace.nvd_imported_at,
                     "kev_imported_at": db.workspace.kev_imported_at,
                 });
+                // Records set aside at load time must be visible in the UI; a silent
+                // drop would be worse than refusing to start (AUD-0021).
+                value["quarantine"] =
+                    serde_json::to_value(&db.workspace.quarantine).map_err(|e| e.to_string())?;
                 value["vulnerability_intel_status"] = json!({
                     "records": db.workspace.vulnerability_intel.len(),
                     "cves": db.workspace.vulnerability_intel.iter().map(|r| r.cve_id.as_str()).collect::<std::collections::BTreeSet<_>>().len(),
@@ -1975,25 +2081,6 @@ pub fn dispatch(
             "/api/dictionaries" => Ok(crate::auth::dictionary_catalog(
                 &db.workspace.dictionary_overrides,
             )),
-            "/api/export" => {
-                // JSON export is operator-facing; redact proxy userinfo (encrypted backup keeps secrets).
-                let tasks = db
-                    .workspace
-                    .tasks
-                    .iter()
-                    .map(|task| {
-                        let mut value = serde_json::to_value(task).map_err(|e| e.to_string())?;
-                        if let Some(proxy) = value.get("http_proxy").and_then(|v| v.as_str()) {
-                            value["http_proxy"] =
-                                json!(crate::net_policy::redact_http_proxy(proxy));
-                        }
-                        Ok(value)
-                    })
-                    .collect::<Result<Vec<_>, String>>()?;
-                Ok(
-                    json!({"version":1,"tasks":tasks,"custom_rules":db.workspace.custom_rules,"vulnerability_intel":db.workspace.vulnerability_intel,"kev_ids":db.workspace.kev_ids,"nvd_imported_at":db.workspace.nvd_imported_at,"kev_imported_at":db.workspace.kev_imported_at}),
-                )
-            }
             _ => Err("Route not found".into()),
         };
     }
@@ -2620,8 +2707,21 @@ fn workspace_task_value_page(
         ),
         None => (&task.assets[..], &task.findings[..]),
     };
+    if task.web_scan
+        || task.advanced.web_scanner.enabled
+        || task
+            .assets
+            .iter()
+            .flat_map(|asset| &asset.services)
+            .any(|service| !service.fingerprint.web_scans.is_empty())
+    {
+        value["web_coverage"] = json!(crate::web_coverage::summarize(task));
+    }
     value["web_execution"] = json!(assets.iter().flat_map(|asset| asset.services.iter()).flat_map(|service| service.fingerprint.web_scans.iter()).map(|report| json!({
         "origin":report.origin,
+        "status":report.status,
+        "assessed_at":report.assessed_at,
+        "role":report.session.as_ref().map(|session| session.reference.role.as_str()).unwrap_or("anonymous"),
         "rule_checks":crate::scan_runtime::web_progress::recorded_checks(report),
         "families":crate::scan_runtime::web_progress::families(report, &task.advanced.web_scanner, None, true)
     })).collect::<Vec<_>>());
@@ -2646,6 +2746,12 @@ fn workspace_task_value_page(
     if let Some(proxy) = value.get("http_proxy").and_then(|v| v.as_str()) {
         value["http_proxy"] = json!(crate::net_policy::redact_http_proxy(proxy));
     }
+    // Workspace projections are read-only views served without the mutation token.
+    // Provider credentials remain in the live runtime configuration and encrypted
+    // backups; they must never be echoed back to any workspace reader.
+    if let Some(advanced) = value.get_mut("advanced") {
+        crate::advanced::redact_export_secrets(advanced);
+    }
     if let Some(page) = page {
         apply_workspace_page(&mut value, page);
     }
@@ -2663,6 +2769,97 @@ mod tests {
         let directory = std::env::temp_dir().join(format!("cumo-rule-api-{}", identifier()));
         let store = Arc::new(Mutex::new(Store::open(&directory).unwrap()));
         (directory, store)
+    }
+
+    #[test]
+    fn report_and_export_routes_release_the_workspace_lock_before_rendering() {
+        // Cloning under the lock is fine; the render must not hold it. The probe
+        // runs from inside the lock-free section, so `try_lock` succeeding there
+        // proves the guard was dropped before rendering began.
+        for path in ["/api/report/executive", "/api/report/developer"] {
+            let (directory, store) = rule_test_store();
+            reachable_document_fixture(&store);
+            let observed = Arc::new(std::sync::Mutex::new(None));
+            let probe = {
+                let store = store.clone();
+                let observed = observed.clone();
+                Box::new(move || {
+                    *observed.lock().unwrap() = Some(store.try_lock().is_ok());
+                })
+            };
+            crate::report::test_hooks::set_after_snapshot(Some(probe));
+            let value = dispatch(&store, "GET", path, b"").unwrap();
+            crate::report::test_hooks::set_after_snapshot(None);
+            let lock_was_free = observed
+                .lock()
+                .unwrap()
+                .expect("the render must reach the lock-free section");
+            let document = value["document"].as_str().unwrap_or_default();
+            assert!(
+                lock_was_free,
+                "{path} held the workspace mutex while rendering"
+            );
+            assert!(document.contains("<html"), "{path} must still render");
+            assert_eq!(value["read_only"], true);
+            drop(store);
+            fs::remove_dir_all(directory).unwrap();
+        }
+    }
+
+    #[test]
+    fn export_routes_return_the_workspace_document() {
+        for path in ["/api/export", "/api/export/sarif"] {
+            let (directory, store) = rule_test_store();
+            reachable_document_fixture(&store);
+            let value = dispatch(&store, "GET", path, b"").unwrap();
+            assert!(value.is_object(), "{path} must return a document");
+            drop(store);
+            fs::remove_dir_all(directory).unwrap();
+        }
+    }
+
+    fn reachable_document_fixture(store: &SharedStore) {
+        let sample: serde_json::Value =
+            serde_json::from_str(include_str!("../examples/sample-tasks.json")).unwrap();
+        let mut db = store.lock().unwrap();
+        let task: crate::model::Task = serde_json::from_value(sample["tasks"][0].clone()).unwrap();
+        db.workspace.tasks.push(task);
+    }
+
+    #[test]
+    fn web_coverage_is_derived_in_detail_without_changing_export_or_summary() {
+        let (directory, store) = rule_test_store();
+        let created = dispatch(
+            &store,
+            "POST",
+            "/api/tasks",
+            br#"{"name":"Coverage fixture","targets":"127.0.0.1","ports":"80","nuclei":false}"#,
+        )
+        .unwrap();
+        let id = created["id"].as_str().unwrap();
+        {
+            let mut db = store.lock().unwrap();
+            let task = db
+                .workspace
+                .tasks
+                .iter_mut()
+                .find(|task| task.id == id)
+                .unwrap();
+            task.web_scan = true;
+            task.advanced.web_scanner.enabled = true;
+            task.status = "completed".into();
+            db.save().unwrap();
+        }
+        let export = dispatch(&store, "GET", "/api/export", b"").unwrap();
+        let detail = dispatch(&store, "GET", &format!("/api/tasks/{id}/workspace"), b"").unwrap();
+        assert_eq!(detail["task"]["web_coverage"]["state"], "unassessed");
+        assert_eq!(detail["task"]["web_coverage"]["reports"], 0);
+        let summary = dispatch(&store, "GET", "/api/state?view=summary", b"").unwrap();
+        assert!(summary["tasks"][0].get("web_coverage").is_none());
+        assert!(export["tasks"][0].get("web_coverage").is_none());
+        assert_eq!(dispatch(&store, "GET", "/api/export", b"").unwrap(), export);
+        drop(store);
+        std::fs::remove_dir_all(directory).unwrap();
     }
 
     #[test]
@@ -3221,6 +3418,80 @@ mod tests {
         assert!(second["revision"].as_u64().unwrap() > revision);
         let state = dispatch(&store, "GET", "/api/state", b"").unwrap();
         assert_eq!(state["revision"], second["revision"]);
+        assert_eq!(
+            second["runtime"]["nvd"],
+            state["vulnerability_intel_status"]["mirror"]
+        );
+        for field in ["running", "phase", "error", "log"] {
+            assert_eq!(
+                second["runtime"]["nuclei"][field],
+                state["nuclei_status"]["update"][field]
+            );
+        }
+        drop(store);
+        fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn workspace_state_omits_provider_credentials_but_keeps_other_advanced_options() {
+        let (directory, store) = rule_test_store();
+        let created = dispatch(
+            &store,
+            "POST",
+            "/api/tasks",
+            br#"{"name":"Credential projection","targets":"192.0.2.1","ports":"80","nuclei":false,"assessments":false}"#,
+        )
+        .unwrap();
+        let id = created["id"].as_str().unwrap().to_owned();
+        let canary = "CANARY-PROVIDER-KEY-0000";
+        {
+            let mut db = store.lock().unwrap();
+            let task = db
+                .workspace
+                .tasks
+                .iter_mut()
+                .find(|task| task.id == id)
+                .unwrap();
+            task.advanced.external_service_api_key = canary.into();
+            task.advanced.external_service_endpoint = "https://provider.invalid/api".into();
+            task.advanced.external_service_queries = true;
+        }
+        for path in [
+            "/api/state".to_string(),
+            "/api/state?view=workspace".to_string(),
+            format!("/api/tasks/{id}/workspace"),
+            format!("/api/tasks/{id}/workspace?offset=0&limit=1"),
+        ] {
+            let value = dispatch(&store, "GET", &path, b"").unwrap();
+            let serialized = value.to_string();
+            assert!(
+                !serialized.contains(canary),
+                "{path} disclosed the configured provider credential"
+            );
+            let task = if path.starts_with("/api/tasks/") {
+                &value["task"]
+            } else {
+                &value["tasks"][0]
+            };
+            // Positive control: the projection must keep every non-secret option.
+            assert_eq!(task["advanced"]["external_service_queries"], true);
+            assert_eq!(
+                task["advanced"]["external_service_endpoint"],
+                "https://provider.invalid/api"
+            );
+        }
+        // A bypass attempt through the summary view: it must not grow an
+        // `advanced` object just to satisfy this check, and it must stay clean.
+        let summary = dispatch(&store, "GET", "/api/state?view=summary", b"").unwrap();
+        assert!(!summary.to_string().contains(canary));
+        assert!(summary["tasks"][0]["advanced"].is_null());
+        // The live workspace state keeps the credential for authorized scans.
+        assert_eq!(
+            store.lock().unwrap().workspace.tasks[0]
+                .advanced
+                .external_service_api_key,
+            canary
+        );
         drop(store);
         fs::remove_dir_all(directory).unwrap();
     }
@@ -5714,6 +5985,51 @@ mod tests {
     }
 
     #[test]
+    fn deep_profile_is_bounded_and_selects_every_implemented_family() {
+        // A documented endpoint must be assessable without paying for a
+        // whole-site crawl, and the bounded mode must still run every family
+        // the engine implements.
+        let prepared = web_prepare(
+            json!({"target":"http://example.test/app/search.php?id=1", "profile":"deep"}),
+        )
+        .unwrap();
+        assert_eq!(prepared["effective"]["mode"], "bounded");
+        let families = prepared["effective"]["families"].as_array().unwrap();
+        assert!(families.iter().any(|family| family == "sensitive"));
+        assert_eq!(
+            prepared["request"]["advanced"]["web_scanner"]["sensitive_checks"], true,
+            "the deep profile must run bounded sensitive discovery"
+        );
+        let limits = &prepared["effective"]["limits"];
+        assert_eq!(limits["pages"], 256);
+        assert_eq!(limits["requests"], 8192);
+        assert_eq!(limits["depth"], 8);
+        assert_eq!(limits["bytes"], 64 * 1024 * 1024);
+        assert_eq!(limits["seconds"], 600);
+        let request = &prepared["request"]["advanced"]["web_scanner"];
+        let selected: Vec<&str> = prepared["effective"]["families"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|family| family.as_str().unwrap())
+            .collect();
+        for (family, flag) in WEB_FAMILY_FLAGS {
+            if selected.contains(family) {
+                assert_eq!(request[flag], true, "{flag} must run in the deep profile");
+            }
+        }
+        assert_ne!(
+            request["full_site"], true,
+            "the deep profile must stay path-scoped"
+        );
+        // The scope keeps the supplied path instead of widening to the origin root.
+        assert_eq!(
+            prepared["effective"]["targets"][0],
+            "http://example.test:80/app/search.php?id=1"
+        );
+    }
+
+    #[test]
     fn web_scan_rule_catalog_is_read_only_and_separates_execution_prerequisites() {
         let (directory, store) = rule_test_store();
         let before = store.lock().unwrap().workspace.tasks.len();
@@ -5983,5 +6299,92 @@ mod tests {
         drop(db);
         drop(store);
         fs::remove_dir_all(directory).unwrap();
+    }
+
+    fn snapshot_fixture_finding(id: &str) -> Finding {
+        Finding {
+            id: id.to_owned(),
+            host: "203.0.113.10".into(),
+            port: 80,
+            title: "Snapshot finding".into(),
+            severity: "medium".into(),
+            evidence: "evidence body".into(),
+            recommendation: "Review the exposed service.".into(),
+            rule_id: "example".into(),
+            status: "open".into(),
+            history: Vec::new(),
+            finding_type: "exposure_observation".into(),
+            confidence: "observed".into(),
+            vulnerability_id: None,
+            cvss_score: None,
+            known_exploited: false,
+            epss_score: None,
+            epss_percentile: None,
+            description: None,
+            http_exchange: None,
+            references: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn read_only_export_and_report_match_the_workspace_snapshot() {
+        let (directory, store) = rule_test_store();
+        let created = dispatch(
+            &store,
+            "POST",
+            "/api/tasks",
+            br#"{"name":"Snapshot fixture","targets":"127.0.0.1","ports":"80","nuclei":false}"#,
+        )
+        .unwrap();
+        let id = created["id"].as_str().unwrap().to_owned();
+        {
+            let mut db = store.lock().unwrap();
+            db.workspace.settings.report_org_name = "Snapshot Org".into();
+            let task = db
+                .workspace
+                .tasks
+                .iter_mut()
+                .find(|task| task.id == id)
+                .unwrap();
+            task.findings
+                .push(snapshot_fixture_finding("finding-snapshot"));
+            db.save().unwrap();
+        }
+
+        let export = dispatch(&store, "GET", "/api/export", b"").unwrap();
+        let report = dispatch(&store, "GET", "/api/report/executive", b"").unwrap();
+
+        let db = store.lock().unwrap();
+        let workspace_value = serde_json::to_value(&db.workspace).unwrap();
+        let expected_document =
+            crate::report::render_scope(&db, crate::report::ReportScope::Executive, None, None)
+                .unwrap();
+        assert_eq!(export["version"], 1);
+        assert_eq!(export["tasks"].as_array().unwrap().len(), 1);
+        assert_eq!(export["tasks"][0]["id"], id.as_str());
+        assert_eq!(export["tasks"][0]["findings"][0]["id"], "finding-snapshot");
+        assert_eq!(export["custom_rules"], workspace_value["custom_rules"]);
+        assert_eq!(
+            export["vulnerability_intel"],
+            workspace_value["vulnerability_intel"]
+        );
+        assert_eq!(export["kev_ids"], workspace_value["kev_ids"]);
+        assert_eq!(report["scope"], "executive");
+        assert_eq!(report["content_type"], "text/html; charset=utf-8");
+        assert_eq!(report["read_only"], true);
+        assert_eq!(report["document"], expected_document);
+        drop(db);
+
+        // Existing route errors stay unchanged after moving the render outside the lock.
+        assert_eq!(
+            dispatch(&store, "GET", "/api/report/unknown", b"").unwrap_err(),
+            "Unknown report scope"
+        );
+        assert_eq!(
+            dispatch(&store, "GET", "/api/report/developer/missing", b"").unwrap_err(),
+            "Task not found"
+        );
+        drop(store);
+        std::fs::remove_dir_all(directory).unwrap();
     }
 }

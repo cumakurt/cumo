@@ -480,6 +480,7 @@ fn request(
             connect_timeout: timeout,
             body_limit,
             accept_short_body,
+            extra_headers: String::new(),
         },
         active,
     )
@@ -491,6 +492,7 @@ struct RequestBudget {
     /// Discovery pages tolerate a small `Content-Length` shortfall at EOF;
     /// probes use the default strict parsing.
     accept_short_body: bool,
+    extra_headers: String,
 }
 fn request_with_budget(
     address: SocketAddr,
@@ -707,9 +709,10 @@ fn request_with_budget(
         )
     } else {
         format!(
-            "{} {path} HTTP/1.1\r\nHost: {host}:{}\r\nUser-Agent: {agent}\r\nAccept: */*\r\nAccept-Encoding: identity\r\nConnection: close\r\n{origin}{diagnostic}{authorization}{marker_header}{content_headers}\r\n",
+            "{} {path} HTTP/1.1\r\nHost: {host}:{}\r\nUser-Agent: {agent}\r\nAccept: */*\r\nAccept-Encoding: identity\r\nConnection: close\r\n{origin}{diagnostic}{authorization}{marker_header}{content_headers}{}\r\n",
             method.wire(),
-            address.port()
+            address.port(),
+            budget.extra_headers
         )
     };
     let mut wire = wire.into_bytes();
@@ -1181,6 +1184,75 @@ pub(crate) fn workflow_resource(
     };
     workflow_request(endpoint, path, method, budget, active)
 }
+/// Read-only screenshot broker: caller pins peer and checks origin before each request.
+pub(crate) fn capture_resource(
+    endpoint: crate::native_wire::Endpoint<'_>,
+    path: &str,
+    headers: &[(String, String)],
+    deadline: Instant,
+) -> Result<WorkflowResponse, String> {
+    if !endpoint.is_unicast()
+        || path.len() > 1024
+        || !path.starts_with('/')
+        || path.starts_with("//")
+        || path.contains(['#', '\\'])
+        || !path.bytes().all(|b| b.is_ascii_graphic())
+        || headers.len() > 2
+        || headers.iter().any(|(name, value)| {
+            !["cookie", "authorization"].contains(&name.as_str())
+                || value.len() > 8192
+                || value.bytes().any(|b| b.is_ascii_control())
+        })
+    {
+        return Err("Unsupported screenshot request".into());
+    }
+    let timeout = deadline
+        .checked_duration_since(Instant::now())
+        .ok_or("Capture deadline expired")?
+        .min(Duration::from_secs(3));
+    let target = crate::targets::Target {
+        host: endpoint.host.into(),
+        scheme: Some(if endpoint.tls { "https" } else { "http" }.into()),
+        port: Some(endpoint.address.port()),
+        path: path.into(),
+    };
+    let response = request_with_budget(
+        endpoint.address,
+        &target,
+        if endpoint.tls { "https" } else { "http" },
+        "",
+        (Method::Get, path, false, false),
+        RequestBudget {
+            timeout,
+            connect_timeout: timeout.min(Duration::from_secs(1)),
+            body_limit: 2097152,
+            accept_short_body: false,
+            extra_headers: headers
+                .iter()
+                .map(|(n, v)| format!("{n}: {v}\r\n"))
+                .collect(),
+        },
+        &mut || Instant::now() < deadline,
+    )?;
+    if !response.ambiguous_headers.is_empty()
+        || response
+            .headers
+            .get("content-encoding")
+            .is_some_and(|v| !v.eq_ignore_ascii_case("identity"))
+    {
+        return Err("Unsupported screenshot response framing".into());
+    }
+    Ok(WorkflowResponse {
+        request_wire: response.request_wire,
+        response_wire: response.response_wire,
+        collected_bytes: response.collected_bytes,
+        status: response.status,
+        headers: response.headers,
+        ambiguous: response.ambiguous_headers,
+        cookies: response.cookies,
+        body: response.body,
+    })
+}
 /// Explicit browser-asset budget; existing workflow/protocol ceilings remain unchanged.
 pub(crate) fn browser_resource(
     endpoint: crate::native_wire::Endpoint<'_>,
@@ -1224,6 +1296,7 @@ pub(crate) fn browser_resource(
             connect_timeout: timeout.min(Duration::from_millis(250)),
             body_limit,
             accept_short_body: false,
+            extra_headers: String::new(),
         },
         active,
     )
@@ -1328,6 +1401,7 @@ pub(crate) fn crawl_resource(
             connect_timeout: timeout.min(Duration::from_millis(250)),
             body_limit,
             accept_short_body: true,
+            extra_headers: String::new(),
         },
         active,
     )

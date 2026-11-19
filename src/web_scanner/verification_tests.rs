@@ -20,6 +20,9 @@ enum Mode {
     ReflectAll,
     ReflectTestOnly,
     Encoded,
+    /// Echoes the probe value and adds a per-request counter, so nothing about
+    /// the response is stable between the matched control requests.
+    Unstable,
 }
 
 struct Server {
@@ -99,6 +102,13 @@ impl Server {
                     Mode::Encoded => (
                         "Content-Type: text/html\r\nContent-Encoding: gzip\r\n",
                         "encoded-body".into(),
+                    ),
+                    Mode::Unstable => (
+                        "Content-Type: text/html\r\n",
+                        format!(
+                            "<html>seen:{value} serial:{}</html>",
+                            count.load(Ordering::SeqCst)
+                        ),
                     ),
                 };
                 let response = format!(
@@ -205,7 +215,7 @@ fn stable_identical_responses_have_no_reflection_outcome() {
 
 #[test]
 fn unstable_baseline_and_control_are_inconclusive() {
-    let report = run_fixture(Mode::ReflectAll, "/search?q=seed", &config(1, 12));
+    let report = run_fixture(Mode::Unstable, "/search?q=seed", &config(1, 12));
     report.validate().unwrap();
     let row = &report.verification.as_ref().unwrap().rows[0];
     assert_eq!(row.outcome, Outcome::Unstable);
@@ -214,6 +224,22 @@ fn unstable_baseline_and_control_are_inconclusive() {
         row.baseline.as_ref().unwrap().body_hash,
         row.control.as_ref().unwrap().body_hash
     );
+}
+
+#[test]
+fn an_echoed_probe_value_keeps_the_control_pair_comparable() {
+    // The server repeats whichever value it received. The pair must still be
+    // comparable, otherwise a real reflection or differential on an echoing
+    // endpoint is silently reported as an unstable baseline.
+    let report = run_fixture(Mode::ReflectAll, "/search?q=seed", &config(1, 12));
+    report.validate().unwrap();
+    let row = &report.verification.as_ref().unwrap().rows[0];
+    assert_eq!(
+        row.baseline.as_ref().unwrap().body_hash,
+        row.control.as_ref().unwrap().body_hash
+    );
+    assert_eq!(row.outcome, Outcome::Reflected);
+    assert_eq!(row.confidence, Confidence::Unconfirmed);
 }
 
 #[test]

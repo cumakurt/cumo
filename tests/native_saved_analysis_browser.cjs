@@ -4,7 +4,7 @@ const {chromium}=require(process.env.CUMO_PLAYWRIGHT_MODULE||'playwright');
 const fs=require('node:fs'),path=require('node:path'),assert=require('node:assert/strict');
 const root=path.resolve(__dirname,'..'),fixture=JSON.parse(fs.readFileSync(root+'/examples/sample-tasks.json','utf8'));
 const state={tasks:fixture.tasks,events:[],settings:{theme:'light',language:'en'},custom_rules:[],vulnerability_intel_status:{mirror:{last_success:100}}};
-(async()=>{const browser=await chromium.launch({headless:true,chromiumSandbox:true,executablePath:process.env.CUMO_CHROMIUM||undefined});try{
+(async()=>{const browser=await chromium.launch({headless:true,chromiumSandbox:true,executablePath:process.env.CUMO_CHROMIUM||'/usr/bin/chromium'});try{
   const page=await browser.newPage({viewport:{width:1440,height:1000}}),errors=[],posts=[];let fail=false;
   page.on('pageerror',error=>errors.push(error.message));
   await page.route('**/*',async route=>{

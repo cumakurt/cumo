@@ -127,7 +127,13 @@ stage_node_syntax() {
 }
 
 stage_ui_contract() {
-  node tests/ui_contract.cjs
+  # Offline contract scripts. Several of these were outside the gate, so a
+  # regression in a view model, a scope filter or an escaping rule could pass
+  # validation unnoticed. All of them run offline and print one summary line.
+  local script
+  for script in tests/*contract*.cjs; do
+    node "$script" || return $?
+  done
 }
 
 stage_web_fixtures() {

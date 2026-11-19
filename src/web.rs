@@ -150,6 +150,63 @@ fn response_headers(text: &str) -> Option<(u16, String, String)> {
         .last()
 }
 
+fn discovery_headers(output: &std::process::Output) -> Result<(u16, String, String), String> {
+    if !output.status.success() {
+        return Err(format!(
+            "HTTP identification failed: curl {}",
+            output.status
+        ));
+    }
+    response_headers(&String::from_utf8_lossy(&output.stdout))
+        .ok_or_else(|| "HTTP identification returned no valid HTTP response headers".into())
+}
+
+/// Build the bounded HTTP identification probe used before a service is
+/// classified as a web endpoint. `head` keeps the probe cheap; the GET form is
+/// the fallback for servers that reject HEAD (405/501) but serve content.
+fn web_probe_command(
+    host: &str,
+    address: SocketAddr,
+    proxy: &str,
+    timeout: Duration,
+    url: &str,
+    head: bool,
+) -> Command {
+    let mut command = Command::new("curl");
+    command.arg("--disable");
+    resolve_target(&mut command, host, address);
+    if head {
+        command.args(["--silent", "--show-error", "--head", "--http1.1"]);
+    } else {
+        command.args([
+            "--silent",
+            "--show-error",
+            "--http1.1",
+            "--dump-header",
+            "-",
+            "--output",
+            "/dev/null",
+            "--range",
+            "0-0",
+        ]);
+    }
+    crate::net_policy::apply_curl_proxy(&mut command, proxy);
+    command.args([
+        "--proto",
+        "=http,https",
+        "--insecure",
+        "--connect-timeout",
+        &format!("{:.3}", timeout.as_secs_f64()),
+        "--max-time",
+        "3",
+        "--user-agent",
+        "Cumo/0.1",
+        "--url",
+        url,
+    ]);
+    command
+}
+
 pub fn discover(
     service: &mut Service,
     address: SocketAddr,
@@ -168,60 +225,52 @@ pub fn discover(
         .map_or_else(|| vec!["http", "https"], |scheme| vec![scheme]);
     for scheme in schemes {
         let url = crate::targets::http_url(scheme, host, address.port(), &target.path);
-        let mut command = Command::new("curl");
-        resolve_target(&mut command, host, address);
-        command.args([
-            "--disable",
-            "--silent",
-            "--show-error",
-            "--head",
-            "--http1.1",
-        ]);
-        crate::net_policy::apply_curl_proxy(&mut command, proxy);
-        let output = command
-            .args([
-                "--proto",
-                "=http,https",
-                "--insecure",
-                "--connect-timeout",
-                &format!("{:.3}", timeout.as_secs_f64()),
-                "--max-time",
-                "3",
-                "--user-agent",
-                "Cumo/0.1",
-                "--url",
-                &url,
-            ])
-            .output();
-        match output {
-            Ok(output) => {
-                if let Some((status_code, content_type, evidence)) =
-                    response_headers(&String::from_utf8_lossy(&output.stdout))
-                {
-                    service.web_pages.push(WebPage {
-                        url: url.clone(),
-                        scheme: scheme.into(),
-                        status_code,
-                        content_type,
-                        title: String::new(),
-                        screenshot: None,
-                        screenshot_error: None,
-                        authenticated: false,
-                    });
-                    if service.web_pages.len() == 1 {
-                        service.name = scheme.to_uppercase();
-                        service.basis = format!(
-                            "Observed {} response on TCP {}",
-                            scheme.to_uppercase(),
-                            address.port()
-                        );
-                        service.evidence = format!("{url}\n{evidence}");
-                    }
-                }
-            }
+        let output = match web_probe_command(host, address, proxy, timeout, &url, true).output() {
+            Ok(output) => output,
             Err(error) => {
                 service.web_probe_error = Some(format!("Web discovery requires curl: {error}"));
                 break;
+            }
+        };
+        let mut parsed = discovery_headers(&output);
+        // Some servers answer HEAD with 405/501 while serving GET normally.
+        // Falling back keeps the recorded page status and screenshot consistent
+        // with what a browser actually receives.
+        if let Ok((status, _, _)) = &parsed
+            && matches!(*status, 405 | 501)
+            && let Ok(retry) =
+                web_probe_command(host, address, proxy, timeout, &url, false).output()
+            && let Ok(next) = discovery_headers(&retry)
+        {
+            parsed = Ok(next);
+        }
+        match parsed {
+            Ok((status_code, content_type, evidence)) => {
+                service.web_probe_error = None;
+                service.web_pages.push(WebPage {
+                    url: url.clone(),
+                    scheme: scheme.into(),
+                    status_code,
+                    content_type,
+                    title: String::new(),
+                    screenshot: None,
+                    screenshot_error: None,
+                    authenticated: false,
+                });
+                if service.web_pages.len() == 1 {
+                    service.name = scheme.to_uppercase();
+                    service.basis = format!(
+                        "Observed {} response on TCP {}",
+                        scheme.to_uppercase(),
+                        address.port()
+                    );
+                    service.evidence = format!("{url}\n{evidence}");
+                }
+            }
+            Err(error) => {
+                if service.web_pages.is_empty() {
+                    service.web_probe_error = Some(error);
+                }
             }
         }
     }
@@ -1379,9 +1428,9 @@ fn http_get(
     let url = crate::targets::http_url(scheme, host, address.port(), path);
     let connect = format!("{:.3}", timeout.as_secs_f64().max(0.2));
     let mut command = Command::new("curl");
+    command.arg("--disable");
     resolve_target(&mut command, host, address);
     command.args([
-        "--disable",
         "--silent",
         "--http1.1",
         "--path-as-is",
@@ -2032,6 +2081,18 @@ fn validate_png(path: &Path) -> Result<(), String> {
     if bytes.len() > 5 * 1024 * 1024 || !bytes.starts_with(PNG_SIGNATURE) {
         return Err("Screenshot is not a valid PNG within the 5 MiB limit".into());
     }
+    // A signature-only file is not a usable capture. Require a decodable IHDR
+    // with non-zero dimensions so an empty or truncated renderer response is
+    // recorded as a capture failure instead of a saved screenshot.
+    let header = bytes
+        .get(12..24)
+        .filter(|header| header[..4] == *b"IHDR")
+        .ok_or("Screenshot is missing its PNG header")?;
+    let width = u32::from_be_bytes([header[4], header[5], header[6], header[7]]);
+    let height = u32::from_be_bytes([header[8], header[9], header[10], header[11]]);
+    if width == 0 || height == 0 {
+        return Err("Screenshot has no visible pixel area".into());
+    }
     Ok(())
 }
 
@@ -2202,6 +2263,105 @@ pub(crate) mod auth_test_fixture {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn saved_screenshots_require_a_visible_png_area() {
+        let directory =
+            std::env::temp_dir().join(format!("cumo-png-validation-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&directory);
+        std::fs::create_dir_all(&directory).unwrap();
+        let valid = directory.join("valid.png");
+        let mut bytes = PNG_SIGNATURE.to_vec();
+        bytes.extend(13u32.to_be_bytes());
+        bytes.extend(b"IHDR");
+        bytes.extend(1280u32.to_be_bytes());
+        bytes.extend(800u32.to_be_bytes());
+        bytes.extend([8, 2, 0, 0, 0]);
+        bytes.extend([0, 0, 0, 0]);
+        std::fs::write(&valid, &bytes).unwrap();
+        assert!(validate_png(&valid).is_ok());
+        let empty = directory.join("empty.png");
+        let mut bytes = PNG_SIGNATURE.to_vec();
+        bytes.extend(13u32.to_be_bytes());
+        bytes.extend(b"IHDR");
+        bytes.extend(0u32.to_be_bytes());
+        bytes.extend(0u32.to_be_bytes());
+        bytes.extend([8, 2, 0, 0, 0]);
+        bytes.extend([0, 0, 0, 0]);
+        std::fs::write(&empty, &bytes).unwrap();
+        assert!(validate_png(&empty).unwrap_err().contains("visible"));
+        let missing = directory.join("signature-only.png");
+        std::fs::write(&missing, PNG_SIGNATURE).unwrap();
+        assert!(validate_png(&missing).unwrap_err().contains("header"));
+        let _ = std::fs::remove_dir_all(&directory);
+    }
+    #[test]
+    fn head_rejecting_server_falls_back_to_get_for_page_status() {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            for _ in 0..2 {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut buffer = [0u8; 1024];
+                let read = stream.read(&mut buffer).unwrap_or(0);
+                let request = String::from_utf8_lossy(&buffer[..read]);
+                if request.starts_with("HEAD ") {
+                    let _ = stream.write_all(
+                        b"HTTP/1.1 501 Not Implemented\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                    );
+                } else {
+                    let _ = stream.write_all(
+                        b"HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: 7\r\nConnection: close\r\n\r\nfixture",
+                    );
+                }
+            }
+        });
+        let mut service = crate::model::Service {
+            port: address.port(),
+            protocol: "TCP".into(),
+            name: "unknown".into(),
+            evidence: String::new(),
+            basis: String::new(),
+            web_pages: Vec::new(),
+            desktop_captures: Vec::new(),
+            web_probe_error: None,
+            fingerprint: Default::default(),
+            audit: Default::default(),
+            exposure_observations: Vec::new(),
+        };
+        discover(
+            &mut service,
+            address,
+            "127.0.0.1",
+            std::time::Duration::from_secs(2),
+            "",
+        );
+        server.join().unwrap();
+        assert_eq!(service.web_pages.len(), 1);
+        assert_eq!(service.web_pages[0].status_code, 200);
+        assert_eq!(service.web_pages[0].content_type, "text/html");
+    }
+    #[test]
+    fn discovery_rejects_failed_curl_even_with_partial_http_headers() {
+        use std::os::unix::process::ExitStatusExt;
+        let mut output = std::process::Output {
+            status: std::process::ExitStatus::from_raw(77 << 8),
+            stdout: b"HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n\r\n".to_vec(),
+            stderr: b"fixture-private-error-detail".to_vec(),
+        };
+        let error = discovery_headers(&output).unwrap_err();
+        assert!(error.contains("77"));
+        assert!(!error.contains("fixture-private"));
+        output.status = std::process::ExitStatus::from_raw(0);
+        assert_eq!(discovery_headers(&output).unwrap().0, 200);
+        output.stdout.clear();
+        assert!(
+            discovery_headers(&output)
+                .unwrap_err()
+                .contains("no valid HTTP")
+        );
+    }
     #[test]
     fn screenshot_names_are_stable_and_distinct_per_host_and_page() {
         let first = screenshot_name("t1", "a.example", 443, "https", "https://a.example/");
@@ -2727,3 +2887,7 @@ mod tests {
         assert!(cookies.header("/admin/page", true).is_empty());
     }
 }
+
+#[cfg(test)]
+#[path = "web/curlrc_tests.rs"]
+mod curlrc_tests;

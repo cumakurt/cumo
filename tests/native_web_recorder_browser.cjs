@@ -65,7 +65,13 @@ let recording=null,serial=0,currentControls=controls,viewCount=0,replayCount=0,d
   const button=action=>page.locator('[data-web-recorder-action="'+action+'"]');
   const last=action=>posts.filter(post=>post.path.endsWith('/record/'+action)).at(-1);
   const count=action=>posts.filter(post=>post.path.endsWith('/record/'+action)).length;
+  // waitForRequest resolves when the browser starts the request; the fixture records it
+  // in the route handler a tick later. Poll the recorded array so assertions never race.
+  const waitPost=async action=>{for(let i=0;i<120&&!posts.some(p=>p.path.endsWith('/record/'+action));i++)await new Promise(r=>setTimeout(r,25));};
   async function openPanel(language='en'){
+   // The /api/state fixture must serve the language under test; otherwise an async
+   // refresh() after the in-page assignment restores 'en' and the panel re-renders in English.
+   state.settings.language=language;
    await page.evaluate(({language,data})=>{webRecorderReset();state.settings.language=language;page='nvd';detectionData=data;detectionWorkspace=detectionContext();detectionLoading=false;document.activeElement?.blur();render();},{language,data});
    await page.locator('#detection-scheme').evaluate(element=>element.closest('details').open=true);
    await page.locator('.web-session-panel').evaluate(element=>element.open=true);
@@ -94,6 +100,11 @@ let recording=null,serial=0,currentControls=controls,viewCount=0,replayCount=0,d
    await page.locator('#web-recorder-value').fill('PRIVATE_FILL_SAMPLE');await noPrivateLeak();
    delayCommand=true;const beforeFill=count('command'),fillRequest=page.waitForRequest(request=>request.url().endsWith('/record/command'));
    await page.evaluate(()=>{const button=document.querySelector('[data-web-recorder-action="fill"]');button.click();button.click();});await fillRequest;
+   // waitForRequest fires when the request starts; the fixture counter is incremented in the
+   // route handler slightly later. Wait for the counter instead of racing it, then assert
+   // that the rapid double click produced exactly one command (never two).
+   for(let i=0;i<60&&count('command')<beforeFill+1;i++)await new Promise(r=>setTimeout(r,50));
+   await new Promise(r=>setTimeout(r,300)); // give a duplicate post time to appear
    assert.equal(count('command'),beforeFill+1,'Rapid clicks must not post twice');assert(await button('navigate').isDisabled());assert(await button('start').isDisabled());assert(!await button('cancel').isDisabled());assert.equal(await page.locator('#web-recorder-value').inputValue(),'');
    assert.deepEqual(last('command').body.command,{type:'fill',element:nestedElement,value:{source:'literal',value:'PRIVATE_FILL_SAMPLE'}});assert.equal(last('command').body.sequence,17);
    releaseCommand();await waitPreview();
@@ -121,7 +132,7 @@ let recording=null,serial=0,currentControls=controls,viewCount=0,replayCount=0,d
    assert.equal(replayCount,replayBefore,'Finish and verification must not replay automatically');assert.equal(await page.locator('#web-recorder img').count(),0);assert(await button('fill').isDisabled());
    await button('replay').click();await page.waitForFunction(()=>!document.querySelector('[data-web-recorder-action="replay"]').disabled);assert.equal(replayCount,replayBefore+1);await noPrivateLeak();
    assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),'Recorder overflows at '+language+' '+width);
-   const cancelled=page.waitForRequest(request=>request.url().endsWith('/record/cancel'));await page.locator('#web-recorder > summary').click();await cancelled;assert.equal(last('cancel').workspace,'workspace-a');assert.equal(await page.locator('#web-recorder img').count(),0);assert.equal(await page.locator('#web-recorder-control option').count(),1);
+   const cancelled=page.waitForRequest(request=>request.url().endsWith('/record/cancel'));await page.locator('#web-recorder > summary').click();await cancelled;await waitPost('cancel');assert.equal(last('cancel').workspace,'workspace-a');assert.equal(await page.locator('#web-recorder img').count(),0);assert.equal(await page.locator('#web-recorder-control option').count(),1);
   }
   // A malformed PNG never becomes an image or executable markup.
   await openPanel();malformedPreview=true;await button('start').click();await page.waitForFunction(()=>document.getElementById('web-recorder-status').textContent.includes('Unable to load'));assert.equal(await page.locator('#web-recorder img').count(),0);malformedPreview=false;await button('cancel').click();

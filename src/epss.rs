@@ -22,6 +22,7 @@ pub fn fetch_epss_csv() -> Result<Vec<u8>, String> {
     // Official current CSV (gzip). Decompress with system gzip for portability.
     let mut command = Command::new("curl");
     command.args([
+        "--disable",
         "--silent",
         "--show-error",
         "--fail",

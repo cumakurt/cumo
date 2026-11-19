@@ -34,11 +34,106 @@ fn prefix(path: &str, rule: &str) -> bool {
         || path == rule.trim_end_matches('/')
         || path.starts_with(&format!("{}/", rule.trim_end_matches('/')))
 }
+
+/// Deny rules fail closed: a case-insensitive backend resolves `/PRIVATE` to the
+/// same excluded resource as `/private`. ASCII folding only, so no non-ASCII
+/// case mapping can widen or narrow the rule.
+fn prefix_folded(path: &str, rule: &str) -> bool {
+    if matches!(rule, "/" | "") {
+        return true;
+    }
+    let rule = rule.trim_end_matches('/').to_ascii_lowercase();
+    let lowered = path.to_ascii_lowercase();
+    lowered == rule || lowered.starts_with(&format!("{rule}/"))
+}
+
 pub fn allows(config: &Config, path: &str) -> bool {
     let path = path.split('?').next().unwrap_or(path);
-    !config.deny_paths.iter().any(|rule| prefix(path, rule))
-        && (config.allow_paths.is_empty()
-            || config.allow_paths.iter().any(|rule| prefix(path, rule)))
+    let denied = |path: &str| {
+        config
+            .deny_paths
+            .iter()
+            .any(|rule| prefix(path, rule) || prefix_folded(path, rule))
+    };
+    let admitted = |path: &str| {
+        !denied(path)
+            && (config.allow_paths.is_empty()
+                || config.allow_paths.iter().any(|rule| prefix(path, rule)))
+    };
+    if !admitted(path) {
+        return false;
+    }
+    if config.allow_paths.is_empty() && config.deny_paths.is_empty() {
+        return true;
+    }
+    // Keep the original wire target, but never let an encoded alias widen policy.
+    comparison_path(path).is_some_and(|canonical| admitted(&canonical))
+}
+
+fn comparison_path(path: &str) -> Option<String> {
+    if path.len() > 1024 || !path.starts_with('/') {
+        return None;
+    }
+    let mut decoded = path.to_owned();
+    for _ in 0..3 {
+        if !decoded.contains('%') {
+            break;
+        }
+        decoded = decoded
+            .split('/')
+            .map(|part| {
+                if part.contains('%') {
+                    crate::native_http_context::decode(part)
+                } else {
+                    Some(part.to_owned())
+                }
+            })
+            .collect::<Option<Vec<_>>>()?
+            .join("/");
+    }
+    if decoded.contains(['%', '\\', '?', '#']) || decoded.chars().any(char::is_control) {
+        return None;
+    }
+    let mut parts = Vec::new();
+    for part in decoded.split('/') {
+        // Matrix parameters can be removed by the server before route matching.
+        let part = part.split(';').next()?;
+        // Dot segments must be resolved before alias folding: `..` is a real traversal
+        // and must not be mistaken for a dot-suffixed file name.
+        match part {
+            "" | "." => continue,
+            ".." => {
+                parts.pop()?;
+                continue;
+            }
+            _ => {}
+        }
+        // Windows/IIS aliases resolve to the same resource: a trailing dot or space is
+        // ignored by the filesystem, and `::$DATA` names the unnamed data stream of the
+        // file itself. Fold them here so a deny prefix cannot be escaped by aliasing
+        // (AUD-0020), exactly as case variants are folded for the deny check (AUD-0014).
+        parts.push(windows_alias(part));
+    }
+    Some(format!("/{}", parts.join("/")))
+}
+
+/// Reduce a path segment to the resource a Windows/IIS backend would serve.
+fn windows_alias(part: &str) -> String {
+    // `name::$DATA` and `name:$DATA` both address the default data stream of `name`.
+    let part = match part.find(':') {
+        Some(index) if part[index..].eq_ignore_ascii_case("::$DATA") => &part[..index],
+        Some(index) if part[index..].eq_ignore_ascii_case(":$DATA") => &part[..index],
+        _ => part,
+    };
+    // A trailing dot or space is stripped by the Win32 path layer; repeat because
+    // `name. . ` collapses fully.
+    let trimmed = part.trim_end_matches(['.', ' ']);
+    if trimmed.is_empty() {
+        // The whole segment was dots/spaces: treat it as the dot segment rather than
+        // inventing an empty resource.
+        return ".".to_owned();
+    }
+    trimmed.to_owned()
 }
 pub fn sensitive(name: &str, config: &Config) -> bool {
     let key = name.to_ascii_lowercase();
@@ -213,3 +308,6 @@ pub fn identity(path: &str, config: &Config) -> String {
         String::new()
     }
 }
+
+#[cfg(test)]
+mod audit_tests;

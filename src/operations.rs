@@ -937,14 +937,27 @@ pub fn mutate(db: &mut Store, action: &str, value: Value) -> Result<Value, Strin
             {
                 m.last_run = previous.last_run;
                 m.last_task = previous.last_task.clone();
+                // The schedule belongs to the server. Re-saving a monitor to rename,
+                // disable or re-enable it must not push the next run out by a whole
+                // interval, so keep the existing slot unless the cadence changed.
+                if m.next_run == 0 {
+                    m.next_run = if previous.interval_seconds == m.interval_seconds
+                        && previous.window_start == m.window_start
+                        && previous.window_end == m.window_end
+                    {
+                        previous.next_run
+                    } else {
+                        now().saturating_add(m.interval_seconds)
+                    };
+                }
             } else {
                 m.last_run = 0;
                 m.last_task = None;
+                if m.next_run == 0 {
+                    m.next_run = now().saturating_add(m.interval_seconds);
+                }
             }
             m.error = None;
-            if m.next_run == 0 {
-                m.next_run = now().saturating_add(m.interval_seconds);
-            }
             let id = m.id.clone();
             db.workspace.operations.monitors.retain(|x| x.id != id);
             db.workspace.operations.monitors.push(m);

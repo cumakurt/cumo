@@ -25,19 +25,84 @@ const ALLOWED_HEADERS: [&str; 7] = [
 
 /// Key fragments that mark a key/value pair as sensitive. Matching is
 /// case-insensitive and substring-based, as required by the evidence standard.
-const SENSITIVE_KEY_FRAGMENTS: [&str; 12] = [
+const SENSITIVE_KEY_FRAGMENTS: [&str; 74] = [
     "password",
     "passwd",
+    "pwd",
+    "passcode",
     "secret",
     "token",
     "api_key",
+    "api-key",
     "apikey",
     "app_key",
     "private_key",
     "private key",
     "authorization",
+    "credentials",
+    "credential",
     "cookie",
     "connection_string",
+    "session_id",
+    "otp",
+    "pin",
+    "pass",
+    "auth",
+    "jwt",
+    "cvv",
+    "secret_key",
+    "card_number",
+    "aws_access_key_id",
+    "şifresi",
+    // Localised keys. Turkish is the application's second language; a
+    // credential assignment must not survive merely because the key is local.
+    "şifre",
+    "parola",
+    // ASCII transliterations used by terminals, logs and copied table output.
+    "sifre",
+    "sifresi",
+    "passphrase",
+    "idtoken",
+    "secretkey",
+    "anahtar",
+    "parolası",
+    "parolasi",
+    "access_key",
+    "signing_key",
+    "master_key",
+    "encryption_key",
+    "session",
+    "sessionid",
+    "jsessionid",
+    "phpsessid",
+    "totp",
+    "one_time_password",
+    "cvc",
+    "pan",
+    "ssn",
+    "iban",
+    "dsn",
+    "db_password",
+    "consumer_secret",
+    "bearer_token",
+    "csrf_token",
+    "xsrf_token",
+    "access_token",
+    "refresh_token",
+    "id_token",
+    "auth_token",
+    "session_token",
+    "cardnumber",
+    "conn_str",
+    "credit_card",
+    "creditcard",
+    "database_url",
+    "sifreler",
+    "şifreler",
+    "parolalar",
+    "sess",
+    "sessid",
+    "sess_id",
 ];
 
 /// Coarse classification of a candidate body derived from its magic bytes or
@@ -198,8 +263,8 @@ fn strip_userinfo(value: &str) -> String {
 pub(super) fn contains_unredacted_secret(text: &str) -> bool {
     let bytes = text.as_bytes();
     let mut search = 0usize;
-    while let Some((_, match_end)) = find_next_sensitive(bytes, search) {
-        if let Some((value_start, value_end)) = sensitive_value_range(bytes, match_end)
+    while let Some((match_start, match_end)) = find_next_sensitive(bytes, search) {
+        if let Some((value_start, value_end)) = sensitive_value_range(bytes, match_start, match_end)
             && value_end > value_start
         {
             // Control characters are escaped to `\n`/`\t` after redaction, so
@@ -420,36 +485,277 @@ fn build_body_prefix(signature: ContentSignature, body: &[u8]) -> Option<String>
     }
 }
 
-pub(super) fn redact_secrets(text: &str) -> String {
-    let bytes = text.as_bytes();
+/// Mask every PEM private-key block, keeping surrounding prose intact.
+///
+/// A block is a credential regardless of any surrounding key name, so this runs
+/// before the assignment scanner. An unterminated block is masked to the end of
+/// the text rather than left partially visible.
+fn redact_pem_blocks(text: &str) -> String {
+    const BEGIN: &str = "-----BEGIN";
+    const END: &str = "-----END";
+    if !text.contains("PRIVATE KEY-----") && !text.contains("PRIVATE KEY BLOCK-----") {
+        return text.to_owned();
+    }
     let mut out = String::with_capacity(text.len());
     let mut cursor = 0usize;
-    let mut search = 0usize;
-    while let Some((_, match_end)) = find_next_sensitive(bytes, search) {
-        let Some((value_start, value_end)) = sensitive_value_range(bytes, match_end) else {
-            search = match_end;
-            continue;
+    while let Some(rel) = text[cursor..].find(BEGIN) {
+        let begin = cursor + rel;
+        // Only treat armour that names a private key as a credential block.
+        let header_end = text[begin..]
+            .find("-----\n")
+            .or_else(|| text[begin..].find("-----\r\n"))
+            .map(|offset| begin + offset + 5);
+        let Some(header_end) = header_end else {
+            break;
         };
-        if value_end <= value_start {
-            search = match_end;
+        let header = &text[begin..header_end];
+        if !header.contains("PRIVATE KEY") {
+            out.push_str(&text[cursor..header_end]);
+            cursor = header_end;
             continue;
         }
-        out.push_str(&text[cursor..value_start]);
+        out.push_str(&text[cursor..begin]);
         out.push_str(REDACTED);
-        cursor = value_end;
-        search = value_end;
+        let block_end = match text[begin..].find(END) {
+            Some(rel_end) => {
+                let end_marker = begin + rel_end;
+                text[end_marker..]
+                    .find("-----")
+                    .map(|offset| end_marker + offset + 5)
+                    .unwrap_or(text.len())
+            }
+            None => text.len(),
+        };
+        cursor = block_end;
     }
     out.push_str(&text[cursor..]);
     out
 }
 
+pub(super) fn redact_secrets(text: &str) -> String {
+    let text = &redact_pem_blocks(text);
+    let trimmed = text.trim_start();
+    if trimmed.starts_with('{') || trimmed.starts_with('[') {
+        // Decode JSON keys before classifying them and replace the whole value,
+        // including quoted/nested data. A textual quote scan is not a JSON parser.
+        if let Ok(mut value) = serde_json::from_str::<serde_json::Value>(text) {
+            redact_json(&mut value);
+            return serde_json::to_string(&value).unwrap_or_else(|_| REDACTED.into());
+        }
+        // A truncated or malformed object cannot safely establish field boundaries.
+        if text != "[binary body omitted]" {
+            return format!("{REDACTED} (incomplete structured body)");
+        }
+    }
+    let form = !text.contains(['\n', '\r'])
+        && text.split('&').all(|part| {
+            part.split_once('=').is_some_and(|(key, _)| {
+                !key.is_empty()
+                    && key.len() <= 512
+                    && key
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b"_-.%[]+".contains(&b))
+            })
+        });
+    if form {
+        return text
+            .split('&')
+            .map(|part| {
+                let (key, value) = part.split_once('=').unwrap();
+                let decoded = crate::native_http_context::decode(&key.replace('+', " "));
+                let value = if decoded.as_deref().is_none_or(sensitive_key) {
+                    REDACTED.to_owned()
+                } else {
+                    redact_assignments(value)
+                };
+                format!("{key}={value}")
+            })
+            .collect::<Vec<_>>()
+            .join("&");
+    }
+    redact_assignments(text)
+}
+
+/// Trailing segments that turn a credential word into metadata about it
+/// (`password_policy`, `token_count`, `otp_length`). Those name a property, not an
+/// assigned secret, so masking their value destroys evidence.
+const META_SUFFIXES: [&str; 12] = [
+    "policy", "count", "length", "rotation", "hint", "field", "label", "name", "type", "age",
+    "expiry", "reset",
+];
+
+/// Split a key into comparable segments: `_`, `-`, `.` and camelCase boundaries.
+/// `accessToken`, `access-token`, `access_token` and `ACCESS_TOKEN` all become
+/// `["access", "token"]`, so one rule covers every separator style.
+fn key_segments(key: &str) -> Vec<String> {
+    let mut normalised = String::with_capacity(key.len() + 4);
+    let mut previous_lowercase = false;
+    for ch in key.chars() {
+        match ch {
+            '-' | '.' | ' ' => {
+                normalised.push('_');
+                previous_lowercase = false;
+                continue;
+            }
+            _ => {}
+        }
+        // A camelCase boundary needs a lowercase letter before the capital. A run of
+        // capitals (an acronym such as PASSWORD or API) stays one segment.
+        if ch.is_uppercase()
+            && previous_lowercase
+            && !normalised.is_empty()
+            && !normalised.ends_with('_')
+        {
+            normalised.push('_');
+        }
+        previous_lowercase = ch.is_lowercase() || ch.is_ascii_digit();
+        // Unicode lowercasing, not ASCII-only: Turkish `ŞİFRE` must fold to `şifre`.
+        // `to_lowercase` also maps İ to `i` + a combining dot, so combining marks are
+        // stripped below to keep the segments comparable.
+        for folded in ch.to_lowercase() {
+            if !matches!(folded, '\u{0300}'..='\u{036F}') {
+                normalised.push(folded);
+            }
+        }
+    }
+    normalised
+        .split('_')
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+        .collect()
+}
+
+/// True when a key names an assigned credential rather than metadata about one.
+fn key_names_credential(key: &str) -> bool {
+    let segments = key_segments(key);
+    if segments.is_empty() {
+        return false;
+    }
+    let last = segments.last().map(String::as_str).unwrap_or("");
+    if segments.len() > 1 && META_SUFFIXES.contains(&last) {
+        return false;
+    }
+    let joined = segments.join("_");
+    SENSITIVE_KEY_FRAGMENTS.iter().any(|fragment| {
+        // Single-word fragments match a segment; multi-word fragments
+        // (`api_key`, `aws_access_key_id`) match the joined key.
+        segments.iter().any(|segment| segment == fragment)
+            || joined == *fragment
+            || joined.contains(&format!("_{fragment}"))
+            || joined.contains(&format!("{fragment}_"))
+    })
+}
+
+fn sensitive_key(key: &str) -> bool {
+    key_names_credential(key)
+}
+
+fn redact_json(value: &mut serde_json::Value) {
+    match value {
+        serde_json::Value::Object(fields) => {
+            for (key, value) in fields {
+                if sensitive_key(key) {
+                    *value = serde_json::Value::String(REDACTED.into());
+                } else {
+                    redact_json(value);
+                }
+            }
+        }
+        serde_json::Value::Array(values) => values.iter_mut().for_each(redact_json),
+        serde_json::Value::String(text) => *text = redact_assignments(text),
+        _ => {}
+    }
+}
+
+/// Mask credential assignments in free text.
+///
+/// Rather than searching for key fragments inside raw bytes (which cannot match
+/// camelCase compounds like `privateKey` against a multi-word fragment such as
+/// `private_key`), this scans for the general shape `key <sep> value`, extracts
+/// the whole key token, and asks [`key_names_credential`] whether it names a
+/// secret. One rule then covers `access_token`, `access-token`, `accessToken` and
+/// `ACCESS_TOKEN`, and the value shape only matters for prose.
+fn redact_assignments(text: &str) -> String {
+    let bytes = text.as_bytes();
+    let mut out = String::with_capacity(text.len());
+    let mut cursor = 0usize;
+    let mut index = 0usize;
+    while index < bytes.len() {
+        if !is_key_byte(bytes[index]) {
+            index += 1;
+            continue;
+        }
+        // A key token starts here only if the previous byte is not part of a key.
+        if index > 0 && is_key_byte(bytes[index - 1]) {
+            index += 1;
+            continue;
+        }
+        let key_start = index;
+        let mut key_end = index;
+        while key_end < bytes.len() && is_key_byte(bytes[key_end]) {
+            key_end += 1;
+        }
+        let key = &text[key_start..key_end];
+        match sensitive_value_range(bytes, key_start, key_end) {
+            Some((value_start, value_end))
+                if key_names_credential(key) && value_end > value_start =>
+            {
+                out.push_str(&text[cursor..value_start]);
+                out.push_str(REDACTED);
+                cursor = value_end;
+                index = value_end;
+            }
+            _ => index = key_end,
+        }
+    }
+    out.push_str(&text[cursor..]);
+    out
+}
+
+fn is_key_byte(byte: u8) -> bool {
+    // Non-ASCII bytes are part of a UTF-8 key such as `şifre`; the key is validated
+    // as text afterwards.
+    byte.is_ascii_alphanumeric() || byte >= 0x80 || matches!(byte, b'_' | b'-' | b'.')
+}
+
+/// A fragment may only match at the start of a key token. Without this,
+/// "shipping: 12.50" matched the `pin` fragment and masked an unrelated value.
+fn starts_key_token(bytes: &[u8], index: usize) -> bool {
+    if index == 0 {
+        return true;
+    }
+    let previous = bytes[index - 1];
+    let current = bytes.get(index).copied().unwrap_or(b' ');
+    // A camelCase boundary starts a new segment: "accessToken" hides "token" behind
+    // a lowercase letter, and "privateKey" hides "key" behind an e followed by K.
+    if previous.is_ascii_lowercase() && current.is_ascii_uppercase() {
+        return true;
+    }
+    // A hyphen is a key separator (`api-key`), like an underscore.
+    if previous == b'-' || previous == b'_' {
+        return true;
+    }
+    // Otherwise only an alphanumeric predecessor makes the match part of a longer
+    // word ("shipping" hides "pin"). `_`/`-` are key separators, and the whole key
+    // token is validated afterwards, so `client_secret` must still match.
+    !matches!(previous, b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9')
+}
+
 fn find_next_sensitive(bytes: &[u8], from: usize) -> Option<(usize, usize)> {
     let mut best: Option<(usize, usize)> = None;
     for fragment in SENSITIVE_KEY_FRAGMENTS {
-        if let Some(offset) = find_ignore_ascii_case(&bytes[from..], fragment.as_bytes()) {
-            let start = from + offset;
-            if best.is_none_or(|(current, _)| start < current) {
-                best = Some((start, start + fragment.len()));
+        let mut search = from;
+        while let Some(offset) = find_ignore_ascii_case(&bytes[search..], fragment.as_bytes()) {
+            let start = search + offset;
+            if starts_key_token(bytes, start) {
+                if best.is_none_or(|(current, _)| start < current) {
+                    best = Some((start, start + fragment.len()));
+                }
+                break;
+            }
+            search = start + 1;
+            if search >= bytes.len() {
+                break;
             }
         }
     }
@@ -466,15 +772,87 @@ fn find_ignore_ascii_case(haystack: &[u8], needle: &[u8]) -> Option<usize> {
 
 /// Starting right after a matched sensitive key, locates the value range for
 /// common `key=value`, `key: value` and `"key": "value"` forms.
-fn sensitive_value_range(bytes: &[u8], key_end: usize) -> Option<(usize, usize)> {
+/// Bounded first token inside `[from, to)`, skipping leading whitespace.
+fn first_token(bytes: &[u8], from: usize, to: usize) -> (usize, usize) {
+    let mut start = from;
+    while start < to && matches!(bytes[start], b' ' | b'\t') {
+        start += 1;
+    }
+    let mut end = start;
+    while end < to && !matches!(bytes[end], b' ' | b'\t') {
+        end += 1;
+    }
+    (start, end)
+}
+
+fn is_auth_scheme(word: &str) -> bool {
+    matches!(
+        word,
+        "bearer" | "basic" | "digest" | "negotiate" | "token" | "ntlm"
+    )
+}
+
+/// A credential token after an auth scheme: base64/b64url shaped, at least 8 bytes,
+/// with padding only at the end. `realm="example"` is rejected (internal `=` and `"`).
+fn is_base64_token(token: &[u8]) -> bool {
+    if token.len() < 8 || token.iter().any(char_is_quote) {
+        return false;
+    }
+    let mut seen_padding = false;
+    for (index, byte) in token.iter().enumerate() {
+        match byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'+' | b'/' | b'-' | b'_' | b'.' => {
+                if seen_padding {
+                    return false;
+                }
+            }
+            b'=' => {
+                // Padding is only valid at the very end of the token.
+                if index + 2 < token.len() {
+                    return false;
+                }
+                seen_padding = true;
+            }
+            _ => return false,
+        }
+    }
+    true
+}
+
+fn char_is_quote(byte: &u8) -> bool {
+    matches!(*byte, b'"' | b'\'')
+}
+
+fn sensitive_value_range(bytes: &[u8], key_start: usize, key_end: usize) -> Option<(usize, usize)> {
     let mut position = key_end;
+    // A matched fragment is often the head of a compound key (`otp_code: 987654`).
+    // Consume the rest of the key token first, so the separator scan starts at the
+    // real delimiter rather than insisting the fragment is the whole key.
+    while position < bytes.len()
+        && (bytes[position].is_ascii_alphanumeric() || matches!(bytes[position], b'_' | b'-'))
+    {
+        position += 1;
+    }
+    // The whole key token decides, not just the matched fragment: `tokenizer` and
+    // `passwordless` contain a fragment but are not credential keys, and
+    // `password_policy` is metadata.
+    let full_key = std::str::from_utf8(&bytes[key_start..position]).unwrap_or("");
+    if !key_names_credential(full_key) {
+        return None;
+    }
+    let mut skipped_tab = false;
     while position < bytes.len() && matches!(bytes[position], b' ' | b'\t' | b'"' | b'\'') {
+        skipped_tab |= bytes[position] == b'\t';
         position += 1;
     }
     let separator_len = if bytes.get(position..position + 2) == Some(b"=>") {
         2
     } else if matches!(bytes.get(position), Some(b':' | b'=')) {
         1
+    } else if skipped_tab {
+        // Tab-separated key/value pairs appear in copied table output. The tab was
+        // already consumed by the whitespace skip above, so the value starts here.
+        0
     } else {
         return None;
     };
@@ -499,6 +877,54 @@ fn sensitive_value_range(bytes: &[u8], key_end: usize) -> Option<(usize, usize)>
     while value_end > value_start && matches!(bytes[value_end - 1], b' ' | b'\t') {
         value_end -= 1;
     }
+    if value_end == value_start {
+        return None;
+    }
+    // Free-text prose can name a credential without assigning one, e.g.
+    // "Note: the password: policy below". Only mask a value that looks like a
+    // credential rather than an ordinary word: it must carry a digit, a symbol or
+    // be a quoted/long opaque token. A single short alphabetic word is left alone.
+    let value = &bytes[value_start..value_end];
+    let single_token = !value.iter().any(|b| matches!(b, b' ' | b'\t'));
+
+    // An authentication scheme word carries the credential in the token that follows
+    // it ("Authorization: Basic dXNlcjpwYXNz"). This must be decided *before* any
+    // "does the value look secret" heuristic: a base64 token can be entirely
+    // alphabetic, and a challenge parameter ("Basic realm=\"x\"") looks similar but
+    // is not a credential. Getting the order wrong either leaks or destroys evidence.
+    let (first_start, first_end) = first_token(bytes, value_start, value_end);
+    let scheme = std::str::from_utf8(&bytes[first_start..first_end])
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    if is_auth_scheme(&scheme) {
+        let (token_start, token_end) = first_token(bytes, first_end, value_end);
+        if token_start < token_end && is_base64_token(&bytes[token_start..token_end]) {
+            return Some((value_start, token_end));
+        }
+        // A challenge header names the scheme but assigns parameters, not a secret.
+        return None;
+    }
+
+    let looks_like_secret = |slice: &[u8]| {
+        slice.iter().any(|b| b.is_ascii_digit())
+            || slice
+                .iter()
+                .any(|b| !b.is_ascii_alphanumeric() && *b != b' ' && *b != b'\t')
+            || (slice.len() >= 24 && !slice.iter().any(|b| matches!(b, b' ' | b'\t')))
+    };
+
+    if !single_token {
+        // In a sentence, only the first token is the assigned value; the rest is prose
+        // that must survive. "password: hunter2 and then continue" keeps its tail.
+        if looks_like_secret(&bytes[first_start..first_end]) {
+            return Some((value_start, first_end));
+        }
+        return None;
+    }
+    // A matched credential key with a single-token value is an assignment: mask it
+    // whatever shape the value has. A base64 credential can be all alphabetic
+    // (`dXNlcjpwYXNz`), so a shape test here would leak exactly the labelled case
+    // that a secret scanner must catch. Prose is handled by the multi-token branch.
     Some((value_start, value_end))
 }
 
@@ -714,6 +1140,171 @@ mod tests {
             Some(PREFIX_CAP)
         );
         assert_eq!(evidence.body_sha256.len(), 64);
+    }
+
+    #[test]
+    fn abbreviated_and_localised_credential_keys_are_redacted() {
+        // AUD-0004 follow-up: the independent verifier found labelled credential
+        // assignments that the twelve original fragments did not cover.
+        for body in [
+            "pwd=hunter2",
+            "passcode=1234",
+            "pin=4321",
+            "otp=987654",
+            "session_id=abc123",
+            "credentials=user:pass",
+            "api-key=sk-live-1",
+            "auth_token=xyz",
+        ] {
+            let redacted = redact_secrets(body);
+            assert!(
+                !redacted.contains("hunter2")
+                    && !redacted.contains("1234")
+                    && !redacted.contains("4321")
+                    && !redacted.contains("987654")
+                    && !redacted.contains("abc123")
+                    && !redacted.contains("user:pass")
+                    && !redacted.contains("sk-live-1")
+                    && !redacted.contains("xyz"),
+                "credential value survived redaction for {body}: {redacted}"
+            );
+            assert!(redacted.contains(REDACTED), "{body} -> {redacted}");
+        }
+        // A bearer token in prose (no key= separator) must also be masked.
+        let bearer = redact_secrets("Authorization: Bearer abc123def456");
+        assert!(!bearer.contains("abc123def456"), "{bearer}");
+
+        // Turkish credential key used by localised applications.
+        let turkish = redact_secrets("şifre=hunter2");
+        assert!(!turkish.contains("hunter2"), "{turkish}");
+
+        // Tab-separated key/value pairs are still assignments.
+        let tabbed = redact_secrets("user\tbob\npassword\thunter2");
+        assert!(!tabbed.contains("hunter2"), "{tabbed}");
+
+        // Positive control: ordinary text and unrelated keys must survive.
+        for body in ["user=bob&page=2", "quantity=3&total=99.50"] {
+            let kept = redact_secrets(body);
+            assert_eq!(
+                kept, body,
+                "ordinary evidence was altered: {body} -> {kept}"
+            );
+        }
+        // Prose that only names a credential concept without an assignment must
+        // not lose its meaning.
+        let prose = "The report mentions a password policy but shows no value.";
+        assert_eq!(redact_secrets(prose), prose);
+    }
+
+    #[test]
+    fn compound_keys_and_prose_are_handled_without_destroying_evidence() {
+        // AUD-0004 re-verification: the credential word is often not the last key
+        // segment, and free-text prose must not be over-redacted.
+        for body in [
+            "pass=hunter2",
+            "auth=Basic-x",
+            "jwt=eyJhbGciOi",
+            "cvv=123",
+            "secret_key=sk-9",
+            "card_number=4111111111111111",
+            "aws_access_key_id=AKIA1234",
+            "otp_code: 987654",
+            "sifre=hunter2",
+            "şifresi=hunter2",
+        ] {
+            let redacted = redact_secrets(body);
+            assert!(
+                redacted.contains(REDACTED),
+                "compound/abbreviated key not redacted: {body} -> {redacted}"
+            );
+            for leaked in [
+                "hunter2",
+                "Basic-x",
+                "eyJhbGciOi",
+                "123",
+                "sk-9",
+                "4111",
+                "AKIA1234",
+                "987654",
+            ] {
+                assert!(
+                    !redacted.contains(leaked) || !body.contains(leaked),
+                    "value {leaked} survived in {body} -> {redacted}"
+                );
+            }
+        }
+
+        // Prose that names a credential without assigning a value-like token must keep
+        // its meaning; only a value that looks like a credential may be masked.
+        for prose in [
+            "Note: the password: policy below",
+            "The token: rotation guide is in the appendix",
+        ] {
+            assert_eq!(redact_secrets(prose), prose, "over-redacted prose: {prose}");
+        }
+
+        // A real assignment still redacts, including in a sentence.
+        let assigned = redact_secrets("password: hunter2 and then continue");
+        assert!(!assigned.contains("hunter2"), "{assigned}");
+        assert!(
+            assigned.contains("and then continue"),
+            "tail destroyed: {assigned}"
+        );
+    }
+
+    #[test]
+    fn auth_schemes_and_pem_blocks_are_masked_without_corrupting_challenges() {
+        // AUD-0004 third verification: a digit-free base64 credential after an auth
+        // scheme was left verbatim because the scheme branch sat behind the
+        // "looks like a secret" gate.
+        for body in [
+            "Authorization: Basic dXNlcjpwYXNz",
+            "Authorization: Bearer abcdefghij",
+            "auth: Basic YWJjZGVm",
+            "Proxy-Authorization: Bearer eyJhbGciOiJIUzI1NiJ9",
+        ] {
+            let redacted = redact_secrets(body);
+            for leaked in [
+                "dXNlcjpwYXNz",
+                "abcdefghij",
+                "YWJjZGVm",
+                "eyJhbGciOiJIUzI1NiJ9",
+            ] {
+                assert!(
+                    !redacted.contains(leaked),
+                    "auth token {leaked} survived: {body} -> {redacted}"
+                );
+            }
+            assert!(redacted.contains(REDACTED), "{body} -> {redacted}");
+        }
+
+        // Inline PEM blocks are credentials even when preceded by prose.
+        let pem = "key follows: -----BEGIN RSA PRIVATE KEY-----\nMIIEowIBAAKCAQEA\n-----END RSA PRIVATE KEY-----";
+        let redacted_pem = redact_secrets(pem);
+        assert!(!redacted_pem.contains("MIIEowIBAAKCAQEA"), "{redacted_pem}");
+        assert!(
+            redacted_pem.contains("key follows:"),
+            "prose lost: {redacted_pem}"
+        );
+
+        // A challenge header names a scheme but carries no credential; the parameter
+        // must survive so response evidence is not destroyed.
+        for challenge in [
+            "WWW-Authenticate: Basic realm=\"example\"",
+            "WWW-Authenticate: Digest realm=\"r\", qop=\"auth\"",
+            "Proxy-Authenticate: Basic realm=\"corp\"",
+        ] {
+            assert_eq!(
+                redact_secrets(challenge),
+                challenge,
+                "challenge corrupted: {challenge}"
+            );
+        }
+
+        // A digit-free alphabetic passphrase IS masked: a matched credential key with
+        // a single-token value is an assignment, whatever the value looks like. This
+        // used to be a documented limit and was closed by the key-space sweep.
+        assert!(!redact_secrets("pass: letmein").contains("letmein"));
     }
 
     #[test]

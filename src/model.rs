@@ -702,6 +702,30 @@ pub struct Workspace {
     pub epss_scores: BTreeMap<String, crate::epss::EpssEntry>,
     #[serde(default)]
     pub epss_imported_at: Option<u64>,
+    /// Records that failed load-time validation and were set aside so the rest of
+    /// the workspace can open. Nothing is silently deleted: each entry names what
+    /// was dropped, why, and keeps a bounded copy of the rejected payload so it can
+    /// be inspected or recovered by hand. See `AUD-0021`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub quarantine: Vec<QuarantineEntry>,
+}
+
+/// One load-time rejection, kept visible instead of aborting startup.
+#[derive(Clone, Default, Debug, Serialize, Deserialize)]
+#[serde(default)]
+pub struct QuarantineEntry {
+    /// Unix seconds when the record was set aside.
+    pub at: u64,
+    /// Owning task id, when the record belonged to a task.
+    pub task_id: String,
+    /// Human-readable location: `host:port` for service-scoped records.
+    pub location: String,
+    /// What was rejected: `web_scan_report`, `desktop_capture`, `task`, ...
+    pub kind: String,
+    /// The validation error that caused the rejection.
+    pub reason: String,
+    /// Bounded JSON copy of the rejected value (max 64 KiB) for manual recovery.
+    pub payload: String,
 }
 
 #[derive(Deserialize)]

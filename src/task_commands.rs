@@ -262,6 +262,10 @@ mod tests {
             "the narrow commit must persist the same event as the full path"
         );
         assert_eq!(fixture.persisted_task("event-task").status, "paused");
+        assert_eq!(persisted.events[0].message, "Task pause: event-task");
+        let log = persisted.task_logs.get("event-task").unwrap();
+        assert_eq!(log.total, 1);
+        assert_eq!(log.events.back().unwrap().message, "Task pause: event-task");
     }
 
     #[test]
@@ -531,10 +535,23 @@ mod tests {
         let assets = serde_json::to_value(&fixture.task("running").assets).unwrap();
         let findings = serde_json::to_value(&fixture.task("running").findings).unwrap();
 
+        for _ in 0..crate::task_log::LIMIT + 1 {
+            fixture.store().event("Task running: prior event".into());
+        }
+        let events = serde_json::to_value(&fixture.store().workspace.events).unwrap();
+        let logs = serde_json::to_value(&fixture.store().workspace.task_logs).unwrap();
         fixture.store().pause_persistence().unwrap();
         let error = apply(fixture.store(), "running", "stop").unwrap_err();
         fixture.store().resume_persistence();
         assert_eq!(error, "Workspace persistence is temporarily unavailable");
+        assert_eq!(
+            serde_json::to_value(&fixture.store().workspace.events).unwrap(),
+            events
+        );
+        assert_eq!(
+            serde_json::to_value(&fixture.store().workspace.task_logs).unwrap(),
+            logs
+        );
 
         let task = fixture.task("running");
         assert_eq!(serde_json::to_value(task).unwrap(), before);

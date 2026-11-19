@@ -17,7 +17,31 @@ const reports=[{id:'quality-ad',created_at:100,scope:'192.0.2.10',domains:['exam
  await page.locator('#ad-user').fill('synthetic-reader');await page.locator('#ad-password').fill('temporary-fixture-value');await page.getByRole('heading',{name:'Scan tasks',exact:true}).click();
  await page.evaluate(()=>render());assert.equal(await page.locator('#ad-controllers').inputValue(),'192.0.2.10 dc.example.test');assert.equal(await page.locator('#ad-password').inputValue(),'temporary-fixture-value');assert(await page.locator('#ad-password').isVisible());
  assert(!await page.evaluate(()=>JSON.stringify(localStorage).includes('temporary-fixture-value')));
- await page.evaluate(async()=>{const original=api,pending=[];api=path=>path.startsWith('/api/state')?new Promise(resolve=>pending.push(resolve)):original(path);try{const older=refresh(false),newer=refresh(false);const next=JSON.parse(JSON.stringify(state));next.events=[{message:'newest-refresh'}];pending[1](next);await newer;pending[0]({...next,events:[{message:'stale-refresh'}]});await older;if(state.events[0].message!=='newest-refresh')throw Error('Stale response replaced current state');if(refreshInFlight!==0)throw Error('Refresh counter leaked');}finally{api=original;}});
+ await page.evaluate(async()=>{const original=api,pending=[];api=path=>path.startsWith('/api/state')?new Promise(resolve=>pending.push(resolve)):original(path);try{// refresh() first probes /api/state/revision to avoid full snapshots; this test
+// orders two FULL snapshot responses, so force the refresh to skip the probe.
+const older=refresh(false,true),newer=refresh(false,true);const next=JSON.parse(JSON.stringify(state));next.events=[{message:'newest-refresh'}];pending[1](next);await newer;pending[0]({...next,events:[{message:'stale-refresh'}]});await older;if(state.events[0].message!=='newest-refresh')throw Error('Stale response replaced current state');if(refreshInFlight!==0)throw Error('Refresh counter leaked');}finally{api=original;}});
+ const revisionPolling=await page.evaluate(async()=>{
+  const original={api,state,page,render,refreshOperations,refreshAssurance,refreshAd};
+  const calls={snapshots:0,operations:0,assurance:0,ad:0};
+  try{
+   state={...state,revision:17,vulnerability_intel_status:{mirror:{running:false,phase:'ready'}},nuclei_status:{update:{running:false,phase:'ready',error:null,log:[],last_success:100}}};
+   const runtime={nvd:state.vulnerability_intel_status.mirror,nuclei:{...state.nuclei_status.update,last_success:null}};
+   api=async path=>{
+    if(path==='/api/state/revision')return {revision:17,runtime};
+    calls.snapshots++;return {...state,vulnerability_intel_status:{mirror:runtime.nvd},nuclei_status:{update:runtime.nuclei}};
+   };
+   render=()=>{};refreshOperations=()=>calls.operations++;refreshAssurance=()=>calls.assurance++;refreshAd=()=>calls.ad++;
+   page='overview';await refresh();page='assurance';await refresh();page='tasks';await refresh();
+   const idleSnapshots=calls.snapshots;
+   runtime.nvd={running:true,phase:'downloading'};await refresh();
+   const nvdObserved=state.vulnerability_intel_status.mirror.phase;
+   runtime.nuclei={...runtime.nuclei,running:true,phase:'Updating templates'};await refresh();
+   const nucleiObserved=state.nuclei_status.update.running;
+   await refresh();
+   return {idleSnapshots,snapshots:calls.snapshots,operations:calls.operations,assurance:calls.assurance,ad:calls.ad,nvdObserved,nucleiObserved};
+  }finally{({api,state,page,render,refreshOperations,refreshAssurance,refreshAd}=original);}
+ });
+ assert.deepEqual(revisionPolling,{idleSnapshots:0,snapshots:2,operations:1,assurance:1,ad:4,nvdObserved:'downloading',nucleiObserved:true});
  await page.getByRole('button',{name:'Analyze AD findings',exact:true}).click();await page.getByRole('heading',{name:'AD findings analysis',exact:true}).waitFor();
  await page.locator('.ad-finding>summary').click();await page.evaluate(()=>render());assert.equal(await page.locator('.ad-finding').getAttribute('open'),'');
  await page.getByLabel('AD control status',{exact:true}).focus();await page.getByLabel('AD control status',{exact:true}).selectOption('risk_indicator');assert.equal(await page.evaluate(()=>document.activeElement.dataset.adAnalysisFilter),'status');

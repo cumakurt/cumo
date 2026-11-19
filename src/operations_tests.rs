@@ -413,6 +413,45 @@ fn editing_monitor_keeps_last_run_history() {
 }
 
 #[test]
+fn resaving_a_monitor_keeps_its_schedule_unless_the_cadence_changes() {
+    let mut f = Fixture::new();
+    let db = f.db();
+    let source = db.workspace.tasks[0].id.clone();
+    let result = mutate(
+        db,
+        "monitor",
+        json!({"name":"Scheduled","source_task":source,"enabled":true,"interval_seconds":900,"next_run":5_000}),
+    )
+    .unwrap();
+    let id = result["id"].clone();
+    assert_eq!(db.workspace.operations.monitors[0].next_run, 5_000);
+
+    // Renaming or toggling must not push the run out by a whole interval.
+    mutate(
+        db,
+        "monitor",
+        json!({"id":id,"name":"Renamed","source_task":source,"enabled":false,"interval_seconds":900}),
+    )
+    .unwrap();
+    assert_eq!(
+        db.workspace.operations.monitors[0].next_run, 5_000,
+        "re-saving without a cadence change must keep the scheduled slot"
+    );
+
+    // A changed cadence does reschedule, because the old slot no longer matches.
+    mutate(
+        db,
+        "monitor",
+        json!({"id":id,"name":"Rescheduled","source_task":source,"enabled":true,"interval_seconds":1800}),
+    )
+    .unwrap();
+    assert_ne!(
+        db.workspace.operations.monitors[0].next_run, 5_000,
+        "a changed interval must compute a new slot"
+    );
+}
+
+#[test]
 fn restore_disables_detection_and_ad_followups_and_rejects_invalid_new_state() {
     let mut f = Fixture::new();
     let db = f.db();

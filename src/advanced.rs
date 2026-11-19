@@ -316,6 +316,14 @@ pub fn ports(options: &Options) -> Result<Vec<u16>, String> {
     }
     Ok(ports.into_iter().collect())
 }
+/// Remove provider credentials from an operator-facing serialized options object.
+/// Keep the live Options and persistence representation intact for running jobs.
+pub(crate) fn redact_export_secrets(value: &mut serde_json::Value) {
+    if let Some(secret) = value.get_mut("external_service_api_key") {
+        *secret = serde_json::Value::String(String::new());
+    }
+}
+
 fn validate_identity_candidates(candidates: &[String]) -> Result<(), String> {
     let mut unique = std::collections::BTreeSet::new();
     if candidates.len() > 8

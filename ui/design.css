@@ -526,7 +526,7 @@ main:focus {
 .workspace-label select {
   width: 100%;
   margin-top: 3px;
-  padding: 4px 6px;
+  padding: 4px 24px 4px 6px;
   border: 1px solid var(--sidebar-line);
   border-radius: 4px;
   background: var(--sidebar);
@@ -1085,6 +1085,36 @@ html[data-theme=dark] .button.primary {
   display: none;
 }
 
+/* A collapsible panel whose summary looks like a static heading hides its
+   content. The chevron states that the row opens, and the hover tint confirms
+   it is interactive. It sits in the trailing corner so existing header
+   children keep their alignment. */
+.panel > summary.panel-header::after {
+  content: "";
+  flex: none;
+  width: 8px;
+  height: 8px;
+  margin-left: auto;
+  border-right: 2px solid var(--muted);
+  border-bottom: 2px solid var(--muted);
+  transform: rotate(45deg);
+  transition: transform 0.15s ease;
+}
+
+.panel > summary.panel-header:hover {
+  color: var(--text);
+  background: color-mix(in srgb, var(--soft) 40%, var(--surface));
+}
+
+.panel[open] > summary.panel-header::after {
+  transform: rotate(225deg);
+}
+
+.panel > summary.panel-header:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+
 /* ---------------------------------------------------------------- toolbar */
 
 .toolbar {
@@ -1116,6 +1146,10 @@ html[data-theme=dark] .button.primary {
   max-width: 260px;
   padding: 6px 9px;
   font-size: var(--t-small);
+}
+
+.toolbar select {
+  padding-right: 30px;
 }
 
 /* ----------------------------------------------------------------- tables */
@@ -1395,11 +1429,15 @@ textarea {
   font-size: var(--t-small);
 }
 
+/* The caret is painted inside the control, so every select rule must reserve
+   space for it. Compact variants below repeat the right padding; a shorthand
+   `padding` there would otherwise override this value and let the arrow cover
+   the last character of long option labels. */
 select {
-  padding-right: 26px;
+  padding-right: 30px;
   appearance: none;
   background-image: linear-gradient(45deg, transparent 50%, var(--muted) 50%), linear-gradient(135deg, var(--muted) 50%, transparent 50%);
-  background-position: calc(100% - 13px) calc(50% + 1px), calc(100% - 9px) calc(50% + 1px);
+  background-position: calc(100% - 15px) calc(50% + 1px), calc(100% - 11px) calc(50% + 1px);
   background-size: 4px 4px, 4px 4px;
   background-repeat: no-repeat;
 }
@@ -1592,6 +1630,13 @@ input[type=range] {
   margin: var(--s2) 0 0;
   color: var(--red);
   font-size: var(--t-meta);
+}
+
+.input-invalid,
+.field input.input-invalid,
+.field textarea.input-invalid {
+  border-color: var(--red);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--red) 16%, transparent);
 }
 
 .progress {
@@ -2608,12 +2653,59 @@ html[data-focus="1"] #toast {
     grid-template-columns: minmax(0, 1fr);
   }
 
+  /* The rail keeps 232px, so the topbar has roughly 500px of content. The
+     breadcrumb previously could not shrink, which pushed the search field over
+     it. Let the crumb truncate and the field give up width instead of dropping
+     the global search entirely. */
+  .breadcrumb {
+    min-width: 0;
+    flex: 0 1 auto;
+    overflow: hidden;
+  }
 
+  .top-actions {
+    flex: none;
+  }
+
+  .search-wrap {
+    min-width: 0;
+  }
+
+  .search-wrap input {
+    width: 104px;
+  }
+
+  .search-wrap kbd {
+    display: none;
+  }
+
+  .local-pill {
+    display: none;
+  }
+
+  /* A heading and its action group stop sharing one row before the title is
+     forced to wrap into three lines. */
+  .page-heading {
+    flex-wrap: wrap;
+  }
+
+  .page-heading > .actions {
+    width: 100%;
+    margin-top: var(--s3);
+    justify-content: flex-start;
+  }
 }
 
 @media (max-width: 900px) {
   .stats {
     grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  /* Below 900px the rail still occupies 232px, so the crumb, two toolbar
+     buttons and a search field do not fit at once. Every view repeats its own
+     search under the page heading, so the global field is dropped here. */
+  .search-wrap {
+    display: none;
   }
 
   .stat:nth-child(3) {
@@ -2809,17 +2901,27 @@ html[data-focus="1"] #toast {
 }
 
 @media (max-width: 440px) {
+  /* Two columns keep the four workspace counters readable without turning a
+     narrow screen into four full-width cards and a long scroll. */
   .stats {
-    grid-template-columns: minmax(0, 1fr);
+    grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 
   .stat {
-    border-left: 0;
+    border-left: 1px solid var(--line-soft);
     border-top: 1px solid var(--line-soft);
   }
 
-  .stat:first-child {
+  .stat:nth-child(odd) {
+    border-left: 0;
+  }
+
+  .stat:nth-child(-n + 2) {
     border-top: 0;
+  }
+
+  .stat strong {
+    font-size: 22px;
   }
 
   .page-heading h1 {

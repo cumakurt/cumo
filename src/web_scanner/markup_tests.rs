@@ -22,6 +22,9 @@ enum Mode {
     ReflectAll,
     OneMarkup,
     BudgetLinks,
+    /// Echoes the probe value and adds a per-request counter so the matched
+    /// baseline/control pair is genuinely unstable.
+    Unstable,
 }
 
 struct Server {
@@ -102,6 +105,10 @@ impl Server {
                         }
                     }
                     Mode::ReflectAll => format!("<html>seen:{value}</html>"),
+                    Mode::Unstable => format!(
+                        "<html>seen:{value} serial:{}</html>",
+                        count.load(Ordering::SeqCst)
+                    ),
                     Mode::OneMarkup => {
                         if payload {
                             payload_seen += 1;
@@ -306,7 +313,7 @@ fn stable_responses_without_the_marker_are_not_reflected() {
 
 #[test]
 fn unstable_baseline_and_control_never_confirm() {
-    let report = run_fixture(Mode::ReflectAll, "/search?q=seed", &config(1, 12));
+    let report = run_fixture(Mode::Unstable, "/search?q=seed", &config(1, 12));
     report.validate().unwrap();
     let markup = report.markup.as_ref().unwrap();
     assert_eq!(markup.confirmed, 0);
@@ -317,6 +324,25 @@ fn unstable_baseline_and_control_never_confirm() {
         row.baseline.as_ref().unwrap().body_hash,
         row.control.as_ref().unwrap().body_hash
     );
+}
+
+#[test]
+fn an_echoed_marker_keeps_the_control_pair_comparable() {
+    // A page that prints back whatever value it received must not be treated as
+    // an unstable baseline: the pair has to stay comparable so the reflection
+    // itself is assessed.
+    let report = run_fixture(Mode::ReflectAll, "/search?q=seed", &config(1, 12));
+    report.validate().unwrap();
+    let row = &report.markup.as_ref().unwrap().rows[0];
+    assert_eq!(
+        row.baseline.as_ref().unwrap().body_hash,
+        row.control.as_ref().unwrap().body_hash
+    );
+    // The echoed value is reflected in element text, so the matched pair now
+    // reaches the same confirmation the engine gives a stable reflecting page.
+    assert_eq!(row.outcome, Outcome::ReflectedMarkup);
+    assert_eq!(row.confidence, Confidence::Confirmed);
+    assert_eq!(report.markup.as_ref().unwrap().confirmed, 1);
 }
 
 #[test]

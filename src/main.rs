@@ -9,6 +9,7 @@ mod applicability;
 mod assurance;
 #[cfg(test)]
 mod assurance_tests;
+mod audit_chain;
 mod auth;
 mod auth_attempt;
 mod auxiliary_discovery;
@@ -470,6 +471,7 @@ mod vuln_intel;
 mod vulnerability;
 mod web;
 mod web_assessment;
+mod web_coverage;
 mod web_findings;
 mod web_scanner;
 mod web_sessions;
@@ -770,17 +772,31 @@ fn run() -> Result<(), String> {
     Ok(())
 }
 
+fn attachment_header(mime: &str, filename: &str, length: usize) -> String {
+    // Header parameters cannot contain quotes or line breaks. Current callers
+    // pass constants or validated IDs, but keeping the sink safe means a future
+    // caller cannot turn a filename into response-splitting input.
+    let safe_filename: String = filename
+        .chars()
+        .filter(|character| !matches!(character, '"' | '\\' | '\r' | '\n'))
+        .collect();
+    let safe_filename = if safe_filename.is_empty() {
+        "download"
+    } else {
+        &safe_filename
+    };
+    format!(
+        "HTTP/1.1 200 OK\r\nContent-Type: {mime}\r\nContent-Length: {length}\r\nContent-Disposition: attachment; filename=\"{safe_filename}\"\r\nConnection: close\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\n\r\n"
+    )
+}
+
 fn respond_attachment(
     stream: &mut TcpStream,
     mime: &str,
     filename: &str,
     body: &[u8],
 ) -> std::io::Result<()> {
-    write!(
-        stream,
-        "HTTP/1.1 200 OK\r\nContent-Type: {mime}\r\nContent-Length: {}\r\nContent-Disposition: attachment; filename=\"{filename}\"\r\nConnection: close\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\n\r\n",
-        body.len()
-    )?;
+    stream.write_all(attachment_header(mime, filename, body.len()).as_bytes())?;
     stream.write_all(body)
 }
 
@@ -883,6 +899,22 @@ fn serve(
         .map(|(k, v)| (k.to_ascii_lowercase(), v.trim()))
         .collect();
     let field = |name: &str| fields.iter().find(|(k, _)| k == name).map(|(_, v)| *v);
+    // Compare the session token without an early exit so a local observer cannot
+    // learn the prefix through response timing.
+    let valid_token = |candidate: Option<&str>| {
+        let Some(candidate) = candidate else {
+            return false;
+        };
+        let (a, b) = (candidate.as_bytes(), token.as_bytes());
+        if a.len() != b.len() {
+            return false;
+        }
+        let mut difference = 0u8;
+        for (left, right) in a.iter().zip(b) {
+            difference |= left ^ right;
+        }
+        difference == 0
+    };
     if field("host") != Some(host)
         || field("origin").is_some_and(|o| o != format!("http://{host}"))
         || field("sec-fetch-site") == Some("cross-site")
@@ -915,7 +947,7 @@ fn serve(
         }
     };
     if method == "POST"
-        && (field("x-cumo-token") != Some(token)
+        && (!valid_token(field("x-cumo-token"))
             || !field("content-type")
                 .unwrap_or("")
                 .starts_with("application/json"))
@@ -932,7 +964,7 @@ fn serve(
     if method == "GET"
         && path_for_auth.starts_with("/api/dictionaries/")
         && path_for_auth != "/api/dictionaries/"
-        && field("x-cumo-token") != Some(token)
+        && !valid_token(field("x-cumo-token"))
     {
         return respond(
             stream,
@@ -962,9 +994,7 @@ fn serve(
         });
     let workspace_header = field("x-cumo-workspace").or(workspace_query);
     let path_base = path.split_once('?').map(|(base, _)| base).unwrap_or(path);
-    if method == "GET"
-        && (path_base.starts_with("/api/report.html") || path_base.starts_with("/api/report.pdf"))
-    {
+    if method == "GET" && (path_base == "/api/report.html" || path_base == "/api/report.pdf") {
         stream.set_write_timeout(Some(Duration::from_secs(180)))?;
         let _slot = match LongJobSlot::acquire() {
             Ok(slot) => slot,
@@ -1091,4 +1121,37 @@ fn parse_loopback_address(value: &str) -> Result<std::net::IpAddr, String> {
         return Err("Bind address must be a loopback IP address".into());
     }
     Ok(address)
+}
+
+#[cfg(test)]
+mod curl_config_tests;
+
+#[cfg(test)]
+mod attachment_header_tests {
+    use super::attachment_header;
+
+    #[test]
+    fn header_parameters_cannot_inject_response_headers() {
+        let header = attachment_header(
+            "application/octet-stream",
+            "report\r\nSet-Cookie: injected=\"x\"",
+            4,
+        );
+        let disposition = header
+            .lines()
+            .find(|line| line.starts_with("Content-Disposition:"))
+            .expect("attachment header must carry the disposition");
+        assert_eq!(
+            disposition,
+            "Content-Disposition: attachment; filename=\"reportSet-Cookie: injected=x\""
+        );
+        assert!(!header.contains("\r\nSet-Cookie"));
+        assert!(header.contains("Content-Length: 4"));
+    }
+
+    #[test]
+    fn empty_filename_falls_back_to_a_stable_name() {
+        let header = attachment_header("text/plain", "\r\n", 0);
+        assert!(header.contains("filename=\"download\""));
+    }
 }

@@ -96,7 +96,10 @@ impl Server {
                 };
                 let body = match mode {
                     Mode::EchoOnly if payload => format!("<html>seen:{value}</html>"),
-                    Mode::Unstable => format!("<html>seen:{value}</html>"),
+                    Mode::Unstable => format!(
+                        "<html>seen:{value} serial:{}</html>",
+                        count.load(Ordering::SeqCst)
+                    ),
                     Mode::BudgetLinks => {
                         if path.starts_with("/redirect/c") {
                             "<html>leaf</html>".into()

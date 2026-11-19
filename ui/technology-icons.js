@@ -43,6 +43,42 @@ const protocolGlyphs={
  server:'<rect x="3" y="3" width="18" height="7" rx="1.5"/><rect x="3" y="14" width="18" height="7" rx="1.5"/><path d="M7 6.5h.01M7 17.5h.01M12 6.5h5M12 17.5h5"/>',
  unknown:'<rect x="3" y="3" width="18" height="18" rx="3"/><path d="M7 8h10M7 12h10M7 16h6"/>',
 };
+// Protocol graphics describe observed service labels; they never infer a vendor.
+const serviceGlyphs={
+ http:protocolGlyphs.web,
+ https:'<circle cx="10" cy="10" r="7"/><path d="M3 10h14M10 3a15 15 0 0 0 0 14M10 3a15 15 0 0 1 0 11"/><rect x="14" y="15" width="8" height="7" rx="1.5"/><path d="M16 15v-2a2 2 0 0 1 4 0v2"/>',
+ ssh:'<rect x="2" y="3" width="20" height="15" rx="2"/><path d="m5 8 3 3-3 3m6 0h3"/><circle cx="17" cy="19" r="3"/><path d="M14 19H9m2 0v3"/>',
+ telnet:'<rect x="2" y="4" width="20" height="16" rx="2"/><path d="m5 9 3 3-3 3m7-6h7m-7 4h5m-5 4h3"/>',
+ rdp:'<rect x="2" y="3" width="20" height="14" rx="2"/><path d="M8 21h8m-4-4v4m1-13 7 4-4 1-1 4z"/>',
+ vnc:'<rect x="2" y="3" width="20" height="14" rx="2"/><path d="M8 21h8m-4-4v4M5 10s3-4 7-4 7 4 7 4-3 4-7 4-7-4-7-4z"/><circle cx="12" cy="10" r="1.5"/>',
+ ftp:'<path d="M2 7V4h7l3 3h10v13H2zM6 12h11m-3-3 3 3-3 3M17 17H6m3-3-3 3 3 3"/>',
+ sftp:'<path d="M2 7V4h7l3 3h10v13H2z"/><rect x="8" y="12" width="8" height="7" rx="1"/><path d="M10 12v-2a2 2 0 0 1 4 0v2"/>',
+ smb:'<path d="M2 7V4h7l3 3h10v11H2zM12 18v3M6 21h12"/><path d="M6 11h4v4H6zm8 0h4v4h-4z"/>',
+ nfs:'<path d="M2 7V4h7l3 3h10v13H2zM7 14h10m-3-3 3 3-3 3"/>',
+ dns:'<circle cx="6" cy="6" r="3"/><circle cx="18" cy="6" r="3"/><circle cx="12" cy="19" r="3"/><path d="M9 6h6M7 9l4 7m6-7-4 7"/>',
+ snmp:'<rect x="3" y="3" width="18" height="18" rx="3"/><path d="M6 13h3l2-6 3 10 2-4h2"/>',
+ smtp:'<rect x="2" y="5" width="17" height="14" rx="2"/><path d="m2 6 8 6 9-6m-4 14h7m-3-3 3 3-3 3"/>',
+ imap:'<rect x="3" y="3" width="18" height="18" rx="2"/><path d="M7 7h10M7 11h10m-5 3v5m-3-2 3 2 3-2"/>',
+ pop3:'<path d="M3 13h5l2 4h4l2-4h5v8H3zM12 2v10m-4-4 4 4 4-4"/>',
+ ldap:protocolGlyphs.directory,
+ kerberos:'<path d="M12 2 3 6v6c0 6 9 10 9 10s9-4 9-10V6z"/><circle cx="12" cy="10" r="2"/><path d="M12 12v6m0-2h3"/>',
+ mqtt:'<circle cx="5" cy="18" r="2"/><path d="M3 11a10 10 0 0 1 10 10M3 4a17 17 0 0 1 17 17"/>',
+ amqp:'<circle cx="4" cy="12" r="2"/><circle cx="20" cy="5" r="2"/><circle cx="20" cy="19" r="2"/><path d="M6 12h5m0 0 7-7m-7 7 7 7"/>',
+ kafka:'<circle cx="10" cy="12" r="4"/><circle cx="10" cy="3" r="2"/><circle cx="10" cy="21" r="2"/><circle cx="20" cy="7" r="2"/><circle cx="20" cy="17" r="2"/><path d="M10 5v3m0 8v3m4-9 4-2m-4 6 4 2"/>',
+ ntp:protocolGlyphs.clock,
+ rtsp:protocolGlyphs.camera,
+ ipp:protocolGlyphs.printer,
+ tls:protocolGlyphs.lock,
+};
+function serviceGlyph(service,family){
+ if(serviceGlyphs[service])return serviceGlyphs[service];
+ const glyph=protocolGlyphs[family]||protocolGlyphs.unknown;
+ if(service==='unknown')return glyph;
+ const label=String(service).replace(/[^a-z0-9]/gi,'').slice(0,3).toUpperCase();
+ // The short service tag is drawn below and to the right of the glyph; the glyph is
+ // scaled down enough that the caption never overlaps the icon strokes.
+ return `<g transform="translate(0 -1) scale(.68)">${glyph}</g><text x="22" y="23" text-anchor="end" stroke="none" fill="currentColor" font-size="7" font-weight="700">${esc(label)}</text>`;
+}
 const protocolGroups={
  web:['http','https','http proxy','http-alt','http alternate','http/https','web','www','ws','wss'],terminal:['ssh','telnet','rlogin','rsh','ssh2'],database:['mysql','mariadb','postgres','postgresql','redis','mongodb','mssql','sql','elasticsearch','memcached','oracle','cassandra','couchdb'],mail:['smtp','smtps','submission','pop3','pop3s','imap','imaps'],directory:['ldap','ldaps','kerberos','active directory'],files:['ftp','ftps','sftp','smb','smb2','cifs','nfs','rpcbind','rsync','afp','tftp'],remote:['rdp','vnc','x11','remote desktop'],dns:['dns','domain','mdns','llmnr','netbios'],network:['snmp','ssdp','upnp','bgp','ospf','dhcp','icmp','icmpv6','modbus','bacnet','s7comm','dnp3','ipp'],printer:['printer','printing','jetdirect','lpd','cups'],camera:['rtsp','rtmp','onvif'],firewall:['firewall','vpn','ipsec','openvpn','wireguard'],lock:['tls','ssl','https tls','radius'],clock:['ntp','time'],messaging:['mqtt','mqtts','amqp','amqps','stomp','kafka','sip','sips','xmpp','ircd','irc']
 };
@@ -64,11 +100,13 @@ function technologyLogo(key){
  const bright=record.hex && [0,2,4].reduce((sum,i)=>sum+parseInt(record.hex.slice(i,i+2),16),0)>660;
  return `<span class="technology-logo ${bright?'logo-on-dark':''}" data-brand="${attr(key)}" role="img" aria-label="${title}" title="${title}">${record.png?`<img src="data:image/png;base64,${record.png}" alt="" width="24" height="24" loading="lazy">`:`<svg viewBox="0 0 24 24" aria-hidden="true"><path fill="#${record.hex}" d="${attr(record.path)}"/></svg>`}</span>`;
 }
+// Longest-first ordering only depends on the static alias table, so sort it once
+// instead of on every service lookup (this runs per asset, per badge and per chip).
+const protocolAliasList=[...protocolAliases.keys()].sort((a,b)=>b.length-a.length);
 function protocolServiceKey(value){
  const normalized=normalizeTechnology(value);
  if(!normalized)return 'unknown';
- const aliases=[...protocolAliases.keys()].sort((a,b)=>b.length-a.length);
- for(const alias of aliases){
+ for(const alias of protocolAliasList){
   if(normalized===alias||normalized.startsWith(alias+' ')||normalized.endsWith(' '+alias)||normalized.includes(' '+alias+' ')){
    const token=alias.split(' ')[0];
    return token.replace(/[^a-z0-9]+/g,'')||protocolAliases.get(alias)||'unknown';
@@ -85,16 +123,19 @@ function technologyIcon(value,{brand=true,category='unknown',selectable=false}={
  const protocol=protocolFamilyKey(value,category);
  const service=protocolServiceKey(value);
  const label=value||tr('Unidentified service');
- const mark=`<span class="technology-logo protocol-logo" data-protocol="${attr(protocol)}" data-service="${attr(service)}" role="img" aria-label="${attr(label)}" title="${attr(label)}"><svg viewBox="0 0 24 24" aria-hidden="true">${protocolGlyphs[protocol]||protocolGlyphs.unknown}</svg></span>`;
+ const mark=`<span class="technology-logo protocol-logo" data-protocol="${attr(protocol)}" data-service="${attr(service)}" role="img" aria-label="${attr(label)}" title="${attr(label)}"><svg viewBox="0 0 24 24" aria-hidden="true">${serviceGlyph(service,protocol)}</svg></span>`;
  if(!selectable)return mark;
  const selected=typeof protocolFilter!=='undefined'&&protocolFilter===service;
- return `<button type="button" class="protocol-chip ${selected?'selected':''}" data-action="protocol-filter" data-protocol="${attr(service)}" data-family="${attr(protocol)}" aria-pressed="${selected?'true':'false'}" title="${attr(tr('Filter by protocol')+': '+label)}">${mark}<span>${esc(label)}</span></button>`;
+ return `<button type="button" class="protocol-chip ${selected?'selected':''}" data-action="protocol-filter" data-protocol="${attr(service)}" data-family="${attr(protocol)}" aria-pressed="${selected?'true':'false'}" title="${attr(tr('Filter by protocol')+': '+label)}">${mark}<span data-no-translate>${esc(label)}</span></button>`;
 }
 function serviceIdentityIcon(service,{selectable=false}={}){
  const f=service.fingerprint||{};
  for(const value of [f.product,f.vendor,...(f.technologies||[]).map(t=>t.name)]){const key=technologyBrand(value);if(key)return technologyLogo(key);}
  return technologyIcon(f.service_name||service.name,{brand:false,selectable});
 }
+// Generic device captions are tooltips only. This module loads before app.js
+// registers trText, so they use a local lookup instead of dictionary keys.
+const iconText=(en,turkish)=>typeof state!=='undefined'&&state.settings.language==='tr'?turkish:en;
 function deviceGlyph(kind,label){
  const title=label||kind;
  return `<span class="technology-logo protocol-logo device-logo" data-protocol="${attr(kind)}" data-service="${attr(kind)}" data-device="${attr(kind)}" role="img" aria-label="${attr(title)}" title="${attr(title)}"><svg viewBox="0 0 24 24" aria-hidden="true">${protocolGlyphs[kind]||protocolGlyphs.unknown}</svg></span>`;
@@ -113,7 +154,7 @@ function protocolFilterChipBar(){
  const chips=[...counts.entries()].sort((a,b)=>b[1]-a[1]||a[0].localeCompare(b[0])).slice(0,16).map(([key,count])=>{
   const selected=protocolFilter===key;
   const family=protocolFamilyKey(key);
-  return `<button type="button" class="protocol-chip ${selected?'selected':''}" data-action="protocol-filter" data-protocol="${attr(key)}" data-family="${attr(family)}" aria-pressed="${selected?'true':'false'}">${technologyIcon(key,{brand:false})}<span>${esc(key)}</span><small class="mono">${count}</small></button>`;
+  return `<button type="button" class="protocol-chip ${selected?'selected':''}" data-action="protocol-filter" data-protocol="${attr(key)}" data-family="${attr(family)}" aria-pressed="${selected?'true':'false'}">${technologyIcon(key,{brand:false})}<span data-no-translate>${esc(key)}</span><small class="mono">${count}</small></button>`;
  }).join('');
  const clear=protocolFilter?`<button type="button" class="button small" data-action="protocol-filter-clear">${tr('Clear protocol filter')}</button>`:'';
  return `<div class="protocol-filter-bar" role="toolbar" aria-label="${attr(tr('Protocol filter'))}"><span class="muted">${tr('Protocols')}</span>${chips}${clear}</div>`;
@@ -174,10 +215,10 @@ function assetIdentityIcon(asset){
  }
  const names=services.map(service=>normalizeTechnology(service.fingerprint?.service_name||service.name));
  if(names.some(name=>['ssh','rdp','smb','smb2','mssql','mysql','postgres','postgresql'].includes(name))||services.length>=4){
-  return deviceGlyph('server','Server');
+  return deviceGlyph('server',iconText('Server','Sunucu'));
  }
- if(services.some(service=>(service.web_pages||[]).length))return deviceGlyph('web','Web host');
- return deviceGlyph('unknown','Unidentified asset');
+ if(services.some(service=>(service.web_pages||[]).length))return deviceGlyph('web',iconText('Web host','Web sunucusu'));
+ return deviceGlyph('unknown',iconText('Unidentified asset','Tanımlanamayan varlık'));
 }
 function serviceTechnologyBadges(service){
  const f=service.fingerprint||{},seen=new Set();const values=[f.product,f.vendor,...(f.technologies||[]).map(t=>t.name),...(f.edge_services||[]).map(e=>e.name)];
@@ -186,5 +227,5 @@ function serviceTechnologyBadges(service){
 const iconCategoryLabels={security:'Security',network:'Networking',hardware:'Hardware',operating_system:'Operating systems',web:'Web platforms',runtime:'Languages & runtimes',database:'Databases',infrastructure:'Infrastructure',devops:'Development & delivery',monitoring:'Monitoring',cloud:'Cloud & edge',applications:'Applications'};
 function iconCatalogView(){
  const entries=Object.entries(technologyIconCatalog.icons).filter(([,r])=>matches(r.title,r.category,tr(iconCategoryLabels[r.category]),...r.aliases));
- return heading('Technology icon catalog','Local logos for identified vendors, products and technologies.')+`<div class="notice">${icon('info')}<span>Icons illustrate recorded identities. Port numbers never establish a brand. Unknown products use protocol symbols. Trademarks belong to their owners.</span></div><section class="panel">${toolbar('',`<span>${entries.length} / ${Object.keys(technologyIconCatalog.icons).length} <span>brand icons</span> · ${Object.keys(protocolGroups).length} <span>protocol families</span></span>`)}<div class="technology-catalog">${entries.slice(0,120).map(([key,r])=>`<article class="technology-catalog-item">${technologyLogo(key)}<div><strong>${esc(r.title)}</strong><small>${esc(tr(iconCategoryLabels[r.category]))}</small><details><summary>Aliases & attribution</summary><p>${r.aliases.map(esc).join(' · ')}</p><a href="${attr(r.source)}" target="_blank" rel="noopener noreferrer">${esc(r.png?'Dashboard Icons':'Simple Icons')} · ${esc(r.version)}</a></details></div></article>`).join('')}</div>${entries.length>120?'<p class="muted">Showing the first 120 matches. Use search to narrow the catalog.</p>':''}<p><a href="/icon-attribution" target="_blank" rel="noopener">Icon licenses & attribution</a></p><h3>Protocol symbols</h3><p class="muted">${tr('Select a protocol to filter assets and the network map. Click again to clear.')}</p><div class="service-technologies protocol-picker-row">${Object.entries(protocolGroups).map(([key,aliases])=>{const sample=aliases[0];const service=protocolServiceKey(sample);const selected=protocolFilter===service||protocolFilter===key;return `<button type="button" class="protocol-chip ${selected?'selected':''}" data-action="protocol-filter" data-protocol="${attr(service)}" data-family="${attr(key)}" aria-pressed="${selected?'true':'false'}" title="${attr(aliases.join(', '))}">${technologyIcon(sample,{brand:false})}<span>${esc(aliases.slice(0,4).join(' / '))}</span></button>`;}).join('')}</div></section>`;
+ return heading('Technology icon catalog','Local logos for identified vendors, products and technologies.')+`<div class="notice">${icon('info')}<span>Icons illustrate recorded identities. Port numbers never establish a brand. Unknown products use protocol symbols. Trademarks belong to their owners.</span></div><section class="panel">${toolbar('',`<span>${entries.length} / ${Object.keys(technologyIconCatalog.icons).length} <span>brand icons</span> · ${Object.keys(protocolGroups).length} <span>protocol families</span></span>`)}<div class="technology-catalog">${entries.slice(0,120).map(([key,r])=>`<article class="technology-catalog-item">${technologyLogo(key)}<div><strong>${esc(r.title)}</strong><small>${esc(tr(iconCategoryLabels[r.category]))}</small><details><summary>Aliases & attribution</summary><p data-no-translate>${r.aliases.map(esc).join(' · ')}</p><a href="${attr(r.source)}" target="_blank" rel="noopener noreferrer">${esc(r.png?'Dashboard Icons':'Simple Icons')} · ${esc(r.version)}</a></details></div></article>`).join('')}</div>${entries.length>120?'<p class="muted">Showing the first 120 matches. Use search to narrow the catalog.</p>':''}<p><a href="/icon-attribution" target="_blank" rel="noopener">Icon licenses & attribution</a></p><h3>Protocol symbols</h3><p class="muted">${tr('Select a protocol to filter assets and the network map. Click again to clear.')}</p><div class="service-technologies protocol-picker-row">${Object.entries(protocolGroups).map(([key,aliases])=>{const sample=aliases[0];const service=protocolServiceKey(sample);const selected=protocolFilter===service||protocolFilter===key;return `<button type="button" class="protocol-chip ${selected?'selected':''}" data-action="protocol-filter" data-protocol="${attr(service)}" data-family="${attr(key)}" aria-pressed="${selected?'true':'false'}" title="${attr(aliases.join(', '))}">${technologyIcon(sample,{brand:false})}<span data-no-translate>${esc(aliases.slice(0,4).join(' / '))}</span></button>`;}).join('')}</div></section>`;
 }

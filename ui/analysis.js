@@ -130,10 +130,10 @@ function analysisMetrics(data){
   const metrics=[
     {tone:'targets',tab:'surface',label:'Unique targets',count:data.hosts.length,caption:`${data.hosts.filter(h=>h.responded).length} ${tr('with recorded responses')}`,extra:`<div class="analysis-metric-foot"><span>${tr('In scope')}</span><b class="mono">${data.tasks.length} ${tr('scans')}</b></div>`},
     {tone:'endpoints',tab:'surface',label:'Observed endpoints',count:data.endpoints.length,caption:`${data.tcp.length} TCP · ${udp} UDP`,extra:`<div class="analysis-metric-foot"><span>TCP</span><b class="mono">${data.tcp.length}</b><span>UDP</span><b class="mono">${udp}</b></div>`},
-    {tone:urgent?'findings-hot':'findings',tab:'exposure',label:'Open findings',count:data.open.length,caption:`${urgent} ${tr('critical / high')}`,extra:analysisSeveritySplit(data)},
+    {tone:urgent?'findings-hot':'findings',tab:'exposure',label:'Open finding records',count:data.open.length,caption:`${urgent} ${tr('critical / high')}`,extra:analysisSeveritySplit(data)},
     {tone:data.kev?'intel-hot':'intel',tab:'exposure',label:'CVE identifiers',count:data.cves,caption:`${data.kev} ${tr('KEV-referenced observations')}`,extra:`<div class="analysis-metric-foot"><span>KEV</span><b class="mono">${data.kev}</b><span>EPSS ≥90%</span><b class="mono">${data.epssHot}</b></div>`}
   ];
-  return `<div class="analysis-metrics" role="list" aria-label="${attr(tr('Analysis metrics'))}">${metrics.map(m=>`<div role="listitem" class="analysis-metric-card tone-${attr(m.tone)}" data-action="analysis-tab" data-tab="${attr(m.tab)}" tabindex="0"><span class="analysis-metric-label">${tr(m.label)}</span><strong class="mono analysis-metric-value">${m.count.toLocaleString()}</strong><small class="analysis-metric-caption">${esc(m.caption)}</small>${m.extra||''}</div>`).join('')}</div>`;
+  return `<div class="analysis-metrics" role="group" aria-label="${attr(tr('Analysis metrics'))}">${metrics.map(m=>`<div role="button" class="analysis-metric-card tone-${attr(m.tone)}" data-action="analysis-tab" data-tab="${attr(m.tab)}" tabindex="0"><span class="analysis-metric-label">${tr(m.label)}</span><strong class="mono analysis-metric-value">${m.count.toLocaleString()}</strong><small class="analysis-metric-caption">${esc(m.caption)}</small>${m.extra||''}</div>`).join('')}</div>`;
 }
 function analysisSeverityRing(data){
   const total=data.open.length;
@@ -167,7 +167,7 @@ function analysisPriorityQueue(data){
 }
 function analysisHostTable(data){
   if(!data.hosts.length)return empty('assets','No matching assets','Change the search or analysis filters.');
-  return table(['Host / address','Observed endpoints','Open findings','Critical / high','Trend','Last observed',''],data.hosts.slice(0,15).map(h=>{
+  return table(['Host / address','Observed endpoints','Open finding records','Critical / high','Trend','Last observed',''],data.hosts.slice(0,15).map(h=>{
     const open=h.findings.filter(f=>f.status==='open'),urgent=open.filter(f=>['critical','high'].includes(f.severity));
     const action=h.hasAsset?'asset-detail':'finding-detail',attributes=h.hasAsset?dataAttrs(h.taskId,h.host):`data-task="${attr(h.referenceFinding?.taskId||h.taskId)}" data-id="${attr(h.referenceFinding?.id||'')}"`;
     return `<tr><td><button class="text-link mono" data-action="${action}" ${attributes}>${esc(h.host)}</button><small>${h.tasks.size} ${tr('scan records')}</small></td><td class="mono">${h.endpoints.length}</td><td class="mono">${open.length}</td><td>${urgent.length?`<span class="badge ${urgent.some(f=>f.severity==='critical')?'critical':'high'}">${urgent.length}</span>`:'<span class="mono">0</span>'}</td><td class="spark-cell">${hostFindingSpark(h.host)||'<span class="muted">—</span>'}</td><td class="mono">${date(h.last)}</td><td>${button(action,'Inspect','arrow',false,attributes)}</td></tr>`;
@@ -295,10 +295,11 @@ function analysisView(){
   const data=analysisModel(),lastObserved=data.tasks.reduce((latest,task)=>Math.max(latest,analysisTime(task)),0);
   const allPorts=Array.from(new Set([...data.ports,...(analysisPort==='all'?[]:[Number(analysisPort)])])).sort((a,b)=>a-b);
   const select=(id,label,values,current)=>`<label class="analysis-filter"><span>${tr(label)}</span><select id="${id}" aria-label="${attr(tr(label))}">${values.map(([value,text])=>`<option value="${attr(value)}" ${String(value)===String(current)?'selected':''}>${esc(tr(text))}</option>`).join('')}</select></label>`;
-  const filterChips=[['task',taskFilter,taskFilter==='all'?'':state.tasks.find(t=>t.id===taskFilter)?.name],['days',analysisDays,analysisDays==='all'?'':tr('Observation window')+': '+analysisDays+' '+tr('days')],['port',analysisPort,analysisPort==='all'?'':'TCP / UDP :'+analysisPort],['review',analysisReview,analysisReview==='all'?'':tr('Review scope')+': '+tr(analysisReview)],['severity',analysisSeverity,analysisSeverity==='all'?'':tr('Severity scope')+': '+tr(analysisSeverity)],['search',query,query?tr('Search')+': '+query:'']].filter(([,value,label])=>label&&value!=='all');
+  const cap=value=>value.charAt(0).toUpperCase()+value.slice(1);
+  const filterChips=[['task',taskFilter,taskFilter==='all'?'':state.tasks.find(t=>t.id===taskFilter)?.name],['days',analysisDays,analysisDays==='all'?'':tr('Observation window')+': '+analysisDays+' '+tr('days')],['port',analysisPort,analysisPort==='all'?'':tr('Port')+': '+analysisPort],['review',analysisReview,analysisReview==='all'?'':tr('Review scope')+': '+tr(cap(analysisReview))],['severity',analysisSeverity,analysisSeverity==='all'?'':tr('Severity scope')+': '+tr(cap(analysisSeverity))],['search',query,query?tr('Search')+': '+query:'']].filter(([,value,label])=>label&&value!=='all');
   return heading('Analysis','Explore recorded attack surface, prioritize observations and inspect the evidence.',button('analysis-export','Export analysis CSV','download')+button('new-scan','New scan','plus',true))+
     `<section class="analysis-controls"><label class="analysis-filter"><span>${tr('Scan scope')}</span>${taskSelect()}</label>${select('analysis-days','Observation window',[['all','All recorded time'],['7','Last 7 days'],['30','Last 30 days'],['90','Last 90 days']],analysisDays)}<details class="analysis-extra-filters" ${analysisFiltersOpen?'open':''}><summary>${icon('search')}${tr('More filters')}${[analysisPort,analysisReview,analysisSeverity].filter(v=>v!=='all').length?` · ${[analysisPort,analysisReview,analysisSeverity].filter(v=>v!=='all').length}`:''}</summary><div>${select('analysis-port','Port scope',[['all','All ports'],...allPorts.map(p=>[p,String(p)])],analysisPort)}${select('analysis-review','Review scope',[['all','All review states'],['open','Open'],['reviewed','Reviewed'],['accepted','Accepted'],['resolved','Resolved']],analysisReview)}${select('analysis-severity','Severity scope',[['all','All severities'],...analysisSeverities.map(s=>[s,s.charAt(0).toUpperCase()+s.slice(1)])],analysisSeverity)}</div></details>${button('analysis-reset','Reset filters','refresh')}</section><div class="filter-chips" aria-label="${attr(tr('Active filters'))}">${filterChips.map(([key,,label])=>`<button data-action="analysis-clear" data-key="${key}" aria-label="${attr(tr('Remove filter')+': '+label)}">${esc(label)}${icon('close')}</button>`).join('')}</div>`+
-    analysisMetrics(data)+`<details class="analysis-method-note"><summary>${data.tasks.length} ${tr('scan records')} · ${tr('Historical observations, not live availability.')} ${lastObserved?` · ${tr('Last observed')}: <time class="mono">${date(lastObserved)}</time>`:''}</summary><p>${tr('Search narrows target context.')} ${tr('Port filters apply to endpoints and findings; review and severity filters affect findings only. History uses selected tasks.')}</p></details>`+
+    analysisMetrics(data)+`<details class="analysis-method-note"><summary>${data.tasks.length} ${tr('scan records')} · ${tr('Historical observations, not live availability.')}${lastObserved?` · ${tr('Last observed')}: <time class="mono">${date(lastObserved)}</time>`:''}</summary><p>${tr('Search narrows target context.')} ${tr('Port filters apply to endpoints and findings; review and severity filters affect findings only. History uses selected tasks.')}</p></details>`+
     `${tabsHtml}<div id="analysis-results" role="tabpanel" aria-labelledby="analysis-tab-${attr(analysisTab)}" tabindex="0">${!data.tasks.length?empty('tasks','No scans in this window','Choose a wider time window or create a scan.',button('new-scan','New scan','plus',true)):!data.hosts.length&&analysisTab!=='evidence'?empty('assets','No matching assets','Change the search or analysis filters.'):(analysisTab==='surface'?analysisSurface:analysisTab==='exposure'?analysisExposure:analysisTab==='evidence'?analysisEvidence:analysisSummary)(data)}</div>`;
 }
 function exportAnalysis(){
@@ -319,7 +320,7 @@ function handleAnalysisAction(element){
   if(action==='analysis-review'){analysisReview=element.dataset.value;analysisTab='exposure';analysisPage=0;}
   if(action==='analysis-service'){query=element.dataset.value.split(' / ')[0];document.getElementById('global-search').value=query;analysisTab='surface';analysisPage=0;}
   if(action==='analysis-severity'){analysisTab='exposure';analysisSeverity=element.dataset.value;analysisReview='open';analysisPage=0;}
-  if(action==='analysis-reset'){analysisDays='all';analysisPort='all';analysisReview='all';analysisSeverity='all';taskFilter='all';query='';analysisPage=0;document.getElementById('global-search').value='';}
+  if(action==='analysis-reset'){analysisDays='all';analysisPort='all';analysisReview='all';analysisSeverity='all';taskFilter='all';query='';analysisPage=0;analysisEndpointPage=0;document.getElementById('global-search').value='';}
   if(action==='analysis-endpoint-prev')analysisEndpointPage=Math.max(0,analysisEndpointPage-1);
   if(action==='analysis-endpoint-next')analysisEndpointPage++;
   if(action==='analysis-prev')analysisPage=Math.max(0,analysisPage-1);
@@ -329,7 +330,9 @@ function handleAnalysisAction(element){
 function handleAnalysisChange(element){
   const key=element.id;if(!['analysis-days','analysis-port','analysis-review','analysis-severity'].includes(key))return false;
   if(key==='analysis-days'){analysisDays=element.value;analysisPort='all';}if(key==='analysis-severity')analysisSeverity=element.value;if(key==='analysis-port')analysisPort=element.value;if(key==='analysis-review')analysisReview=element.value;
-  analysisPage=0;render();return true;
+  // A narrower filter changes both lists; leaving the endpoint register on the
+  // old page can show an empty page although matches exist.
+  analysisPage=0;analysisEndpointPage=0;render();return true;
 }
 document.addEventListener('toggle',event=>{if(event.target.matches?.('.analysis-extra-filters'))analysisFiltersOpen=event.target.open;},true);
 // Roving tab focus follows the standard horizontal tablist keyboard pattern.
@@ -398,5 +401,7 @@ const analysisText={
   'Intel counts are triage signals from recorded findings, not proof of exploitation.':'İstihbarat sayıları kayıtlı bulgulardan gelen inceleme sinyalleridir; sömürü kanıtı değildir.',
   'COVERAGE':'KAPSAM','Collection coverage':'Toplama kapsamı','QUEUE':'KUYRUK','Priority investigation queue':'Öncelikli inceleme kuyruğu',
   'Open critical, high and medium findings first. Inspect evidence before triage.':'Önce açık kritik, yüksek ve orta bulgular. İncelemeden önce kanıtı kontrol edin.',
-  'No open medium-or-higher findings in this scope.':'Bu kapsamda açık orta veya üzeri bulgu yok.','Saved screenshots':'Kaydedilen ekran görüntüleri'
+  'No open medium-or-higher findings in this scope.':'Bu kapsamda açık orta veya üzeri bulgu yok.','Saved screenshots':'Kaydedilen ekran görüntüleri',
+  'Host / address':'Sunucu / adres','Trend':'Eğilim','Port / transport':'Port / taşıma','Open finding records':'Açık bulgu kayıtları',
+  'Latest TCP endpoints only. Recorded identity is not a verified vulnerability.':'Yalnızca son TCP uç noktaları. Kayıtlı kimlik, doğrulanmış bir zafiyet değildir.'
 };

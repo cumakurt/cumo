@@ -608,7 +608,11 @@ fn task_api_configuration_reports_export_import_and_reload_are_consistent() {
         3
     );
     let html = crate::report::html_report(&store, "/api/report?template=technical").unwrap();
-    assert!(html.contains("native_web_scans"));
+    // The retained web-scan evidence must reach the technical report. Quotes are
+    // HTML-escaped in the evidence block, so match the escaped key.
+    assert!(html.contains("Web scan summary"));
+    assert!(html.contains("&quot;origin&quot;"));
+    assert!(html.contains("&quot;status&quot;"));
     assert!(!html.contains("TOP_SECRET"));
     let mut malformed = exported.clone();
     malformed["tasks"][0]["assets"][0]["services"][0]["fingerprint"]["web_scans"][0]["version"] =

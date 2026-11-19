@@ -30,6 +30,48 @@ pub fn encode_query_value(value: &str) -> String {
     encoded
 }
 
+/// Fixed placeholder that replaces a probe value inside a hashed response body.
+const PROBE_PLACEHOLDER: &[u8] = b"<<cumo-probe>>";
+
+/// Marker-neutral digest of one baseline or control response body.
+///
+/// Servers commonly echo the submitted value: search pages repeat the term, JSON
+/// APIs include the argument in a `query` field and database error messages quote
+/// the statement that contained it. The baseline and control markers are different
+/// strings, so hashing the raw body makes those two observations differ even when
+/// nothing else did. Every comparison on such an input is then reported as
+/// `unstable`, which hides a real differential such as a database error signature
+/// or a reflected markup context.
+///
+/// Replacing this request's own probe value with one fixed placeholder keeps the
+/// digest independent of which marker was sent while preserving every other byte,
+/// including the surrounding quoting and the position of the echoed value. Only
+/// baseline and control bodies are hashed this way; test bodies keep their raw
+/// digest because their payload establishes the difference being measured.
+pub fn canonical_body_hash(body: &[u8], value: &str) -> String {
+    let needle = value.as_bytes();
+    if needle.is_empty() || body.len() < needle.len() {
+        return crate::operations::hash(body);
+    }
+    let mut canonical = Vec::with_capacity(body.len());
+    let mut start = 0;
+    while start + needle.len() <= body.len() {
+        match body[start..]
+            .windows(needle.len())
+            .position(|window| window == needle)
+        {
+            Some(offset) => {
+                canonical.extend_from_slice(&body[start..start + offset]);
+                canonical.extend_from_slice(PROBE_PLACEHOLDER);
+                start += offset + needle.len();
+            }
+            None => break,
+        }
+    }
+    canonical.extend_from_slice(&body[start..]);
+    crate::operations::hash(&canonical)
+}
+
 /// Three distinct benign markers. Prefixes are stable so fixtures can exercise one class;
 /// values are derived from a per-run nonce and stay only in memory.
 pub fn markers(nonce: &str, index: usize) -> (String, String, String) {
@@ -508,6 +550,39 @@ mod tests {
         assert_eq!(changed.confidence, Confidence::Inconclusive);
         assert_ne!(changed.evidence_hash, row.evidence_hash);
         assert_ne!(changed.confidence, Confidence::Confirmed);
+    }
+
+    #[test]
+    fn echoed_probe_values_do_not_make_controls_unstable() {
+        // A search page or JSON API that echoes the submitted value returns a
+        // different body for every marker. The digest must ignore which marker
+        // was sent, otherwise the matched control pair never compares equal.
+        let baseline = br#"{"query":"SELECT id FROM products WHERE id = cumo-b-4f2a9c","rows":[]}"#;
+        let control = br#"{"query":"SELECT id FROM products WHERE id = cumo-c-91be07","rows":[]}"#;
+        assert_eq!(
+            canonical_body_hash(baseline, "cumo-b-4f2a9c"),
+            canonical_body_hash(control, "cumo-c-91be07")
+        );
+        // Everything else still differentiates the pair.
+        let changed = br#"{"query":"SELECT id FROM products WHERE id = cumo-c-91be07","rows":[],"error":"x"}"#;
+        assert_ne!(
+            canonical_body_hash(baseline, "cumo-b-4f2a9c"),
+            canonical_body_hash(changed, "cumo-c-91be07")
+        );
+        // An absent value and an empty value fall back to the plain digest.
+        assert_eq!(
+            canonical_body_hash(b"plain body", "cumo-b-4f2a9c"),
+            crate::operations::hash(b"plain body")
+        );
+        assert_eq!(
+            canonical_body_hash(b"plain body", ""),
+            crate::operations::hash(b"plain body")
+        );
+        // Every occurrence is normalised, not only the first one.
+        assert_eq!(
+            canonical_body_hash(b"a cumo-b-1 x cumo-b-1 z", "cumo-b-1"),
+            canonical_body_hash(b"a cumo-c-2 x cumo-c-2 z", "cumo-c-2")
+        );
     }
 
     #[test]

@@ -5,6 +5,8 @@ const fs=require('node:fs'),path=require('node:path'),assert=require('node:asser
 const root=path.resolve(__dirname,'..');const fixture=JSON.parse(fs.readFileSync(root+'/examples/sample-tasks.json','utf8'));
 const observation={protocol:'SSH',verification:'protocol_verified',version:'9.6',tls:'not_assessed',resolved_address:'192.0.2.10',domain:'',ad_controller:false,observed_at:100,method:'Synthetic read-only fixture',checks:[{id:'ssh_host_key',title:'Host key trust',status:'not_assessed',severity:'info',reason:'Fixture',evidence:'No authentication attempted',impact:'Unknown',remediation:'Review authorized policy'}]};
 fixture.tasks[0].assets[0].services[0].fingerprint={safe_observation:observation,resolved_address:'192.0.2.10',service_name:'SSH'};
+// These observations establish no open port, but must still be selectable in the map.
+fixture.tasks[0].assets.push({host:'192.0.2.50',services:[],discovery:{host_checks:[{id:'host-only-fixture',title:'Host evidence fixture',status:'not_assessed',evidence:'Host evidence body'}]}},{host:'local-link:fixture',services:[],discovery:{host_checks:[{id:'link-only-fixture',title:'Link evidence fixture',status:'observed',evidence:'Link evidence body'}]}});
 const state={tasks:fixture.tasks,events:[],settings:{theme:'light',language:'en'},custom_rules:[],vulnerability_intel_status:{mirror:{last_success:100,catalog_complete:false}}};
 (async()=>{const browser=await chromium.launch({executablePath:process.env.CUMO_CHROMIUM||'/usr/bin/chromium',headless:true,chromiumSandbox:true});try{
  const page=await browser.newPage({viewport:{width:1440,height:1000}}),errors=[],posts=[];page.on('pageerror',e=>errors.push(e.message));page.setDefaultTimeout(15000);
@@ -23,6 +25,8 @@ const state={tasks:fixture.tasks,events:[],settings:{theme:'light',language:'en'
  await page.goto('http://127.0.0.1:8362/#analysis');await page.getByRole('heading',{name:'Analysis',exact:true}).waitFor();
  await page.locator('[data-action="analysis-tab"][data-tab="surface"]').first().click();await page.getByRole('heading',{name:'Evidence-based attack surface',exact:true}).waitFor();
  assert(await page.locator('.surface-node').count()>0);await page.locator('.surface-node').first().click();assert(await page.locator('.surface-evidence').count());
+ for(const [name,evidence] of [['evidence: Host evidence fixture','Host evidence body'],['evidence: Link evidence fixture','Link evidence body']]){const node=page.getByRole('button',{name,exact:true});await node.focus();await page.keyboard.press('Enter');assert((await page.locator('.surface-evidence').textContent()).includes(evidence));}
+ assert.equal(await page.getByRole('button',{name:'scope: local-link:fixture',exact:true}).count(),1);
  assert.equal(await page.locator('#navigation a[href="#ad"]').count(),0);
  await page.getByRole('tab',{name:'Active Directory',exact:true}).click();
  await page.getByRole('heading',{name:'AD findings analysis',exact:true}).waitFor();

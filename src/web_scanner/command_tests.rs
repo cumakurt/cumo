@@ -23,6 +23,9 @@ enum Mode {
     Encoded,
     SignatureInBaseline,
     BudgetLinks,
+    /// Echoes whichever value it received and adds a command-engine error for
+    /// payloads, which is how a page that prints the submitted host behaves.
+    EchoWithShellError,
 }
 
 struct Server {
@@ -107,12 +110,22 @@ impl Server {
                             stable()
                         }
                     }
-                    Mode::Unstable => format!("<html>seen:{value}</html>"),
+                    Mode::Unstable => format!(
+                        "<html>seen:{value} serial:{}</html>",
+                        count.load(Ordering::SeqCst)
+                    ),
                     Mode::Encoded => {
                         if payload {
                             shell_error()
                         } else {
                             stable()
+                        }
+                    }
+                    Mode::EchoWithShellError => {
+                        if payload {
+                            format!("<html>seen:{value}</html>{}", shell_error())
+                        } else {
+                            format!("<html>seen:{value}</html>")
                         }
                     }
                     Mode::SignatureInBaseline => shell_error(),
@@ -248,6 +261,24 @@ fn stable_command_engine_signature_on_both_probes_is_confirmed() {
     assert!(!encoded.contains("Syntax error"));
     assert!(encoded.contains("shell_syntax"));
     assert!(row.http_exchange.is_some());
+}
+
+#[test]
+fn an_echoed_host_still_confirms_a_command_signature() {
+    // The page prints the submitted host, so the matched control pair differs by
+    // the marker alone. The pair must stay comparable or the signature on both
+    // probes is lost to an "unstable baseline".
+    let report = run_fixture(Mode::EchoWithShellError, "/ping?host=seed", &config(1, 12));
+    report.validate().unwrap();
+    let command = report.command.as_ref().unwrap();
+    let row = &command.rows[0];
+    assert_eq!(
+        row.baseline.as_ref().unwrap().body_hash,
+        row.control.as_ref().unwrap().body_hash
+    );
+    assert_eq!(row.outcome, Outcome::CommandSignature);
+    assert_eq!(row.confidence, Confidence::Confirmed);
+    assert_eq!(command.confirmed, 1);
 }
 
 #[test]

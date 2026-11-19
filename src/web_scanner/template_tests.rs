@@ -116,7 +116,10 @@ impl Server {
                             stable()
                         }
                     }
-                    Mode::Unstable => format!("<html>seen:{value}</html>"),
+                    Mode::Unstable => format!(
+                        "<html>seen:{value} serial:{}</html>",
+                        count.load(Ordering::SeqCst)
+                    ),
                     Mode::Encoded => {
                         if payload {
                             "<html>result=9779965</html>".into()

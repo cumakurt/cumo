@@ -33,6 +33,8 @@ mod redirect;
 mod scope;
 mod sensitive;
 mod sensitive_evidence;
+#[cfg(test)]
+mod sensitive_evidence_sweep_tests;
 mod soft404;
 mod sql;
 mod sql_diff;

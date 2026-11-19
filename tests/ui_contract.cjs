@@ -88,6 +88,33 @@ const certHtml=run(`certificateInventoryPanel({metadata_complete:true,serial_num
 assert(certHtml.includes('12ab')&&certHtml.includes('2048')&&certHtml.includes('1.2.3'));
 assert(!certHtml.includes('<script>')&&!certHtml.includes('<img src=x'));
 checks+=31;
+// Profile/case lookups must behave identically with and without the index, including
+// the ambiguous multi-owner case; the index exists only to avoid a per-row scan.
+run(`opsData={operations:{assets:[
+  {aliases:['192.0.2.10'],owner:'Ops',environment:'production'},
+  {aliases:['192.0.2.20'],owner:'A',environment:'test'},
+  {aliases:['192.0.2.20'],owner:'B',environment:'test'}
+]},cases:[{task_id:'t1',finding_id:'f1',sla:{deadline:1700000000}}]}`);
+assert.equal(run("currentOwner('192.0.2.10')"),'Ops');
+assert.equal(run("currentProfileField('192.0.2.20','owner')"),'Ambiguous profile mapping');
+assert.equal(run("currentOwner('198.51.100.9')"),'Not recorded');
+assert.equal(run("findingCaseFor('t1','f1').sla.deadline"),1700000000);
+assert.equal(run("findingCaseFor('t1','missing')"),undefined);
+// Leave the shared sandbox as the view-render loop expects it.
+run('opsData=null');
+checks+=5;
+// A table already in the saved column order must not be re-ordered or re-appended.
+const columnTable={__appends:0,dataset:{columnKey:'finding-register'},
+  querySelectorAll(selector){return selector==='thead th'?[{},{},{}]:this.__rows||[];}};
+const columnRows=[0,1,2].map(()=>{
+  const cells=[0,1,2].map(index=>({dataset:{columnIndex:String(index)},hidden:false}));
+  return {children:cells,append(){columnTable.__appends++;}};
+});
+columnTable.__rows=columnRows;
+run('tableColumnPreferences={}');
+run('applyTableColumns')({querySelectorAll(){return [columnTable];}});
+assert.equal(columnTable.__appends,0,'an already-ordered table must not be re-appended');
+checks+=1;
 
 for(const view of ['assuranceView','operationsView','analysisView','iconCatalogView','overviewView','assetsView','findingsView','webSecurityView','webScanView','nvdView','accountsView','tasksView','networkView','webView','screenshotsView','rulesView','reportsView','activityView','settingsView','capabilitiesView','connectedServicesView','aboutView']) {
   const html=run(`${view}()`);assert.ok(html.includes('<h1>'),view);assert.ok(!html.includes('undefined'),view);checks++;
@@ -116,6 +143,14 @@ assert.ok(run('topologyPanel(assets())').includes('2 open findings'));
 run('query="does-not-exist"');
 assert.ok(run('overviewView()').includes('No matching assets'));
 assert.ok(!run('priorityFindings()').includes('Critical priority fixture'));
+// Quarantined records stay reachable, but the overview describes current
+// exposure only; the recovery view owns the load-time quarantine list.
+run(`state.quarantine=[{kind:'web_scan_report',reason:'invalid native web page evidence',location:'https://192.0.2.10:443/:443 · web_scan_report'}];`);
+assert.ok(!run('overviewView()').includes('192.0.2.10:443'));
+const recovery=run('opsRecovery()');
+assert.ok(recovery.includes('https://192.0.2.10:443/:443'));
+assert.ok(recovery.includes('web_scan_report'));
+run('state.quarantine=[]');
 run('query=""');
 for(const [status,action] of [['running','task-pause'],['paused','task-resume'],['queued','task-stop'],['completed','task-detail'],['failed','task-detail']]){
   sandbox.operationStatus=status;
@@ -123,6 +158,16 @@ for(const [status,action] of [['running','task-pause'],['paused','task-resume'],
 }
 assert.ok(run('nextScanAction({id:"fixture",status:"running"})').includes('data-action="task-stop"'));
 assert.ok(run('nextScanAction({id:"fixture",status:"paused"})').includes('data-action="task-stop"'));
+// Related-evidence spokes must keep their text block flexible: a sibling
+// <small> with width:100% inside the flex row collapsed the title to one
+// character per line, which is the reported overlap in finding details.
+const cluster=run(`relatedEvidenceCluster('task', {id:'a',host:'192.0.2.10',port:443,title:'Hub finding',severity:'medium',finding_type:'nvd'}, [{id:'b',host:'192.0.2.10',port:443,title:'HTML response omits an explicit Referrer-Policy',severity:'medium',finding_type:'nvd'},{id:'c',host:'192.0.2.10',port:443,title:'CVE-2025-23419 nginx resolver off-by-one in ngx_resolver_copy',severity:'high',vulnerability_id:'CVE-2025-23419',finding_type:'nvd',status:'reviewed'}])`);
+assert.ok(cluster.includes('class="evidence-node-text"'),'spokes need a flexible text block');
+assert.ok(cluster.includes('CVE-2025-23419 nginx resolver off-by-one'));
+assert.ok(cluster.includes('CVE-2025-23419'));
+assert.ok(cluster.includes('Reviewed'),'review state stays readable on the spoke');
+assert.ok(!/class="evidence-node spoke"[^]*<small class="mono">[^]*<\/small><\/button>/.test(cluster),'the CVE label must not be a direct flex child');
+assert.equal(run('relatedEvidenceCluster("task",{id:"a",host:"192.0.2.10",port:1,title:"Hub"},[])'),'');
 assert.ok(run('taskTiming({status:"completed",created_at:1,finished_at:2})').includes('Finished'));
 assert.ok(run('taskTiming({status:"queued",created_at:1,scheduled_at:2})').includes('Scheduled'));
 // Analysis exports share the spreadsheet escaping contract and never export audit secrets.
@@ -341,6 +386,9 @@ assert.ok(run('settingsView()').includes('data-action="go-nvd"'));
 run('page="overview"');
 summaryTask.finished_at=10;sandbox.summaryTask=summaryTask;assert.ok(run('taskSummaryPanel(summaryTask)').includes('Scan summary'));
 run("state.settings.language='tr'");assert.equal(run("tr('Settings')"),'Ayarlar');assert.equal(run("tr('Turkish')"),'Türkçe');
+// Whole-word translation must not rewrite identifiers that merely contain a UI word.
+assert.equal(run("localizeText('allowlist.local')"),'allowlist.local');
+assert.equal(run("localizeText('3 tasks')"),'3 görev');
 for(const [english,turkish] of [['Vulnerability scan','Zafiyet taraması'],['Scan scope','Tarama kapsamı'],['Advanced discovery','Gelişmiş keşif'],['FOFA search and subdomains','FOFA araması ve alt alan adları'],['Local workspace','Yerel çalışma alanı'],['Task history & queue','Görev geçmişi ve kuyruğu'],['Compare scans','Taramaları karşılaştır'],['Added hosts','Eklenen sunucular'],['Remediation plan','Düzeltme planı'],['Audit safety profile','Kimlik denetimi güvenlik profili'],['Conservative · 3 attempts/service, 2 s delay','Temkinli · servis başına 3 deneme, 2 sn bekleme']]){sandbox.english=english;sandbox.turkish=turkish;assert.equal(run('tr(english)'),turkish);}
 assert.equal(run("tr('NVD catalog')"),'NVD kataloğu');
 assert.equal(run("tr('Attack Surface Mapping')"),'Saldırı Yüzeyi Haritalama');
@@ -747,6 +795,35 @@ assert.equal(run("tr('Suppressed candidates (not findings)')"),'Bastırılan ada
 run("state.settings.language='en'");
 checks+=13;
 assert.ok(webScanHtml.includes('Crawl and path discovery only'));
+// Target validation must reject malformed input while the operator types, for
+// both the normal scan dialog and the web scan launcher.
+for(const value of ['192.168.1.10','192.168.1.0/24','2001:db8::1','example.com','service.1-test.example','https://example.com:8443/app?q=a,b','192.0.2.1-3','192.168.0-1.*'])assert.equal(run(`scanTargetIssue(${JSON.stringify(value)})`),'',value);
+for(const value of ['192.168.1.300','http://','bad host','ftp://example.com','https://example.com:0/','10.0.0.0/33','http://user:pass@example.com/','example.com/x?y=1']){
+  assert.notEqual(run(`scanTargetIssue(${JSON.stringify(value)})`),'',value);
+}
+for(const value of ['192.168.1.10','localhost','example.com','[::1]','http://localhost','https://example.com:8443/app','example.com/path'])assert.equal(run(`webTargetIssue(${JSON.stringify(value)})`),'',value);
+for(const value of ['192.168.1.300','http://localhost:99999','https://','ftp://example.com','example .com','http://user:pass@example.com/','example.com/*','192.168.1.10/path']){
+  assert.notEqual(run(`webTargetIssue(${JSON.stringify(value)})`),'',value);
+}
+assert.ok(run("targetListIssue('192.168.1.0/24 192.168.1.999')").includes('192.168.1.999'));
+assert.equal(run("targetListIssue('192.168.1.0/24 example.com')"),'');
+// The launcher shows the warning immediately in the rendered error region and
+// marks the field invalid, then clears it when the value becomes acceptable.
+node('web-scan-targets').value='http://localhost:99999';
+assert.ok(run('updateWebScanTargetValidation()').includes('port'));
+assert.ok(node('web-scan-target-error').textContent.includes('port'));
+assert.equal(node('web-scan-targets').attributes['aria-invalid'],'true');
+node('web-scan-targets').value='http://localhost';
+assert.equal(run('updateWebScanTargetValidation()'),'');
+assert.equal(node('web-scan-target-error').textContent,'');
+assert.equal(node('web-scan-targets').attributes['aria-invalid'],'false');
+node('scan-targets').value='192.168.1.999';
+assert.ok(run('updateScanTargetValidation()').includes('Invalid IPv4 address'));
+assert.ok(node('scan-target-error').textContent.includes('Invalid IPv4 address'));
+node('scan-targets').value='192.168.1.0/24';
+node('scan-exclusions').value='192.168.1.5';
+assert.equal(run('updateScanTargetValidation()'),'');
+checks+=8;
 assert.ok(!webScanHtml.includes('<img src=x'));assert.ok(!webScanHtml.includes('<script>'));assert.ok(!webScanHtml.includes('undefined'));
 assert.equal(run("webScanFindingSource({finding_type:'nuclei_template_match'})"),'nuclei');
 assert.deepEqual(JSON.parse(JSON.stringify(run("parseWebScanTargetText('https://example.test/search?q=a,b\\napp.test, other.test')"))),['https://example.test/search?q=a,b','app.test','other.test']);
@@ -844,13 +921,13 @@ await listeners.get('click')({target:{closest:()=>({dataset:{action:'web-scan-re
 assert.equal(sandbox.reportUrl,'/api/report.pdf?tasks=web-scan-fixture&template=web');
 assert.equal(sandbox.reportHeaders['X-Cumo-Workspace'],run('currentWorkspaceId()'));
 // Remembered created-task ids are bounded and owned per workspace.
-run("localStorage.setItem('cumo.workspaceId','ws-a');for(let i=0;i<55;i++)rememberWebScanTaskId('task-'+i);");
+run("globalThis.workspaceBeforeTaskMemory=state.workspace;adoptWorkspace('ws-a');for(let i=0;i<55;i++)rememberWebScanTaskId('task-'+i);");
 assert.equal(run("webScanRememberedTaskIds('ws-a').length"),50);
 assert.equal(run("webScanRememberedTaskIds('ws-a')[0]"),'task-54');
-run("localStorage.setItem('cumo.workspaceId','ws-b');rememberWebScanTaskId('ws-b-task');");
+run("adoptWorkspace('ws-b');rememberWebScanTaskId('ws-b-task');");
 assert.deepEqual(JSON.parse(JSON.stringify(run("webScanRememberedTaskIds('ws-b')"))),['ws-b-task']);
 assert.equal(run("webScanRememberedTaskIds('ws-a').length"),50);
-run("localStorage.values.delete('cumo.workspaceId')");
+run("adoptWorkspace(workspaceBeforeTaskMemory.id);state.workspace=workspaceBeforeTaskMemory;localStorage.values.delete('cumo.workspaceId')");
 // Task identity, request races and task-specific freshness are pure VM tests.
 assert.equal(run("webScanEventBelongs({message:'Task task-1: complete'},'task-1')"),true);
 for(const message of ['Task task-10: complete','Task other-task-1: complete','Task task-1_suffix: complete','Task task-1é: complete','Task task-1\u0345: complete']){
@@ -887,6 +964,31 @@ const alternating=run("webScanTimeline({status:'running',live_scan:{web:[{phase:
 assert.ok(alternating.includes('Discovery continues after checks'));
 assert.ok(!alternating.includes('web-scan-phase done" data-phase="crawling"'));
 checks+=2;
+const coverageFixture={status:'completed',web_scan:true,assets:[],live_scan:null,web_coverage:{state:'partial',reports:1,responses:3},web_execution:[{origin:'https://fixture.test',role:'anonymous',status:'limited',families:[{id:'sql',state:'partial',evaluated:1,candidates:2,omitted:1},{id:'redirect',state:'no_candidates',evaluated:0,candidates:0,omitted:0},{id:'xxe',state:'disabled',evaluated:null,candidates:null,omitted:null}]}]};
+const coverageBefore=JSON.stringify(coverageFixture);
+sandbox.coverageFixture=coverageFixture;
+const coveragePanel=run('webScanCoveragePanel(coverageFixture)');
+assert.ok(coveragePanel.includes('Partial coverage'));
+assert.ok(coveragePanel.includes('No eligible inputs')&&coveragePanel.includes('Not selected'));
+assert.ok(coveragePanel.includes('Open redirect'));
+assert.ok(coveragePanel.includes('zero findings do not prove'));
+assert.ok(run('webScanStatusBanner(coverageFixture)').includes('Scan completed · partial coverage'));
+assert.equal(JSON.stringify(coverageFixture),coverageBefore);
+assert.equal(run("webScanAssessmentCoverage({status:'completed',assets:[],live_scan:null}).state"),'unassessed');
+assert.ok(run("webScanCoveragePanel({status:'completed',assets:[],live_scan:null})").includes('No family execution ledger'));
+for(const lifecycle of ['queued','running','paused']){
+ sandbox.coverageLifecycle=lifecycle;
+ assert.equal(run("webScanAssessmentCoverage({status:coverageLifecycle,assets:[]}).state"),lifecycle==='queued'?'pending':lifecycle);
+}
+const hostileCoverage=structuredClone(coverageFixture);hostileCoverage.web_execution[0].origin='<img src=x onerror=bad>';hostileCoverage.web_execution[0].role='<script>bad</script>';sandbox.hostileCoverage=hostileCoverage;
+assert.ok(!run('webScanCoveragePanel(hostileCoverage)').includes('<img src=x'));
+assert.ok(!run('webScanCoveragePanel(hostileCoverage)').includes('<script>bad'));
+sandbox.manyCoverageRows={...coverageFixture,web_execution:[{origin:'https://fixture.test',families:Array.from({length:300},()=>({id:'sql',state:'evaluated',evaluated:1,candidates:1,omitted:0}))}]};
+const boundedCoverage=run('webScanCoveragePanel(manyCoverageRows)');
+assert.equal((boundedCoverage.match(/data-family=/g)||[]).length,256);
+assert.ok(boundedCoverage.includes('256 / 300'));
+assert.equal(run("webScanAssessmentCoverage({status:'completed',assets:[],web_coverage:{state:'invented'}}).state"),'unassessed');
+checks+=16;
 const postcss=require('postcss');postcss.parse(fs.readFileSync(path.join(root,'ui/style.css'),'utf8'));
 checks+=45;
 console.log(`UI contracts passed: ${checks} empty/populated views, reference wrapper/paging/filters, custom editor/offline validation, XSS escaping, CSV/report flow and CSS syntax.`);

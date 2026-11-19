@@ -71,6 +71,13 @@ fn shared_resolver() -> &'static Resolver {
     RESOLVER.get_or_init(Resolver::start)
 }
 
+/// Resolve once through the existing bounded DNS queue, before untrusted capture content runs.
+pub(crate) fn capture_address(host: &str, port: u16) -> Result<SocketAddr, String> {
+    shared_resolver()
+        .resolve(host, port)
+        .map(|ip| SocketAddr::new(ip, port))
+}
+
 impl Resolver {
     fn start() -> Self {
         let (sender, receiver) = std::sync::mpsc::sync_channel::<DnsRequest>(64);
@@ -626,7 +633,15 @@ fn set_checked(store: &SharedStore, id: &str, checked: usize) -> Result<(), Stri
         return Ok(());
     };
     let previous = task.checked;
-    task.checked = checked;
+    // Liveness retries and repeated rounds can report more units than the task
+    // planned, which surfaced as >100 % progress. Clamp to the planned count when
+    // it is known; a task without a plan keeps the raw count.
+    task.checked = if task.total > 0 {
+        checked.min(task.total)
+    } else {
+        checked
+    };
+    let checked = task.checked;
     db.task_progress(id);
     let snapshot = if previous / 1024 != checked / 1024 {
         db.prepare_progress()?
@@ -652,7 +667,13 @@ fn add_checked_count(store: &SharedStore, id: &str, count: usize) -> Result<(), 
         return Ok(());
     };
     let previous = task.checked;
-    task.checked = task.checked.saturating_add(count);
+    let next = task.checked.saturating_add(count);
+    // Clamp to the planned unit count so progress cannot exceed 100 %.
+    task.checked = if task.total > 0 {
+        next.min(task.total)
+    } else {
+        next
+    };
     let persist = previous / 1024 != task.checked / 1024;
     db.task_progress(id);
     let snapshot = if persist {
@@ -1542,6 +1563,13 @@ fn analyze_open(
                         return;
                     };
                     let address = SocketAddr::new(endpoint.ip, endpoint.port);
+                    // Assets are the canonical record for a confirmed live target. The
+                    // discovery phase normally registers the endpoint already; this
+                    // idempotent call also covers resumed, appended and direct-analysis
+                    // paths so findings and captures always reference an existing asset.
+                    if let Ok(mut db) = lock_store(store) {
+                        record_open_endpoint(&mut db, id, &endpoint.host, endpoint.ip, endpoint.port);
+                    }
                     let target =
                         crate::targets::Target::parse(&endpoint.host).expect("validated target");
                     let mut service = match probe(
@@ -3681,6 +3709,12 @@ fn analyze_safe(
         if !wait_until_runnable(store, id) {
             return Ok(());
         }
+        // Register the live endpoint in Assets before any findings or captures are
+        // produced for it. Discovery normally did this already; the call is
+        // idempotent and keeps direct/resumed analyses consistent.
+        if let Ok(mut db) = lock_store(store) {
+            record_open_endpoint(&mut db, id, &endpoint.host, endpoint.ip, endpoint.port);
+        }
         thread::sleep(Duration::from_millis(250));
         let mut service = crate::safe_scan::service(
             SocketAddr::new(endpoint.ip, endpoint.port),
@@ -4396,6 +4430,47 @@ pub fn verify_vendor_candidate(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn recorded_progress_never_exceeds_the_planned_unit_count() {
+        use std::sync::{Arc, Mutex};
+        let directory = std::env::temp_dir().join(crate::operations::id("cumo-progress-clamp"));
+        let store: super::SharedStore =
+            Arc::new(Mutex::new(crate::store::Store::open(&directory).unwrap()));
+        let task: crate::model::Task = serde_json::from_value(serde_json::json!({
+            "id": "clamp",
+            "name": "Clamp",
+            "targets": "192.0.2.1",
+            "exclusions": "",
+            "ports": "443",
+            "status": "running",
+            "created_at": 0,
+            "scheduled_at": 0,
+            "finished_at": 0,
+            "checked": 0,
+            "total": 10,
+            "assets": [],
+            "findings": [],
+        }))
+        .unwrap();
+        store.lock().unwrap().workspace.tasks.push(task);
+
+        // Liveness retries can report more units than the task planned.
+        super::add_checked_count(&store, "clamp", 25).unwrap();
+        assert_eq!(
+            store.lock().unwrap().workspace.tasks[0].checked,
+            10,
+            "progress must be clamped to the planned unit count"
+        );
+        super::set_checked(&store, "clamp", 99).unwrap();
+        assert_eq!(store.lock().unwrap().workspace.tasks[0].checked, 10);
+
+        // A task with no known plan keeps the raw count instead of collapsing to 0.
+        store.lock().unwrap().workspace.tasks[0].total = 0;
+        super::set_checked(&store, "clamp", 7).unwrap();
+        assert_eq!(store.lock().unwrap().workspace.tasks[0].checked, 7);
+        std::fs::remove_dir_all(directory).unwrap();
+    }
+
     #[test]
     fn unverified_udp_datagrams_do_not_mark_a_host_alive() {
         // User-requested stricter semantics: an opaque UDP reply is retained as
@@ -5864,5 +5939,42 @@ mod network_observation_tests {
             }),
         );
         assert_eq!(task.assets.len(), 2);
+    }
+    #[test]
+    fn live_open_endpoints_are_registered_as_assets_before_analysis() {
+        let directory =
+            std::env::temp_dir().join(format!("cumo-open-asset-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&directory);
+        let mut db = crate::store::Store::open(&directory).unwrap();
+        let fixture: serde_json::Value =
+            serde_json::from_str(include_str!("../examples/sample-tasks.json")).unwrap();
+        let mut task: Task = serde_json::from_value(fixture["tasks"][0].clone()).unwrap();
+        task.status = "running".into();
+        task.assets.clear();
+        let id = task.id.clone();
+        db.workspace.tasks.push(task);
+        let first: IpAddr = "192.168.120.10".parse().unwrap();
+        let second: IpAddr = "192.168.120.11".parse().unwrap();
+        record_open_endpoint(&mut db, &id, "192.168.120.10", first, 80);
+        // Idempotent for the same endpoint, and a second host gets its own asset.
+        record_open_endpoint(&mut db, &id, "192.168.120.10", first, 80);
+        record_open_endpoint(&mut db, &id, "192.168.120.11", second, 443);
+        let task = db
+            .workspace
+            .tasks
+            .iter()
+            .find(|task| task.id == id)
+            .unwrap();
+        assert_eq!(task.assets.len(), 2);
+        let asset = task
+            .assets
+            .iter()
+            .find(|asset| asset.host == "192.168.120.10")
+            .unwrap();
+        assert_eq!(asset.discovery.address.as_deref(), Some("192.168.120.10"));
+        assert_eq!(asset.services.len(), 1);
+        assert_eq!(asset.services[0].port, 80);
+        drop(db);
+        let _ = std::fs::remove_dir_all(directory);
     }
 }

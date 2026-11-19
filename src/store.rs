@@ -197,6 +197,8 @@ impl Store {
             format!("Invalid vulnerability intelligence; preserve the file before recovery: {e}")
         })?;
         crate::vuln_intel::validate_kev_ids(&workspace.kev_ids)?;
+        let mut load_quarantine: Vec<crate::model::QuarantineEntry> = Vec::new();
+        let mut task_events: Vec<String> = Vec::new();
         for task in &mut workspace.tasks {
             crate::surface_api::validate_task(task)?;
             if let Some(config) = &task.safe_discovery {
@@ -211,14 +213,94 @@ impl Store {
                 task.nuclei_report.status = "interrupted".into();
             }
             crate::advanced::validate(&task.advanced)?;
-            for asset in &task.assets {
-                crate::advanced::validate_report(&asset.discovery)?;
-                for service in &asset.services {
-                    crate::identification::validate_fingerprint(&service.fingerprint)?;
+            let mut bounded_client_rows = 0usize;
+            let mut task_quarantine: Vec<crate::model::QuarantineEntry> = Vec::new();
+            let task_id = task.id.clone();
+            for asset in &mut task.assets {
+                if let Err(reason) = crate::advanced::validate_report(&asset.discovery) {
+                    // A discovery ledger that no longer validates is set aside rather
+                    // than blocking startup; the asset keeps its services.
+                    task_quarantine.push(quarantine_entry(
+                        &task_id,
+                        &asset.host,
+                        "discovery_ledger",
+                        &reason,
+                        "",
+                    ));
+                    asset.discovery = Default::default();
+                }
+                for service in &mut asset.services {
+                    let location = format!("{}:{}", asset.host, service.port);
+                    // Bound oversized retained client observations before validating
+                    // the fingerprint, so a count overflow is repaired instead of
+                    // aborting startup.
+                    for report in &mut service.fingerprint.web_scans {
+                        if let Some(browser) = report.browser.as_mut()
+                            && crate::web_scanner::browser::Report::bound_client_observations(
+                                browser,
+                            )
+                            .is_some()
+                        {
+                            bounded_client_rows += 1;
+                        }
+                    }
+                    // Per-report quarantine: one report that no longer validates is set
+                    // aside and the remaining reports are kept, so a single bad origin
+                    // cannot lock the operator out of the workbench.
+                    let mut kept = Vec::with_capacity(service.fingerprint.web_scans.len());
+                    for report in std::mem::take(&mut service.fingerprint.web_scans) {
+                        match report.validate() {
+                            Ok(()) => kept.push(report),
+                            Err(reason) => {
+                                let payload = bounded_payload(&report);
+                                task_quarantine.push(quarantine_entry(
+                                    &task_id,
+                                    &location,
+                                    "web_scan_report",
+                                    &reason,
+                                    &payload,
+                                ));
+                            }
+                        }
+                    }
+                    service.fingerprint.web_scans = kept;
+                    if let Err(reason) =
+                        crate::identification::validate_fingerprint(&service.fingerprint)
+                    {
+                        // Record the rejected record and clear it. Keeping it in memory
+                        // wrote the same unvalidated fingerprint back on the next save,
+                        // so the invariant failed on every load and the quarantine list
+                        // described work that was never actually done.
+                        let payload = bounded_payload(&service.fingerprint);
+                        service.fingerprint = crate::fingerprint::Fingerprint::default();
+                        task_quarantine.push(quarantine_entry(
+                            &task_id,
+                            &location,
+                            "fingerprint",
+                            &reason,
+                            &payload,
+                        ));
+                    }
                     if !service.valid_desktop_captures() {
-                        return Err("Invalid remote desktop capture metadata".into());
+                        for capture in std::mem::take(&mut service.desktop_captures) {
+                            let payload = bounded_payload(&capture);
+                            task_quarantine.push(quarantine_entry(
+                                &task_id,
+                                &location,
+                                "desktop_capture",
+                                "invalid remote desktop capture metadata",
+                                &payload,
+                            ));
+                        }
                     }
                 }
+            }
+            if !task_quarantine.is_empty() {
+                let count = task_quarantine.len();
+                load_quarantine.extend(task_quarantine);
+                task_events.push(format!(
+                    "Task {task_id}: {count} record(s) failed load-time validation and were set aside (see the quarantine list). The workspace opened; affected evidence is marked incomplete."
+                ));
             }
             crate::rules::validate(&task.custom_rule_snapshot).map_err(|e| {
                 format!("Invalid task rule snapshot; preserve the file before recovery: {e}")
@@ -226,6 +308,26 @@ impl Store {
             if ["running", "paused", "queued"].contains(&task.status.as_str()) {
                 task.status = "interrupted".into();
             }
+            if bounded_client_rows > 0 {
+                workspace.events.push(crate::model::Event {
+                    timestamp: crate::store::now(),
+                    message: format!(
+                        "Task {}: {bounded_client_rows} browser report(s) carried more client-observation rows than this build retains; the excess postMessage/storage rows were dropped on load and the reports are marked limited.",
+                        task.id
+                    ),
+                });
+            }
+        }
+        // Apply everything the per-task load pass set aside, so the workspace opens
+        // with the rejected records visible rather than silent.
+        if !load_quarantine.is_empty() {
+            workspace.quarantine.extend(load_quarantine);
+        }
+        for message in task_events {
+            workspace.events.push(crate::model::Event {
+                timestamp: crate::store::now(),
+                message,
+            });
         }
         workspace
             .task_logs
@@ -389,6 +491,10 @@ impl Store {
         }))
     }
     pub fn event(&mut self, message: String) {
+        // Bound here as well as in `Log::push`: the same string is stored in the
+        // workspace event ring and in every matching task log, and an oversized
+        // entry makes the workspace unopenable.
+        let message = crate::task_log::bounded_message(&message);
         let event = Event {
             timestamp: now(),
             message: message.clone(),
@@ -549,16 +655,36 @@ impl Store {
             journal.restore(task);
             return Err(error);
         }
-        let event_len = self.workspace.events.len();
+        let event_journal = event.map(|message| {
+            let logs = self
+                .workspace
+                .tasks
+                .iter()
+                .filter(|task| crate::task_log::belongs(message, &task.id))
+                .map(|task| {
+                    (
+                        task.id.clone(),
+                        self.workspace.task_logs.get(&task.id).cloned(),
+                    )
+                })
+                .collect::<Vec<_>>();
+            (self.workspace.events.clone(), logs)
+        });
         if let Some(event) = event {
-            self.workspace.events.push(crate::model::Event {
-                timestamp: now(),
-                message: event.into(),
-            });
+            self.event(event.into());
         }
         self.sync_transient_indexes();
         if let Err(error) = self.save() {
-            self.workspace.events.truncate(event_len);
+            if let Some((events, logs)) = event_journal {
+                self.workspace.events = events;
+                for (id, log) in logs {
+                    if let Some(log) = log {
+                        self.workspace.task_logs.insert(id, log);
+                    } else {
+                        self.workspace.task_logs.remove(&id);
+                    }
+                }
+            }
             // The task still exists because the operation only received `&mut Task`.
             let task = self
                 .workspace
@@ -633,6 +759,38 @@ impl TaskTransitionJournal {
         task.nuclei_report = self.nuclei_report;
         task.audit.passwords = self.passwords;
     }
+}
+
+/// Build a load-time quarantine record.
+fn quarantine_entry(
+    task_id: &str,
+    location: &str,
+    kind: &str,
+    reason: &str,
+    payload: &str,
+) -> crate::model::QuarantineEntry {
+    crate::model::QuarantineEntry {
+        at: crate::store::now(),
+        task_id: task_id.to_owned(),
+        location: location.to_owned(),
+        kind: kind.to_owned(),
+        reason: reason.chars().take(512).collect(),
+        payload: payload.to_owned(),
+    }
+}
+
+/// Bounded JSON copy of a rejected value for manual recovery.
+fn bounded_payload<T: serde::Serialize>(value: &T) -> String {
+    const LIMIT: usize = 64 * 1024;
+    let text = serde_json::to_string(value).unwrap_or_else(|_| "{}".into());
+    if text.len() <= LIMIT {
+        return text;
+    }
+    let mut end = LIMIT;
+    while end > 0 && !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    format!("{}…(truncated at {LIMIT} bytes)", &text[..end])
 }
 
 #[cfg(test)]

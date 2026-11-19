@@ -1156,8 +1156,9 @@ mod static_asset_tests {
     use super::*;
     fn response() -> Response {
         Response {
-        request_wire: Vec::new(),
-        response_wire: Vec::new(),            collected_bytes: 32,
+            request_wire: Vec::new(),
+            response_wire: Vec::new(),
+            collected_bytes: 32,
             status: 200,
             headers: BTreeMap::from([
                 ("content-type".into(), "application/javascript".into()),

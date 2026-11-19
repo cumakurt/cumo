@@ -41,6 +41,7 @@ pub fn fetch_nvd_keyword(keyword: &str) -> Result<Vec<u8>, String> {
 fn fetch_json(url: &str, query: &[&str]) -> Result<Vec<u8>, String> {
     let mut command = Command::new("curl");
     command.args([
+        "--disable",
         "--silent",
         "--show-error",
         "--fail",

@@ -527,12 +527,49 @@ fn run_process(
     }
     result
 }
+/// Reject an executable that another local account controls.
+///
+/// The loopback HTTP listener has no local-user authentication, so a configured
+/// executable path is reachable by any local user: they can write their own
+/// program, point Cumo at it and get code execution as the Cumo owner. Only
+/// binaries owned by the current user (or root, as `install.sh` uses) and not
+/// writable by group/other are trusted.
+fn require_trusted_binary(metadata: &fs::Metadata, path: &str) -> Result<(), String> {
+    use std::os::unix::fs::MetadataExt;
+    let mode = metadata.permissions().mode();
+    if mode & 0o022 != 0 {
+        return Err(format!(
+            "Nuclei binary {path} is writable by group or other; install it with owner-only permissions"
+        ));
+    }
+    let owner = metadata.uid();
+    if owner != current_euid() && owner != 0 {
+        return Err(format!(
+            "Nuclei binary {path} is not owned by the current user; refusing to execute it"
+        ));
+    }
+    Ok(())
+}
+
+/// Effective uid, matching the identity the process actually runs as.
+fn current_euid() -> u32 {
+    unsafe extern "C" {
+        fn geteuid() -> u32;
+    }
+    unsafe { geteuid() }
+}
+
 fn base_command(config: &Config, scratch: &Scratch) -> Result<Command, String> {
     let metadata = fs::metadata(&config.binary_path)
         .map_err(|_| "Nuclei binary is missing; run install.sh or configure its absolute path")?;
     if !metadata.is_file() || metadata.permissions().mode() & 0o111 == 0 {
         return Err("Nuclei binary is not executable".into());
     }
+    // A configured path must not be an arbitrary executable another local account
+    // can drop and point us at: the loopback listener is reachable by any local
+    // user, so trusting any executable path would hand them code execution as the
+    // Cumo owner. Require an owner-controlled, non-writable-by-others binary.
+    require_trusted_binary(&metadata, &config.binary_path)?;
     let config_file = scratch.write("config.yaml", b"{}\n")?;
     let mut cmd = Command::new(&config.binary_path);
     cmd.env_clear()

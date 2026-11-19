@@ -3,7 +3,7 @@
 const {chromium}=require(process.env.CUMO_PLAYWRIGHT_MODULE||'playwright');
 const fs=require('node:fs'),path=require('node:path'),assert=require('node:assert/strict');
 const root=path.resolve(__dirname,'..');
-(async()=>{const browser=await chromium.launch({headless:true,chromiumSandbox:true,executablePath:process.env.CUMO_CHROMIUM||undefined});try{
+(async()=>{const browser=await chromium.launch({headless:true,chromiumSandbox:true,executablePath:process.env.CUMO_CHROMIUM||'/usr/bin/chromium'});try{
  const page=await browser.newPage({viewport:{width:1440,height:1000}}),errors=[],posts=[];let delay=false,release,failure=false;
  page.on('pageerror',error=>errors.push(error.message));
  await page.route('**/*',async route=>{
@@ -33,6 +33,6 @@ const root=path.resolve(__dirname,'..');
  failure=true;await generate.click();await page.waitForFunction(()=>document.getElementById('location-map-status').textContent.includes('Invalid coordinate'));
  assert.equal(await page.locator('#location-map-form img').count(),0);assert.equal(await page.evaluate(()=>window.mapXss),undefined);assert(await save.isDisabled());
  for(const width of [1440,390]){await page.setViewportSize({width,height:1000});assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1));}
- assert((await status.innerText()).includes('Invalid coordinate'));assert.deepEqual(errors,[]);
+ assert((await status.textContent()).includes('Invalid coordinate'));assert.deepEqual(errors,[]);
  console.log('Offline KML browser passed: actual form/API/download, stale-input invalidation, escaped errors, no external map or scan requests.');
  }finally{await browser.close();}})().catch(error=>{console.error(error);process.exitCode=1;});

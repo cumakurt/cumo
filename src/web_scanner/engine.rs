@@ -2568,7 +2568,13 @@ impl State<'_> {
                         .any(|window| window == marker.as_bytes());
                 let observation = Observation {
                     status: response.status,
-                    body_hash: complete.then(|| crate::operations::hash(&response.body)),
+                    body_hash: complete.then(|| {
+                        if kind < 2 {
+                            verification::canonical_body_hash(&response.body, marker)
+                        } else {
+                            crate::operations::hash(&response.body)
+                        }
+                    }),
                     length: response.body.len(),
                     complete,
                 };
@@ -2865,7 +2871,13 @@ impl State<'_> {
                     };
                 let observation = MarkupObservation {
                     status: response.status,
-                    body_hash: complete.then(|| crate::operations::hash(&response.body)),
+                    body_hash: complete.then(|| {
+                        if kind < 2 {
+                            verification::canonical_body_hash(&response.body, value)
+                        } else {
+                            crate::operations::hash(&response.body)
+                        }
+                    }),
                     length: response.body.len(),
                     complete,
                     payload_present,
@@ -3115,7 +3127,13 @@ impl State<'_> {
                 let error_class = complete.then(|| sql::error_class(&response.body)).flatten();
                 let observation = SqlObservation {
                     status: response.status,
-                    body_hash: complete.then(|| crate::operations::hash(&response.body)),
+                    body_hash: complete.then(|| {
+                        if kind < 2 {
+                            verification::canonical_body_hash(&response.body, value)
+                        } else {
+                            crate::operations::hash(&response.body)
+                        }
+                    }),
                     length: response.body.len(),
                     complete,
                     payload_present,
@@ -3952,7 +3970,13 @@ impl State<'_> {
                     let observation = SqlDiffObservation {
                         status: response.status,
                         response_context: Some(response_context),
-                        body_hash: complete.then(|| crate::operations::hash(&response.body)),
+                        body_hash: complete.then(|| {
+                            if kind < 2 {
+                                verification::canonical_body_hash(&response.body, value)
+                            } else {
+                                crate::operations::hash(&response.body)
+                            }
+                        }),
                         length: response.body.len(),
                         complete,
                         payload_present,
@@ -4230,7 +4254,13 @@ impl State<'_> {
                         .flatten();
                     let observation = TraversalObservation {
                         status: response.status,
-                        body_hash: complete.then(|| crate::operations::hash(&response.body)),
+                        body_hash: complete.then(|| {
+                            if kind < 2 {
+                                verification::canonical_body_hash(&response.body, value)
+                            } else {
+                                crate::operations::hash(&response.body)
+                            }
+                        }),
                         length: response.body.len(),
                         complete,
                         payload_present,
@@ -4456,7 +4486,13 @@ impl State<'_> {
                         };
                     let observation = TemplateObservation {
                         status: response.status,
-                        body_hash: complete.then(|| crate::operations::hash(&response.body)),
+                        body_hash: complete.then(|| {
+                            if kind < 2 {
+                                verification::canonical_body_hash(&response.body, value)
+                            } else {
+                                crate::operations::hash(&response.body)
+                            }
+                        }),
                         length: response.body.len(),
                         complete,
                         payload_present,
@@ -4674,7 +4710,13 @@ impl State<'_> {
                         .flatten();
                     let observation = NoSqlObservation {
                         status: response.status,
-                        body_hash: complete.then(|| crate::operations::hash(&response.body)),
+                        body_hash: complete.then(|| {
+                            if kind < 2 {
+                                verification::canonical_body_hash(&response.body, value)
+                            } else {
+                                crate::operations::hash(&response.body)
+                            }
+                        }),
                         length: response.body.len(),
                         complete,
                         payload_present,
@@ -4893,7 +4935,13 @@ impl State<'_> {
                         .flatten();
                     let observation = SsrfObservation {
                         status: response.status,
-                        body_hash: complete.then(|| crate::operations::hash(&response.body)),
+                        body_hash: complete.then(|| {
+                            if kind < 2 {
+                                verification::canonical_body_hash(&response.body, value)
+                            } else {
+                                crate::operations::hash(&response.body)
+                            }
+                        }),
                         length: response.body.len(),
                         complete,
                         payload_present,
@@ -5415,7 +5463,9 @@ impl State<'_> {
                     });
                 let observation = CommandObservation {
                     status: probe.status,
-                    body_hash: probe.complete.then(|| crate::operations::hash(&probe.body)),
+                    body_hash: probe
+                        .complete
+                        .then(|| verification::canonical_body_hash(&probe.body, value)),
                     length: probe.body.len(),
                     complete: probe.complete,
                     payload_present,
@@ -5572,7 +5622,9 @@ impl State<'_> {
                     });
                 let observation = CrlfObservation {
                     status: probe.status,
-                    body_hash: probe.complete.then(|| crate::operations::hash(&probe.body)),
+                    body_hash: probe
+                        .complete
+                        .then(|| verification::canonical_body_hash(&probe.body, value)),
                     length: probe.body.len(),
                     complete: probe.complete,
                     payload_present,
@@ -5727,7 +5779,9 @@ impl State<'_> {
                 };
                 let observation = RedirectObservation {
                     status: probe.status,
-                    body_hash: probe.complete.then(|| crate::operations::hash(&probe.body)),
+                    body_hash: probe
+                        .complete
+                        .then(|| verification::canonical_body_hash(&probe.body, value)),
                     length: probe.body.len(),
                     complete: probe.complete,
                     redirect_token: probe
@@ -5898,7 +5952,9 @@ impl State<'_> {
                         });
                     let observation = LdapObservation {
                         status: probe.status,
-                        body_hash: probe.complete.then(|| crate::operations::hash(&probe.body)),
+                        body_hash: probe
+                            .complete
+                            .then(|| verification::canonical_body_hash(&probe.body, value)),
                         length: probe.body.len(),
                         complete: probe.complete,
                         payload_present,
@@ -6067,7 +6123,9 @@ impl State<'_> {
                         });
                     let observation = XpathObservation {
                         status: probe.status,
-                        body_hash: probe.complete.then(|| crate::operations::hash(&probe.body)),
+                        body_hash: probe
+                            .complete
+                            .then(|| verification::canonical_body_hash(&probe.body, value)),
                         length: probe.body.len(),
                         complete: probe.complete,
                         payload_present,

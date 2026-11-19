@@ -95,7 +95,6 @@ impl Engine {
             stores.insert(entry.id.clone(), store);
             activity.insert(entry.id.clone(), counters);
         }
-
         let engine = Arc::new(Self {
             root: root.to_path_buf(),
             catalog: Mutex::new(catalog),
@@ -275,8 +274,10 @@ impl Engine {
         if !catalog.entries.iter().any(|entry| entry.id == id) {
             return Err("Workspace not found".into());
         }
-        catalog.active_id = id.into();
-        save_catalog(&self.root, &catalog)?;
+        let mut next = catalog.clone();
+        next.active_id = id.into();
+        save_catalog(&self.root, &next)?;
+        *catalog = next;
         Ok(json!({"ok": true, "active_id": id}))
     }
 
@@ -375,16 +376,16 @@ impl Engine {
             }
             *catalog = next;
         }
-        drop(catalog);
+        // Keep the catalog transaction exclusive until removal either commits or
+        // rolls back. Otherwise restoring `previous` can erase a workspace that
+        // another request created (or undo its selection) during filesystem I/O.
+        #[cfg(test)]
+        test_hooks::before_removal();
         // The directory removal is the first irreversible step. If it fails the
         // catalog and directory are restored so the workspace stays usable.
         if pending.exists()
             && let Err(error) = fs::remove_dir_all(&pending)
         {
-            let mut catalog = self
-                .catalog
-                .lock()
-                .map_err(|_| "Workspace catalog lock failed")?;
             let db = store.lock().map_err(|_| "Workspace lock failed")?;
             let restore_error = if pending.exists() {
                 fs::rename(&pending, &dir).err().map(|e| e.to_string())
@@ -418,6 +419,7 @@ impl Engine {
                 "Remove workspace directory: {error}; deletion was rolled back"
             ));
         }
+        drop(catalog);
         // Commit: stop workers and remove any path a straggling worker recreated.
         {
             let db = store.lock().map_err(|_| "Workspace lock failed")?;
@@ -460,10 +462,59 @@ fn open_workspace_store(
     nvd: &Mirror,
     nuclei: &nuclei::Runtime,
 ) -> Result<(SharedStore, Arc<ActivityCounters>), String> {
-    let dir = root.join("workspaces").join(&entry.slug);
-    let store = Store::open_with(dir.as_path(), Some(nvd.clone()), Some(nuclei.clone()))?;
+    let directory = root.join("workspaces").join(&entry.slug);
+    let pending = root
+        .join("workspaces")
+        .join(format!("{}.deleting", entry.slug));
+    // A delete that was interrupted between "rename aside" and "update catalog"
+    // leaves the catalog pointing at a missing directory. Without this, opening the
+    // workspace created an empty one and the real data stayed orphaned in
+    // `<slug>.deleting`, so the operator saw a working but silently emptied
+    // inventory. Finish the interrupted delete check before creating anything.
+    if !directory.exists() {
+        if pending.is_dir() {
+            fs::rename(&pending, &directory).map_err(|error| {
+                format!(
+                    "Workspace '{}' was left mid-delete ({}); restore it: {error}",
+                    entry.name,
+                    pending.display()
+                )
+            })?;
+            eprintln!(
+                "Workspace '{}': restored an interrupted delete from {}",
+                entry.name,
+                pending.display()
+            );
+        } else {
+            // A known workspace whose directory is gone is data loss, not a fresh
+            // workspace. Refuse loudly instead of silently starting empty; the
+            // catalog only reaches this point for workspaces that already existed.
+            return Err(format!(
+                "Workspace '{}' has no data directory at {}; restore a backup before starting Cumo",
+                entry.name,
+                directory.display()
+            ));
+        }
+    }
+    let store = Store::open_with(directory.as_path(), Some(nvd.clone()), Some(nuclei.clone()))?;
     let counters = store.activity.clone();
     Ok((Arc::new(Mutex::new(store)), counters))
+}
+
+#[cfg(test)]
+mod test_hooks {
+    // Keep the probe local to the deleting thread so parallel engine tests cannot
+    // consume another test's callback.
+    std::thread_local! {
+        pub(super) static BEFORE_REMOVAL: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
+            const { std::cell::RefCell::new(None) };
+    }
+
+    pub(super) fn before_removal() {
+        if let Some(probe) = BEFORE_REMOVAL.with(|probe| probe.borrow_mut().take()) {
+            probe();
+        }
+    }
 }
 
 fn save_catalog(root: &Path, catalog: &Catalog) -> Result<(), String> {
@@ -556,6 +607,108 @@ fn new_id() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn delete_rollback_serializes_concurrent_catalog_mutations() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = std::env::temp_dir().join(crate::operations::id("cumo-delete-catalog-race"));
+        let engine = Engine::open(&root).unwrap();
+        let candidate = engine.create("Failed removal candidate").unwrap();
+        let id = candidate["id"].as_str().unwrap();
+        let directory = root
+            .join("workspaces")
+            .join(candidate["slug"].as_str().unwrap());
+        fs::write(directory.join("keep.txt"), b"preserved").unwrap();
+        fs::set_permissions(&directory, fs::Permissions::from_mode(0o555)).unwrap();
+        let (begin, ready) = std::sync::mpsc::channel();
+        let (started, waiting) = std::sync::mpsc::channel();
+        let hook_engine = engine.clone();
+        test_hooks::BEFORE_REMOVAL.with(|probe| {
+            *probe.borrow_mut() = Some(Box::new(move || {
+                // This exact point used to release the catalog before a failed
+                // removal could replace it with an earlier whole-catalog copy.
+                assert!(
+                    matches!(
+                        hook_engine.catalog.try_lock(),
+                        Err(std::sync::TryLockError::WouldBlock)
+                    ),
+                    "concurrent catalog writes must wait until deletion can no longer roll back"
+                );
+                begin.send(()).unwrap();
+                waiting.recv_timeout(Duration::from_secs(5)).unwrap();
+            }));
+        });
+        let worker_engine = engine.clone();
+        let worker = thread::spawn(move || {
+            ready.recv_timeout(Duration::from_secs(5)).unwrap();
+            started.send(()).unwrap();
+            let created = worker_engine.create("Concurrent workspace").unwrap();
+            worker_engine
+                .select(created["id"].as_str().unwrap())
+                .unwrap();
+            created
+        });
+        let error = engine.delete(id).unwrap_err();
+        fs::set_permissions(&directory, fs::Permissions::from_mode(0o755)).unwrap();
+        let created = worker.join().unwrap();
+        assert!(error.contains("rolled back"), "{error}");
+        assert_eq!(fs::read(directory.join("keep.txt")).unwrap(), b"preserved");
+        assert_eq!(
+            engine.list().unwrap()["workspaces"]
+                .as_array()
+                .unwrap()
+                .len(),
+            3
+        );
+        assert_eq!(
+            engine.resolve(None).unwrap().0.id,
+            created["id"].as_str().unwrap()
+        );
+        drop(engine);
+        let engine = Engine::open(&root).unwrap();
+        assert_eq!(
+            engine.list().unwrap()["workspaces"]
+                .as_array()
+                .unwrap()
+                .len(),
+            3
+        );
+        assert_eq!(
+            engine.resolve(None).unwrap().0.id,
+            created["id"].as_str().unwrap()
+        );
+        drop(engine);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn failed_selection_preserves_the_active_workspace_in_memory_and_on_disk() {
+        let root = std::env::temp_dir().join(crate::operations::id("cumo-select-rollback"));
+        let engine = Engine::open(&root).unwrap();
+        let original = engine.list().unwrap()["active_id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let created = engine.create("Selection candidate").unwrap();
+        let id = created["id"].as_str().unwrap();
+        fs::create_dir(root.join("workspaces.json.tmp")).unwrap();
+
+        assert!(engine.select(id).is_err());
+        assert_eq!(engine.list().unwrap()["active_id"], original);
+        assert_eq!(engine.resolve(None).unwrap().0.id, original);
+        let persisted: Catalog =
+            serde_json::from_slice(&fs::read(root.join("workspaces.json")).unwrap()).unwrap();
+        assert_eq!(persisted.active_id, original);
+
+        fs::remove_dir(root.join("workspaces.json.tmp")).unwrap();
+        engine.select(id).unwrap();
+        assert_eq!(engine.resolve(None).unwrap().0.id, id);
+        drop(engine);
+        let engine = Engine::open(&root).unwrap();
+        assert_eq!(engine.resolve(None).unwrap().0.id, id);
+        drop(engine);
+        fs::remove_dir_all(root).unwrap();
+    }
 
     #[test]
     fn failed_deletion_does_not_disable_later_persistence() {
@@ -702,6 +855,97 @@ mod tests {
                 .is_shutting_down()
         );
         drop(engine);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn interrupted_delete_restores_the_workspace_instead_of_opening_it_empty() {
+        let root = std::env::temp_dir().join(crate::operations::id("cumo-interrupted-delete"));
+        let engine = Engine::open(&root).unwrap();
+        let created = engine.create("Interrupted").unwrap();
+        let id = created["id"].as_str().unwrap().to_owned();
+        let slug = engine.list().unwrap()["workspaces"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|entry| entry["id"] == id)
+            .unwrap()["slug"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let store = engine.resolve(Some(&id)).unwrap().1;
+        store
+            .lock()
+            .unwrap()
+            .change(|db| {
+                let sample: serde_json::Value =
+                    serde_json::from_str(include_str!("../examples/sample-tasks.json")).unwrap();
+                let mut survivor: crate::model::Task =
+                    serde_json::from_value(sample["tasks"][0].clone()).unwrap();
+                survivor.id = "survivor".into();
+                survivor.name = "Survivor".into();
+                db.workspace.tasks.push(survivor);
+                Ok(())
+            })
+            .unwrap();
+        // The workspace file lock is held for the life of the store, so release
+        // both handles before simulating a restart.
+        drop(store);
+        drop(engine);
+
+        // Simulate a crash after the directory was renamed aside but before the
+        // catalog was updated: the entry still exists, the directory does not.
+        let workspaces = root.join("workspaces");
+        fs::rename(
+            workspaces.join(&slug),
+            workspaces.join(format!("{slug}.deleting")),
+        )
+        .unwrap();
+
+        let reopened = Engine::open(&root).unwrap();
+        let data = reopened
+            .resolve(Some(&id))
+            .unwrap()
+            .1
+            .lock()
+            .unwrap()
+            .workspace
+            .tasks
+            .iter()
+            .map(|task| task.id.clone())
+            .collect::<Vec<_>>();
+        assert_eq!(
+            data,
+            vec!["survivor".to_owned()],
+            "an interrupted delete must restore the data, never open an empty workspace"
+        );
+        assert!(!workspaces.join(format!("{slug}.deleting")).exists());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn missing_workspace_data_is_a_startup_error_not_a_silent_empty_workspace() {
+        let root = std::env::temp_dir().join(crate::operations::id("cumo-missing-data"));
+        let engine = Engine::open(&root).unwrap();
+        let created = engine.create("Lost").unwrap();
+        let id = created["id"].as_str().unwrap().to_owned();
+        let slug = engine.list().unwrap()["workspaces"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|entry| entry["id"] == id)
+            .unwrap()["slug"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        drop(engine);
+        fs::remove_dir_all(root.join("workspaces").join(&slug)).unwrap();
+
+        let error = Engine::open(&root).err().expect("must refuse to start");
+        assert!(
+            error.contains("no data directory"),
+            "unexpected error: {error}"
+        );
         fs::remove_dir_all(root).unwrap();
     }
 

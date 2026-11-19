@@ -35,6 +35,10 @@ try{
  await page.getByRole('button',{name:'New scan',exact:true}).first().click();
  await page.locator('#scan-name').fill('Additional profile fixture');await page.locator('#scan-targets').fill('127.0.0.1');
  await page.locator('[data-action="scan-step-next"]').click();await page.locator('.advanced-options summary').click();
+ // extended_checks defaults to on in both the Rust defaults and this form, so the dependent
+ // profile field starts enabled. Establish the negative baseline explicitly instead of
+ // asserting a state that contradicts the shipped default.
+ await page.locator('[name=advanced_extended_checks]').uncheck();
  assert(await page.locator('[name=advanced_discovery_profile]').isDisabled());
  await page.locator('[name=advanced_extended_checks]').check();
  await page.locator('[name=advanced_discovery_profile]').selectOption('sapcontrol');

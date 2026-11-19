@@ -324,24 +324,83 @@ fn invalid_remote_capture_import_is_rejected_atomically() {
     }
 }
 
+/// Invalid persisted captures must never become active evidence. Since AUD-0021 the
+/// guarantee is stronger than "refuse to open": the workspace opens, every invalid
+/// capture is removed from the service AND recorded in the quarantine list with its
+/// reason and a recoverable payload, and the activity log says so. The assertion is
+/// therefore not relaxed — it now checks the capture is gone *and* accounted for,
+/// where it previously only checked the process refused to start.
 #[test]
-fn reopening_rejects_invalid_remote_capture_kind_duplicates_and_dimensions() {
+fn reopening_quarantines_invalid_remote_capture_kind_duplicates_and_dimensions() {
     let mut fixture = Fixture::new();
     let original = serde_json::to_value(&fixture.db().workspace).unwrap();
+    let original_captures =
+        original["tasks"][0]["assets"][0]["services"][0]["desktop_captures"].clone();
     fixture.store.take();
     for captures in invalid_capture_lists() {
         let mut document = original.clone();
-        document["tasks"][0]["assets"][0]["services"][0]["desktop_captures"] = captures;
+        document["tasks"][0]["assets"][0]["services"][0]["desktop_captures"] = captures.clone();
         fs::write(
             fixture.directory.join("workspace.json"),
             serde_json::to_vec(&document).unwrap(),
         )
         .unwrap();
-        let error = match Store::open(&fixture.directory) {
-            Ok(_) => panic!("invalid remote capture reopened successfully"),
-            Err(error) => error,
-        };
-        assert!(error.contains("remote desktop capture"), "{error}");
+        let store = Store::open(&fixture.directory)
+            .expect("an invalid capture must not block startup; it is quarantined");
+        let service = &store.workspace.tasks[0].assets[0].services[0];
+        assert!(
+            service.desktop_captures.is_empty(),
+            "invalid captures must not stay active: {:?}",
+            service.desktop_captures
+        );
+        let entry = store
+            .workspace
+            .quarantine
+            .iter()
+            .find(|entry| entry.kind == "desktop_capture")
+            .expect("the rejected capture must be recorded in quarantine");
+        assert!(
+            entry.reason.contains("remote desktop capture") || entry.reason.contains("capture"),
+            "the recorded reason must name the capture gate: {}",
+            entry.reason
+        );
+        assert!(
+            !entry.payload.is_empty(),
+            "the rejected payload must be retained for manual recovery"
+        );
+        assert!(
+            store
+                .workspace
+                .events
+                .iter()
+                .any(|event| event.message.contains("set aside")),
+            "the repair must be visible in the activity log"
+        );
+        // The store still holds the workspace lock, so drop it before reopening to
+        // confirm a valid capture list round-trips without accumulating quarantine.
+        drop(store);
+        let mut clean = original.clone();
+        clean["tasks"][0]["assets"][0]["services"][0]["desktop_captures"] =
+            original_captures.clone();
+        fs::write(
+            fixture.directory.join("workspace.json"),
+            serde_json::to_vec(&clean).unwrap(),
+        )
+        .unwrap();
+        let reopened = Store::open(&fixture.directory).expect("valid captures must reopen");
+        assert!(
+            reopened.workspace.quarantine.is_empty(),
+            "a valid workspace must not accumulate quarantine entries: {:?}",
+            reopened.workspace.quarantine
+        );
+        assert_eq!(
+            reopened.workspace.tasks[0].assets[0].services[0]
+                .desktop_captures
+                .len(),
+            original_captures.as_array().map_or(0, Vec::len),
+            "valid captures must survive unchanged"
+        );
+        drop(reopened);
     }
 }
 

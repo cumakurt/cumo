@@ -112,6 +112,10 @@ pub fn build(tasks: &[&Task]) -> Result<Value, String> {
                 properties.insert("host".into(), json!(host));
             }
             properties.insert("port".into(), json!(finding.port));
+            if !finding.status.trim().is_empty() {
+                properties.insert("status".into(), json!(finding.status.trim()));
+            }
+            properties.insert("task_id".into(), json!(task.id));
             if !finding_type.is_empty() {
                 properties.insert("finding_type".into(), json!(finding_type));
             }
@@ -127,12 +131,25 @@ pub fn build(tasks: &[&Task]) -> Result<Value, String> {
                 properties.insert("cwe".into(), json!(cwe));
             }
 
-            results.push(json!({
+            let mut result = json!({
                 "ruleId": rule_id,
                 "level": level(&finding.severity),
                 "message": {"text": message},
                 "properties": properties,
-            }));
+                "partialFingerprints": {
+                    // Stable across runs because it is derived from recorded data only.
+                    "cumoFindingId/v1": finding.id,
+                },
+            });
+            if !host.is_empty() {
+                result["locations"] = json!([{
+                    "logicalLocations": [{
+                        "fullyQualifiedName": host,
+                        "kind": "host",
+                    }]
+                }]);
+            }
+            results.push(result);
 
             if !rules.contains_key(&rule_id) {
                 let recommendation = clean_text(&finding.recommendation, &mut budget)?;
@@ -228,7 +245,8 @@ fn cwe_ids(references: &BTreeSet<String>) -> Vec<u64> {
         .iter()
         .filter_map(|reference| {
             let rest = reference
-                .strip_prefix("https://cwe.mitre.org/data/definitions/")?
+                .strip_prefix("https://cwe.mitre.org/data/definitions/")
+                .or_else(|| reference.strip_prefix("http://cwe.mitre.org/data/definitions/"))?
                 .strip_suffix(".html")?;
             rest.parse::<u64>().ok()
         })
@@ -536,6 +554,39 @@ mod tests {
             .collect::<Vec<_>>();
         assert_eq!(rule_ids, vec!["rule-a", "rule-b", "rule-b"]);
         assert_eq!(document, build(&[&first, &second]).unwrap());
+    }
+
+    #[test]
+    fn result_carries_triage_state_location_and_stable_fingerprint() {
+        let mut resolved = finding("f1", "rule-a", "high");
+        resolved.status = "resolved".into();
+        let current = task("task-a", vec![resolved]);
+        let document = build(&[&current]).unwrap();
+        let result = &document["runs"][0]["results"][0];
+        assert_eq!(result["properties"]["task_id"], "task-a");
+        assert_eq!(result["properties"]["status"], "resolved");
+        assert_eq!(
+            result["locations"][0]["logicalLocations"][0]["fullyQualifiedName"],
+            "192.0.2.1"
+        );
+        assert_eq!(result["partialFingerprints"]["cumoFindingId/v1"], "f1");
+        // Triage state is metadata; it must not silently downgrade the severity.
+        assert_eq!(result["level"], "error");
+    }
+
+    #[test]
+    fn cwe_links_are_recognised_over_http_and_https() {
+        let mut insecure = finding("f1", "rule-a", "medium");
+        insecure.references = vec!["http://cwe.mitre.org/data/definitions/79.html".into()];
+        let document = build(&[&task("task-a", vec![insecure])]).unwrap();
+        assert_eq!(
+            document["runs"][0]["results"][0]["properties"]["cwe"],
+            json!([79])
+        );
+        assert_eq!(
+            document["runs"][0]["tool"]["driver"]["rules"][0]["properties"]["tags"],
+            json!(["security", "CWE-79"])
+        );
     }
 
     #[test]
