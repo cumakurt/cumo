@@ -68,23 +68,35 @@ negotiated with `SIGNING_CAPABILITIES` and pre-authorization integrity with
 | 3.1.1 negotiate contexts (SHA-512 + CMAC) | implemented and validated against a real response |
 | Pre-authorization transcript parity | **not achieved** |
 
-Measured against Samba 4.25.1 with `server max protocol = SMB3_11`, the server
-accepts the 3.1.1 negotiate, returns a valid context list (SHA-512 preauth,
-AES-128-CMAC signing) and completes authentication, but the session-setup
-response signature does not validate: the derived signing key differs from the
-server's. The transcript definition has one open question that could not be
-resolved by reading the specification alone — whether the final session-setup
-response contributes to `PreAuthIntegrityHashValue` with its signature and
-signed flag in place, zeroed, or not at all, and whether the very first value is
-`SHA512(NEGOTIATE request)` or chained from a zero block. All plausible variants
-were tried against the live server and none matched.
+Verified against a reference (tshark SMB2 dissection plus Samba 4.25.1 with
+`server max protocol = SMB3_11`):
 
-Because a wrong guess here fails *after* authentication with an error that looks
-like a credential or permission problem, 3.1.1 stays disabled until the
-transcript is verified against a reference. The next step is to compare against
-Samba's own client trace (`smbclient --debuglevel=10`) or Wireshark's SMB2
-dissector, which prints `SessionKey` and `PreAuthIntegrityHashValue`, rather than
-guessing further.
+- The 3.1.1 NEGOTIATE is accepted. The server confirms SHA-512
+  `PREAUTH_INTEGRITY_CAPABILITIES` and returns
+  `SIGNING_CAPABILITIES { count: 1, algorithm: AES-CMAC (0x0001) }`, so the
+  negotiated signing algorithm is **not** ambiguous here.
+- Authentication completes (`STATUS_OK`), so the NTLM session key is correct.
+- The SESSION_SETUP response signature does not validate, so the derived signing
+  key differs from the server's.
+- The dissection also shows the pre-authorization chain does **not** include the
+  final SESSION_SETUP response: its `Preauth Hash` equals the value from the
+  preceding request. That part is now settled and implemented in the design.
+
+What remains is the transcript's byte-level definition: the values the
+dissector prints are not `SHA512(message)` over the captured SMB2 bytes, so an
+implementation detail (a normalized header, a different first value, or server
+side canonicalisation) still differs. Candidate derivations tested against the
+server's real signature, all rejected: chain ending after the negotiate
+response, after the first setup response and after the final request; the chain
+with the final response included with its signature zeroed (signed flag set and
+cleared) or included as-is; HMAC-SHA256 with the raw session key; the SMB 3.0.x
+`KDF(SessionKey, "SMB2AESCMAC", "SmbSign")` key; and alternate KDF labels.
+
+Because a wrong transcript fails *after* authentication with an error that looks
+like a credential or permission problem, 3.1.1 stays disabled. The next step is a
+byte-exact comparison with a reference implementation's source or a debugger
+breakpoint inside Samba's `smb2_signing_update_preauth_hash`, not further
+guessing.
 
 A regression test (`smb3_capable_server_still_negotiates_2_1`) proves that a
 server advertising SMB3 remains fully usable over 2.1.

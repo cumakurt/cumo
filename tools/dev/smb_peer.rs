@@ -122,7 +122,13 @@ pub fn run(args: &[String]) -> Result<(), String> {
             "--foreground",
             "--no-process-group",
             "--debug-stdout",
-            "--debuglevel=1",
+            // `--debug` raises the log level so SMB2 internals (signing key,
+            // pre-authorization hash) can be compared with a reference client.
+            if args.iter().any(|v| v == "--debug") {
+                "--debuglevel=10"
+            } else {
+                "--debuglevel=1"
+            },
         ])
         .arg(format!("--configfile={}", config.display()))
         .stdout(log.try_clone().map_err(|e| e.to_string())?)
