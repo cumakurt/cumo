@@ -1085,10 +1085,7 @@ fn serve(
             .ok_or_else(|| "Invalid SMB evidence path".to_string());
         let result = parsed.and_then(|(scan_id, file_id)| {
             let (_, store) = engine.resolve(workspace_header)?;
-            let (name, path) = smb_scan::download_path(&store, scan_id, file_id)?;
-            let bytes =
-                std::fs::read(&path).map_err(|_| "SMB evidence file is unavailable".to_string())?;
-            Ok((name, bytes))
+            smb_scan::download_path(&store, scan_id, file_id)
         });
         return match result {
             Ok((name, bytes)) => {

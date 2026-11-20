@@ -161,6 +161,10 @@ struct Download {
     rel_path: String,
     bytes: u64,
     sha256: String,
+    /// True when the stored envelope is AES-256-GCM sealed with the
+    /// installation evidence key instead of the raw bytes.
+    #[serde(default)]
+    encrypted: bool,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -232,6 +236,9 @@ struct Scan {
     custom_extensions: Vec<String>,
     #[serde(default)]
     custom_content: bool,
+    /// Evidence written by this scan is sealed at rest.
+    #[serde(default)]
+    evidence_encrypted: bool,
     error: Option<String>,
     totals: Totals,
     hosts: Vec<HostResult>,
@@ -257,6 +264,7 @@ impl Scan {
             custom_keywords: plan.custom_keywords.clone(),
             custom_extensions: plan.custom_extensions.clone(),
             custom_content: plan.custom_content,
+            evidence_encrypted: true,
             error: None,
             totals: Totals::default(),
             hosts: Vec::new(),
@@ -597,6 +605,55 @@ impl Plan {
     fn classify(&self, path: &str) -> Option<(&'static str, &'static str)> {
         classify_path(path).filter(|(category, _)| self.categories.contains(*category))
     }
+}
+
+const EVIDENCE_KEY_BYTES: usize = 32;
+const EVIDENCE_KEY_FILE: &str = ".evidence-key";
+
+/// Load or create the installation evidence key.
+///
+/// Downloaded evidence can contain passwords, private keys and directory
+/// databases, so it is sealed at rest. The key lives next to the scans with
+/// mode 0600; an operator who needs plaintext uses the authenticated download,
+/// which decrypts in memory.
+fn evidence_key(root: &Path) -> Result<[u8; EVIDENCE_KEY_BYTES], String> {
+    let path = root.join(EVIDENCE_KEY_FILE);
+    if let Ok(metadata) = fs::symlink_metadata(&path) {
+        if !metadata.is_file() {
+            return Err("Evidence key must be a regular file".into());
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            if metadata.permissions().mode() & 0o077 != 0 {
+                return Err("Evidence key permissions must be 0600 or stricter".into());
+            }
+        }
+        let bytes = fs::read(&path).map_err(|_| "Evidence key is unreadable")?;
+        return bytes
+            .as_slice()
+            .try_into()
+            .map_err(|_| "Evidence key must be exactly 32 bytes".to_string());
+    }
+    ensure_directory(root)?;
+    let mut key = [0u8; EVIDENCE_KEY_BYTES];
+    std::fs::File::open("/dev/urandom")
+        .and_then(|mut file| std::io::Read::read_exact(&mut file, &mut key))
+        .map_err(|_| "Evidence key randomness unavailable".to_string())?;
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let mut file = options
+        .open(&path)
+        .map_err(|error| format!("Create evidence key: {error}"))?;
+    file.write_all(&key)
+        .and_then(|_| file.sync_all())
+        .map_err(|error| format!("Write evidence key: {error}"))?;
+    Ok(key)
 }
 
 fn ensure_directory(path: &Path) -> Result<(), String> {
@@ -1029,6 +1086,9 @@ fn scan_share(
                             custom_keywords: plan
                                 .wants_content_search()
                                 .then_some(plan.custom_keywords.as_slice()),
+                            seal_key: Some(
+                                evidence_key(directory).map_err(|_| WireError::Connection)?,
+                            ),
                         },
                         &file_path,
                         &mut markers,
@@ -1206,6 +1266,8 @@ struct EvidenceTarget<'a> {
     directory: &'a Path,
     max_bytes: u64,
     custom_keywords: Option<&'a [String]>,
+    /// Installation key used to seal the stored file; None writes plaintext.
+    seal_key: Option<[u8; 32]>,
 }
 
 fn download_file(
@@ -1249,6 +1311,14 @@ fn download_file(
         }
     }
     let sha256 = hex(&digest::sha256(&stored));
+    // Hash describes the original bytes; the envelope only changes at-rest form.
+    let (payload, encrypted) = match target.seal_key {
+        Some(key) => (
+            crate::backup_crypto::seal(&key, &stored).map_err(|_| WireError::Crypto)?,
+            true,
+        ),
+        None => (stored.clone(), false),
+    };
     let stored_path = local_path(target.directory, target.host, target.share, path);
     if let Some(parent) = stored_path.parent() {
         fs::create_dir_all(parent).map_err(|_| WireError::Connection)?;
@@ -1265,7 +1335,7 @@ fn download_file(
         .open(&temporary)
         .map_err(|_| WireError::Connection)?;
     output
-        .write_all(&stored)
+        .write_all(&payload)
         .and_then(|_| output.sync_all())
         .map_err(|_| WireError::Connection)?;
     fs::rename(&temporary, &stored_path).map_err(|_| WireError::Connection)?;
@@ -1277,6 +1347,7 @@ fn download_file(
         rel_path,
         bytes: stored.len() as u64,
         sha256,
+        encrypted,
     })
 }
 
@@ -1545,6 +1616,97 @@ fn delete(store: &SharedStore, body: &[u8]) -> Result<Value, String> {
     Ok(json!({ "deleted": true }))
 }
 
+#[derive(Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+struct PruneRequest {
+    /// Remove scans whose last update is older than this many days; 0 disables
+    /// the age bound and leaves only the keep count.
+    max_age_days: u64,
+    /// Always keep at least this many of the newest scans.
+    keep: u32,
+    /// Report what would be removed without deleting evidence.
+    dry_run: bool,
+}
+
+/// Retention decision for one scan. `rank` is 0-based newest first.
+///
+/// The newest `keep` scans are always retained. Beyond that, a scan is removed
+/// when it is older than the age cutoff; with no cutoff only the keep count
+/// applies. Callers reject `keep == 0 && cutoff == None`, so this never means
+/// "delete everything" by accident.
+fn prune_selected(rank: usize, updated: u64, keep: u32, cutoff: Option<u64>) -> bool {
+    if rank < keep as usize {
+        return false;
+    }
+    cutoff.is_none_or(|cutoff| updated < cutoff)
+}
+
+/// Delete stored scans and their evidence. A running scan is never touched; the
+/// newest `keep` scans and anything inside the age window stay.
+fn prune(store: &SharedStore, body: &[u8]) -> Result<Value, String> {
+    if body.len() > 4096 {
+        return Err("SMB prune request exceeds 4 KiB".into());
+    }
+    let request: PruneRequest =
+        serde_json::from_slice(body).map_err(|_| "Invalid SMB prune request")?;
+    if request.max_age_days > 3650 {
+        return Err("Retention window must be 0–3650 days".into());
+    }
+    if request.keep > 1000 {
+        return Err("Keep count must be 0–1000".into());
+    }
+    // Two independent bounds; at least one must be stated so an empty request
+    // can never mean "delete everything".
+    if request.max_age_days == 0 && request.keep == 0 {
+        return Err("Set an age window, a keep count, or both".into());
+    }
+    let root = scan_root(store)?;
+    let running = ACTIVE
+        .lock()
+        .map(|active| active.keys().cloned().collect::<BTreeSet<_>>())
+        .unwrap_or_default();
+    let mut scans = Vec::new();
+    if let Ok(entries) = fs::read_dir(&root) {
+        for entry in entries.flatten() {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if !valid_identifier(&name) || running.contains(&name) {
+                continue;
+            }
+            if let Ok(scan) = load(&root, &name) {
+                scans.push(scan);
+            }
+        }
+    }
+    // Newest first: retention keeps the most recent history.
+    scans.sort_by_key(|scan| std::cmp::Reverse(scan.finished_at.unwrap_or(scan.created_at)));
+    let cutoff = (request.max_age_days > 0)
+        .then(|| now().saturating_sub(request.max_age_days.saturating_mul(86_400)));
+    let mut removed = Vec::new();
+    let mut bytes = 0u64;
+    for (index, scan) in scans.iter().enumerate() {
+        let updated = scan.finished_at.unwrap_or(scan.created_at);
+        if !prune_selected(index, updated, request.keep, cutoff) {
+            continue;
+        }
+        removed.push(scan.id.clone());
+        bytes = bytes.saturating_add(scan.totals.downloaded_bytes);
+        if request.dry_run {
+            continue;
+        }
+        let directory = root.join(&scan.id);
+        if directory.starts_with(&root) {
+            fs::remove_dir_all(&directory)
+                .map_err(|_| "SMB scan could not be removed".to_string())?;
+        }
+    }
+    Ok(json!({
+        "removed": removed,
+        "bytes": bytes,
+        "dry_run": request.dry_run,
+        "root": root.to_string_lossy(),
+    }))
+}
+
 fn scan_value(store: &SharedStore, path: &str) -> Result<Value, String> {
     let id = query_identifier(path)?;
     let root = scan_root(store)?;
@@ -1595,16 +1757,20 @@ pub(crate) fn dispatch(
         ("POST", "/api/smb-scan/query") => query(store, body),
         ("POST", "/api/smb-scan/cancel") => cancel(body),
         ("POST", "/api/smb-scan/delete") => delete(store, body),
+        ("POST", "/api/smb-scan/prune") => prune(store, body),
         _ => Err("Unknown SMB scan endpoint".into()),
     }
 }
 
-/// Resolve one downloaded evidence file without allowing path traversal.
+/// Resolve one downloaded evidence file without allowing path traversal and
+/// return its bytes. Sealed evidence is decrypted in memory for the
+/// authenticated operator; envelopes written before at-rest protection existed
+/// are served unchanged.
 pub(crate) fn download_path(
     store: &SharedStore,
     scan_id: &str,
     file_id: u64,
-) -> Result<(String, PathBuf), String> {
+) -> Result<(String, Vec<u8>), String> {
     let root = scan_root(store)?;
     let scan = load(&root, scan_id)?;
     let directory = root.join(scan_id);
@@ -1624,7 +1790,15 @@ pub(crate) fn download_path(
         if !path.starts_with(directory.join("files")) {
             return Err("Invalid SMB evidence path".into());
         }
-        return Ok((finding.name.clone(), path));
+        let bytes = fs::read(&path).map_err(|_| "SMB evidence file is unavailable")?;
+        // Scans recorded before at-rest protection stored raw bytes and carry
+        // `encrypted: false`, so older evidence keeps working.
+        let plain = if download.encrypted {
+            crate::backup_crypto::open(&evidence_key(&root)?, &bytes)?
+        } else {
+            bytes
+        };
+        return Ok((finding.name.clone(), plain));
     }
     Err("SMB evidence file not found".into())
 }
@@ -1816,6 +1990,163 @@ mod tests {
     }
 
     #[test]
+    fn evidence_key_is_created_once_with_restrictive_permissions() {
+        let root = std::env::temp_dir().join(format!("cumo-smb-key-{}", sequence()));
+        ensure_directory(&root).unwrap();
+        let first = evidence_key(&root).unwrap();
+        let second = evidence_key(&root).unwrap();
+        assert_eq!(first, second, "the installation key must be stable");
+        assert_ne!(first, [0u8; 32], "the key must not be all zero");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let metadata = std::fs::metadata(root.join(EVIDENCE_KEY_FILE)).unwrap();
+            assert_eq!(metadata.permissions().mode() & 0o777, 0o600);
+        }
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn prune_request_bounds_are_enforced() {
+        assert!(
+            serde_json::from_slice::<PruneRequest>(br#"{"max_age_days":3651}"#)
+                .map(|request| request.max_age_days)
+                .unwrap()
+                > 3650
+        );
+        assert!(serde_json::from_slice::<PruneRequest>(br#"{"unknown":1}"#).is_err());
+        let parsed: PruneRequest =
+            serde_json::from_slice(br#"{"max_age_days":30,"keep":5,"dry_run":true}"#).unwrap();
+        assert_eq!(
+            (parsed.max_age_days, parsed.keep, parsed.dry_run),
+            (30, 5, true)
+        );
+    }
+
+    #[test]
+    fn download_decrypts_sealed_evidence_and_serves_legacy_plaintext() {
+        let root = std::env::temp_dir().join(format!("cumo-smb-serve-{}", sequence()));
+        ensure_directory(&root).unwrap();
+        let store: SharedStore = Arc::new(Mutex::new(
+            crate::store::Store::open(&root).expect("standalone store"),
+        ));
+        let scans = scan_root(&store).unwrap();
+        let key = evidence_key(&scans).unwrap();
+
+        let build = |id: &str, encrypted: bool| -> u64 {
+            let directory = scans.join(id);
+            ensure_directory(&directory).unwrap();
+            std::fs::create_dir_all(directory.join("files")).unwrap();
+            let payload = b"secret-fixture-payload";
+            let stored = if encrypted {
+                crate::backup_crypto::seal(&key, payload).unwrap()
+            } else {
+                payload.to_vec()
+            };
+            std::fs::write(directory.join("files/evidence.bin"), &stored).unwrap();
+            let file_id = sequence();
+            let download = Download {
+                rel_path: "files/evidence.bin".into(),
+                bytes: payload.len() as u64,
+                sha256: hex(&digest::sha256(payload)),
+                encrypted,
+            };
+            let mut scan = Scan::new(
+                id,
+                &Plan {
+                    name: "serve".into(),
+                    targets: Vec::new(),
+                    auth: "guest".into(),
+                    username: "guest".into(),
+                    domain: "WORKGROUP".into(),
+                    secret: Secret::Password(String::new()),
+                    download: true,
+                    max_depth: 1,
+                    include_admin_shares: false,
+                    shares: Vec::new(),
+                    max_file_bytes: DEFAULT_MAX_FILE_BYTES,
+                    max_total_bytes: DEFAULT_MAX_TOTAL_BYTES,
+                    categories: known_categories()
+                        .iter()
+                        .map(|v| (*v).to_string())
+                        .collect(),
+                    custom_keywords: Vec::new(),
+                    custom_extensions: Vec::new(),
+                    custom_content: true,
+                },
+            );
+            scan.evidence_encrypted = true;
+            scan.hosts.push(HostResult {
+                host: "192.0.2.10".into(),
+                status: "completed".into(),
+                error: None,
+                shares: vec![ShareResult {
+                    name: "Public".into(),
+                    status: "completed".into(),
+                    error: None,
+                    share_type: "disk".into(),
+                    share_flags: 0,
+                    capabilities: 0,
+                    maximal_access: 0,
+                    readable: true,
+                    writable: false,
+                    directories: 1,
+                    files: 1,
+                    truncated: false,
+                    findings: vec![Finding {
+                        id: file_id,
+                        host: "192.0.2.10".into(),
+                        share: "Public".into(),
+                        path: "evidence.bin".into(),
+                        name: "evidence.bin".into(),
+                        size: payload.len() as u64,
+                        modified: None,
+                        severity: "high".into(),
+                        category: "credential_store".into(),
+                        markers: Vec::new(),
+                        download: Some(download),
+                    }],
+                }],
+            });
+            scan.recompute();
+            save(&directory, &scan).unwrap();
+            file_id
+        };
+
+        let sealed_id = build("smb-sealed", true);
+        let (sealed_name, sealed) = download_path(&store, "smb-sealed", sealed_id).unwrap();
+        assert_eq!(sealed_name, "evidence.bin");
+        assert_eq!(sealed, b"secret-fixture-payload");
+
+        let legacy_id = build("smb-legacy", false);
+        let (_, legacy) = download_path(&store, "smb-legacy", legacy_id).unwrap();
+        assert_eq!(legacy, b"secret-fixture-payload");
+
+        assert!(download_path(&store, "smb-sealed", 0).is_err());
+        assert!(download_path(&store, "../escape", sealed_id).is_err());
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn prune_selection_respects_keep_and_age_bounds() {
+        let now = 1_000_000u64;
+        let cutoff = Some(now - 86_400);
+        // Inside the keep count: always retained regardless of age.
+        assert!(!prune_selected(0, 0, 5, cutoff));
+        assert!(!prune_selected(4, 0, 5, cutoff));
+        // Beyond keep and older than the cutoff: removed.
+        assert!(prune_selected(5, now - 172_800, 5, cutoff));
+        // Beyond keep but inside the window: retained.
+        assert!(!prune_selected(5, now, 5, cutoff));
+        // No age bound: the keep count alone decides.
+        assert!(prune_selected(5, now, 5, None));
+        assert!(!prune_selected(1, now, 5, None));
+        // No keep count: the age bound alone decides.
+        assert!(prune_selected(0, now - 172_800, 0, cutoff));
+        assert!(!prune_selected(0, now, 0, cutoff));
+    }
+
+    #[test]
     fn filetime_conversion_handles_epoch() {
         assert_eq!(filetime_to_unix(116_444_736_000_000_000), 0);
         assert_eq!(filetime_to_unix(0), 0);
@@ -1997,7 +2328,28 @@ aws_secret_access_key = fixture
                 .all(|marker| !marker.starts_with("custom_keyword:"))
         );
         let download = finding.download.as_ref().unwrap();
-        assert!(directory.join(&download.rel_path).is_file());
+        assert!(download.encrypted, "evidence must be sealed at rest");
+        let stored_path = directory.join(&download.rel_path);
+        assert!(stored_path.is_file());
+        let on_disk = std::fs::read(&stored_path).unwrap();
+        assert!(
+            !on_disk
+                .windows(b"aws_secret_access_key".len())
+                .any(|window| window == b"aws_secret_access_key"),
+            "plaintext secret material must not be readable on disk"
+        );
+        let key = evidence_key(&directory).unwrap();
+        let plain = crate::backup_crypto::open(&key, &on_disk).unwrap();
+        assert_eq!(
+            hex(&digest::sha256(&plain)),
+            download.sha256,
+            "sealed bytes must decrypt to the recorded digest"
+        );
+        assert!(
+            plain
+                .windows(b"AKIAABCDEFGHIJKLMNOP".len())
+                .any(|window| window == b"AKIAABCDEFGHIJKLMNOP")
+        );
         let encoded = serde_json::to_string(&scan).unwrap();
         assert!(!encoded.contains(config["password"].as_str().unwrap()));
         std::fs::remove_dir_all(&directory).ok();

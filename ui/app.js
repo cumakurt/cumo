@@ -1136,8 +1136,10 @@ function render(){
   if(searchRenderTimer!==null){clearTimeout(searchRenderTimer);searchRenderTimer=null;}
   if(document.activeElement?.closest('[data-speed-task]')?.dataset.page===page||[...document.querySelectorAll('[data-speed-task]')].some(panel=>panel.dataset.page===page&&liveSpeedRequests.has(panel.dataset.speedTask))){updateLiveSpeedCharts();return;}
   if(page==='tasks'&&document.activeElement?.closest('#surface-scan-form'))return;
+  // Only real edits block a re-render. Clicking a section summary or a button
+  // also focuses inside the form and must not freeze the SMB view.
   if(page==='smb-scan'&&renderedViewScope===JSON.stringify([currentWorkspaceId(),page])&&
-    (smbScanBusy||content.querySelector('#smb-scan-password')?.value||document.activeElement?.closest('#smb-scan-form,#smb-scan-filters')))return;
+    (smbScanBusy||content.querySelector('#smb-scan-password')?.value||(typeof smbScanHasEditableFocus==='function'&&smbScanHasEditableFocus())))return;
   if(page==='active-directory'&&renderedViewScope===JSON.stringify([currentWorkspaceId(),page])&&
     (adBusy||content.querySelector('#ad-password')?.value||document.activeElement?.closest('#ad-form,#ad-subnet-form')))return;
   if(page==='nvd'&&document.activeElement?.closest('#detection-panel')?.dataset?.detectionWorkspace===currentWorkspaceId()&&document.activeElement?.matches?.('input,select,textarea'))return;

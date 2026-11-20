@@ -172,6 +172,94 @@ pub fn decrypt(envelope: &[u8], pass: &str) -> Result<Vec<u8>, String> {
     out.truncate((written + tail) as usize);
     Ok(out)
 }
+
+const EVIDENCE_MAGIC: &[u8; 8] = b"CUMOEV01";
+const EVIDENCE_MAX_BYTES: usize = 64 * 1024 * 1024;
+
+/// Seal one evidence blob with a raw 256-bit installation key.
+///
+/// Backup envelopes derive their key with PBKDF2, which is deliberately slow;
+/// evidence files are numerous and small, so they use a random per-installation
+/// key with a fresh nonce and the same AES-256-GCM integrity guarantee.
+pub fn seal(key: &[u8; 32], plain: &[u8]) -> Result<Vec<u8>, String> {
+    if plain.len() > EVIDENCE_MAX_BYTES {
+        return Err("Evidence blob exceeds 64 MiB".into());
+    }
+    let mut header = vec![0u8; 8 + 12];
+    header[..8].copy_from_slice(EVIDENCE_MAGIC);
+    if unsafe { RAND_bytes(header[8..].as_mut_ptr(), 12) } != 1 {
+        return Err("Evidence randomness unavailable".into());
+    }
+    let ctx = context()?;
+    let mut out = vec![0u8; plain.len() + 16];
+    let (mut aad, mut written, mut tail) = (0, 0, 0);
+    let mut tag = [0u8; 16];
+    let ok = unsafe {
+        EVP_EncryptInit_ex(
+            ctx.0,
+            EVP_aes_256_gcm(),
+            std::ptr::null_mut(),
+            key.as_ptr(),
+            header[8..].as_ptr(),
+        ) == 1
+            && EVP_EncryptUpdate(ctx.0, std::ptr::null_mut(), &mut aad, header.as_ptr(), 20) == 1
+            && EVP_EncryptUpdate(
+                ctx.0,
+                out.as_mut_ptr(),
+                &mut written,
+                plain.as_ptr(),
+                plain.len() as i32,
+            ) == 1
+            && EVP_EncryptFinal_ex(ctx.0, out.as_mut_ptr().add(written as usize), &mut tail) == 1
+            && EVP_CIPHER_CTX_ctrl(ctx.0, 0x10, 16, tag.as_mut_ptr().cast()) == 1
+    };
+    if !ok {
+        return Err("Evidence encryption failed".into());
+    }
+    out.truncate((written + tail) as usize);
+    header.extend_from_slice(&tag);
+    header.extend_from_slice(&out);
+    Ok(header)
+}
+
+pub fn open(key: &[u8; 32], envelope: &[u8]) -> Result<Vec<u8>, String> {
+    if envelope.len() < 36
+        || envelope.len() > EVIDENCE_MAX_BYTES + 36
+        || &envelope[..8] != EVIDENCE_MAGIC
+    {
+        return Err("Unreadable evidence envelope".into());
+    }
+    let body = envelope.len() - 36;
+    let mut out = vec![0u8; body + 16];
+    let (mut aad, mut written, mut tail) = (0, 0, 0);
+    let ctx = context()?;
+    let ok = unsafe {
+        EVP_DecryptInit_ex(
+            ctx.0,
+            EVP_aes_256_gcm(),
+            std::ptr::null_mut(),
+            key.as_ptr(),
+            envelope[8..20].as_ptr(),
+        ) == 1
+            && EVP_DecryptUpdate(ctx.0, std::ptr::null_mut(), &mut aad, envelope.as_ptr(), 20) == 1
+            && EVP_CIPHER_CTX_ctrl(ctx.0, 0x11, 16, envelope[20..36].as_ptr() as *mut c_void) == 1
+            && EVP_DecryptUpdate(
+                ctx.0,
+                out.as_mut_ptr(),
+                &mut written,
+                envelope[36..].as_ptr(),
+                body as i32,
+            ) == 1
+            && EVP_DecryptFinal_ex(ctx.0, out.as_mut_ptr().add(written as usize), &mut tail) == 1
+    };
+    if !ok {
+        out.fill(0);
+        return Err("Evidence integrity check failed".into());
+    }
+    out.truncate((written + tail) as usize);
+    Ok(out)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -188,5 +276,20 @@ mod tests {
             assert!(decrypt(&changed, p).is_err());
         }
         assert!(decrypt(b"invalid", p).is_err());
+    }
+
+    #[test]
+    fn evidence_key_roundtrip_detects_tampering() {
+        let key = [7u8; 32];
+        let sealed = seal(&key, b"evidence fixture").unwrap();
+        assert_eq!(open(&key, &sealed).unwrap(), b"evidence fixture");
+        assert_ne!(sealed, seal(&key, b"evidence fixture").unwrap());
+        assert!(open(&[8u8; 32], &sealed).is_err());
+        for index in [8, 20, 36] {
+            let mut changed = sealed.clone();
+            changed[index] ^= 1;
+            assert!(open(&key, &changed).is_err());
+        }
+        assert!(open(&key, b"invalid").is_err());
     }
 }

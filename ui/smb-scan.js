@@ -19,6 +19,7 @@ let smbScanWorkspace = '';
 let smbScanFilters = { text: '', host: '', share: '', severity: '', category: '', extension: '' };
 let smbScanCategories = null;
 let smbScanCategorySelection = null;
+let smbScanCategoryError = '';
 
 function smbScanText(en, tr) {
   return state.settings.language === 'tr' ? tr : en;
@@ -114,13 +115,23 @@ async function smbScanRefresh(force = false) {
   let changed = false;
   try {
     if (!smbScanCategories) {
-      const catalog = await api('/api/smb-scan/categories');
-      smbScanCategories = catalog.categories || [];
-      smbScanCategorySelection = new Set(smbScanCategories.map(entry => entry.id));
+      // The catalog gates the whole "Sensitive file selection" panel, so a first
+      // load must re-render on its own: an empty scan list never changes otherwise.
+      try {
+        const catalog = await api('/api/smb-scan/categories');
+        const entries = Array.isArray(catalog.categories) ? catalog.categories : [];
+        if (!entries.length) throw new Error('The category catalog is empty.');
+        smbScanCategories = entries;
+        smbScanCategorySelection = new Set(entries.map(entry => entry.id));
+        smbScanCategoryError = '';
+      } catch (error) {
+        smbScanCategoryError = error.message;
+      }
+      changed = true;
     }
     const listing = await api('/api/smb-scan/scans');
     if (workspace !== currentWorkspaceId()) return;
-    changed = JSON.stringify(listing.scans || []) !== JSON.stringify(smbScanList);
+    changed = changed || JSON.stringify(listing.scans || []) !== JSON.stringify(smbScanList);
     smbScanList = listing.scans || [];
     smbScanListRoot = listing.root || '';
     smbScanWorkspace = workspace;
@@ -170,10 +181,19 @@ async function smbScanLoad() {
   smbScanMessage = '';
 }
 
-function smbScanRender() {
+/// True only while the operator is editing a value. Clicking a `<details>`
+/// summary or a button also takes focus inside the form and must never freeze
+/// the view; that used to leave the category list stuck on "Loading categories…".
+function smbScanHasEditableFocus() {
+  const active = typeof document !== 'undefined' ? document.activeElement : null;
+  if (!active || typeof active.closest !== 'function') return false;
+  if (!active.closest('#smb-scan-form, #smb-scan-filters')) return false;
+  return active.matches('input, textarea, select');
+}
+
+function smbScanRender(force = false) {
   if (page !== 'smb-scan' || smbScanLoading) return;
-  const focused = content.contains(document.activeElement) && document.activeElement.closest('#smb-scan-form, #smb-scan-filters');
-  if (focused) return;
+  if (!force && smbScanHasEditableFocus()) return;
   render();
 }
 
@@ -245,6 +265,9 @@ function smbScanForm() {
 
 function smbScanCategoryOptions() {
   if (!smbScanCategories) {
+    if (smbScanCategoryError) {
+      return `<div class="error-box">${esc(smbScanCategoryError)} ${button('smb-scan-categories-retry', smbScanText('Retry', 'Yeniden dene'), 'refresh')}</div>`;
+    }
     return `<span class="muted">${smbScanText('Loading categories…', 'Kategoriler yükleniyor…')}</span>`;
   }
   return smbScanCategories
@@ -283,7 +306,8 @@ function smbScanRuns() {
      </div></td>
     </tr>`;
   }).join('');
-  return `<section class="panel space-top"><div class="panel-header"><h2>${smbScanText('SMB scans', 'SMB taramaları')}</h2><span class="badge outline">${smbScanList.length}</span></div>
+  return `<section class="panel space-top"><div class="panel-header"><h2>${smbScanText('SMB scans', 'SMB taramaları')}</h2><div class="actions"><span class="badge outline">${smbScanList.length}</span>
+    <button class="button small" type="button" data-action="smb-scan-prune-open">${icon('trash')}${smbScanText('Prune evidence', 'Kanıtları buda')}</button></div></div>
    <div class="panel-body">${table([
      smbScanText('Scan', 'Tarama'),
      smbScanText('Status', 'Durum'),
@@ -319,6 +343,9 @@ function smbScanResults() {
     ${button('smb-scan-close', smbScanText('Close', 'Kapat'), 'close')}</div></div>
    <div class="panel-body">
     <p class="muted">${esc(scan.auth)} · ${esc(scan.username || 'guest')}${scan.domain ? ' · ' + esc(scan.domain) : ''} · ${scan.targets.length} ${smbScanText('targets', 'hedef')} · ${esc(date(scan.created_at))}${scan.error ? ' · ' + esc(scan.error) : ''}</p>
+    <p class="muted">${scan.evidence_encrypted === false
+      ? smbScanText('Evidence stored as plaintext (recorded before at-rest protection).', 'Kanıtlar düz metin olarak saklandı (dinlenme korumasından önce kaydedilmiş).')
+      : smbScanText('Evidence sealed with AES-256-GCM at rest; downloads decrypt in memory.', 'Kanıtlar dinlenmede AES-256-GCM ile mühürlendi; indirmeler bellekte çözülür.')}</p>
     <p class="muted">${smbScanText('Categories', 'Kategoriler')}: ${esc((scan.categories || []).length)}/${esc(smbScanCategories ? smbScanCategories.length : (scan.categories || []).length)}${(scan.custom_keywords || []).length || (scan.custom_extensions || []).length ? ' · ' + smbScanText('custom terms', 'özel terim') + ': ' + esc([...(scan.custom_keywords || []), ...(scan.custom_extensions || [])].map(value => value).join(', ')) : ''}${scan.custom_content ? ' · ' + smbScanText('content keyword search', 'içerik kelime araması') : ''}</p>
     ${totals.truncated ? `<p class="notice"><span>${smbScanText('One or more shares exceeded the entry or finding limit. The report is bounded and may be incomplete.', 'Bir veya daha fazla paylaşım giriş veya bulgu sınırını aştı. Rapor sınırlıdır ve eksik olabilir.')}</span></p>` : ''}
     <div class="stats">${stats}</div>
@@ -413,6 +440,29 @@ function smbScanAllFindings() {
 function smbScanCsvCell(value) {
   const text = String(value ?? '');
   return /[",\r\n]/.test(text) ? '"' + text.replaceAll('"', '""') + '"' : text;
+}
+
+function smbScanPruneDialog() {
+  showDialog(
+    dialogHeader(
+      smbScanText('Prune stored SMB evidence', 'Saklanan SMB kanıtlarını buda'),
+      smbScanText(
+        'Remove old scans together with their downloaded evidence. Running scans and the newest scans you keep are never touched.',
+        'Eski taramaları indirilen kanıtlarla birlikte silin. Çalışan taramalar ve sakladığınız en yeni taramalar korunur.'
+      )
+    ) +
+      `<form id="smb-scan-prune-form"><div class="dialog-body">
+       <div class="field-row">
+        <div class="field"><label for="smb-prune-age">${smbScanText('Older than (days)', 'Şundan eski (gün)')}</label><input id="smb-prune-age" name="max_age_days" type="number" min="0" max="3650" value="30"><small>${smbScanText('0 disables the age limit and leaves only the keep count.', '0 yaş sınırını kapatır, yalnızca saklama sayısı uygulanır.')}</small></div>
+        <div class="field"><label for="smb-prune-keep">${smbScanText('Always keep newest', 'Her zaman saklanacak en yeni')}</label><input id="smb-prune-keep" name="keep" type="number" min="0" max="1000" value="5"></div>
+       </div>
+       <p class="muted">${smbScanText('Prune first lists what would be removed; nothing is deleted until you confirm.', 'Buda işlemi önce nelerin silineceğini listeler; onaylayana kadar hiçbir şey silinmez.')}</p>
+       <div id="smb-prune-preview" aria-live="polite"></div>
+      </div><div class="dialog-footer">
+        <button class="button" type="button" data-action="close">${smbScanText('Cancel', 'Vazgeç')}</button>
+        <button class="button primary" type="submit">${smbScanText('Preview removal', 'Silinecekleri önizle')}</button>
+      </div></form>`
+  );
 }
 
 async function smbScanDownload(findingId, name) {
@@ -522,6 +572,17 @@ function smbScanAction(element) {
     smbScanRefresh(true);
     return true;
   }
+  if (action === 'smb-scan-prune-open') {
+    smbScanPruneDialog();
+    return true;
+  }
+  if (action === 'smb-scan-categories-retry') {
+    smbScanCategoryError = '';
+    smbScanCategories = null;
+    smbScanLast = 0;
+    smbScanRefresh(true).then(() => smbScanRender(true));
+    return true;
+  }
   if (action === 'smb-scan-categories-all' || action === 'smb-scan-categories-none') {
     const selectAll = action === 'smb-scan-categories-all';
     for (const box of document.querySelectorAll('#smb-scan-categories input[name=category]')) box.checked = selectAll;
@@ -593,6 +654,45 @@ document.addEventListener('change', event => {
 
 document.addEventListener('submit', async event => {
   const form = event.target;
+  if (form.id === 'smb-scan-prune-form') {
+    event.preventDefault();
+    const output = form.querySelector('#smb-prune-preview');
+    const submit = form.querySelector('[type=submit]');
+    const maxAge = Math.max(0, Math.min(3650, Number(form.elements.max_age_days.value || 0)));
+    const keep = Math.max(0, Math.min(1000, Number(form.elements.keep.value || 0)));
+    const confirmStep = submit.dataset.stage === 'confirm';
+    submit.disabled = true;
+    try {
+      const result = await api('/api/smb-scan/prune', {
+        max_age_days: maxAge,
+        keep,
+        dry_run: !confirmStep,
+      });
+      if (!confirmStep) {
+        const removed = result.removed || [];
+        output.innerHTML = removed.length
+          ? `<p>${esc(smbScanText('These scans would be removed:', 'Şu taramalar silinecek:'))}</p><ul>${removed.map(id => `<li class="mono">${esc(id)}</li>`).join('')}</ul><p class="muted">${esc(smbScanBytes(result.bytes))}</p>`
+          : `<p class="muted">${esc(smbScanText('No stored scan matches this retention window.', 'Bu saklama penceresiyle eşleşen tarama yok.'))}</p>`;
+        if (removed.length) {
+          submit.dataset.stage = 'confirm';
+          submit.textContent = smbScanText('Delete these scans', 'Bu taramaları sil');
+        }
+      } else {
+        delete submit.dataset.stage;
+        dialog.close();
+        toast(smbScanText('Old SMB evidence removed', 'Eski SMB kanıtları silindi'));
+        smbScanSelected = '';
+        smbScanDetail = null;
+        smbScanQuery = null;
+        await smbScanRefresh(true);
+      }
+    } catch (error) {
+      output.innerHTML = `<p class="error-inline">${esc(error.message)}</p>`;
+    } finally {
+      if (submit.isConnected) submit.disabled = false;
+    }
+    return;
+  }
   if (form.id === 'smb-scan-filters') {
     event.preventDefault();
     smbScanFilters = {

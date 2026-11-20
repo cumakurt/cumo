@@ -12,6 +12,16 @@ its report and its downloaded evidence live in the shared data directory:
 With the default `--data-dir`, this is `/usr/local/cumo/smb-scans`. Scan
 directories use mode `0700`; generated files use mode `0600`.
 
+### Evidence at rest
+
+Downloaded evidence can contain passwords, private keys and directory
+databases, so stored files are sealed with AES-256-GCM. The key is generated
+once per installation at `<data-dir>/smb-scans/.evidence-key` with mode `0600`
+and is never written into a report. `/smb-files/...` decrypts in memory for the
+authenticated local operator; `scan.json` records only the plaintext SHA-256 so
+a report can be verified after decryption. Scans recorded before this
+protection existed keep `encrypted: false` and are served unchanged.
+
 ## Authentication
 
 | Mode | Behaviour |
@@ -95,6 +105,7 @@ auditable, while the stored content still only carries labels.
 | Content prefix inspected | 64 KiB |
 | Custom terms | 32 keywords + 32 extensions |
 | Custom content reads | 500 files per scan |
+| Retention bounds | age 0–3650 days, keep 0–1000 |
 
 Reaching a limit marks the affected share `truncated`; an incomplete report is
 never presented as exhaustive.
@@ -111,6 +122,15 @@ never presented as exhaustive.
 
 Polling is limited to the SMB view; the rest of the interface is unaffected.
 
+### Retention
+
+`Prune evidence` removes old scans together with their downloaded files. It
+always keeps the newest *N* scans, then removes anything older than the age
+window. An age of `0` disables the age bound so only the keep count applies; an
+empty request (`0` days and `keep 0`) is rejected, so pruning can never mean
+"delete everything" by accident. Prune previews the removal list first and
+never touches a running scan.
+
 ## API
 
 | Method | Path | Purpose |
@@ -122,6 +142,7 @@ Polling is limited to the SMB view; the rest of the interface is unaffected.
 | POST | `/api/smb-scan/query` | Filtered findings and aggregations |
 | POST | `/api/smb-scan/cancel` | Request cancellation |
 | POST | `/api/smb-scan/delete` | Delete a finished scan and its evidence |
+| POST | `/api/smb-scan/prune` | Remove scans beyond the retention bounds (`dry_run` previews) |
 | GET | `/smb-files/<scan-id>/<finding-id>` | Download stored evidence |
 
 `POST` requests require the local session token and `Content-Type:

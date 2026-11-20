@@ -1,0 +1,161 @@
+// Regression test for the SMB "Sensitive file selection" panel.
+//
+// Two defects are covered:
+//   1. The category catalog loaded without re-rendering, so the panel stayed on
+//      "Loading categories…" whenever the scan list was empty.
+//   2. Any focus inside #smb-scan-form blocked re-render; clicking the <details>
+//      summary focuses the summary and froze the view permanently.
+//
+// Run with: node tools/test-smb-categories.cjs
+'use strict';
+
+const fs = require('fs');
+const path = require('path');
+
+const source = fs.readFileSync(
+  path.join(__dirname, '..', 'ui', 'smb-scan.js'),
+  'utf8'
+);
+
+const CATALOG = {
+  categories: [
+    { id: 'cloud_credentials', rules: 3, severity: 'critical' },
+    { id: 'private_key_material', rules: 2, severity: 'critical' },
+    { id: 'database_export', rules: 4, severity: 'medium' },
+  ],
+  custom: { max_terms: 32, max_term_bytes: 64, max_content_reads: 500 },
+};
+
+function harness({ catalogFails = false, activeElement = null } = {}) {
+  const calls = [];
+  const stubs = {
+    state: { settings: { language: 'en' } },
+    page: 'smb-scan',
+    token: 'session-token',
+    icon: name => `<svg data-icon="${name}"></svg>`,
+    esc: value => String(value ?? ''),
+    attr: value => String(value ?? ''),
+    tr: value => value,
+    date: value => String(value),
+    badge: value => `<span class="badge">${value}</span>`,
+    table: (_headers, rows) => `<table>${rows}</table>`,
+    button: (action, label) => `<button data-action="${action}">${label}</button>`,
+    heading: title => `<h1>${title}</h1>`,
+    showDialog: () => {},
+    dialog: { open: false, close() {} },
+    dialogHeader: title => `<h2>${title}</h2>`,
+    toast: () => {},
+    content: { contains: () => false },
+    render: () => calls.push('render'),
+    currentWorkspaceId: () => 'ws-1',
+    api: async url => {
+      calls.push(url);
+      if (url === '/api/smb-scan/categories') {
+        if (catalogFails) throw new Error('Category catalog unavailable');
+        return CATALOG;
+      }
+      if (url === '/api/smb-scan/scans') return { scans: [], root: '/tmp/evidence' };
+      throw new Error(`Unexpected API call: ${url}`);
+    },
+    document: {
+      activeElement,
+      addEventListener() {},
+      querySelectorAll: () => [],
+      getElementById: () => null,
+    },
+  };
+  const factory = new Function(
+    ...Object.keys(stubs),
+    `${source}
+     return { smbScanView, smbScanRefresh, smbScanCategoryOptions, smbScanHasEditableFocus,
+              smbScanActive, smbScanText, smbScanCategories: () => smbScanCategories };`
+  );
+  const module = factory(...Object.values(stubs));
+  return { module, calls };
+}
+
+function flush() {
+  return new Promise(resolve => setTimeout(resolve, 0));
+}
+
+function assert(condition, message) {
+  if (!condition) throw new Error(message);
+}
+
+async function main() {
+  // 1. First paint shows the loading state; the view's own refresh must
+  //    re-render once the catalog arrives even though the scan list is empty.
+  {
+    const { module, calls } = harness();
+    const firstPaint = module.smbScanView();
+    assert(
+      firstPaint.includes('Loading categories'),
+      'first paint should show the loading placeholder'
+    );
+    // The view starts the refresh itself; let its promise chain settle.
+    await flush();
+    assert(
+      calls.filter(call => call === 'render').length >= 1,
+      `catalog load must re-render, saw ${JSON.stringify(calls)}`
+    );
+    const options = module.smbScanCategoryOptions();
+    for (const entry of CATALOG.categories) {
+      assert(
+        options.includes(`value="${entry.id}"`),
+        `rendered options must include ${entry.id}`
+      );
+    }
+    assert(
+      (options.match(/checked/g) || []).length === CATALOG.categories.length,
+      'every category is selected by default'
+    );
+    assert(
+      !options.includes('Loading categories'),
+      'placeholder must be replaced by the list'
+    );
+  }
+
+  // 2. Clicking a <details> summary focuses it; that must not block rendering.
+  {
+    const summary = {
+      closest: () => ({}),
+      matches: selector => !'input, textarea, select'.includes(selector),
+      tagName: 'SUMMARY',
+    };
+    const { module } = harness({ activeElement: summary });
+    assert(
+      module.smbScanHasEditableFocus() === false,
+      'summary focus must not count as an edit'
+    );
+    const input = { closest: () => ({}), matches: () => true, tagName: 'INPUT' };
+    const editing = harness({ activeElement: input });
+    assert(
+      editing.module.smbScanHasEditableFocus() === true,
+      'input focus must still protect the draft'
+    );
+  }
+
+  // 3. A catalog failure surfaces an error with a retry control, not a spinner.
+  {
+    const { module } = harness({ catalogFails: true });
+    await module.smbScanRefresh(true);
+    await flush();
+    const options = module.smbScanCategoryOptions();
+    assert(
+      options.includes('Category catalog unavailable'),
+      'catalog failure must be visible'
+    );
+    assert(
+      options.includes('data-action="smb-scan-categories-retry"'),
+      'catalog failure must offer a retry action'
+    );
+    assert(!options.includes('Loading categories'), 'no permanent placeholder');
+  }
+
+  console.log('smb categories regression test: ok');
+}
+
+main().catch(error => {
+  console.error(`smb categories regression test: FAILED — ${error.message}`);
+  process.exit(1);
+});
