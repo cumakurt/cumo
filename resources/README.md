@@ -5,6 +5,7 @@ Production data used by Cumo:
 - `exposure-rules.json` — export compatibility fixture for the 62 built-in evidence checks (runtime definitions live in `src/builtin_rules.rs`).
 - `custom-rule-example.json` — importable passive custom-rule examples for the workbench.
 - `dictionaries/` — bundled credential dictionary profiles.
+- `kerberos/test.ccache` — MIT FILE credential cache from a throwaway `CUMO.TEST` realm, used only by the credential-cache parser tests. It holds no real account or key material.
 - `cumo-reference-inventory.json` — embedded reference inventory for the unified rule catalog; runtime data is kept outside the optional documentation tree.
 - `cumo-reference-rules.json` — inert recovered rule catalog served by `/api/reference-rules` and used to regenerate typed PoC definitions.
 - `cumo-go-callback-overrides.json` — offline generation overlay for `cumo-dev generate-poc-rules`.
