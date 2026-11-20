@@ -39,7 +39,14 @@ pub fn run(args: &[String]) -> Result<(), String> {
     drop(reservation);
     let config = root.join("smb.conf");
     let dir = root.display();
-    fs::write(&config,format!("[global]\nworkgroup = LAB\nserver role = standalone server\ninterfaces = 127.0.0.1\nbind interfaces only = yes\nsmb ports = {port}\nserver min protocol = SMB2_02\nserver max protocol = SMB2_10\nserver signing = mandatory\nmap to guest = Never\nguest account = root\npid directory = {dir}\nlock directory = {dir}\nstate directory = {dir}\ncache directory = {dir}\nprivate dir = {dir}\nncalrpc dir = {dir}/ncalrpc\nlog file = {dir}/log.%m\npassdb backend = tdbsam:{dir}/passdb.tdb\n[Selected]\npath = {dir}/share\nread only = yes\n")).map_err(|e|e.to_string())?;
+    // `--smb3` raises the ceiling so the SMB 3.0/3.0.2 signing path (AES-CMAC
+    // over a KDF-derived key) is exercised against a real server.
+    let max_protocol = if args.iter().any(|v| v == "--smb3") {
+        "SMB3_02"
+    } else {
+        "SMB2_10"
+    };
+    fs::write(&config,format!("[global]\nworkgroup = LAB\nserver role = standalone server\ninterfaces = 127.0.0.1\nbind interfaces only = yes\nsmb ports = {port}\nserver min protocol = SMB2_02\nserver max protocol = {max_protocol}\nserver signing = mandatory\nmap to guest = Never\nguest account = root\npid directory = {dir}\nlock directory = {dir}\nstate directory = {dir}\ncache directory = {dir}\nprivate dir = {dir}\nncalrpc dir = {dir}/ncalrpc\nlog file = {dir}/log.%m\npassdb backend = tdbsam:{dir}/passdb.tdb\n[Selected]\npath = {dir}/share\nread only = yes\n")).map_err(|e|e.to_string())?;
     let password = crate::util::nonce()?;
     let mut setup = command("smbpasswd");
     setup
@@ -111,7 +118,11 @@ pub fn run(args: &[String]) -> Result<(), String> {
             "--foreground",
             "--no-process-group",
             "--debug-stdout",
-            "--debuglevel=1",
+            if args.iter().any(|v| v == "--debug") {
+                "--debuglevel=10"
+            } else {
+                "--debuglevel=1"
+            },
         ])
         .arg(format!("--configfile={}", config.display()))
         .stdout(log.try_clone().map_err(|e| e.to_string())?)

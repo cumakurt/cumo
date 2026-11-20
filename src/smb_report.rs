@@ -118,9 +118,14 @@ pub fn html(scan: &ScanSnapshot) -> String {
         .iter()
         .map(|host| {
             format!(
-                "<tr><td class=\"mono\">{}</td><td>{}</td><td>{}</td></tr>",
+                "<tr><td class=\"mono\">{}</td><td>{}</td><td>{}</td><td>{}</td></tr>",
                 esc(&host.host),
                 esc(&host.status),
+                if host.dialect.is_empty() {
+                    "—".to_string()
+                } else {
+                    esc(&host.dialect)
+                },
                 esc(host.error.as_deref().unwrap_or("—"))
             )
         })
@@ -167,7 +172,7 @@ footer{{margin-top:3rem;color:#5a6b66;font-size:.8rem}}</style>\
 <p class=\"meta\">{} · authentication {} · account {}{} · {} target(s)</p>\
 <p class=\"meta\">Created {} · {} · {} hosts · {} shares · {} files · {} file findings · {} access findings</p>\
 <p>{severity_summary}</p>\
-<h2>Hosts</h2><table><thead><tr><th>Host</th><th>Status</th><th>Error</th></tr></thead><tbody>{hosts}</tbody></table>\
+<h2>Hosts</h2><table><thead><tr><th>Host</th><th>Status</th><th>SMB dialect</th><th>Error</th></tr></thead><tbody>{hosts}</tbody></table>\
 <h2>Shares</h2><table><thead><tr><th>Host</th><th>Share</th><th>Status</th><th>Session rights</th><th>DACL</th><th>Files</th><th>Findings</th></tr></thead><tbody>{}</tbody></table>\
 <h2>Access findings</h2>{}\
 <h2>Sensitive file findings</h2>{}\
@@ -659,6 +664,7 @@ mod tests {
                 host: "192.0.2.10".into(),
                 status: "completed".into(),
                 error: None,
+                dialect: "3.0.2".into(),
                 shares,
             }],
         }

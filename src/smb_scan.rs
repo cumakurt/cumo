@@ -309,6 +309,9 @@ struct HostResult {
     host: String,
     status: String,
     error: Option<String>,
+    /// Negotiated SMB dialect, e.g. "3.0.2". Empty when the session failed.
+    #[serde(default)]
+    dialect: String,
     shares: Vec<ShareResult>,
 }
 
@@ -1102,6 +1105,7 @@ fn run_worker(directory: PathBuf, plan: Plan, id: String) {
                 host,
                 status: "failed".into(),
                 error: Some(error),
+                dialect: String::new(),
                 shares: Vec::new(),
             }),
         }
@@ -1153,6 +1157,7 @@ fn scan_host(
         host: host.into(),
         status: "completed".into(),
         error: None,
+        dialect: String::new(),
         shares: Vec::new(),
     };
     let mut findings_total = scan
@@ -1187,6 +1192,7 @@ fn scan_host(
     };
     let mut smb =
         Smb::connect_with(endpoint, &credentials, deadline, &mut active).map_err(wire_reason)?;
+    host_result.dialect = dialect_label(smb.dialect());
     if !plan.shares.is_empty() {
         let selected: BTreeSet<_> = plan
             .shares
@@ -1506,6 +1512,19 @@ fn filetime_to_unix(value: u64) -> u64 {
         .checked_div(10_000_000)
         .unwrap_or_default()
         .saturating_sub(11_644_473_600)
+}
+
+/// Human-readable SMB dialect for the scan record and report.
+fn dialect_label(dialect: u16) -> String {
+    match dialect {
+        0x0202 => "2.0.2",
+        0x0210 => "2.1",
+        0x0300 => "3.0",
+        0x0302 => "3.0.2",
+        0x0311 => "3.1.1",
+        _ => "",
+    }
+    .to_string()
 }
 
 fn wire_reason(error: WireError) -> String {
@@ -2075,6 +2094,7 @@ pub(crate) struct HostSnapshot {
     pub host: String,
     pub status: String,
     pub error: Option<String>,
+    pub dialect: String,
     pub shares: Vec<ShareSnapshot>,
 }
 
@@ -2133,6 +2153,7 @@ impl Scan {
                     host: host.host.clone(),
                     status: host.status.clone(),
                     error: host.error.clone(),
+                    dialect: host.dialect.clone(),
                     shares: host
                         .shares
                         .iter()
@@ -2763,6 +2784,7 @@ mod tests {
                 host: "192.0.2.10".into(),
                 status: "completed".into(),
                 error: None,
+                dialect: "2.1".into(),
                 shares: vec![ShareResult {
                     name: "Public".into(),
                     status: "completed".into(),
@@ -2843,6 +2865,114 @@ mod tests {
     fn query_window_is_bounded() {
         assert_eq!(extension_of("Notes.TXT"), "txt");
         assert!(extension_of("README").is_empty());
+    }
+
+    /// A server that offers SMB3 must still be usable: we deliberately offer
+    /// only 2.0.2/2.1 until SMB 3.1.1 negotiate contexts are implemented, so the
+    /// ceiling must negotiate 2.1 rather than failing. This also guards against
+    /// a DialectCount/dialect-list mismatch, which silently lowers the dialect.
+    #[test]
+    #[ignore = "requires Linux Samba and root or unshare subordinate uid/gid mappings"]
+    fn smb3_capable_server_still_negotiates_2_1() {
+        use std::io::{BufRead, BufReader};
+        use std::os::unix::process::CommandExt;
+        use std::process::{Child, Stdio};
+        unsafe extern "C" {
+            fn kill(pid: i32, signal: i32) -> i32;
+        }
+        struct Fixture(Child);
+        impl Drop for Fixture {
+            fn drop(&mut self) {
+                drop(self.0.stdin.take());
+                let deadline = Instant::now() + Duration::from_secs(2);
+                while Instant::now() < deadline && self.0.try_wait().ok().flatten().is_none() {
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                unsafe {
+                    kill(-(self.0.id() as i32), 15);
+                }
+                let deadline = Instant::now() + Duration::from_millis(500);
+                while Instant::now() < deadline && self.0.try_wait().ok().flatten().is_none() {
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                unsafe {
+                    kill(-(self.0.id() as i32), 9);
+                }
+                let _ = self.0.wait();
+            }
+        }
+        let child = crate::test_peer::command("smb")
+            .args(["--serve", "--smb3"])
+            .process_group(0)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::inherit())
+            .spawn()
+            .expect("private Samba fixture prerequisites");
+        let mut running = Fixture(child);
+        let mut path = String::new();
+        BufReader::new(running.0.stdout.take().unwrap())
+            .read_line(&mut path)
+            .expect("private fixture handshake");
+        let path = path.trim().to_owned();
+        assert!(
+            !path.is_empty(),
+            "private Samba fixture did not become ready"
+        );
+        let config: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        let port = config["port"].as_u64().unwrap() as u16;
+
+        let directory = std::env::temp_dir().join(format!("cumo-smb3-{}", sequence()));
+        ensure_directory(&directory).unwrap();
+        let plan = Plan {
+            name: "smb3-capable".into(),
+            targets: vec!["127.0.0.1".parse().unwrap()],
+            auth: "password".into(),
+            username: config["username"].as_str().unwrap().into(),
+            domain: config["domain"].as_str().unwrap().into(),
+            secret: Secret::Password(config["password"].as_str().unwrap().into()),
+            download: false,
+            max_depth: 0,
+            include_admin_shares: false,
+            shares: Vec::new(),
+            max_file_bytes: DEFAULT_MAX_FILE_BYTES,
+            max_total_bytes: DEFAULT_MAX_TOTAL_BYTES,
+            categories: known_categories()
+                .iter()
+                .map(|v| (*v).to_string())
+                .collect(),
+            custom_keywords: Vec::new(),
+            custom_extensions: Vec::new(),
+            custom_content: false,
+            review_acl: false,
+            exclude_keywords: Vec::new(),
+            exclude_extensions: Vec::new(),
+            min_severity: 0,
+            download_policy: "none",
+        };
+        let mut scan = Scan::new("smb3-capable", &plan);
+        let host = scan_host(
+            "127.0.0.1",
+            "127.0.0.1".parse().unwrap(),
+            port,
+            &plan,
+            &directory,
+            &mut scan,
+            &AtomicBool::new(false),
+        )
+        .expect("scan host against an SMB3-capable server");
+        assert_eq!(host.status, "completed", "{:?}", host.error);
+        assert_eq!(
+            host.dialect, "2.1",
+            "only 2.0.2/2.1 are offered until SMB 3.1.1 contexts exist"
+        );
+        assert!(
+            host.shares.iter().any(|share| share.name == "Selected"),
+            "share traversal must still work over 2.1"
+        );
+        std::fs::remove_dir_all(&directory).ok();
+        drop(running);
     }
 
     #[test]

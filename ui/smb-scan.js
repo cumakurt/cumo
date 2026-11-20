@@ -516,7 +516,7 @@ function smbScanHosts(scan) {
   if (!hosts.length) return '';
   return `<details class="space-top" data-view-key="${attr('smb-scan-hosts:' + scan.id)}"><summary>${smbScanText('Host and share detail', 'Sunucu ve paylaşım ayrıntısı')}</summary>
    ${hosts.map(host => `<section class="space-top">
-    <h3 class="mono">${esc(host.host)} ${badge(host.status)}</h3>
+    <h3 class="mono">${esc(host.host)} ${badge(host.status)}${host.dialect ? ' · <span class="badge outline">SMB ' + esc(host.dialect) + '</span>' : ''}</h3>
     ${host.error ? `<p class="muted">${esc(host.error)}</p>` : ''}
     ${(host.shares || []).map(share => `<details class="space-top" data-view-key="${attr(JSON.stringify(['smb-share', scan.id, host.host, share.name]))}"><summary class="mono">${esc(share.name)} · ${esc(share.files)} ${smbScanText('files', 'dosya')} · ${esc(share.findings.length)} ${smbScanText('findings', 'bulgu')}${(share.access_findings || []).length ? ' · ' + esc(share.access_findings.length) + ' ' + smbScanText('access', 'erişim') : ''}${share.truncated ? ' · ' + smbScanText('limited', 'sınırlı') : ''}</summary>
      <p class="muted">${esc(smbScanStatus(share.status))}${share.share_type ? ' · ' + esc(share.share_type) : ''}${share.status === 'completed' ? ' · ' + (share.readable ? smbScanText('read access', 'okuma erişimi') : smbScanText('no read access advertised', 'okuma erişimi bildirilmedi')) + (share.writable ? ' · ' + smbScanText('write access advertised', 'yazma erişimi bildirildi') : '') : ''}${share.error ? ' · ' + esc(share.error) : ''}</p>

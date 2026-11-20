@@ -355,9 +355,261 @@ fn pad(data: &[u8], big_length: bool) -> Vec<u8> {
     message
 }
 
+// ---------------------------------------------------------------------------
+// AES-128 (encryption only) and AES-CMAC.
+//
+// SMB 3.x replaces HMAC-SHA256 packet signing with AES-128-CMAC and derives the
+// signing key with the SP800-108 counter-mode KDF, so both primitives are
+// needed to open a session against a modern server. Only the encryption
+// direction of AES is implemented: CMAC and the KDF never decrypt.
+// ---------------------------------------------------------------------------
+
+const AES_SBOX: [u8; 256] = [
+    0x63, 0x7c, 0x77, 0x7b, 0xf2, 0x6b, 0x6f, 0xc5, 0x30, 0x01, 0x67, 0x2b, 0xfe, 0xd7, 0xab, 0x76,
+    0xca, 0x82, 0xc9, 0x7d, 0xfa, 0x59, 0x47, 0xf0, 0xad, 0xd4, 0xa2, 0xaf, 0x9c, 0xa4, 0x72, 0xc0,
+    0xb7, 0xfd, 0x93, 0x26, 0x36, 0x3f, 0xf7, 0xcc, 0x34, 0xa5, 0xe5, 0xf1, 0x71, 0xd8, 0x31, 0x15,
+    0x04, 0xc7, 0x23, 0xc3, 0x18, 0x96, 0x05, 0x9a, 0x07, 0x12, 0x80, 0xe2, 0xeb, 0x27, 0xb2, 0x75,
+    0x09, 0x83, 0x2c, 0x1a, 0x1b, 0x6e, 0x5a, 0xa0, 0x52, 0x3b, 0xd6, 0xb3, 0x29, 0xe3, 0x2f, 0x84,
+    0x53, 0xd1, 0x00, 0xed, 0x20, 0xfc, 0xb1, 0x5b, 0x6a, 0xcb, 0xbe, 0x39, 0x4a, 0x4c, 0x58, 0xcf,
+    0xd0, 0xef, 0xaa, 0xfb, 0x43, 0x4d, 0x33, 0x85, 0x45, 0xf9, 0x02, 0x7f, 0x50, 0x3c, 0x9f, 0xa8,
+    0x51, 0xa3, 0x40, 0x8f, 0x92, 0x9d, 0x38, 0xf5, 0xbc, 0xb6, 0xda, 0x21, 0x10, 0xff, 0xf3, 0xd2,
+    0xcd, 0x0c, 0x13, 0xec, 0x5f, 0x97, 0x44, 0x17, 0xc4, 0xa7, 0x7e, 0x3d, 0x64, 0x5d, 0x19, 0x73,
+    0x60, 0x81, 0x4f, 0xdc, 0x22, 0x2a, 0x90, 0x88, 0x46, 0xee, 0xb8, 0x14, 0xde, 0x5e, 0x0b, 0xdb,
+    0xe0, 0x32, 0x3a, 0x0a, 0x49, 0x06, 0x24, 0x5c, 0xc2, 0xd3, 0xac, 0x62, 0x91, 0x95, 0xe4, 0x79,
+    0xe7, 0xc8, 0x37, 0x6d, 0x8d, 0xd5, 0x4e, 0xa9, 0x6c, 0x56, 0xf4, 0xea, 0x65, 0x7a, 0xae, 0x08,
+    0xba, 0x78, 0x25, 0x2e, 0x1c, 0xa6, 0xb4, 0xc6, 0xe8, 0xdd, 0x74, 0x1f, 0x4b, 0xbd, 0x8b, 0x8a,
+    0x70, 0x3e, 0xb5, 0x66, 0x48, 0x03, 0xf6, 0x0e, 0x61, 0x35, 0x57, 0xb9, 0x86, 0xc1, 0x1d, 0x9e,
+    0xe1, 0xf8, 0x98, 0x11, 0x69, 0xd9, 0x8e, 0x94, 0x9b, 0x1e, 0x87, 0xe9, 0xce, 0x55, 0x28, 0xdf,
+    0x8c, 0xa1, 0x89, 0x0d, 0xbf, 0xe6, 0x42, 0x68, 0x41, 0x99, 0x2d, 0x0f, 0xb0, 0x54, 0xbb, 0x16,
+];
+
+fn aes_xtime(value: u8) -> u8 {
+    (value << 1) ^ if value & 0x80 != 0 { 0x1b } else { 0 }
+}
+
+/// Expanded AES-128 key schedule. Only encryption round keys are produced.
+struct Aes128 {
+    round_keys: [u8; 176],
+}
+
+impl Aes128 {
+    fn new(key: &[u8; 16]) -> Self {
+        let mut round_keys = [0u8; 176];
+        round_keys[..16].copy_from_slice(key);
+        let mut rcon = 1u8;
+        for word in 4..44 {
+            let mut temp = [
+                round_keys[(word - 1) * 4],
+                round_keys[(word - 1) * 4 + 1],
+                round_keys[(word - 1) * 4 + 2],
+                round_keys[(word - 1) * 4 + 3],
+            ];
+            if word % 4 == 0 {
+                temp = [
+                    AES_SBOX[temp[1] as usize] ^ rcon,
+                    AES_SBOX[temp[2] as usize],
+                    AES_SBOX[temp[3] as usize],
+                    AES_SBOX[temp[0] as usize],
+                ];
+                rcon = aes_xtime(rcon);
+            }
+            for byte in 0..4 {
+                round_keys[word * 4 + byte] = round_keys[(word - 4) * 4 + byte] ^ temp[byte];
+            }
+        }
+        Self { round_keys }
+    }
+
+    fn encrypt_block(&self, block: &mut [u8; 16]) {
+        for (byte, key_byte) in block.iter_mut().zip(self.round_keys[..16].iter()) {
+            *byte ^= key_byte;
+        }
+        for round in 1..11 {
+            // SubBytes + ShiftRows: row r is rotated left by r.
+            let mut shifted = [0u8; 16];
+            for column in 0..4 {
+                for row in 0..4 {
+                    shifted[row + 4 * column] =
+                        AES_SBOX[block[row + 4 * ((column + row) % 4)] as usize];
+                }
+            }
+            if round != 10 {
+                for column in 0..4 {
+                    let a = [
+                        shifted[4 * column],
+                        shifted[4 * column + 1],
+                        shifted[4 * column + 2],
+                        shifted[4 * column + 3],
+                    ];
+                    shifted[4 * column] = aes_xtime(a[0]) ^ aes_xtime(a[1]) ^ a[1] ^ a[2] ^ a[3];
+                    shifted[4 * column + 1] =
+                        a[0] ^ aes_xtime(a[1]) ^ aes_xtime(a[2]) ^ a[2] ^ a[3];
+                    shifted[4 * column + 2] =
+                        a[0] ^ a[1] ^ aes_xtime(a[2]) ^ aes_xtime(a[3]) ^ a[3];
+                    shifted[4 * column + 3] =
+                        aes_xtime(a[0]) ^ a[0] ^ a[1] ^ a[2] ^ aes_xtime(a[3]);
+                }
+            }
+            for byte in 0..16 {
+                block[byte] = shifted[byte] ^ self.round_keys[round * 16 + byte];
+            }
+        }
+    }
+}
+
+/// RFC 4493 AES-128-CMAC.
+pub fn aes_128_cmac(key: &[u8; 16], data: &[u8]) -> [u8; 16] {
+    let cipher = Aes128::new(key);
+    let mut subkey = [0u8; 16];
+    cipher.encrypt_block(&mut subkey);
+    let mut k1 = [0u8; 16];
+    let mut carry = 0u8;
+    for index in (0..16).rev() {
+        k1[index] = (subkey[index] << 1) | carry;
+        carry = subkey[index] >> 7;
+    }
+    if carry != 0 {
+        k1[15] ^= 0x87;
+    }
+    let mut k2 = [0u8; 16];
+    let mut carry = 0u8;
+    for index in (0..16).rev() {
+        k2[index] = (k1[index] << 1) | carry;
+        carry = k1[index] >> 7;
+    }
+    if carry != 0 {
+        k2[15] ^= 0x87;
+    }
+
+    // A complete final block is XORed with K1; a partial one is padded with
+    // 0x80 and XORed with K2 (RFC 4493 section 2.4).
+    let blocks = data.len().div_ceil(16).max(1);
+    let last_complete = !data.is_empty() && data.len().is_multiple_of(16);
+    let mut state = [0u8; 16];
+    for block in 0..blocks.saturating_sub(1) {
+        let start = block * 16;
+        for byte in 0..16 {
+            state[byte] ^= data[start + byte];
+        }
+        cipher.encrypt_block(&mut state);
+    }
+    let mut last = [0u8; 16];
+    let start = blocks.saturating_sub(1) * 16;
+    let tail = data.get(start..).unwrap_or_default();
+    last[..tail.len()].copy_from_slice(tail);
+    if last_complete {
+        for byte in 0..16 {
+            last[byte] ^= k1[byte];
+        }
+    } else {
+        last[tail.len()] = 0x80;
+        for byte in 0..16 {
+            last[byte] ^= k2[byte];
+        }
+    }
+    for byte in 0..16 {
+        state[byte] ^= last[byte];
+    }
+    cipher.encrypt_block(&mut state);
+    state
+}
+
+/// SP800-108 counter-mode KDF with CMAC-AES-128, as used by SMB 3.x to derive
+/// signing and encryption keys from the session key (MS-SMB2 3.1.4.2).
+pub fn sp800_108_cmac(key: &[u8; 16], label: &str, context: &str) -> [u8; 16] {
+    let mut input = Vec::with_capacity(4 + label.len() + 1 + context.len() + 4);
+    input.extend_from_slice(&1u32.to_be_bytes());
+    input.extend_from_slice(label.as_bytes());
+    input.push(0);
+    input.extend_from_slice(context.as_bytes());
+    input.extend_from_slice(&128u32.to_be_bytes());
+    aes_128_cmac(key, &input)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn aes_and_cmac_match_published_vectors() {
+        // FIPS-197 appendix C.1.
+        let cipher = Aes128::new(&[
+            0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0a, 0x0b, 0x0c, 0x0d,
+            0x0e, 0x0f,
+        ]);
+        let mut block = [
+            0x00, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88, 0x99, 0xaa, 0xbb, 0xcc, 0xdd,
+            0xee, 0xff,
+        ];
+        cipher.encrypt_block(&mut block);
+        assert_eq!(
+            hex(&block),
+            "69c4e0d86a7b0430d8cdb78070b4c55a",
+            "FIPS-197 AES-128 vector"
+        );
+
+        // RFC 4493 section 4 test vectors.
+        let key = [
+            0x2b, 0x7e, 0x15, 0x16, 0x28, 0xae, 0xd2, 0xa6, 0xab, 0xf7, 0x15, 0x88, 0x09, 0xcf,
+            0x4f, 0x3c,
+        ];
+        let message = [
+            0x6b, 0xc1, 0xbe, 0xe2, 0x2e, 0x40, 0x9f, 0x96, 0xe9, 0x3d, 0x7e, 0x11, 0x73, 0x93,
+            0x17, 0x2a,
+        ];
+        assert_eq!(
+            hex(&aes_128_cmac(&key, b"")),
+            "bb1d6929e95937287fa37d129b756746"
+        );
+        assert_eq!(
+            hex(&aes_128_cmac(&key, &message)),
+            "070a16b46b4d4144f79bdd9dd04a287c"
+        );
+        // 40-byte message: exercises the padded final block path.
+        let long = [
+            0x6b, 0xc1, 0xbe, 0xe2, 0x2e, 0x40, 0x9f, 0x96, 0xe9, 0x3d, 0x7e, 0x11, 0x73, 0x93,
+            0x17, 0x2a, 0xae, 0x2d, 0x8a, 0x57, 0x1e, 0x03, 0xac, 0x9c, 0x9e, 0xb7, 0x6f, 0xac,
+            0x45, 0xaf, 0x8e, 0x51, 0x30, 0xc8, 0x1c, 0x46, 0xa3, 0x5c, 0xe4, 0x11,
+        ];
+        assert_eq!(
+            hex(&aes_128_cmac(&key, &long)),
+            "dfa66747de9ae63030ca32611497c827"
+        );
+        // 64-byte message: exercises multiple complete blocks. Bytes 40..64 are
+        // the RFC 4493 continuation, not a repetition of the first block.
+        let mut longest = long.to_vec();
+        longest.extend_from_slice(&[
+            0xe5, 0xfb, 0xc1, 0x19, 0x1a, 0x0a, 0x52, 0xef, 0xf6, 0x9f, 0x24, 0x45, 0xdf, 0x4f,
+            0x9b, 0x17, 0xad, 0x2b, 0x41, 0x7b, 0xe6, 0x6c, 0x37, 0x10,
+        ]);
+        assert_eq!(longest.len(), 64);
+        assert_eq!(
+            hex(&aes_128_cmac(&key, &longest)),
+            "51f0bebf7e3b9d92fc49741779363cfe"
+        );
+    }
+
+    #[test]
+    fn sp800_108_cross_checked_against_reference_implementation() {
+        // Reference value computed with python-cryptography's CMAC over
+        // [1]_2 || "SMB2AESCMAC" || 0x00 || "SmbSign" || [128]_2.
+        let key: [u8; 16] = std::array::from_fn(|i| i as u8);
+        assert_eq!(
+            hex(&sp800_108_cmac(&key, "SMB2AESCMAC", "SmbSign")),
+            "3ce37ca910b795e9591191018470555d"
+        );
+    }
+
+    #[test]
+    fn sp800_108_derivation_is_deterministic_and_separates_labels() {
+        let key = [0x11u8; 16];
+        let signing = sp800_108_cmac(&key, "SMB2AESCMAC", "SmbSign");
+        assert_eq!(signing, sp800_108_cmac(&key, "SMB2AESCMAC", "SmbSign"));
+        let inbound = sp800_108_cmac(&key, "SMB2AESCCM", "ServerIn ");
+        let outbound = sp800_108_cmac(&key, "SMB2AESCCM", "ServerOut");
+        assert_ne!(signing, inbound);
+        assert_ne!(inbound, outbound, "directions must not share a key");
+    }
 
     #[test]
     fn published_digest_vectors() {

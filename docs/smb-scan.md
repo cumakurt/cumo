@@ -35,8 +35,36 @@ record stores only the authentication mode, username and domain; passwords and
 hashes are never serialized, logged or included in exports.
 
 Connections use SMB 2.0.2 / 2.1 over TCP/445 with mandatory response signature
-validation, bounded framing and a 30-second per-host budget. SMB1-only servers
-and SMB3-only servers are reported as rejected rather than silently downgraded.
+validation, bounded framing and a 30-second per-host budget. The negotiated
+dialect is recorded per host and shown in the report. SMB1-only servers are
+rejected rather than silently downgraded.
+
+### Why SMB 3.0/3.0.2 is not offered yet
+
+SMB 3.0 and 3.0.2 have no field to negotiate the packet-signing algorithm, and
+real servers disagree about which one they use. Measured against Samba 4.25.1
+with `server max protocol = SMB3_02`:
+
+- the session-setup reply is signed with **AES-128-CMAC** over a key derived
+  with `KDF(SessionKey, "SMB2AESCMAC", "SmbSign")`;
+- the very next signed message (TREE_CONNECT) is verified with **HMAC-SHA256**
+  over the raw session key, and a CMAC signature is rejected with
+  `STATUS_ACCESS_DENIED` (`Bad SMB2 (sign_algo_id=1) signature`).
+
+Windows instead verifies AES-128-CMAC for the whole 3.0.x session. Offering
+3.0.x therefore means guessing, and a wrong guess fails after authentication
+with a permission error that looks like a credential problem.
+
+SMB 3.1.1 removes the ambiguity: the signature algorithm is negotiated with
+`SIGNING_CAPABILITIES`, and pre-authorization integrity is negotiated with
+`PREAUTH_INTEGRITY_CAPABILITIES`. That is the correct path to add SMB3 and it is
+tracked as the next step. The AES-128-CMAC, SP800-108 KDF and dialect plumbing
+needed for it already exist and are covered by RFC 4493 and FIPS-197 test
+vectors, so this section documents a deliberate scope boundary rather than
+missing code.
+
+A regression test (`smb3_capable_server_still_negotiates_2_1`) proves that a
+server advertising SMB3 remains fully usable over 2.1.
 
 ## Collection
 

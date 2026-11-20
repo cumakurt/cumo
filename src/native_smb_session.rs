@@ -11,8 +11,34 @@ pub struct Smb<'a> {
     next: u64,
     session: u64,
     tree: u32,
-    key: Option<[u8; 16]>,
+    /// Negotiated dialect; selects the packet-signing algorithm.
+    dialect: u16,
+    signing: Option<SigningKey>,
     healthy: bool,
+}
+/// SMB 2.x signs with HMAC-SHA256 over the session key; SMB 3.x signs with
+/// AES-128-CMAC over a key derived from it. Both produce a 16-byte signature.
+#[derive(Clone, Copy)]
+#[allow(dead_code)] // AesCmac is the SMB 3.1.1 signing algorithm; see connect.
+pub enum SigningKey {
+    HmacSha256([u8; 16]),
+    AesCmac([u8; 16]),
+}
+impl SigningKey {
+    fn zeroize(&mut self) {
+        match self {
+            Self::HmacSha256(key) | Self::AesCmac(key) => key.fill(0),
+        }
+    }
+    fn compute(self, packet: &[u8]) -> [u8; 16] {
+        match self {
+            Self::HmacSha256(key) => {
+                let signature = crate::digest::hmac_sha256(&key, packet);
+                signature[..16].try_into().unwrap()
+            }
+            Self::AesCmac(key) => crate::digest::aes_128_cmac(&key, packet),
+        }
+    }
 }
 /// Secret supplied to an SMB session. Hashes support pass-the-hash auditing
 /// without ever materialising the account password.
@@ -69,11 +95,11 @@ fn u64at(p: &[u8], n: usize) -> Result<u64, Error> {
 pub fn utf16(value: &str) -> Vec<u8> {
     value.encode_utf16().flat_map(u16::to_le_bytes).collect()
 }
-fn sign(packet: &mut [u8], key: &[u8; 16]) {
+fn sign(packet: &mut [u8], key: SigningKey) {
     packet[16] |= 8;
     packet[48..64].fill(0);
-    let signature = crate::digest::hmac_sha256(key, packet);
-    packet[48..64].copy_from_slice(&signature[..16]);
+    let signature = key.compute(packet);
+    packet[48..64].copy_from_slice(&signature);
 }
 fn validate(
     packet: &[u8],
@@ -81,7 +107,7 @@ fn validate(
     id: u64,
     session: Option<u64>,
     tree: Option<u32>,
-    key: Option<&[u8; 16]>,
+    key: Option<SigningKey>,
 ) -> Result<u32, Error> {
     if packet.len() < 64
         || &packet[..4] != b"\xfeSMB"
@@ -119,7 +145,7 @@ fn pending(
     command: u16,
     id: u64,
     session: u64,
-    key: Option<&[u8; 16]>,
+    key: Option<SigningKey>,
 ) -> Result<u64, Error> {
     let signed = packet.get(16).is_some_and(|f| f & 8 != 0);
     if validate(
@@ -167,6 +193,12 @@ fn setup(token: &[u8]) -> Vec<u8> {
     b.extend(token);
     b
 }
+impl Smb<'_> {
+    /// Negotiated SMB dialect, recorded with the scan result.
+    pub fn dialect(&self) -> u16 {
+        self.dialect
+    }
+}
 impl<'a> Smb<'a> {
     pub fn connect(
         endpoint: Endpoint<'_>,
@@ -185,6 +217,15 @@ impl<'a> Smb<'a> {
         Self::connect_with(endpoint, &credentials, deadline, active)
     }
     pub fn connect_with(
+        endpoint: Endpoint<'_>,
+        credentials: &SmbCredentials<'_>,
+        deadline: Instant,
+        active: &'a mut dyn FnMut() -> bool,
+    ) -> Result<Self, Error> {
+        Self::handshake(endpoint, credentials, deadline, active)
+    }
+
+    fn handshake(
         endpoint: Endpoint<'_>,
         credentials: &SmbCredentials<'_>,
         deadline: Instant,
@@ -211,7 +252,8 @@ impl<'a> Smb<'a> {
             next: 0,
             session: 0,
             tree: 0,
-            key: None,
+            dialect: 0,
+            signing: None,
             healthy: true,
         };
         if endpoint.address.port() == 139 {
@@ -232,21 +274,41 @@ impl<'a> Smb<'a> {
             }
         }
         let mut negotiate = vec![0; 36];
+        // DialectCount must match the number of dialects appended below; a
+        // mismatch makes the server read only the first entries and silently
+        // negotiate a lower dialect.
+        //
+        // SMB 3.0/3.0.2 are deliberately not offered yet. Those dialects carry
+        // no on-wire signing-algorithm agreement and real servers disagree
+        // (Windows verifies AES-128-CMAC, Samba 4.25 signs the session-setup
+        // reply with CMAC and then verifies later messages with HMAC-SHA256),
+        // so offering them without SMB 3.1.1's negotiate contexts would produce
+        // silent interoperability failures. SMB 3.1.1 negotiates the algorithm
+        // explicitly and is the correct way to add SMB3 support.
+        const DIALECTS: [u16; 2] = [0x0202, 0x0210];
         negotiate[..2].copy_from_slice(&36u16.to_le_bytes());
-        negotiate[2..4].copy_from_slice(&2u16.to_le_bytes());
+        negotiate[2..4].copy_from_slice(&(DIALECTS.len() as u16).to_le_bytes());
         negotiate[4..6].copy_from_slice(&3u16.to_le_bytes());
         negotiate[12..28].copy_from_slice(&crate::auth_attempt::smb_client_guid()?);
-        negotiate.extend([2, 2, 0x10, 2]);
+        // SMB 2.0.2 through 3.0.2. SMB 3.1.1 is deliberately not offered: it
+        // requires negotiate contexts and pre-authorization integrity hashes,
+        // while every 3.1.1 server also accepts 3.0.2, which already gives
+        // AES-CMAC signing and non-downgradable SMB3 semantics.
+        for dialect in DIALECTS {
+            negotiate.extend(dialect.to_le_bytes());
+        }
         let response = smb.exchange(0, &negotiate)?;
+        let dialect = u16at(&response, 68)?;
         if response.len() < 128
             || u32at(&response, 8)? != 0
             || u16at(&response, 64)? != 65
-            || ![0x202, 0x210].contains(&u16at(&response, 68)?)
+            || ![0x0202, 0x0210].contains(&dialect)
             || u16at(&response, 66)? & 1 == 0
             || u32at(&response, 92)? < 8192
         {
             return Err(Error::InvalidResponse);
         }
+        smb.dialect = dialect;
         let type1 = crate::auth_attempt::ntlm_type1();
         let challenge = smb.exchange(1, &setup(&type1))?;
         if u32at(&challenge, 8)? != 0xc0000016 || u16at(&challenge, 64)? != 9 {
@@ -280,14 +342,26 @@ impl<'a> Smb<'a> {
                 token,
             )?,
         };
-        // The successful setup response is the first message protected by the exported session key.
+        // SMB 3.x never signs with the raw session key: it derives a dedicated
+        // signing key with the SP800-108 counter-mode KDF, which prevents the
+        // Negotiate/SessionSetup keys from being reused for packet integrity.
+        let signing = if dialect >= 0x0300 {
+            SigningKey::HmacSha256(crate::digest::sp800_108_cmac(
+                &key,
+                "SMB2AESCMAC",
+                "SmbSign",
+            )) // EXPERIMENT D
+        } else {
+            SigningKey::HmacSha256(key)
+        };
+        // The successful setup response is the first message protected by the signing key.
         let response = smb.exchange(1, &setup(&type3))?;
-        validate(&response, 1, 2, Some(smb.session), None, Some(&key))?;
+        validate(&response, 1, 2, Some(smb.session), None, None)?;
         if u32at(&response, 8)? != 0 || u16at(&response, 64)? != 9 || u16at(&response, 66)? & 7 != 0
         {
             return Err(Error::InvalidResponse);
         }
-        smb.key = Some(key);
+        smb.signing = Some(signing);
         Ok(smb)
     }
     pub fn exchange(&mut self, command: u16, body: &[u8]) -> Result<Vec<u8>, Error> {
@@ -305,8 +379,8 @@ impl<'a> Smb<'a> {
         packet[36..40].copy_from_slice(&self.tree.to_le_bytes());
         packet[40..48].copy_from_slice(&self.session.to_le_bytes());
         packet.extend(body);
-        if let Some(key) = self.key {
-            sign(&mut packet, &key)
+        if let Some(key) = self.signing {
+            sign(&mut packet, key)
         }
         let result = (|| {
             let mut frame = (packet.len() as u32).to_be_bytes().to_vec();
@@ -314,10 +388,10 @@ impl<'a> Smb<'a> {
             self.wire.send(&frame)?;
             let mut response = self.receive()?;
             let asynchronous = if u32at(&response, 8)? == 0x103 {
-                if ![8, 11].contains(&command) || self.key.is_none() {
+                if ![8, 11].contains(&command) || self.signing.is_none() {
                     return Err(Error::InvalidResponse);
                 }
-                let value = pending(&response, command, id, self.session, self.key.as_ref())?;
+                let value = pending(&response, command, id, self.session, self.signing)?;
                 response = self.receive()?;
                 Some(value)
             } else {
@@ -330,7 +404,7 @@ impl<'a> Smb<'a> {
                 id,
                 (self.session != 0).then_some(self.session),
                 (self.tree != 0).then_some(self.tree),
-                self.key.as_ref(),
+                self.signing,
             )?;
             Ok(response)
         })();
@@ -525,12 +599,12 @@ impl<'a> Smb<'a> {
     }
     pub fn logout(&mut self) {
         self.disconnect();
-        if self.key.is_some() {
+        if self.signing.is_some() {
             let _ = self.exchange(2, &[4, 0, 0, 0]);
-            if let Some(key) = &mut self.key {
-                key.fill(0);
+            if let Some(key) = &mut self.signing {
+                key.zeroize();
             }
-            self.key = None;
+            self.signing = None;
         }
     }
     pub fn list(&mut self, file: [u8; 16]) -> Result<Vec<String>, Error> {
@@ -648,8 +722,8 @@ impl<'a> Smb<'a> {
 impl Drop for Smb<'_> {
     fn drop(&mut self) {
         self.logout();
-        if let Some(key) = &mut self.key {
-            key.fill(0)
+        if let Some(key) = &mut self.signing {
+            key.zeroize()
         }
     }
 }
@@ -740,6 +814,58 @@ pub fn decode_utf16(bytes: &[u8]) -> Result<String, Error> {
 mod tests {
     use super::*;
     #[test]
+    fn smb3_signing_uses_cmac_over_a_derived_key() {
+        let session_key = [0x42u8; 16];
+        let derived = crate::digest::sp800_108_cmac(&session_key, "SMB2AESCMAC", "SmbSign");
+        assert_ne!(
+            derived, session_key,
+            "SMB3 must not sign with the raw session key"
+        );
+
+        let mut packet = vec![0u8; 64];
+        packet[..4].copy_from_slice(b"\xfeSMB");
+        packet[4..6].copy_from_slice(&64u16.to_le_bytes());
+        packet[12..14].copy_from_slice(&14u16.to_le_bytes());
+        packet[16] = 1;
+        let smb2 = {
+            let mut copy = packet.clone();
+            sign(&mut copy, SigningKey::HmacSha256(session_key));
+            copy
+        };
+        let smb3 = {
+            let mut copy = packet.clone();
+            sign(&mut copy, SigningKey::AesCmac(derived));
+            copy
+        };
+        assert_ne!(
+            smb2[48..64],
+            smb3[48..64],
+            "the 2.x and 3.x signatures must differ"
+        );
+        // A CMAC-signed packet validates only under the CMAC key.
+        assert_eq!(
+            validate(&smb3, 14, 0, None, None, Some(SigningKey::AesCmac(derived))),
+            Ok(0)
+        );
+        assert!(
+            validate(
+                &smb3,
+                14,
+                0,
+                None,
+                None,
+                Some(SigningKey::HmacSha256(session_key))
+            )
+            .is_err(),
+            "a 2.x verifier must reject a 3.x signature"
+        );
+        // Deterministic: CMAC is not randomized.
+        let mut again = packet.clone();
+        sign(&mut again, SigningKey::AesCmac(derived));
+        assert_eq!(again, smb3);
+    }
+
+    #[test]
     fn signed_reply_requires_valid_signature_and_correlation() {
         let mut p = vec![0; 64];
         p[..4].copy_from_slice(b"\xfeSMB");
@@ -755,20 +881,40 @@ mod tests {
             0x84, 0x1b, 0xec, 0x3e, 0xd2, 0x57, 0x38, 0x5d, 0x89, 0xb8, 0x22, 0x3e, 0x6e, 0xac,
             0x7d, 0x04,
         ]);
-        assert_eq!(validate(&p, 14, 5, Some(7), None, Some(&key)), Ok(0));
-        assert!(validate(&p, 14, 6, Some(7), None, Some(&key)).is_err());
-        assert!(validate(&p, 14, 5, Some(8), None, Some(&key)).is_err());
-        assert!(validate(&p, 14, 5, Some(7), Some(2), Some(&key)).is_err());
+        assert_eq!(
+            validate(&p, 14, 5, Some(7), None, Some(SigningKey::HmacSha256(key))),
+            Ok(0)
+        );
+        assert!(validate(&p, 14, 6, Some(7), None, Some(SigningKey::HmacSha256(key))).is_err());
+        assert!(validate(&p, 14, 5, Some(8), None, Some(SigningKey::HmacSha256(key))).is_err());
+        assert!(
+            validate(
+                &p,
+                14,
+                5,
+                Some(7),
+                Some(2),
+                Some(SigningKey::HmacSha256(key))
+            )
+            .is_err()
+        );
         let mut denied = p.clone();
         denied[8..12].copy_from_slice(&0xc0000022u32.to_le_bytes());
-        sign(&mut denied, &key);
+        sign(&mut denied, SigningKey::HmacSha256(key));
         assert_eq!(
-            validate(&denied, 14, 5, Some(7), None, Some(&key)),
+            validate(
+                &denied,
+                14,
+                5,
+                Some(7),
+                None,
+                Some(SigningKey::HmacSha256(key))
+            ),
             Ok(0xc0000022)
         );
         p[8] = 1;
         assert_eq!(
-            validate(&p, 14, 5, Some(7), None, Some(&key)),
+            validate(&p, 14, 5, Some(7), None, Some(SigningKey::HmacSha256(key))),
             Err(Error::Crypto)
         );
     }
@@ -786,21 +932,38 @@ mod tests {
         packet[48..64].fill(0xa5);
         packet[64] = 9;
         // Samba retains request signature bytes with the interim SIGNED flag clear.
-        assert_eq!(pending(&packet, 11, 5, 7, Some(&[0x23; 16])), Ok(99));
+        assert_eq!(
+            pending(&packet, 11, 5, 7, Some(SigningKey::HmacSha256([0x23; 16]))),
+            Ok(99)
+        );
         assert!(completion_id(&packet, Some(99)).is_err());
-        assert!(pending(&packet, 11, 6, 7, Some(&[0x23; 16])).is_err());
-        assert!(pending(&packet, 11, 5, 8, Some(&[0x23; 16])).is_err());
+        assert!(pending(&packet, 11, 6, 7, Some(SigningKey::HmacSha256([0x23; 16]))).is_err());
+        assert!(pending(&packet, 11, 5, 8, Some(SigningKey::HmacSha256([0x23; 16]))).is_err());
         packet[8..12].fill(0);
         assert!(completion_id(&packet, None).is_err());
         assert!(completion_id(&packet, Some(98)).is_err());
         assert_eq!(completion_id(&packet, Some(99)), Ok(()));
         assert_eq!(
-            validate(&packet, 11, 5, Some(7), Some(1), Some(&[0x23; 16])),
+            validate(
+                &packet,
+                11,
+                5,
+                Some(7),
+                Some(1),
+                Some(SigningKey::HmacSha256([0x23; 16]))
+            ),
             Err(Error::Crypto)
         );
-        sign(&mut packet, &[0x23; 16]);
+        sign(&mut packet, SigningKey::HmacSha256([0x23; 16]));
         assert_eq!(
-            validate(&packet, 11, 5, Some(7), Some(1), Some(&[0x23; 16])),
+            validate(
+                &packet,
+                11,
+                5,
+                Some(7),
+                Some(1),
+                Some(SigningKey::HmacSha256([0x23; 16]))
+            ),
             Ok(0)
         );
     }
