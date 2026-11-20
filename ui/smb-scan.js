@@ -76,6 +76,46 @@ const smbScanCategoryLabels = {
   custom_match: ['Custom match', 'Özel eşleşme'],
 };
 
+const smbScanGroupLabels = {
+  credentials: ['Credentials', 'Kimlik bilgileri'],
+  keys: ['Keys and certificates', 'Anahtarlar ve sertifikalar'],
+  identity: ['Identity databases', 'Kimlik veritabanları'],
+  configuration: ['Configuration', 'Yapılandırma'],
+  data: ['Data and backups', 'Veri ve yedekler'],
+  custom: ['Custom matches', 'Özel eşleşmeler'],
+  other: ['Other', 'Diğer'],
+};
+
+function smbScanGroupLabel(id) {
+  const labels = smbScanGroupLabels[id];
+  return labels ? smbScanText(labels[0], labels[1]) : String(id || '');
+}
+
+/// Selection presets. Every preset is expressed as a category set so the form
+/// and the backend agree on exactly which rules run.
+const smbScanPresets = [
+  {
+    id: 'all',
+    label: ['Everything', 'Her şey'],
+    groups: null,
+  },
+  {
+    id: 'secrets',
+    label: ['Credentials and keys', 'Kimlik bilgileri ve anahtarlar'],
+    groups: ['credentials', 'keys'],
+  },
+  {
+    id: 'identity',
+    label: ['Identity databases', 'Kimlik veritabanları'],
+    groups: ['identity'],
+  },
+  {
+    id: 'data',
+    label: ['Data and backups', 'Veri ve yedekler'],
+    groups: ['data'],
+  },
+];
+
 function smbScanCategoryLabel(id) {
   const labels = smbScanCategoryLabels[id];
   return labels ? smbScanText(labels[0], labels[1]) : String(id || '').replaceAll('_', ' ');
@@ -261,13 +301,29 @@ function smbScanForm() {
    </details>
    <details data-view-key="smb-scan-sensitive" class="space-top" open><summary>${smbScanText('Sensitive file selection', 'Hassas dosya seçimi')}</summary>
     <p class="muted">${smbScanText('Every category is selected by default. Clear a category to stop reporting it, or add your own keywords and extensions.', 'Varsayılan olarak tüm kategoriler seçilidir. Raporlanmasını istemediğiniz kategorinin işaretini kaldırın veya kendi kelime ve uzantılarınızı ekleyin.')}</p>
-    <div class="actions"><button class="button small" type="button" data-action="smb-scan-categories-all">${smbScanText('Select all', 'Tümünü seç')}</button><button class="button small" type="button" data-action="smb-scan-categories-none">${smbScanText('Clear all', 'Tümünü temizle')}</button><span class="muted" id="smb-scan-category-count" role="status">${smbScanCategorySummary()}</span></div>
-    <div class="rule-choices" id="smb-scan-categories" role="group" aria-label="${attr(smbScanText('Sensitive file categories', 'Hassas dosya kategorileri'))}">${smbScanCategoryOptions()}</div>
+    <div class="actions">${smbScanPresets.map(preset => `<button class="button small" type="button" data-action="smb-scan-preset" data-preset="${attr(preset.id)}">${esc(smbScanText(preset.label[0], preset.label[1]))}</button>`).join('')}<button class="button small" type="button" data-action="smb-scan-categories-all">${smbScanText('Select all', 'Tümünü seç')}</button><button class="button small" type="button" data-action="smb-scan-categories-none">${smbScanText('Clear all', 'Tümünü temizle')}</button><span class="muted" id="smb-scan-category-count" role="status">${smbScanCategorySummary()}</span></div>
+    <div id="smb-scan-categories" role="group" aria-label="${attr(smbScanText('Sensitive file categories', 'Hassas dosya kategorileri'))}">${smbScanCategoryOptions()}</div>
+    <div class="field-row space-top">
+     <div class="field"><label for="smb-scan-min-severity">${smbScanText('Minimum reported severity', 'En düşük raporlanan önem')}</label><select id="smb-scan-min-severity" name="min_severity">
+      <option value="">${smbScanText('Everything (medium and above)', 'Her şey (medium ve üzeri)')}</option>
+      <option value="high">${smbScanText('High and critical only', 'Yalnızca yüksek ve kritik')}</option>
+      <option value="critical">${smbScanText('Critical only', 'Yalnızca kritik')}</option>
+     </select><small>${smbScanText('Lower-severity matches are neither reported nor downloaded.', 'Düşük önemli eşleşmeler ne raporlanır ne indirilir.')}</small></div>
+     <div class="field"><label for="smb-scan-download-policy">${smbScanText('Download policy', 'İndirme politikası')}</label><select id="smb-scan-download-policy" name="download_policy">
+      <option value="all">${smbScanText('Download every matched file', 'Eşleşen her dosyayı indir')}</option>
+      <option value="secrets">${smbScanText('Download credentials and keys only', 'Yalnızca kimlik bilgisi ve anahtarları indir')}</option>
+      <option value="none">${smbScanText('Detect only, never download', 'Yalnızca tespit et, indirme')}</option>
+     </select><small>${smbScanText('Detection is unaffected; the policy decides which matches are copied locally.', 'Tespit etkilenmez; politika hangi eşleşmelerin yerel kopyalanacağını belirler.')}</small></div>
+    </div>
     <div class="field-row space-top">
      <div class="field"><label for="smb-scan-custom-keywords">${smbScanText('Custom keywords · one per line', 'Özel kelimeler · her satıra bir tane')}</label><textarea id="smb-scan-custom-keywords" name="custom_keywords" rows="2" maxlength="1024" spellcheck="false" placeholder="${attr(smbScanText('payroll, board-minutes, secret-project', 'bordro, yonetim-kurulu, gizli-proje'))}"></textarea><small>${smbScanText('Matched against the full share path, case-insensitively. Up to 32 terms of 64 bytes.', 'Paylaşım yolunun tamamında büyük/küçük harf duyarsız aranır. En fazla 32 terim, her biri 64 bayt.')}</small></div>
      <div class="field"><label for="smb-scan-custom-extensions">${smbScanText('Custom extensions · one per line', 'Özel uzantılar · her satıra bir tane')}</label><textarea id="smb-scan-custom-extensions" name="custom_extensions" rows="2" maxlength="1024" spellcheck="false" placeholder="${attr(smbScanText('kdbx, xlsx, dat', 'kdbx, xlsx, dat'))}"></textarea><small>${smbScanText('The leading dot is optional. Up to 32 extensions.', 'Baştaki nokta isteğe bağlıdır. En fazla 32 uzantı.')}</small></div>
     </div>
     <label class="checkbox-label"><input type="checkbox" name="custom_content" checked>${smbScanText('Also search the first 64 KiB of otherwise unremarkable files for custom keywords', 'Ayrıca özel kelimeler için diğer dosyaların ilk 64 KiB içeriğini ara')}</label>
+    <div class="field-row space-top">
+     <div class="field"><label for="smb-scan-exclude-keywords">${smbScanText('Excluded paths · one per line', 'Hariç tutulan yollar · her satıra bir tane')}</label><textarea id="smb-scan-exclude-keywords" name="exclude_keywords" rows="2" maxlength="1024" spellcheck="false" placeholder="${attr(smbScanText('node_modules, */temp/*, ~$*', 'node_modules, */temp/*, ~$*'))}"></textarea><small>${smbScanText('Wildcards are supported. Excluded paths are never reported, read or downloaded. Up to 32 entries.', 'Joker karakterler desteklenir. Hariç tutulan yollar raporlanmaz, okunmaz, indirilmez. En fazla 32 kayıt.')}</small></div>
+     <div class="field"><label for="smb-scan-exclude-extensions">${smbScanText('Excluded extensions · one per line', 'Hariç tutulan uzantılar · her satıra bir tane')}</label><textarea id="smb-scan-exclude-extensions" name="exclude_extensions" rows="2" maxlength="512" spellcheck="false" placeholder="${attr(smbScanText('log, tmp, ~', 'log, tmp, ~'))}"></textarea><small>${smbScanText('Noise control: skipped before classification and content search.', 'Gürültü kontrolü: sınıflandırma ve içerik aramasından önce atlanır.')}</small></div>
+    </div>
     <p class="muted">${smbScanText('Custom matches are reported as a separate category. Keyword content search reads at most 500 files per scan and stores labels only.', 'Özel eşleşmeler ayrı bir kategori olarak raporlanır. Kelime içerik araması tarama başına en fazla 500 dosyayı okur ve yalnızca etiket saklar.')}</p>
    </details>
    <label class="checkbox-label"><input type="checkbox" name="authorized" required>${smbScanText('I am authorized to assess these SMB targets.', 'Bu SMB hedeflerini denetlemeye yetkiliyim.')}</label>
@@ -284,18 +340,39 @@ function smbScanCategoryOptions() {
     }
     return `<span class="muted">${smbScanText('Loading categories…', 'Kategoriler yükleniyor…')}</span>`;
   }
-  return smbScanCategories
-    .map(entry => {
-      const checked = !smbScanCategorySelection || smbScanCategorySelection.has(entry.id);
-      return `<label class="checkbox-label"><input type="checkbox" name="category" value="${attr(entry.id)}" ${checked ? 'checked' : ''}><span>${esc(smbScanCategoryLabel(entry.id))}<small>${esc(entry.rules)} ${smbScanText('rules', 'kural')} · ${esc(smbScanSeverity(entry.severity))}</small></span></label>`;
+  const groups = smbScanCategories.reduce((map, entry) => {
+    const group = entry.group || 'other';
+    if (!map.has(group)) map.set(group, []);
+    map.get(group).push(entry);
+    return map;
+  }, new Map());
+  const order = ['credentials', 'keys', 'identity', 'configuration', 'data', 'custom', 'other'];
+  return order
+    .filter(group => groups.has(group))
+    .map(group => {
+      const entries = groups.get(group);
+      const rows = entries
+        .map(entry => {
+          const checked = !smbScanCategorySelection || smbScanCategorySelection.has(entry.id);
+          return `<label class="checkbox-label"><input type="checkbox" name="category" value="${attr(entry.id)}" data-group="${attr(group)}" ${checked ? 'checked' : ''}><span>${esc(smbScanCategoryLabel(entry.id))}<small>${esc(entry.rules)} ${smbScanText('rules', 'kural')} · ${esc(smbScanSeverity(entry.severity))}${entry.downloads_under_secrets_policy ? ' · ' + esc(smbScanText('secret', 'sır')) : ''}</small></span></label>`;
+        })
+        .join('');
+      return `<fieldset class="smb-category-group" data-group="${attr(group)}">
+        <legend>${esc(smbScanGroupLabel(group))} <span class="muted">${entries.length}</span>
+          <button class="button small" type="button" data-action="smb-scan-group-toggle" data-group="${attr(group)}">${smbScanText('Toggle', 'Değiştir')}</button>
+        </legend>
+        <div class="rule-choices">${rows}</div>
+      </fieldset>`;
     })
     .join('');
 }
 
 function smbScanCategorySummary() {
   if (!smbScanCategories) return '';
-  const selected = smbScanCategories.filter(entry => !smbScanCategorySelection || smbScanCategorySelection.has(entry.id)).length;
-  return `${selected} / ${smbScanCategories.length} ${smbScanText('categories selected', 'kategori seçili')}`;
+  const selected = smbScanCategories.filter(entry => !smbScanCategorySelection || smbScanCategorySelection.has(entry.id));
+  const rules = selected.reduce((sum, entry) => sum + Number(entry.rules || 0), 0);
+  const secrets = selected.filter(entry => entry.downloads_under_secrets_policy).length;
+  return `${selected.length} / ${smbScanCategories.length} ${smbScanText('categories', 'kategori')} · ${rules} ${smbScanText('rules', 'kural')} · ${secrets} ${smbScanText('secret classes', 'sır sınıfı')}`;
 }
 
 function smbScanRuns() {
@@ -365,6 +442,7 @@ function smbScanResults() {
       ? smbScanText('Evidence stored as plaintext (recorded before at-rest protection).', 'Kanıtlar düz metin olarak saklandı (dinlenme korumasından önce kaydedilmiş).')
       : smbScanText('Evidence sealed with AES-256-GCM at rest; downloads decrypt in memory.', 'Kanıtlar dinlenmede AES-256-GCM ile mühürlendi; indirmeler bellekte çözülür.')}</p>
     <p class="muted">${smbScanText('Categories', 'Kategoriler')}: ${esc((scan.categories || []).length)}/${esc(smbScanCategories ? smbScanCategories.length : (scan.categories || []).length)}${(scan.custom_keywords || []).length || (scan.custom_extensions || []).length ? ' · ' + smbScanText('custom terms', 'özel terim') + ': ' + esc([...(scan.custom_keywords || []), ...(scan.custom_extensions || [])].map(value => value).join(', ')) : ''}${scan.custom_content ? ' · ' + smbScanText('content keyword search', 'içerik kelime araması') : ''}</p>
+    <p class="muted">${smbScanText('Download policy', 'İndirme politikası')}: ${esc(scan.download_policy || 'all')}${scan.min_severity ? ' · ' + smbScanText('minimum severity', 'en düşük önem') + ': ' + esc(scan.min_severity) : ''}${(scan.exclude_keywords || []).length || (scan.exclude_extensions || []).length ? ' · ' + smbScanText('excluded', 'hariç') + ': ' + esc([...(scan.exclude_keywords || []), ...(scan.exclude_extensions || []).map(value => '*.' + value)].join(', ')) : ''}</p>
     ${totals.truncated ? `<p class="notice"><span>${smbScanText('One or more shares exceeded the entry or finding limit. The report is bounded and may be incomplete.', 'Bir veya daha fazla paylaşım giriş veya bulgu sınırını aştı. Rapor sınırlıdır ve eksik olabilir.')}</span></p>` : ''}
     <div class="stats">${stats}</div>
     ${smbScanFilterForm()}
@@ -679,6 +757,25 @@ function smbScanAction(element) {
     smbScanRefresh(true).then(() => smbScanRender(true));
     return true;
   }
+  if (action === 'smb-scan-preset') {
+    const preset = smbScanPresets.find(entry => entry.id === element.dataset.preset);
+    if (!preset || !smbScanCategories) return true;
+    const groups = preset.groups;
+    for (const box of document.querySelectorAll('#smb-scan-categories input[name=category]')) {
+      const group = box.dataset.group;
+      box.checked = groups === null || groups.includes(group);
+    }
+    smbScanSyncCategories();
+    return true;
+  }
+  if (action === 'smb-scan-group-toggle') {
+    const group = element.dataset.group;
+    const boxes = Array.from(document.querySelectorAll('#smb-scan-categories input[name=category]')).filter(box => box.dataset.group === group);
+    const enable = boxes.some(box => !box.checked);
+    for (const box of boxes) box.checked = enable;
+    smbScanSyncCategories();
+    return true;
+  }
   if (action === 'smb-scan-categories-all' || action === 'smb-scan-categories-none') {
     const selectAll = action === 'smb-scan-categories-all';
     for (const box of document.querySelectorAll('#smb-scan-categories input[name=category]')) box.checked = selectAll;
@@ -870,6 +967,10 @@ document.addEventListener('submit', async event => {
     custom_keywords: splitTerms(form.elements.custom_keywords.value),
     custom_extensions: splitTerms(form.elements.custom_extensions.value),
     custom_content: form.elements.custom_content.checked,
+    exclude_keywords: splitTerms(form.elements.exclude_keywords.value),
+    exclude_extensions: splitTerms(form.elements.exclude_extensions.value),
+    min_severity: form.elements.min_severity.value,
+    download_policy: form.elements.download_policy.value,
     authorized: form.elements.authorized.checked,
   };
   if (!request.categories.length && !request.custom_keywords.length && !request.custom_extensions.length) {

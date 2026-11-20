@@ -47,6 +47,71 @@ const MAX_CUSTOM_TERMS: usize = 32;
 const MAX_CUSTOM_TERM_BYTES: usize = 64;
 const MAX_CUSTOM_CONTENT_READS: usize = 500;
 const CUSTOM_CATEGORY: &str = "custom_match";
+const MAX_EXCLUSIONS: usize = 32;
+/// Categories that hold actual secrets rather than merely sensitive data. The
+/// "secrets" download policy downloads only these.
+const SECRET_CATEGORIES: &[&str] = &[
+    "cloud_credentials",
+    "container_credentials",
+    "credential_store",
+    "database_credentials",
+    "deployment_credentials",
+    "directory_database",
+    "environment_secrets",
+    "git_credentials",
+    "kubernetes_config",
+    "netrc_credentials",
+    "package_registry_token",
+    "password_database",
+    "pgp_material",
+    "private_key",
+    "private_key_material",
+    "registry_hive",
+    "ssh_material",
+    "unix_credentials",
+    "vpn_profile",
+    "custom_match",
+];
+
+/// Display group for one category. Every category belongs to exactly one group
+/// so the selection UI never shows the same rule twice.
+fn category_group(category: &str) -> &'static str {
+    match category {
+        "cloud_credentials"
+        | "container_credentials"
+        | "database_credentials"
+        | "deployment_credentials"
+        | "environment_secrets"
+        | "git_credentials"
+        | "kubernetes_config"
+        | "netrc_credentials"
+        | "package_registry_token"
+        | "credential_store"
+        | "password_database" => "credentials",
+        "private_key"
+        | "private_key_material"
+        | "certificate_bundle"
+        | "ssh_material"
+        | "pgp_material"
+        | "vpn_profile" => "keys",
+        "registry_hive" | "directory_database" | "unix_credentials" | "domain_policy" => "identity",
+        "application_configuration" => "configuration",
+        "backup_archive" | "data_dump" | "database_export" => "data",
+        "custom_match" => "custom",
+        _ => "other",
+    }
+}
+
+/// Group display order for the selection UI.
+const GROUP_ORDER: &[&str] = &[
+    "credentials",
+    "keys",
+    "identity",
+    "configuration",
+    "data",
+    "custom",
+    "other",
+];
 
 /// Cancel flags for scans whose worker is still alive.
 static ACTIVE: Mutex<BTreeMap<String, Arc<AtomicBool>>> = Mutex::new(BTreeMap::new());
@@ -113,6 +178,18 @@ struct StartRequest {
     /// Also search the bounded content prefix for custom keywords.
     #[serde(default = "default_true")]
     custom_content: bool,
+    /// Path fragments or globs that are skipped entirely (no finding, no read).
+    #[serde(default)]
+    exclude_keywords: Vec<String>,
+    /// Extensions skipped entirely.
+    #[serde(default)]
+    exclude_extensions: Vec<String>,
+    /// Minimum reported severity: "", medium/low (all), high or critical.
+    #[serde(default)]
+    min_severity: String,
+    /// Download policy for matched files: all, secrets or none.
+    #[serde(default)]
+    download_policy: String,
     /// Read each share's DACL to review grants for every principal.
     #[serde(default = "default_true")]
     review_acl: bool,
@@ -144,6 +221,11 @@ struct Plan {
     custom_content: bool,
     /// Request the share DACL through SMB2 QUERY_INFO.
     review_acl: bool,
+    exclude_keywords: Vec<String>,
+    exclude_extensions: Vec<String>,
+    /// Severity rank floor applied before a finding is recorded.
+    min_severity: u8,
+    download_policy: &'static str,
 }
 
 #[derive(Clone, Default, Serialize, Deserialize)]
@@ -255,6 +337,15 @@ struct Scan {
     custom_content: bool,
     #[serde(default)]
     review_acl: bool,
+    #[serde(default)]
+    exclude_keywords: Vec<String>,
+    #[serde(default)]
+    exclude_extensions: Vec<String>,
+    /// Empty means the default floor (medium and above).
+    #[serde(default)]
+    min_severity: String,
+    #[serde(default)]
+    download_policy: String,
     /// Evidence written by this scan is sealed at rest.
     #[serde(default)]
     evidence_encrypted: bool,
@@ -284,6 +375,14 @@ impl Scan {
             custom_extensions: plan.custom_extensions.clone(),
             custom_content: plan.custom_content,
             review_acl: plan.review_acl,
+            exclude_keywords: plan.exclude_keywords.clone(),
+            exclude_extensions: plan.exclude_extensions.clone(),
+            min_severity: match plan.min_severity {
+                3 => "critical".to_string(),
+                2 => "high".to_string(),
+                _ => String::new(),
+            },
+            download_policy: plan.download_policy.to_string(),
             evidence_encrypted: true,
             error: None,
             totals: Totals::default(),
@@ -435,7 +534,82 @@ fn known_categories() -> BTreeSet<&'static str> {
 
 /// Operator keywords are lower-cased path fragments; extensions lose a leading
 /// dot. Both lists are bounded so a scan cannot grow an unbounded rule set.
-fn parse_custom_terms(values: &[String], extensions: bool) -> Result<Vec<String>, String> {
+/// Bounded glob match supporting `*` and `?`. Patterns are at most
+/// MAX_CUSTOM_TERM_BYTES long, so the backtracking scan stays linear in practice.
+fn wildcard_match(pattern: &str, text: &str) -> bool {
+    if pattern.is_empty() {
+        return false;
+    }
+    if !pattern.contains(['*', '?']) {
+        return text.contains(pattern);
+    }
+    let pattern = pattern.as_bytes();
+    let text = text.as_bytes();
+    let (mut pi, mut ti) = (0usize, 0usize);
+    let (mut star, mut mark) = (None::<usize>, 0usize);
+    while ti < text.len() {
+        if pi < pattern.len() && (pattern[pi] == b'?' || pattern[pi] == text[ti]) {
+            pi += 1;
+            ti += 1;
+        } else if pi < pattern.len() && pattern[pi] == b'*' {
+            star = Some(pi);
+            pi += 1;
+            mark = ti;
+        } else if let Some(star_at) = star {
+            pi = star_at + 1;
+            mark += 1;
+            ti = mark;
+        } else {
+            return false;
+        }
+    }
+    while pi < pattern.len() && pattern[pi] == b'*' {
+        pi += 1;
+    }
+    pi == pattern.len()
+}
+
+/// Keyword matching keeps the historical `contains` semantics even when the
+/// pattern uses wildcards, so `payroll` and `payroll*` both find
+/// `finance\payroll-2026.xlsx`.
+fn keyword_match(pattern: &str, text: &str) -> bool {
+    if pattern.is_empty() {
+        return false;
+    }
+    // Operators type either separator; SMB paths use backslashes.
+    let pattern = pattern.replace('/', "\\");
+    if !pattern.contains(['*', '?']) {
+        return text.contains(&pattern);
+    }
+    wildcard_match(&format!("*{pattern}*"), text)
+}
+
+/// Severity floor: 0 reports everything, 3 only critical findings.
+fn severity_floor(value: &str) -> Result<u8, String> {
+    match value.trim().to_ascii_lowercase().as_str() {
+        "" | "medium" | "low" => Ok(0),
+        "high" => Ok(2),
+        "critical" => Ok(3),
+        other => Err(format!("Unknown minimum severity: {other}")),
+    }
+}
+
+/// Which matched files are downloaded. Detection is unaffected by this policy.
+fn download_policy(value: &str) -> Result<&'static str, String> {
+    match value.trim().to_ascii_lowercase().as_str() {
+        "" | "all" => Ok("all"),
+        "secrets" => Ok("secrets"),
+        "none" => Ok("none"),
+        other => Err(format!("Unknown download policy: {other}")),
+    }
+}
+
+fn parse_custom_terms(
+    values: &[String],
+    extensions: bool,
+    limit: usize,
+    what: &str,
+) -> Result<Vec<String>, String> {
     let mut terms = Vec::new();
     for value in values {
         let value = value.trim();
@@ -451,7 +625,10 @@ fn parse_custom_terms(values: &[String], extensions: bool) -> Result<Vec<String>
             return Err("Custom terms must not contain control characters".into());
         }
         let value = if extensions {
-            value.trim_start_matches('.').to_ascii_lowercase()
+            value
+                .trim_start_matches("*.")
+                .trim_start_matches('.')
+                .to_ascii_lowercase()
         } else {
             value.to_ascii_lowercase()
         };
@@ -462,8 +639,8 @@ fn parse_custom_terms(values: &[String], extensions: bool) -> Result<Vec<String>
             terms.push(value);
         }
     }
-    if terms.len() > MAX_CUSTOM_TERMS {
-        return Err(format!("Select at most {MAX_CUSTOM_TERMS} custom terms"));
+    if terms.len() > limit {
+        return Err(format!("Select at most {limit} {what}"));
     }
     Ok(terms)
 }
@@ -570,8 +747,35 @@ fn plan(request: StartRequest) -> Result<Plan, String> {
             selected
         }
     };
-    let custom_keywords = parse_custom_terms(&request.custom_keywords, false)?;
-    let custom_extensions = parse_custom_terms(&request.custom_extensions, true)?;
+    let custom_keywords = parse_custom_terms(
+        &request.custom_keywords,
+        false,
+        MAX_CUSTOM_TERMS,
+        "custom keywords",
+    )?;
+    let custom_extensions = parse_custom_terms(
+        &request.custom_extensions,
+        true,
+        MAX_CUSTOM_TERMS,
+        "custom extensions",
+    )?;
+    let exclude_keywords = parse_custom_terms(
+        &request.exclude_keywords,
+        false,
+        MAX_EXCLUSIONS,
+        "exclusions",
+    )?;
+    let exclude_extensions = parse_custom_terms(
+        &request.exclude_extensions,
+        true,
+        MAX_EXCLUSIONS,
+        "exclusions",
+    )?;
+    if exclude_keywords.len() + exclude_extensions.len() > MAX_EXCLUSIONS {
+        return Err(format!("Select at most {MAX_EXCLUSIONS} exclusions"));
+    }
+    let min_severity = severity_floor(&request.min_severity)?;
+    let download_policy = download_policy(&request.download_policy)?;
     if categories.is_empty() && custom_keywords.is_empty() && custom_extensions.is_empty() {
         return Err(
             "Select at least one sensitive-file category or provide a custom keyword or extension"
@@ -596,27 +800,69 @@ fn plan(request: StartRequest) -> Result<Plan, String> {
         custom_extensions,
         custom_content: request.custom_content,
         review_acl: request.review_acl,
+        exclude_keywords,
+        exclude_extensions,
+        min_severity,
+        download_policy,
     })
 }
 
 impl Plan {
     /// Custom operator keywords and extensions matched by path or file name.
     /// Keywords never enter the built-in rule tables, so a scan stays auditable.
+    /// A keyword containing `*` or `?` is treated as a glob over the whole path.
     fn custom_path_markers(&self, path: &str, name: &str) -> Vec<String> {
         let mut markers = Vec::new();
         let lower_path = path.to_ascii_lowercase();
         for keyword in &self.custom_keywords {
-            if lower_path.contains(keyword) {
+            if keyword_match(keyword, &lower_path) {
                 markers.push(format!("custom_keyword:{keyword}"));
             }
         }
         let extension = extension_of(name);
         for required in &self.custom_extensions {
-            if extension == *required {
+            if wildcard_match(required, &extension) {
                 markers.push(format!("custom_extension:{required}"));
             }
         }
         markers
+    }
+
+    /// Exclusions are checked before classification, content search and download
+    /// so a noisy tree (`node_modules`, `*.log`) costs neither a finding nor a read.
+    fn excluded(&self, path: &str, name: &str) -> bool {
+        if self.exclude_keywords.is_empty() && self.exclude_extensions.is_empty() {
+            return false;
+        }
+        let lower_path = path.to_ascii_lowercase();
+        if self
+            .exclude_keywords
+            .iter()
+            .any(|keyword| keyword_match(keyword, &lower_path))
+        {
+            return true;
+        }
+        let extension = extension_of(name);
+        self.exclude_extensions
+            .iter()
+            .any(|required| wildcard_match(required, &extension))
+    }
+
+    /// Whether a matched file of this category is downloaded under the policy.
+    fn downloads(&self, category: &str) -> bool {
+        if !self.download {
+            return false;
+        }
+        match self.download_policy {
+            "none" => false,
+            "secrets" => SECRET_CATEGORIES.contains(&category),
+            _ => true,
+        }
+    }
+
+    /// Severity floor applied to a candidate finding.
+    fn reports_severity(&self, severity: &str) -> bool {
+        severity_rank(severity) >= self.min_severity
     }
 
     fn wants_content_search(&self) -> bool {
@@ -1125,6 +1371,9 @@ fn scan_share(
                     break;
                 }
                 let file_path = join_path(&path, &entry.name);
+                if plan.excluded(&file_path, &entry.name) {
+                    continue;
+                }
                 let builtin = plan.classify(&file_path);
                 let mut markers = plan
                     .custom_path_markers(&file_path, &entry.name)
@@ -1138,10 +1387,13 @@ fn scan_share(
                 let eligible_size = entry.size <= plan.max_file_bytes;
                 let mut download = None;
                 let mut content_matched = false;
-                if plan.download
-                    && named
+                // Download only when the policy allows this category; detection
+                // still proceeds without reading the file.
+                let wanted_category = builtin.map(|(category, _)| category);
+                if named
                     && eligible_size
                     && *downloaded_total < plan.max_total_bytes
+                    && wanted_category.is_none_or(|category| plan.downloads(category))
                 {
                     match download_file(
                         smb,
@@ -1181,7 +1433,10 @@ fn scan_share(
                         *content_reads += 1;
                         if let Ok(prefix) = read_prefix(smb, &file_path, CONTENT_PREFIX_BYTES) {
                             let text = String::from_utf8_lossy(&prefix).to_ascii_lowercase();
-                            for keyword in &plan.custom_keywords {
+                            for keyword in plan.custom_keywords.iter().filter(|keyword| {
+                                // Glob keywords cannot be evaluated against raw text.
+                                !keyword.contains(['*', '?'])
+                            }) {
                                 if text.contains(keyword) {
                                     markers.insert(format!("custom_content:{keyword}"));
                                     content_matched = true;
@@ -1200,6 +1455,9 @@ fn scan_share(
                     None if content_matched => (CUSTOM_CATEGORY, "high"),
                     None => (CUSTOM_CATEGORY, "medium"),
                 };
+                if !plan.reports_severity(severity) {
+                    continue;
+                }
                 *findings_total += 1;
                 result.findings.push(Finding {
                     id: sequence(),
@@ -1832,6 +2090,10 @@ pub(crate) struct ScanSnapshot {
     pub targets: usize,
     pub max_depth: u8,
     pub review_acl: bool,
+    pub min_severity: String,
+    pub download_policy: String,
+    pub exclude_keywords: Vec<String>,
+    pub exclude_extensions: Vec<String>,
     pub truncated: bool,
     pub totals_hosts: usize,
     pub totals_shares: usize,
@@ -1854,6 +2116,10 @@ impl Scan {
             targets: self.targets.len(),
             max_depth: self.max_depth,
             review_acl: self.review_acl,
+            min_severity: self.min_severity.clone(),
+            download_policy: self.download_policy.clone(),
+            exclude_keywords: self.exclude_keywords.clone(),
+            exclude_extensions: self.exclude_extensions.clone(),
             truncated: self.totals.truncated,
             totals_hosts: self.totals.hosts,
             totals_shares: self.totals.shares,
@@ -1983,8 +2249,8 @@ fn scan_value(store: &SharedStore, path: &str) -> Result<Value, String> {
     serde_json::to_value(scan).map_err(|error| format!("Encode SMB scan: {error}"))
 }
 
-/// Sensitive-file categories the scan form can select. Built-in rules own the
-/// category set; custom terms are always available in addition.
+/// Sensitive-file categories the scan form can select, grouped for display, with
+/// the severity floor, exclusion and download-policy vocabulary the form uses.
 fn categories() -> Value {
     let known = known_categories();
     let mut counts: BTreeMap<&'static str, usize> = BTreeMap::new();
@@ -1999,15 +2265,30 @@ fn categories() -> Value {
                 "id": category,
                 "severity": severity,
                 "rules": counts.get(category).copied().unwrap_or(0),
+                "group": category_group(category),
+                "downloads_under_secrets_policy": SECRET_CATEGORIES.contains(&category),
             })
         })
         .collect::<Vec<_>>();
     json!({
         "categories": items,
+        "groups": GROUP_ORDER,
+        "min_severities": [
+            {"id": "", "label": "medium"},
+            {"id": "high", "label": "high"},
+            {"id": "critical", "label": "critical"},
+        ],
+        "download_policies": [
+            {"id": "all", "label": "all matched"},
+            {"id": "secrets", "label": "credentials and keys only"},
+            {"id": "none", "label": "detect only"},
+        ],
         "custom": {
             "max_terms": MAX_CUSTOM_TERMS,
             "max_term_bytes": MAX_CUSTOM_TERM_BYTES,
             "max_content_reads": MAX_CUSTOM_CONTENT_READS,
+            "max_exclusions": MAX_EXCLUSIONS,
+            "wildcards": true,
         },
     })
 }
@@ -2146,6 +2427,10 @@ mod tests {
             custom_extensions: Vec::new(),
             custom_content: true,
             review_acl: true,
+            exclude_keywords: Vec::new(),
+            exclude_extensions: Vec::new(),
+            min_severity: String::new(),
+            download_policy: String::new(),
             authorized: true,
         }
     }
@@ -2226,6 +2511,122 @@ mod tests {
         let mut request = guest_request("192.0.2.10");
         request.custom_keywords = vec!["line\nbreak".into()];
         assert!(build(request).is_err());
+    }
+
+    #[test]
+    fn wildcard_matching_supports_star_and_question_mark() {
+        // Anchored glob, used for extensions.
+        assert!(wildcard_match("*.kdbx", "vault\\team.kdbx"));
+        assert!(wildcard_match("pass?ord", "password"));
+        assert!(!wildcard_match("pass?ord", "passwordx"));
+        assert!(!wildcard_match("payroll?", "payroll-2026"));
+        assert!(!wildcard_match("*.kdbx", "vault\\team.kdb"));
+        assert!(wildcard_match("*", "anything"));
+        assert!(!wildcard_match("", "anything"));
+        // Keyword globs keep `contains` semantics.
+        assert!(keyword_match("payroll", "finance\\payroll-2026.xlsx"));
+        assert!(keyword_match("payroll*", "finance\\payroll-2026.xlsx"));
+        assert!(keyword_match("*payroll*", "finance\\payroll-2026.xlsx"));
+        // `?` is one character, so it matches the separator after "payroll".
+        assert!(keyword_match("payroll?", "finance\\payroll-2026.xlsx"));
+        assert!(!keyword_match("payrollx", "finance\\payroll-2026.xlsx"));
+    }
+
+    #[test]
+    fn glob_keywords_match_paths_but_not_content() {
+        let mut request = guest_request("192.0.2.10");
+        request.custom_keywords = vec!["*.bak".into(), "board*".into()];
+        let custom = build(request).expect("glob plan");
+        assert_eq!(
+            custom.custom_path_markers("Backups\\db.bak", "db.bak"),
+            vec!["custom_keyword:*.bak"]
+        );
+        assert_eq!(
+            custom.custom_path_markers("Docs\\board-minutes.txt", "board-minutes.txt"),
+            vec!["custom_keyword:board*"]
+        );
+        // A glob cannot be evaluated against raw content, so content search must
+        // not silently treat it as a literal.
+        assert!(custom.wants_content_search());
+    }
+
+    #[test]
+    fn exclusions_skip_exact_and_glob_matches() {
+        let mut request = guest_request("192.0.2.10");
+        request.custom_keywords = vec!["payroll".into()];
+        request.exclude_keywords = vec!["node_modules".into(), "*/temp/*".into()];
+        request.exclude_extensions = vec!["log".into(), "tmp".into()];
+        let custom = build(request).expect("exclusion plan");
+        assert!(custom.excluded("app\\node_modules\\credential.txt", "credential.txt"));
+        assert!(custom.excluded("share\\temp\\payroll.csv", "payroll.csv"));
+        assert!(custom.excluded("share\\debug.log", "debug.log"));
+        assert!(custom.excluded("share\\scratch.tmp", "scratch.tmp"));
+        assert!(!custom.excluded("share\\payroll.csv", "payroll.csv"));
+        assert!(!custom.excluded("share\\notes.txt", "notes.txt"));
+
+        let mut request = guest_request("192.0.2.10");
+        request.exclude_keywords = (0..=MAX_EXCLUSIONS).map(|n| format!("x{n}")).collect();
+        assert!(build(request).is_err(), "exclusion count must be bounded");
+    }
+
+    #[test]
+    fn severity_floor_and_download_policy_are_validated_and_applied() {
+        assert!(severity_floor("").is_ok());
+        assert_eq!(severity_floor("high").unwrap(), 2);
+        assert_eq!(severity_floor("critical").unwrap(), 3);
+        assert!(severity_floor("bogus").is_err());
+        assert_eq!(download_policy("").unwrap(), "all");
+        assert_eq!(download_policy("secrets").unwrap(), "secrets");
+        assert!(download_policy("everything").is_err());
+
+        let mut request = guest_request("192.0.2.10");
+        request.min_severity = "high".into();
+        let strict = build(request).expect("strict plan");
+        assert!(!strict.reports_severity("medium"));
+        assert!(strict.reports_severity("high"));
+        assert!(strict.reports_severity("critical"));
+
+        let mut request = guest_request("192.0.2.10");
+        request.download_policy = "secrets".into();
+        let secrets_only = build(request).expect("secrets plan");
+        assert!(secrets_only.downloads("private_key_material"));
+        assert!(secrets_only.downloads("cloud_credentials"));
+        assert!(
+            !secrets_only.downloads("database_export"),
+            "a data export is sensitive but not a secret"
+        );
+        assert!(!secrets_only.downloads("backup_archive"));
+
+        let mut request = guest_request("192.0.2.10");
+        request.download_policy = "none".into();
+        let detect_only = build(request).expect("detect-only plan");
+        assert!(!detect_only.downloads("private_key_material"));
+
+        let mut request = guest_request("192.0.2.10");
+        request.download = false;
+        let no_download = build(request).expect("no download plan");
+        assert!(!no_download.downloads("private_key_material"));
+    }
+
+    #[test]
+    fn every_catalog_category_has_exactly_one_group() {
+        let known = known_categories();
+        for category in &known {
+            let group = category_group(category);
+            assert!(
+                GROUP_ORDER.contains(&group),
+                "{category} has unknown group {group}"
+            );
+        }
+        // Secret categories must be real categories (plus the synthetic custom
+        // match) so the policy cannot silently stop downloading something the UI
+        // advertises.
+        for category in SECRET_CATEGORIES {
+            assert!(
+                known.contains(category) || *category == CUSTOM_CATEGORY,
+                "unknown secret category {category}"
+            );
+        }
     }
 
     #[test]
@@ -2351,6 +2752,10 @@ mod tests {
                     custom_extensions: Vec::new(),
                     custom_content: true,
                     review_acl: true,
+                    exclude_keywords: Vec::new(),
+                    exclude_extensions: Vec::new(),
+                    min_severity: 0,
+                    download_policy: "all",
                 },
             );
             scan.evidence_encrypted = true;
@@ -2538,6 +2943,10 @@ aws_secret_access_key = fixture
             custom_extensions: vec!["txt".into()],
             custom_content: true,
             review_acl: true,
+            exclude_keywords: Vec::new(),
+            exclude_extensions: Vec::new(),
+            min_severity: 0,
+            download_policy: "all",
         };
         let mut scan = Scan::new("fixture", &plan);
         let host = scan_host(

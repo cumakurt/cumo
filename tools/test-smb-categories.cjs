@@ -19,9 +19,27 @@ const source = fs.readFileSync(
 
 const CATALOG = {
   categories: [
-    { id: 'cloud_credentials', rules: 3, severity: 'critical' },
-    { id: 'private_key_material', rules: 2, severity: 'critical' },
-    { id: 'database_export', rules: 4, severity: 'medium' },
+    {
+      id: 'cloud_credentials',
+      rules: 3,
+      severity: 'critical',
+      group: 'credentials',
+      downloads_under_secrets_policy: true,
+    },
+    {
+      id: 'private_key_material',
+      rules: 2,
+      severity: 'critical',
+      group: 'keys',
+      downloads_under_secrets_policy: true,
+    },
+    {
+      id: 'database_export',
+      rules: 4,
+      severity: 'medium',
+      group: 'data',
+      downloads_under_secrets_policy: false,
+    },
   ],
   custom: { max_terms: 32, max_term_bytes: 64, max_content_reads: 500 },
 };
@@ -69,6 +87,7 @@ function harness({ catalogFails = false, activeElement = null } = {}) {
     `${source}
      return { smbScanView, smbScanRefresh, smbScanCategoryOptions, smbScanHasEditableFocus,
               smbScanActive, smbScanText, smbScanShareAccess, smbScanAclStatus,
+              smbScanForm, smbScanPresets, smbScanGroupLabel,
               smbScanCategories: () => smbScanCategories };`
   );
   const module = factory(...Object.values(stubs));
@@ -153,7 +172,44 @@ async function main() {
     assert(!options.includes('Loading categories'), 'no permanent placeholder');
   }
 
-  // 4. Share access analysis renders session rights, DACL entries and findings.
+  // 4. Categories render grouped with presets, severity floor, download policy
+  //    and exclusion fields.
+  {
+    const { module } = harness();
+    await module.smbScanRefresh(true);
+    const form = module.smbScanForm();
+    for (const needle of [
+      'class="smb-category-group"',
+      'data-group="credentials"',
+      'data-group="keys"',
+      'data-group="data"',
+      'id="smb-scan-min-severity"',
+      'name="download_policy"',
+      'name="exclude_keywords"',
+      'name="exclude_extensions"',
+      'data-action="smb-scan-preset"',
+      'data-action="smb-scan-group-toggle"',
+    ]) {
+      assert(form.includes(needle), `form must include ${needle}`);
+    }
+    assert(
+      (form.match(/data-preset=/g) || []).length === module.smbScanPresets.length,
+      'every preset must render'
+    );
+    // Only categories that the backend treats as secrets carry the "secret" hint.
+    const dataRow = form.slice(form.indexOf('value="database_export"'));
+    assert(
+      !/secret/.test(dataRow.slice(0, 240)),
+      'a data export must not be labelled a secret'
+    );
+    const credentialRow = form.slice(form.indexOf('value="cloud_credentials"'));
+    assert(
+      /secret/.test(credentialRow.slice(0, 240)),
+      'a credential class must be labelled a secret'
+    );
+  }
+
+  // 5. Share access analysis renders session rights, DACL entries and findings.
   {
     const { module } = harness();
     const share = {

@@ -103,13 +103,56 @@ database exports. Severity is `critical`, `high` or `medium`.
 
 ### Selecting what counts as sensitive
 
-The scan form lists every built-in category with its rule count and highest
-severity. **All categories are selected by default**; clear any of them to stop
-reporting that class, or use *Select all* / *Clear all*. The backend applies the
-selection to the same rule tables, so a category that is not selected cannot
-produce a finding. An empty selection with no custom terms is rejected instead
-of silently reporting nothing. `GET /api/smb-scan/categories` returns the
-catalog the form renders.
+The scan form lists every built-in category with its rule count, highest
+severity and whether it belongs to the *secrets* class. Categories are grouped as
+credentials, keys and certificates, identity databases, configuration, data and
+backups, and custom matches. **All categories are selected by default**; clear
+any of them to stop reporting that class, use *Select all* / *Clear all*, toggle a
+whole group, or pick a preset:
+
+| Preset | Selects |
+| --- | --- |
+| Everything | every category |
+| Credentials and keys | the credentials and keys groups |
+| Identity databases | the identity group |
+| Data and backups | the data group |
+
+The backend applies the selection to the same rule tables, so a category that is
+not selected cannot produce a finding. An empty selection with no custom terms is
+rejected instead of silently reporting nothing, and an unknown category name is an
+error rather than being ignored. `GET /api/smb-scan/categories` returns the
+catalog, the group order, the accepted severity floor and download-policy values,
+and the custom-term limits the form renders.
+
+### Severity floor
+
+`min_severity` accepts the default (`medium` and above), `high` or `critical`.
+Matches below the floor are neither reported nor downloaded, so a strict review
+does not accumulate noise from a lower-severity class. The chosen floor is
+recorded in the scan and shown in the report.
+
+### Download policy
+
+Detection and download are separate decisions:
+
+| Policy | Downloads |
+| --- | --- |
+| `all` (default) | every matched file within the byte limits |
+| `secrets` | only categories in the secrets class: credentials, keys, identity databases and custom matches |
+| `none` | nothing; findings are still recorded with size, category and markers |
+
+`secrets` is the useful middle ground: a scan still enumerates data exports,
+backups and configuration, but only actual secret material is copied to the
+evidence store. The policy never changes what is detected, only what is stored,
+and it is recorded in the scan.
+
+### Exclusions
+
+`exclude_keywords` and `exclude_extensions` (up to 32 entries each) drop noise
+before anything else happens: no finding, no content read and no download.
+Operators usually exclude build trees (`node_modules`), temporary folders
+(`*/temp/*`) and log or lock files (`log`, `tmp`, `~$*`). Exclusions are
+normalised to lower case, accept either path separator, and support wildcards.
 
 ### Custom keywords and extensions
 
@@ -117,8 +160,8 @@ Two optional lists extend a scan without editing the built-in rule tables:
 
 | Field | Behaviour |
 | --- | --- |
-| Custom keywords | Up to 32 terms of 64 bytes, matched case-insensitively against the full share path. |
-| Custom extensions | Up to 32 extensions; a leading dot is optional and comparison is case-insensitive. |
+| Custom keywords | Up to 32 terms of 64 bytes, matched case-insensitively against the full share path. `*` and `?` wildcards keep `contains` semantics, so `payroll` and `payroll*` both match `finance\payroll-2026.xlsx`. |
+| Custom extensions | Up to 32 extensions; a leading dot or `*.` is optional and comparison is case-insensitive. `*.kdbx` and `kdbx` are equivalent. |
 | Content keyword search | When enabled, the first 64 KiB of otherwise unremarkable files is searched for the custom keywords, bounded to 500 file reads per scan. |
 
 Path-only custom matches are reported as `custom_match` with `medium` severity;
@@ -141,6 +184,7 @@ auditable, while the stored content still only carries labels.
 | Download per scan | 512 MiB (default 128 MiB) |
 | Content prefix inspected | 64 KiB |
 | Custom terms | 32 keywords + 32 extensions |
+| Exclusions | 32 paths + 32 extensions |
 | Custom content reads | 500 files per scan |
 | Retention bounds | age 0–3650 days, keep 0–1000 |
 
