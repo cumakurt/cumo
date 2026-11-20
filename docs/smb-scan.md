@@ -36,8 +36,9 @@ and SMB3-only servers are reported as rejected rather than silently downgraded.
    `PRINT$`) unless **Include administrative shares** is selected.
 3. Walk each share breadth-first. Depth is limited to 8 (default 3); each share
    stops at 5,000 entries and the scan at 2,000 findings.
-4. Classify each file name and path. Matched sensitive files are downloaded to
-   the evidence store when the size limits allow it.
+4. Classify each file name and path against the selected sensitive-file
+   categories plus any custom keywords and extensions. Matched files are
+   downloaded to the evidence store when the size limits allow it.
 5. Read at most the first 64 KiB of a downloaded file for marker detection.
    Markers are stored as labels (`aws_secret_key`, `private_key_field`, …);
    matched values are never retained.
@@ -53,6 +54,33 @@ credential files, registry hives, `ntds.dit`, deployment answer files,
 application configuration, password databases, VPN profiles, backups and
 database exports. Severity is `critical`, `high` or `medium`.
 
+### Selecting what counts as sensitive
+
+The scan form lists every built-in category with its rule count and highest
+severity. **All categories are selected by default**; clear any of them to stop
+reporting that class, or use *Select all* / *Clear all*. The backend applies the
+selection to the same rule tables, so a category that is not selected cannot
+produce a finding. An empty selection with no custom terms is rejected instead
+of silently reporting nothing. `GET /api/smb-scan/categories` returns the
+catalog the form renders.
+
+### Custom keywords and extensions
+
+Two optional lists extend a scan without editing the built-in rule tables:
+
+| Field | Behaviour |
+| --- | --- |
+| Custom keywords | Up to 32 terms of 64 bytes, matched case-insensitively against the full share path. |
+| Custom extensions | Up to 32 extensions; a leading dot is optional and comparison is case-insensitive. |
+| Content keyword search | When enabled, the first 64 KiB of otherwise unremarkable files is searched for the custom keywords, bounded to 500 file reads per scan. |
+
+Path-only custom matches are reported as `custom_match` with `medium` severity;
+a keyword confirmed from file content is reported as `high`. Markers are
+recorded as `custom_keyword:<term>`, `custom_extension:<ext>` and
+`custom_content:<term>` so a report shows why a file matched. Custom terms are
+not persisted as rules: they are echoed in the scan record so the report stays
+auditable, while the stored content still only carries labels.
+
 ## Limits
 
 | Limit | Value |
@@ -65,6 +93,8 @@ database exports. Severity is `critical`, `high` or `medium`.
 | Download per file | 32 MiB (default 8 MiB) |
 | Download per scan | 512 MiB (default 128 MiB) |
 | Content prefix inspected | 64 KiB |
+| Custom terms | 32 keywords + 32 extensions |
+| Custom content reads | 500 files per scan |
 
 Reaching a limit marks the affected share `truncated`; an incomplete report is
 never presented as exhaustive.
@@ -72,8 +102,9 @@ never presented as exhaustive.
 ## Review
 
 - Scan list with status, target/share/finding/download totals and elapsed state.
-- Server-side query filters: free text, host, share, severity and extension.
-- Aggregations by severity, host, share and extension.
+- Server-side query filters: free text, host, share, severity, category and
+  extension.
+- Aggregations by severity, category, host, share and extension.
 - Per-host and per-share detail with paths, sizes, categories and markers.
 - JSON and CSV export of the stored scan.
 - Evidence download per finding, including SHA-256 of the stored bytes.
@@ -85,6 +116,7 @@ Polling is limited to the SMB view; the rest of the interface is unaffected.
 | Method | Path | Purpose |
 | --- | --- | --- |
 | GET | `/api/smb-scan/scans` | List stored scans and the evidence root |
+| GET | `/api/smb-scan/categories` | Selectable sensitive-file categories |
 | GET | `/api/smb-scan/scan?id=<id>` | Full stored scan |
 | POST | `/api/smb-scan/start` | Start a scan |
 | POST | `/api/smb-scan/query` | Filtered findings and aggregations |

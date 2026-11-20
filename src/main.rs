@@ -547,6 +547,7 @@ const WEB_FINDINGS_JS: &str = include_str!("../ui/web-findings.js");
 const SURFACE_CSS: &str = include_str!("../ui/surface.css");
 const AD_JS: &str = include_str!("../ui/ad.js");
 const SMB_SCAN_JS: &str = include_str!("../ui/smb-scan.js");
+const SCAN_LAUNCHER_JS: &str = include_str!("../ui/scan-launcher.js");
 const DETECTION_JS: &str = include_str!("../ui/detection.js");
 const WEB_RECORDER_JS: &str = include_str!("../ui/web-recorder.js");
 const ASSURANCE_JS: &str = include_str!("../ui/assurance.js");
@@ -1163,6 +1164,7 @@ fn serve(
         "/surface.css"=>respond(stream,200,"text/css; charset=utf-8",SURFACE_CSS.as_bytes()),
         "/ad.js"=>respond(stream,200,"text/javascript; charset=utf-8",AD_JS.as_bytes()),
         "/smb-scan.js"=>respond(stream,200,"text/javascript; charset=utf-8",SMB_SCAN_JS.as_bytes()),
+        "/scan-launcher.js"=>respond(stream,200,"text/javascript; charset=utf-8",SCAN_LAUNCHER_JS.as_bytes()),
         "/detection.js"=>respond(stream,200,"text/javascript; charset=utf-8",DETECTION_JS.as_bytes()),
         "/web-recorder.js"=>respond(stream,200,"text/javascript; charset=utf-8",WEB_RECORDER_JS.as_bytes()),
         "/assurance.js"=>respond(stream,200,"text/javascript; charset=utf-8",ASSURANCE_JS.as_bytes()),

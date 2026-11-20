@@ -517,8 +517,14 @@ impl<'a> Smb<'a> {
         )
     }
     /// One bounded QUERY_DIRECTORY page with name, size, attributes and mtime.
-    pub fn query_directory(&mut self, file: [u8; 16]) -> Result<Vec<DirEntry>, Error> {
-        let mut body = vec![33, 0, 1, 1, 0, 0, 0, 0];
+    /// `restart` must be set on the first call for a handle and cleared for every
+    /// continuation page; re-requesting with the restart flag repeats page one.
+    pub fn query_directory(
+        &mut self,
+        file: [u8; 16],
+        restart: bool,
+    ) -> Result<Vec<DirEntry>, Error> {
+        let mut body = vec![33, 0, 1, u8::from(restart), 0, 0, 0, 0];
         body.extend(file);
         body.extend([96, 0, 2, 0]);
         body.extend(8192u32.to_le_bytes());

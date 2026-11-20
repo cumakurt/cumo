@@ -62,6 +62,8 @@ Service identities use local SVG protocol graphics on neutral surfaces, with dis
 
 ## Normal network scans
 
+Scan tasks starts every scan type: the four-step network wizard, the dedicated Web scan, the standalone SMB scan and the read-only Active Directory assessment. Each capability card keeps its scope and credential fields in the same place, and the full launchers remain available on their own pages.
+
 The four-step wizard configures scope, discovery, assessment and review. A normal scan enables vulnerability assessment, Nuclei and the read-only extended protocol checks by default. Credential auditing, AD follow-up and intrusive advanced workflows require explicit selection. Extended protocol checks add bounded read-only protocol assessment; the mutation, secret-extraction, execution, disruption, fuzzing, exploit and brute-force classes stay explicit opt-ins and remain visible as switches. Service identification is part of discovery and cannot be disabled through obsolete protocol-detection switches.
 
 Targets accept IP addresses, hostnames, ranges, CIDRs and HTTP(S) URLs. URL scheme, explicit port and path remain part of scope. After exclusions, a task permits at most **65,536 target identities** and **65,535 TCP ports**. Hostnames are resolved and pinned; resolved exclusions are enforced. Link-local IPv6 requires an interface; Cumo does not enumerate an IPv6 subnet implicitly.
@@ -132,7 +134,7 @@ The SMB Scan view is a standalone share scanner with guest, username/password an
 
 A scan enumerates share advertisements, optionally follows an explicit share list, walks each share breadth-first within a bounded depth and entry budget, and classifies file names and paths for private keys, cloud/DevOps credentials, registry hives, `ntds.dit`, deployment answer files, application configuration, password databases, VPN profiles, backups and database exports. Matched files are downloaded within per-file and per-scan byte limits; content markers are recorded as labels, never as values. Every downloaded file is stored with mode `0600` and a SHA-256 digest.
 
-Review covers server-side filtering by text, host, share, severity and extension, aggregations, per-share detail, JSON/CSV export and per-finding evidence download. Passwords and NT hashes stay in memory for one scan and are never written to reports, logs or exports. Limits are 4,096 targets, two concurrent scans, depth 8, 5,000 entries per share and 2,000 findings; a reached limit marks the report truncated rather than complete. See [docs/smb-scan.md](docs/smb-scan.md).
+Every sensitive-file category can be selected individually; all are enabled by default, and custom keywords and extensions add operator-specific matching with an optional bounded content search. Review covers server-side filtering by text, host, share, severity, category and extension, aggregations, per-share detail, JSON/CSV export and per-finding evidence download. Passwords and NT hashes stay in memory for one scan and are never written to reports, logs or exports. Limits are 4,096 targets, two concurrent scans, depth 8, 5,000 entries per share and 2,000 findings; a reached limit marks the report truncated rather than complete. See [docs/smb-scan.md](docs/smb-scan.md).
 
 ## Reports and exports
 

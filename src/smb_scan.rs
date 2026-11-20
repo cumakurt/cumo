@@ -43,6 +43,10 @@ const MAX_ACTIVE_SCANS: usize = 2;
 const DEFAULT_MAX_FILE_BYTES: u64 = 8 * 1024 * 1024;
 const DEFAULT_MAX_TOTAL_BYTES: u64 = 128 * 1024 * 1024;
 const SMB_PORT: u16 = 445;
+const MAX_CUSTOM_TERMS: usize = 32;
+const MAX_CUSTOM_TERM_BYTES: usize = 64;
+const MAX_CUSTOM_CONTENT_READS: usize = 500;
+const CUSTOM_CATEGORY: &str = "custom_match";
 
 /// Cancel flags for scans whose worker is still alive.
 static ACTIVE: Mutex<BTreeMap<String, Arc<AtomicBool>>> = Mutex::new(BTreeMap::new());
@@ -97,6 +101,18 @@ struct StartRequest {
     max_file_bytes: u64,
     #[serde(default)]
     max_total_bytes: u64,
+    /// Selected sensitive-file categories. Omitted means every category.
+    #[serde(default)]
+    categories: Option<Vec<String>>,
+    /// Operator-supplied file-name or path fragments to report.
+    #[serde(default)]
+    custom_keywords: Vec<String>,
+    /// Operator-supplied file extensions to report.
+    #[serde(default)]
+    custom_extensions: Vec<String>,
+    /// Also search the bounded content prefix for custom keywords.
+    #[serde(default = "default_true")]
+    custom_content: bool,
     #[serde(default)]
     authorized: bool,
 }
@@ -119,6 +135,10 @@ struct Plan {
     shares: Vec<String>,
     max_file_bytes: u64,
     max_total_bytes: u64,
+    categories: BTreeSet<String>,
+    custom_keywords: Vec<String>,
+    custom_extensions: Vec<String>,
+    custom_content: bool,
 }
 
 #[derive(Clone, Default, Serialize, Deserialize)]
@@ -204,6 +224,14 @@ struct Scan {
     include_admin_shares: bool,
     max_depth: u8,
     download: bool,
+    #[serde(default)]
+    categories: Vec<String>,
+    #[serde(default)]
+    custom_keywords: Vec<String>,
+    #[serde(default)]
+    custom_extensions: Vec<String>,
+    #[serde(default)]
+    custom_content: bool,
     error: Option<String>,
     totals: Totals,
     hosts: Vec<HostResult>,
@@ -225,6 +253,10 @@ impl Scan {
             include_admin_shares: plan.include_admin_shares,
             max_depth: plan.max_depth,
             download: plan.download,
+            categories: plan.categories.iter().cloned().collect(),
+            custom_keywords: plan.custom_keywords.clone(),
+            custom_extensions: plan.custom_extensions.clone(),
+            custom_content: plan.custom_content,
             error: None,
             totals: Totals::default(),
             hosts: Vec::new(),
@@ -340,6 +372,73 @@ fn parse_nt_hash(value: &str) -> Result<[u8; 16], String> {
     Ok(hash)
 }
 
+fn severity_rank(severity: &str) -> u8 {
+    match severity {
+        "critical" => 3,
+        "high" => 2,
+        "medium" => 1,
+        _ => 0,
+    }
+}
+
+/// Every category a built-in rule can produce, with its highest severity.
+fn category_catalog() -> Vec<(&'static str, &'static str)> {
+    let mut catalog: BTreeMap<&'static str, &'static str> = BTreeMap::new();
+    for (_, category, severity) in PATH_RULES.iter().chain(NAME_RULES).chain(EXTENSION_RULES) {
+        catalog
+            .entry(category)
+            .and_modify(|current| {
+                if severity_rank(severity) > severity_rank(current) {
+                    *current = severity;
+                }
+            })
+            .or_insert(severity);
+    }
+    catalog.into_iter().collect()
+}
+
+fn known_categories() -> BTreeSet<&'static str> {
+    category_catalog()
+        .into_iter()
+        .map(|(category, _)| category)
+        .collect()
+}
+
+/// Operator keywords are lower-cased path fragments; extensions lose a leading
+/// dot. Both lists are bounded so a scan cannot grow an unbounded rule set.
+fn parse_custom_terms(values: &[String], extensions: bool) -> Result<Vec<String>, String> {
+    let mut terms = Vec::new();
+    for value in values {
+        let value = value.trim();
+        if value.is_empty() {
+            continue;
+        }
+        if value.len() > MAX_CUSTOM_TERM_BYTES {
+            return Err(format!(
+                "Custom terms must be at most {MAX_CUSTOM_TERM_BYTES} bytes"
+            ));
+        }
+        if value.chars().any(|character| character.is_control()) {
+            return Err("Custom terms must not contain control characters".into());
+        }
+        let value = if extensions {
+            value.trim_start_matches('.').to_ascii_lowercase()
+        } else {
+            value.to_ascii_lowercase()
+        };
+        if value.is_empty() {
+            continue;
+        }
+        if !terms.contains(&value) {
+            terms.push(value);
+        }
+    }
+    if terms.len() > MAX_CUSTOM_TERMS {
+        return Err(format!("Select at most {MAX_CUSTOM_TERMS} custom terms"));
+    }
+    Ok(terms)
+}
+
 fn plan(request: StartRequest) -> Result<Plan, String> {
     if !request.authorized {
         return Err("Confirm that you are authorized to scan these SMB targets".into());
@@ -423,6 +522,33 @@ fn plan(request: StartRequest) -> Result<Plan, String> {
     } else {
         request.max_total_bytes.min(MAX_DOWNLOAD_TOTAL_BYTES)
     };
+    let known = known_categories();
+    let categories = match request.categories {
+        None => known.iter().map(|value| (*value).to_string()).collect(),
+        Some(values) => {
+            let mut selected = BTreeSet::new();
+            for value in values {
+                let value = value.trim();
+                if value.is_empty() {
+                    continue;
+                }
+                let value = known
+                    .iter()
+                    .find(|candidate| candidate.eq_ignore_ascii_case(value))
+                    .ok_or_else(|| format!("Unknown sensitive-file category: {value}"))?;
+                selected.insert((*value).to_string());
+            }
+            selected
+        }
+    };
+    let custom_keywords = parse_custom_terms(&request.custom_keywords, false)?;
+    let custom_extensions = parse_custom_terms(&request.custom_extensions, true)?;
+    if categories.is_empty() && custom_keywords.is_empty() && custom_extensions.is_empty() {
+        return Err(
+            "Select at least one sensitive-file category or provide a custom keyword or extension"
+                .into(),
+        );
+    }
     Ok(Plan {
         name,
         targets,
@@ -436,7 +562,41 @@ fn plan(request: StartRequest) -> Result<Plan, String> {
         shares,
         max_file_bytes,
         max_total_bytes,
+        categories,
+        custom_keywords,
+        custom_extensions,
+        custom_content: request.custom_content,
     })
+}
+
+impl Plan {
+    /// Custom operator keywords and extensions matched by path or file name.
+    /// Keywords never enter the built-in rule tables, so a scan stays auditable.
+    fn custom_path_markers(&self, path: &str, name: &str) -> Vec<String> {
+        let mut markers = Vec::new();
+        let lower_path = path.to_ascii_lowercase();
+        for keyword in &self.custom_keywords {
+            if lower_path.contains(keyword) {
+                markers.push(format!("custom_keyword:{keyword}"));
+            }
+        }
+        let extension = extension_of(name);
+        for required in &self.custom_extensions {
+            if extension == *required {
+                markers.push(format!("custom_extension:{required}"));
+            }
+        }
+        markers
+    }
+
+    fn wants_content_search(&self) -> bool {
+        self.custom_content && !self.custom_keywords.is_empty()
+    }
+
+    /// Built-in category and severity for a path, restricted to the selection.
+    fn classify(&self, path: &str) -> Option<(&'static str, &'static str)> {
+        classify_path(path).filter(|(category, _)| self.categories.contains(*category))
+    }
 }
 
 fn ensure_directory(path: &Path) -> Result<(), String> {
@@ -511,6 +671,8 @@ fn summary(scan: &Scan) -> Value {
         "started_at": scan.started_at,
         "finished_at": scan.finished_at,
         "targets": scan.targets.len(),
+        "categories": scan.categories.len(),
+        "custom_terms": scan.custom_keywords.len() + scan.custom_extensions.len(),
         "totals": scan.totals,
         "error": scan.error,
     })
@@ -681,6 +843,7 @@ fn scan_host(
         .filter_map(|finding| finding.download.as_ref())
         .map(|download| download.bytes)
         .sum::<u64>();
+    let mut content_reads = 0usize;
     // Share advertisement enumeration and share traversal use separate sessions:
     // TREE_CONNECT replies are validated against the active tree id, and a denied
     // IPC$ advertisement must not make the traversal session unusable.
@@ -746,6 +909,7 @@ fn scan_host(
             &mut host_result,
             &mut findings_total,
             &mut downloaded_total,
+            &mut content_reads,
         );
         smb.disconnect();
         if let Err(error) = result {
@@ -781,6 +945,7 @@ fn scan_share(
     host_result: &mut HostResult,
     findings_total: &mut usize,
     downloaded_total: &mut u64,
+    content_reads: &mut usize,
 ) -> Result<(), WireError> {
     let tree = smb.tree_connect_info(host, share)?;
     let mut result = ShareResult {
@@ -809,8 +974,8 @@ fn scan_share(
         };
         result.directories += 1;
         let mut seen = 0usize;
-        for _ in 0..MAX_DIRECTORY_PAGES {
-            let page = match smb.query_directory(directory_id) {
+        for index in 0..MAX_DIRECTORY_PAGES {
+            let page = match smb.query_directory(directory_id, index == 0) {
                 Ok(page) => page,
                 Err(_) => break,
             };
@@ -834,31 +999,45 @@ fn scan_share(
                     break;
                 }
                 let file_path = join_path(&path, &entry.name);
-                let Some((category, severity)) = classify_path(&file_path) else {
-                    continue;
-                };
+                let builtin = plan.classify(&file_path);
+                let mut markers = plan
+                    .custom_path_markers(&file_path, &entry.name)
+                    .into_iter()
+                    .collect::<BTreeSet<_>>();
+                let named = builtin.is_some() || !markers.is_empty();
                 if *findings_total >= MAX_FINDINGS_PER_SCAN {
                     result.truncated = true;
                     break;
                 }
-                let mut markers = BTreeSet::new();
+                let eligible_size = entry.size <= plan.max_file_bytes;
                 let mut download = None;
+                let mut content_matched = false;
                 if plan.download
-                    && entry.size <= plan.max_file_bytes
+                    && named
+                    && eligible_size
                     && *downloaded_total < plan.max_total_bytes
                 {
                     match download_file(
                         smb,
-                        host,
-                        share,
+                        EvidenceTarget {
+                            host,
+                            share,
+                            directory,
+                            max_bytes: plan
+                                .max_file_bytes
+                                .min(plan.max_total_bytes - *downloaded_total),
+                            custom_keywords: plan
+                                .wants_content_search()
+                                .then_some(plan.custom_keywords.as_slice()),
+                        },
                         &file_path,
-                        directory,
-                        plan.max_file_bytes
-                            .min(plan.max_total_bytes - *downloaded_total),
                         &mut markers,
                     ) {
                         Ok(value) => {
                             *downloaded_total += value.bytes;
+                            content_matched = plan.custom_keywords.iter().any(|keyword| {
+                                markers.contains(&format!("custom_content:{keyword}"))
+                            });
                             download = Some(value);
                         }
                         Err(_) => {
@@ -866,6 +1045,32 @@ fn scan_share(
                         }
                     }
                 }
+                if !named && plan.wants_content_search() && eligible_size {
+                    // Keyword content search reads a bounded prefix of otherwise
+                    // unremarkable files; the per-scan read budget keeps that bounded.
+                    if *content_reads < MAX_CUSTOM_CONTENT_READS {
+                        *content_reads += 1;
+                        if let Ok(prefix) = read_prefix(smb, &file_path, CONTENT_PREFIX_BYTES) {
+                            let text = String::from_utf8_lossy(&prefix).to_ascii_lowercase();
+                            for keyword in &plan.custom_keywords {
+                                if text.contains(keyword) {
+                                    markers.insert(format!("custom_content:{keyword}"));
+                                    content_matched = true;
+                                }
+                            }
+                        }
+                    } else {
+                        result.truncated = true;
+                    }
+                }
+                if !named && !content_matched {
+                    continue;
+                }
+                let (category, severity) = match builtin {
+                    Some(values) => values,
+                    None if content_matched => (CUSTOM_CATEGORY, "high"),
+                    None => (CUSTOM_CATEGORY, "medium"),
+                };
                 *findings_total += 1;
                 result.findings.push(Finding {
                     id: sequence(),
@@ -969,17 +1174,48 @@ fn local_path(root: &Path, host: &str, share: &str, path: &str) -> PathBuf {
     target
 }
 
+/// Read up to `limit` bytes of a remote file without storing it.
+fn read_prefix(smb: &mut Smb<'_>, path: &str, limit: usize) -> Result<Vec<u8>, WireError> {
+    let (file, size) = smb.open_read(path)?;
+    let limit = size.min(limit as u64);
+    let mut prefix = Vec::with_capacity(limit.min(8192) as usize);
+    let mut offset = 0u64;
+    while offset < limit {
+        let length = READ_CHUNK.min((limit - offset) as u32);
+        let chunk = match smb.read_file(file, offset, length) {
+            Ok(chunk) => chunk,
+            Err(error) => {
+                smb.close(file);
+                return Err(error);
+            }
+        };
+        if chunk.is_empty() {
+            break;
+        }
+        offset += chunk.len() as u64;
+        prefix.extend_from_slice(&chunk);
+    }
+    smb.close(file);
+    Ok(prefix)
+}
+
+/// Where one matched file is stored and how its content is inspected.
+struct EvidenceTarget<'a> {
+    host: &'a str,
+    share: &'a str,
+    directory: &'a Path,
+    max_bytes: u64,
+    custom_keywords: Option<&'a [String]>,
+}
+
 fn download_file(
     smb: &mut Smb<'_>,
-    host: &str,
-    share: &str,
+    target: EvidenceTarget<'_>,
     path: &str,
-    directory: &Path,
-    max_bytes: u64,
     markers: &mut BTreeSet<String>,
 ) -> Result<Download, WireError> {
     let (file, size) = smb.open_read(path)?;
-    let limit = size.min(max_bytes);
+    let limit = size.min(target.max_bytes);
     // The caller bounds every file below 32 MiB, so one in-memory buffer keeps
     // hashing, marker detection and the stored bytes consistent.
     let mut stored = Vec::with_capacity(limit.min(1024 * 1024) as usize);
@@ -1007,9 +1243,14 @@ fn download_file(
             markers.insert((*marker).into());
         }
     }
+    for keyword in target.custom_keywords.unwrap_or_default() {
+        if text.contains(keyword) {
+            markers.insert(format!("custom_content:{keyword}"));
+        }
+    }
     let sha256 = hex(&digest::sha256(&stored));
-    let target = local_path(directory, host, share, path);
-    if let Some(parent) = target.parent() {
+    let stored_path = local_path(target.directory, target.host, target.share, path);
+    if let Some(parent) = stored_path.parent() {
         fs::create_dir_all(parent).map_err(|_| WireError::Connection)?;
     }
     let mut options = fs::OpenOptions::new();
@@ -1019,7 +1260,7 @@ fn download_file(
         use std::os::unix::fs::OpenOptionsExt;
         options.mode(0o600);
     }
-    let temporary = target.with_extension("part");
+    let temporary = stored_path.with_extension("part");
     let mut output = options
         .open(&temporary)
         .map_err(|_| WireError::Connection)?;
@@ -1027,9 +1268,9 @@ fn download_file(
         .write_all(&stored)
         .and_then(|_| output.sync_all())
         .map_err(|_| WireError::Connection)?;
-    fs::rename(&temporary, &target).map_err(|_| WireError::Connection)?;
-    let rel_path = target
-        .strip_prefix(directory)
+    fs::rename(&temporary, &stored_path).map_err(|_| WireError::Connection)?;
+    let rel_path = stored_path
+        .strip_prefix(target.directory)
         .map(|value| value.to_string_lossy().into_owned())
         .map_err(|_| WireError::InvalidResponse)?;
     Ok(Download {
@@ -1163,6 +1404,7 @@ struct QueryRequest {
     host: String,
     share: String,
     severity: String,
+    category: String,
     extension: String,
     limit: u32,
     offset: u32,
@@ -1179,6 +1421,7 @@ fn query(store: &SharedStore, body: &[u8]) -> Result<Value, String> {
     let host = request.host.to_ascii_lowercase();
     let share = request.share.to_ascii_lowercase();
     let severity = request.severity.to_ascii_lowercase();
+    let category = request.category.to_ascii_lowercase();
     let extension = request
         .extension
         .trim_start_matches('.')
@@ -1194,6 +1437,7 @@ fn query(store: &SharedStore, body: &[u8]) -> Result<Value, String> {
     let mut by_host: BTreeMap<String, usize> = BTreeMap::new();
     let mut by_share: BTreeMap<String, usize> = BTreeMap::new();
     let mut by_extension: BTreeMap<String, usize> = BTreeMap::new();
+    let mut by_category: BTreeMap<String, usize> = BTreeMap::new();
     for finding in scan
         .hosts
         .iter()
@@ -1206,6 +1450,7 @@ fn query(store: &SharedStore, body: &[u8]) -> Result<Value, String> {
             .entry(format!("{}:{}", finding.host, finding.share))
             .or_default() += 1;
         *by_extension.entry(extension_of(&finding.name)).or_default() += 1;
+        *by_category.entry(finding.category.clone()).or_default() += 1;
         if !host.is_empty() && !finding.host.to_ascii_lowercase().contains(&host) {
             continue;
         }
@@ -1213,6 +1458,9 @@ fn query(store: &SharedStore, body: &[u8]) -> Result<Value, String> {
             continue;
         }
         if !severity.is_empty() && finding.severity.to_ascii_lowercase() != severity {
+            continue;
+        }
+        if !category.is_empty() && finding.category.to_ascii_lowercase() != category {
             continue;
         }
         if !extension.is_empty() && extension_of(&finding.name) != extension {
@@ -1250,6 +1498,7 @@ fn query(store: &SharedStore, body: &[u8]) -> Result<Value, String> {
         "by_host": by_host,
         "by_share": by_share,
         "by_extension": by_extension,
+        "by_category": by_category,
     }))
 }
 
@@ -1303,6 +1552,35 @@ fn scan_value(store: &SharedStore, path: &str) -> Result<Value, String> {
     serde_json::to_value(scan).map_err(|error| format!("Encode SMB scan: {error}"))
 }
 
+/// Sensitive-file categories the scan form can select. Built-in rules own the
+/// category set; custom terms are always available in addition.
+fn categories() -> Value {
+    let known = known_categories();
+    let mut counts: BTreeMap<&'static str, usize> = BTreeMap::new();
+    for (_, category, _) in PATH_RULES.iter().chain(NAME_RULES).chain(EXTENSION_RULES) {
+        *counts.entry(category).or_default() += 1;
+    }
+    let items = category_catalog()
+        .into_iter()
+        .filter(|(category, _)| known.contains(category))
+        .map(|(category, severity)| {
+            json!({
+                "id": category,
+                "severity": severity,
+                "rules": counts.get(category).copied().unwrap_or(0),
+            })
+        })
+        .collect::<Vec<_>>();
+    json!({
+        "categories": items,
+        "custom": {
+            "max_terms": MAX_CUSTOM_TERMS,
+            "max_term_bytes": MAX_CUSTOM_TERM_BYTES,
+            "max_content_reads": MAX_CUSTOM_CONTENT_READS,
+        },
+    })
+}
+
 pub(crate) fn dispatch(
     store: &SharedStore,
     method: &str,
@@ -1311,6 +1589,7 @@ pub(crate) fn dispatch(
 ) -> Result<Value, String> {
     match (method, path) {
         ("GET", "/api/smb-scan/scans") => list_scans(store),
+        ("GET", "/api/smb-scan/categories") => Ok(categories()),
         ("GET", value) if value.starts_with("/api/smb-scan/scan?") => scan_value(store, value),
         ("POST", "/api/smb-scan/start") => start(store, body),
         ("POST", "/api/smb-scan/query") => query(store, body),
@@ -1392,6 +1671,11 @@ mod tests {
         assert!(parse_nt_hash("Z".repeat(32).as_str()).is_err());
     }
 
+    /// `plan` is also a common test-local binding name, so alias the builder.
+    fn build(request: StartRequest) -> Result<Plan, String> {
+        plan(request)
+    }
+
     fn guest_request(targets: &str) -> StartRequest {
         StartRequest {
             name: String::new(),
@@ -1407,6 +1691,10 @@ mod tests {
             shares: String::new(),
             max_file_bytes: 0,
             max_total_bytes: 0,
+            categories: None,
+            custom_keywords: Vec::new(),
+            custom_extensions: Vec::new(),
+            custom_content: true,
             authorized: true,
         }
     }
@@ -1426,6 +1714,67 @@ mod tests {
         let mut request = guest_request("192.0.2.0/30");
         request.max_depth = 2;
         assert_eq!(plan(request).expect("bounded depth").targets.len(), 2);
+    }
+
+    #[test]
+    fn category_selection_restricts_builtin_rules() {
+        let all = build(guest_request("192.0.2.10")).expect("default plan");
+        assert_eq!(all.categories.len(), known_categories().len());
+        assert_eq!(
+            all.classify("Users\\a\\.aws\\credentials"),
+            Some(("cloud_credentials", "critical"))
+        );
+
+        let mut request = guest_request("192.0.2.10");
+        request.categories = Some(vec!["private_key_material".into()]);
+        let only_keys = build(request).expect("filtered plan");
+        assert_eq!(
+            only_keys.classify("backups\\server.pem"),
+            Some(("private_key_material", "critical"))
+        );
+        assert_eq!(only_keys.classify("Users\\a\\.aws\\credentials"), None);
+
+        let mut request = guest_request("192.0.2.10");
+        request.categories = Some(vec!["not_a_category".into()]);
+        assert!(build(request).is_err());
+
+        let mut request = guest_request("192.0.2.10");
+        request.categories = Some(Vec::new());
+        assert!(
+            build(request).is_err(),
+            "an empty selection reports nothing"
+        );
+    }
+
+    #[test]
+    fn custom_terms_are_normalised_bounded_and_case_insensitive() {
+        let mut request = guest_request("192.0.2.10");
+        request.custom_keywords = vec![" PayRoll ".into(), "payroll".into()];
+        request.custom_extensions = vec![".CSV".into(), "csv".into()];
+        let custom = build(request).expect("custom plan");
+        assert_eq!(custom.custom_keywords, vec!["payroll"]);
+        assert_eq!(custom.custom_extensions, vec!["csv"]);
+        assert_eq!(
+            custom.custom_path_markers("Finance\\Payroll-2026.csv", "Payroll-2026.csv"),
+            vec!["custom_keyword:payroll", "custom_extension:csv"]
+        );
+        assert!(
+            custom
+                .custom_path_markers("Public\\readme.txt", "readme.txt")
+                .is_empty()
+        );
+
+        let mut request = guest_request("192.0.2.10");
+        request.custom_keywords = vec!["x".repeat(MAX_CUSTOM_TERM_BYTES + 1)];
+        assert!(build(request).is_err());
+
+        let mut request = guest_request("192.0.2.10");
+        request.custom_keywords = (0..=MAX_CUSTOM_TERMS).map(|n| format!("t{n}")).collect();
+        assert!(build(request).is_err());
+
+        let mut request = guest_request("192.0.2.10");
+        request.custom_keywords = vec!["line\nbreak".into()];
+        assert!(build(request).is_err());
     }
 
     #[test]
@@ -1539,6 +1888,13 @@ aws_secret_access_key = fixture
 ",
         )
         .unwrap();
+        // Neither the name nor the extension matches a rule: only the bounded
+        // content prefix can reveal the operator keyword.
+        std::fs::write(
+            share_root.join("summary.log"),
+            "quarterly metadata-only export\n",
+        )
+        .unwrap();
         std::fs::write(
             share_root.join("notes.txt"),
             "ordinary notes
@@ -1561,6 +1917,13 @@ aws_secret_access_key = fixture
             shares: Vec::new(),
             max_file_bytes: 1024 * 1024,
             max_total_bytes: 4 * 1024 * 1024,
+            categories: known_categories()
+                .iter()
+                .map(|value| (*value).to_string())
+                .collect(),
+            custom_keywords: vec!["metadata-only".into()],
+            custom_extensions: vec!["txt".into()],
+            custom_content: true,
         };
         let mut scan = Scan::new("fixture", &plan);
         let host = scan_host(
@@ -1594,6 +1957,44 @@ aws_secret_access_key = fixture
                 .markers
                 .iter()
                 .any(|marker| marker == "aws_access_key_id")
+        );
+        let custom = share
+            .findings
+            .iter()
+            .find(|finding| finding.path.ends_with("metadata-only.txt"))
+            .expect("custom keyword finding");
+        assert_eq!(custom.category, CUSTOM_CATEGORY);
+        assert_eq!(custom.severity, "medium");
+        assert!(
+            custom
+                .markers
+                .iter()
+                .any(|marker| marker == "custom_keyword:metadata-only")
+        );
+        assert!(
+            custom
+                .markers
+                .iter()
+                .any(|marker| marker == "custom_extension:txt")
+        );
+        let content_only = share
+            .findings
+            .iter()
+            .find(|finding| finding.path == "summary.log")
+            .expect("content-only custom match");
+        assert_eq!(content_only.category, CUSTOM_CATEGORY);
+        assert_eq!(content_only.severity, "high");
+        assert!(
+            content_only
+                .markers
+                .iter()
+                .any(|marker| marker == "custom_content:metadata-only")
+        );
+        assert!(
+            content_only
+                .markers
+                .iter()
+                .all(|marker| !marker.starts_with("custom_keyword:"))
         );
         let download = finding.download.as_ref().unwrap();
         assert!(directory.join(&download.rel_path).is_file());
