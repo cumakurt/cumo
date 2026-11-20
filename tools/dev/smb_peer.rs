@@ -41,7 +41,11 @@ pub fn run(args: &[String]) -> Result<(), String> {
     let dir = root.display();
     // `--smb3` raises the ceiling so the SMB 3.0/3.0.2 signing path (AES-CMAC
     // over a KDF-derived key) is exercised against a real server.
-    let max_protocol = if args.iter().any(|v| v == "--smb3") {
+    // `--smb3` exercises the 3.0.x negotiation path, `--smb311` the SMB 3.1.1
+    // negotiate-context path (preauth integrity + sign algorithm agreement).
+    let max_protocol = if args.iter().any(|v| v == "--smb311") {
+        "SMB3_11"
+    } else if args.iter().any(|v| v == "--smb3") {
         "SMB3_02"
     } else {
         "SMB2_10"
@@ -118,11 +122,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
             "--foreground",
             "--no-process-group",
             "--debug-stdout",
-            if args.iter().any(|v| v == "--debug") {
-                "--debuglevel=10"
-            } else {
-                "--debuglevel=1"
-            },
+            "--debuglevel=1",
         ])
         .arg(format!("--configfile={}", config.display()))
         .stdout(log.try_clone().map_err(|e| e.to_string())?)

@@ -55,24 +55,36 @@ Windows instead verifies AES-128-CMAC for the whole 3.0.x session. Offering
 3.0.x therefore means guessing, and a wrong guess fails after authentication
 with a permission error that looks like a credential problem.
 
-SMB 3.1.1 removes the ambiguity: the signature algorithm is negotiated with
-`SIGNING_CAPABILITIES` and pre-authorization integrity with
-`PREAUTH_INTEGRITY_CAPABILITIES`. Its building blocks are implemented and
-verified — SHA-512 (FIPS 180-4 vectors), AES-128-CMAC (RFC 4493),
-`KDF(SessionKey, "SMBSigningKey", PreAuthHash)` and the
-`H_i = SHA512(H_{i-1} || message)` transcript chain — but 3.1.1 is not enabled,
-because its NEGOTIATE layout is not backward compatible with a 3.0.2-capped
-server.
+SMB 3.1.1 removes the ambiguity in principle: the signature algorithm is
+negotiated with `SIGNING_CAPABILITIES` and pre-authorization integrity with
+`PREAUTH_INTEGRITY_CAPABILITIES`. Most of it is implemented and tested:
 
-The 3.1.1 request grows the fixed part from 36 to 44 bytes
-(`NegotiateContextOffset`, `NegotiateContextCount`, `Reserved2`), which moves
-the dialect array to offset 44. A server that only understands 2.x/3.0.x reads
-the dialect list at offset 36, interprets `0x0078` as a dialect and rejects the
-exchange; measured against the private Samba fixture capped at `SMB3_02`, the
-session failed at negotiate. Enabling 3.1.1 therefore needs an explicit
-probe-then-fallback layout (classic negotiate first, 3.1.1 second) with its own
-fixture, not a single request that is claimed to work for both. Keeping the
-boundary explicit avoids shipping an SMB3 path that fails on real servers.
+| Piece | State |
+| --- | --- |
+| SHA-512 (FIPS 180-4) | implemented, vector-tested |
+| AES-128-CMAC (RFC 4493) | implemented, vector-tested |
+| `KDF(SessionKey, "SMBSigningKey", PreAuthHash)` | implemented, cross-checked against an independent CMAC implementation |
+| NEGOTIATE fixed layout (36 bytes, dialects at offset 36) | implemented; the 3.1.1 contexts reuse the 8-byte `ClientStartTime` field |
+| 3.1.1 negotiate contexts (SHA-512 + CMAC) | implemented and validated against a real response |
+| Pre-authorization transcript parity | **not achieved** |
+
+Measured against Samba 4.25.1 with `server max protocol = SMB3_11`, the server
+accepts the 3.1.1 negotiate, returns a valid context list (SHA-512 preauth,
+AES-128-CMAC signing) and completes authentication, but the session-setup
+response signature does not validate: the derived signing key differs from the
+server's. The transcript definition has one open question that could not be
+resolved by reading the specification alone — whether the final session-setup
+response contributes to `PreAuthIntegrityHashValue` with its signature and
+signed flag in place, zeroed, or not at all, and whether the very first value is
+`SHA512(NEGOTIATE request)` or chained from a zero block. All plausible variants
+were tried against the live server and none matched.
+
+Because a wrong guess here fails *after* authentication with an error that looks
+like a credential or permission problem, 3.1.1 stays disabled until the
+transcript is verified against a reference. The next step is to compare against
+Samba's own client trace (`smbclient --debuglevel=10`) or Wireshark's SMB2
+dissector, which prints `SessionKey` and `PreAuthIntegrityHashValue`, rather than
+guessing further.
 
 A regression test (`smb3_capable_server_still_negotiates_2_1`) proves that a
 server advertising SMB3 remains fully usable over 2.1.

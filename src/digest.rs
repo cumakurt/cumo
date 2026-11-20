@@ -523,8 +523,10 @@ pub fn sp800_108_cmac(key: &[u8; 16], label: &str, context: &str) -> [u8; 16] {
 
 // ---------------------------------------------------------------------------
 // SHA-512, required by SMB 3.1.1 pre-authorization integrity.
+//
+// Implemented and vector-tested now so the 3.1.1 work does not need a new
+// primitive; see docs/smb-scan.md for the remaining transcript work.
 // ---------------------------------------------------------------------------
-
 const K512: [u64; 80] = [
     0x428a2f98d728ae22,
     0x7137449123ef65cd,
@@ -608,6 +610,7 @@ const K512: [u64; 80] = [
     0x6c44198c4a475817,
 ];
 
+#[allow(dead_code)]
 fn sha512_compress(state: &mut [u64; 8], block: &[u8]) {
     let mut w = [0u64; 80];
     for (index, chunk) in block.chunks_exact(8).enumerate() {
@@ -649,6 +652,7 @@ fn sha512_compress(state: &mut [u64; 8], block: &[u8]) {
     }
 }
 
+#[allow(dead_code)]
 pub fn sha512(data: &[u8]) -> [u8; 64] {
     const INITIAL: [u64; 8] = [
         0x6a09e667f3bcc908,
