@@ -86,6 +86,15 @@ pub fn hmac_sha256(key: &[u8], data: &[u8]) -> [u8; 32] {
     hmac(key, data, 64, sha256)
 }
 
+pub fn hmac_sha1(key: &[u8], data: &[u8]) -> [u8; 20] {
+    hmac(key, data, 64, sha1)
+}
+
+/// RFC 3962 uses the first 96 bits of HMAC-SHA1 as its keyed checksum.
+pub fn hmac_sha1_96(key: &[u8], data: &[u8]) -> [u8; 12] {
+    hmac_sha1(key, data)[..12].try_into().unwrap()
+}
+
 pub fn hmac_md5(key: &[u8], data: &[u8]) -> [u8; 16] {
     hmac(key, data, 64, md5)
 }
@@ -387,24 +396,37 @@ fn aes_xtime(value: u8) -> u8 {
     (value << 1) ^ if value & 0x80 != 0 { 0x1b } else { 0 }
 }
 
-/// Expanded AES-128 key schedule. Only encryption round keys are produced.
-struct Aes128 {
-    round_keys: [u8; 176],
+/// Expanded AES key schedule. Supports the 128, 192 and 256-bit key sizes so
+/// the same primitive covers both Kerberos AES enctypes (aes128-cts and
+/// aes256-cts). Only the encryption direction is needed: AES-CTS decrypts by
+/// walking the block cipher backwards through CBC, which still only calls the
+/// forward permutation.
+struct Aes {
+    round_keys: [u8; 240],
+    rounds: usize,
 }
 
-impl Aes128 {
-    fn new(key: &[u8; 16]) -> Self {
-        let mut round_keys = [0u8; 176];
-        round_keys[..16].copy_from_slice(key);
+impl Aes {
+    fn new(key: &[u8]) -> Option<Self> {
+        let length = key.len();
+        let words = match length {
+            16 => 4,
+            24 => 6,
+            32 => 8,
+            _ => return None,
+        };
+        let rounds = words + 6;
+        let mut round_keys = [0u8; 240];
+        round_keys[..length].copy_from_slice(key);
         let mut rcon = 1u8;
-        for word in 4..44 {
+        for word in words..4 * (rounds + 1) {
             let mut temp = [
                 round_keys[(word - 1) * 4],
                 round_keys[(word - 1) * 4 + 1],
                 round_keys[(word - 1) * 4 + 2],
                 round_keys[(word - 1) * 4 + 3],
             ];
-            if word % 4 == 0 {
+            if word % words == 0 {
                 temp = [
                     AES_SBOX[temp[1] as usize] ^ rcon,
                     AES_SBOX[temp[2] as usize],
@@ -412,19 +434,26 @@ impl Aes128 {
                     AES_SBOX[temp[0] as usize],
                 ];
                 rcon = aes_xtime(rcon);
+            } else if words > 6 && word % words == 4 {
+                temp = [
+                    AES_SBOX[temp[0] as usize],
+                    AES_SBOX[temp[1] as usize],
+                    AES_SBOX[temp[2] as usize],
+                    AES_SBOX[temp[3] as usize],
+                ];
             }
             for byte in 0..4 {
-                round_keys[word * 4 + byte] = round_keys[(word - 4) * 4 + byte] ^ temp[byte];
+                round_keys[word * 4 + byte] = round_keys[(word - words) * 4 + byte] ^ temp[byte];
             }
         }
-        Self { round_keys }
+        Some(Self { round_keys, rounds })
     }
 
     fn encrypt_block(&self, block: &mut [u8; 16]) {
         for (byte, key_byte) in block.iter_mut().zip(self.round_keys[..16].iter()) {
             *byte ^= key_byte;
         }
-        for round in 1..11 {
+        for round in 1..=self.rounds {
             // SubBytes + ShiftRows: row r is rotated left by r.
             let mut shifted = [0u8; 16];
             for column in 0..4 {
@@ -433,7 +462,7 @@ impl Aes128 {
                         AES_SBOX[block[row + 4 * ((column + row) % 4)] as usize];
                 }
             }
-            if round != 10 {
+            if round != self.rounds {
                 for column in 0..4 {
                     let a = [
                         shifted[4 * column],
@@ -455,11 +484,393 @@ impl Aes128 {
             }
         }
     }
+
+    /// Decryption is only used by AES-CTS, which needs the inverse permutation
+    /// of the last block. The inverse S-box is derived from the forward one at
+    /// call time so there is a single table to keep correct.
+    fn decrypt_block(&self, block: &mut [u8; 16]) {
+        let mut inverse_sbox = [0u8; 256];
+        for (index, value) in AES_SBOX.iter().enumerate() {
+            inverse_sbox[*value as usize] = index as u8;
+        }
+        for byte in 0..16 {
+            block[byte] ^= self.round_keys[self.rounds * 16 + byte];
+        }
+        for round in (0..self.rounds).rev() {
+            let mut shifted = [0u8; 16];
+            for column in 0..4 {
+                for row in 0..4 {
+                    shifted[row + 4 * ((column + row) % 4)] = block[row + 4 * column];
+                }
+            }
+            for byte in 0..16 {
+                block[byte] =
+                    inverse_sbox[shifted[byte] as usize] ^ self.round_keys[round * 16 + byte];
+            }
+            if round != 0 {
+                for column in 0..4 {
+                    let a = [
+                        block[4 * column],
+                        block[4 * column + 1],
+                        block[4 * column + 2],
+                        block[4 * column + 3],
+                    ];
+                    block[4 * column] = aes_mul(a[0], 14)
+                        ^ aes_mul(a[1], 11)
+                        ^ aes_mul(a[2], 13)
+                        ^ aes_mul(a[3], 9);
+                    block[4 * column + 1] = aes_mul(a[0], 9)
+                        ^ aes_mul(a[1], 14)
+                        ^ aes_mul(a[2], 11)
+                        ^ aes_mul(a[3], 13);
+                    block[4 * column + 2] = aes_mul(a[0], 13)
+                        ^ aes_mul(a[1], 9)
+                        ^ aes_mul(a[2], 14)
+                        ^ aes_mul(a[3], 11);
+                    block[4 * column + 3] = aes_mul(a[0], 11)
+                        ^ aes_mul(a[1], 13)
+                        ^ aes_mul(a[2], 9)
+                        ^ aes_mul(a[3], 14);
+                }
+            }
+        }
+    }
+}
+
+/// Multiplication in GF(2^8) modulo the AES polynomial, used by InvMixColumns.
+fn aes_mul(value: u8, factor: u8) -> u8 {
+    let mut a = value;
+    let mut b = factor;
+    let mut result = 0u8;
+    while b != 0 {
+        if b & 1 != 0 {
+            result ^= a;
+        }
+        a = aes_xtime(a);
+        b >>= 1;
+    }
+    result
+}
+
+fn aes_cbc_encrypt(cipher: &Aes, iv: &[u8; 16], data: &[u8]) -> Vec<u8> {
+    let mut state = *iv;
+    let mut out = Vec::with_capacity(data.len());
+    for chunk in data.chunks(16) {
+        let mut block = [0u8; 16];
+        block.copy_from_slice(chunk);
+        for byte in 0..16 {
+            block[byte] ^= state[byte];
+        }
+        cipher.encrypt_block(&mut block);
+        out.extend_from_slice(&block);
+        state = block;
+    }
+    out
+}
+
+/// RFC 3962 AES-CBC with ciphertext stealing (CS3). The ciphertext is exactly
+/// as long as the plaintext; with a single block or less the input is
+/// zero-padded to one block, as the RFC permits.
+pub fn aes_cts_encrypt(key: &[u8], iv: &[u8; 16], plaintext: &[u8]) -> Option<Vec<u8>> {
+    let cipher = Aes::new(key)?;
+    if plaintext.is_empty() {
+        return Some(Vec::new());
+    }
+    if plaintext.len() <= 16 {
+        let mut block = [0u8; 16];
+        block[..plaintext.len()].copy_from_slice(plaintext);
+        for byte in 0..16 {
+            block[byte] ^= iv[byte];
+        }
+        cipher.encrypt_block(&mut block);
+        return Some(block.to_vec());
+    }
+    let blocks = plaintext.len().div_ceil(16);
+    let mut padded = plaintext.to_vec();
+    padded.resize(blocks * 16, 0);
+    let ciphertext = aes_cbc_encrypt(&cipher, iv, &padded);
+    let remainder = plaintext.len() % 16;
+    let carry = if remainder == 0 { 16 } else { remainder };
+    let mut out = Vec::with_capacity(plaintext.len());
+    out.extend_from_slice(&ciphertext[..(blocks - 2) * 16]);
+    out.extend_from_slice(&ciphertext[(blocks - 1) * 16..blocks * 16]);
+    out.extend_from_slice(&ciphertext[(blocks - 2) * 16..(blocks - 2) * 16 + carry]);
+    Some(out)
+}
+
+pub fn aes_cts_decrypt(key: &[u8], iv: &[u8; 16], ciphertext: &[u8]) -> Option<Vec<u8>> {
+    let cipher = Aes::new(key)?;
+    if ciphertext.is_empty() {
+        return Some(Vec::new());
+    }
+    if ciphertext.len() <= 16 {
+        let mut block = [0u8; 16];
+        block[..ciphertext.len()].copy_from_slice(ciphertext);
+        cipher.decrypt_block(&mut block);
+        for byte in 0..16 {
+            block[byte] ^= iv[byte];
+        }
+        return Some(block.to_vec());
+    }
+    let blocks = ciphertext.len().div_ceil(16);
+    let remainder = ciphertext.len() % 16;
+    if remainder == 0 {
+        // CBC with the last two ciphertext blocks swapped.
+        let mut reordered = ciphertext.to_vec();
+        let last = (blocks - 1) * 16;
+        let previous = (blocks - 2) * 16;
+        for byte in 0..16 {
+            reordered.swap(last + byte, previous + byte);
+        }
+        let mut state = *iv;
+        let mut out = Vec::with_capacity(ciphertext.len());
+        for chunk in reordered.chunks(16) {
+            let mut block: [u8; 16] = chunk.try_into().ok()?;
+            let encrypted = block;
+            cipher.decrypt_block(&mut block);
+            for byte in 0..16 {
+                block[byte] ^= state[byte];
+            }
+            out.extend_from_slice(&block);
+            state = encrypted;
+        }
+        return Some(out);
+    }
+    // Received: c0 .. c(n-3), c(n-1), and the first `remainder` bytes of c(n-2).
+    let mut state = *iv;
+    let mut out = Vec::with_capacity(ciphertext.len());
+    for chunk in ciphertext[..(blocks - 2) * 16].chunks(16) {
+        let mut block: [u8; 16] = chunk.try_into().ok()?;
+        let encrypted = block;
+        cipher.decrypt_block(&mut block);
+        for byte in 0..16 {
+            block[byte] ^= state[byte];
+        }
+        out.extend_from_slice(&block);
+        state = encrypted;
+    }
+    let last_full: [u8; 16] = ciphertext[(blocks - 2) * 16..(blocks - 1) * 16]
+        .try_into()
+        .ok()?;
+    let partial = &ciphertext[(blocks - 1) * 16..];
+    let mut decrypted_last = last_full;
+    cipher.decrypt_block(&mut decrypted_last);
+    // The padded final plaintext block ends in zeros, so the missing tail of
+    // c(n-1) is the tail of D(c(n-1)).
+    let mut second_last = [0u8; 16];
+    second_last[..remainder].copy_from_slice(partial);
+    second_last[remainder..].copy_from_slice(&decrypted_last[remainder..]);
+    let mut final_plain: [u8; 16] = second_last;
+    cipher.decrypt_block(&mut final_plain);
+    for byte in 0..16 {
+        final_plain[byte] ^= state[byte];
+    }
+    out.extend_from_slice(&final_plain);
+    for byte in 0..remainder {
+        out.push(decrypted_last[byte] ^ second_last[byte]);
+    }
+    Some(out)
+}
+
+/// RFC 3961 n-fold, used to stretch short key-derivation constants to the
+/// cipher block size. The input is treated as a big-endian bit string,
+/// repeated at successive 13-bit right rotations and summed with end-around
+/// carry.
+pub fn n_fold(input: &[u8], output_bits: usize) -> Option<Vec<u8>> {
+    if input.is_empty() || output_bits == 0 || !output_bits.is_multiple_of(8) {
+        return None;
+    }
+    let input_bits = input.len() * 8;
+    let mut bits = Vec::with_capacity(input_bits * 8);
+    for byte in input {
+        for shift in (0..8).rev() {
+            bits.push((byte >> shift) & 1);
+        }
+    }
+    let gcd = {
+        let (mut a, mut b) = (input_bits, output_bits);
+        while b != 0 {
+            let remainder = a % b;
+            a = b;
+            b = remainder;
+        }
+        a
+    };
+    let total = input_bits / gcd * output_bits;
+    let mut padded = Vec::with_capacity(total);
+    for repetition in 0..total / input_bits {
+        let rotation = (13 * repetition) % input_bits;
+        for index in 0..input_bits {
+            // Rotate the input right by `rotation` bits.
+            padded.push(bits[(index + input_bits - rotation) % input_bits]);
+        }
+    }
+    let mut chunks = Vec::with_capacity(total / output_bits);
+    for chunk in padded.chunks(output_bits) {
+        chunks.push(chunk.to_vec());
+    }
+    let mut result = vec![0u8; output_bits];
+    let mut carry = 0u32;
+    for position in (0..output_bits).rev() {
+        let mut sum = carry;
+        for chunk in &chunks {
+            sum += u32::from(chunk[position]);
+        }
+        result[position] = (sum & 1) as u8;
+        carry = sum >> 1;
+    }
+    // End-around carry: any remaining carry is added back at the least
+    // significant bit and propagated.
+    while carry != 0 {
+        let mut position = output_bits;
+        loop {
+            if position == 0 {
+                return None;
+            }
+            position -= 1;
+            if result[position] == 0 {
+                result[position] = 1;
+                carry -= 1;
+                break;
+            }
+            result[position] = 0;
+        }
+    }
+    let mut out = vec![0u8; output_bits / 8];
+    for (index, bit) in result.iter().enumerate() {
+        out[index / 8] |= bit << (7 - index % 8);
+    }
+    Some(out)
+}
+
+/// RFC 3961 DR: encrypt the n-folded constant with the base key, chaining the
+/// previous output block until enough key material exists, then truncate.
+pub fn kerberos_dr(key: &[u8], constant: &[u8], seed_bits: usize) -> Option<Vec<u8>> {
+    let cipher = Aes::new(key)?;
+    let folded = n_fold(constant, 128)?;
+    let mut block: [u8; 16] = folded.try_into().ok()?;
+    let mut out = Vec::with_capacity(seed_bits / 8);
+    while out.len() * 8 < seed_bits {
+        let mut encrypted = block;
+        cipher.encrypt_block(&mut encrypted);
+        out.extend_from_slice(&encrypted);
+        block = encrypted;
+    }
+    out.truncate(seed_bits / 8);
+    Some(out)
+}
+
+/// RFC 3961 DK. random-to-key is the identity function for AES.
+pub fn kerberos_dk(key: &[u8], constant: &[u8]) -> Option<Vec<u8>> {
+    kerberos_dr(key, constant, key.len() * 8)
+}
+
+/// RFC 3962 string-to-key: PBKDF2-HMAC-SHA1 followed by DK(., "kerberos").
+pub fn kerberos_string_to_key(
+    password: &[u8],
+    salt: &[u8],
+    iterations: u32,
+    key_len: usize,
+) -> Option<Vec<u8>> {
+    if !matches!(key_len, 16 | 32) || iterations == 0 {
+        return None;
+    }
+    let mut derived = Vec::with_capacity(key_len);
+    let mut block_index = 1u32;
+    while derived.len() < key_len {
+        let mut block = Vec::with_capacity(salt.len() + 4);
+        block.extend_from_slice(salt);
+        block.extend_from_slice(&block_index.to_be_bytes());
+        let mut u = hmac_sha1(password, &block);
+        let mut accumulator = u;
+        for _ in 1..iterations {
+            u = hmac_sha1(password, &u);
+            for (left, right) in accumulator.iter_mut().zip(u) {
+                *left ^= right;
+            }
+        }
+        derived.extend_from_slice(&accumulator);
+        block_index += 1;
+    }
+    derived.truncate(key_len);
+    kerberos_dk(&derived, b"kerberos")
+}
+
+/// Kerberos key usage constants (RFC 4120 section 7.5.1) that this client uses.
+pub const KEY_USAGE_TGS_REQ_AUTH: u32 = 7;
+pub const KEY_USAGE_TGS_REP_ENCPART: u32 = 8;
+pub const KEY_USAGE_AP_REQ_AUTH: u32 = 11;
+pub const KEY_USAGE_AP_REP_ENCPART: u32 = 12;
+
+/// RFC 3961 simplified-profile encryption for aes128-cts-hmac-sha1-96 (etype
+/// 17) and aes256-cts-hmac-sha1-96 (etype 18).
+pub fn kerberos_encrypt(
+    etype: u16,
+    key: &[u8],
+    usage: u32,
+    confounder: &[u8; 16],
+    plaintext: &[u8],
+) -> Option<Vec<u8>> {
+    let key_len = match etype {
+        17 => 16,
+        18 => 32,
+        _ => return None,
+    };
+    if key.len() != key_len {
+        return None;
+    }
+    let mut ke_constant = usage.to_be_bytes().to_vec();
+    ke_constant.push(0xaa);
+    let mut ki_constant = usage.to_be_bytes().to_vec();
+    ki_constant.push(0x55);
+    let ke = kerberos_dk(key, &ke_constant)?;
+    let ki = kerberos_dk(key, &ki_constant)?;
+    let mut plain = confounder.to_vec();
+    plain.extend_from_slice(plaintext);
+    let mut ciphertext = aes_cts_encrypt(&ke, &[0u8; 16], &plain)?;
+    ciphertext.extend_from_slice(&hmac_sha1_96(&ki, &plain));
+    Some(ciphertext)
+}
+
+/// Decrypt and integrity-check an RFC 3961 simplified-profile ciphertext. The
+/// confounder is removed before the plaintext is returned.
+pub fn kerberos_decrypt(etype: u16, key: &[u8], usage: u32, ciphertext: &[u8]) -> Option<Vec<u8>> {
+    let key_len = match etype {
+        17 => 16,
+        18 => 32,
+        _ => return None,
+    };
+    if key.len() != key_len || ciphertext.len() < 16 + 12 {
+        return None;
+    }
+    let mut ke_constant = usage.to_be_bytes().to_vec();
+    ke_constant.push(0xaa);
+    let mut ki_constant = usage.to_be_bytes().to_vec();
+    ki_constant.push(0x55);
+    let ke = kerberos_dk(key, &ke_constant)?;
+    let ki = kerberos_dk(key, &ki_constant)?;
+    let split = ciphertext.len() - 12;
+    let plain = aes_cts_decrypt(&ke, &[0u8; 16], &ciphertext[..split])?;
+    let expected = hmac_sha1_96(&ki, &plain);
+    let difference = expected
+        .iter()
+        .zip(&ciphertext[split..])
+        .fold(0u8, |n, (a, b)| n | (a ^ b));
+    if difference != 0 || plain.len() < 16 {
+        return None;
+    }
+    Some(plain[16..].to_vec())
+}
+
+/// Active Directory DRS salt for a user principal: the realm in upper case
+/// immediately followed by the account name.
+pub fn ad_drs_salt(realm: &str, username: &str) -> String {
+    format!("{}{username}", realm.to_uppercase())
 }
 
 /// RFC 4493 AES-128-CMAC.
 pub fn aes_128_cmac(key: &[u8; 16], data: &[u8]) -> [u8; 16] {
-    let cipher = Aes128::new(key);
+    let cipher = Aes::new(key).expect("AES-128 key");
     let mut subkey = [0u8; 16];
     cipher.encrypt_block(&mut subkey);
     let mut k1 = [0u8; 16];
@@ -708,10 +1119,11 @@ mod tests {
     #[test]
     fn aes_and_cmac_match_published_vectors() {
         // FIPS-197 appendix C.1.
-        let cipher = Aes128::new(&[
+        let cipher = Aes::new(&[
             0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0a, 0x0b, 0x0c, 0x0d,
             0x0e, 0x0f,
-        ]);
+        ])
+        .unwrap();
         let mut block = [
             0x00, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88, 0x99, 0xaa, 0xbb, 0xcc, 0xdd,
             0xee, 0xff,
@@ -762,6 +1174,209 @@ mod tests {
             hex(&aes_128_cmac(&key, &longest)),
             "51f0bebf7e3b9d92fc49741779363cfe"
         );
+    }
+
+    #[test]
+    fn aes256_and_cts_match_published_vectors() {
+        // FIPS-197 appendix C.3 (AES-256).
+        let cipher = Aes::new(&[
+            0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0a, 0x0b, 0x0c, 0x0d,
+            0x0e, 0x0f, 0x10, 0x11, 0x12, 0x13, 0x14, 0x15, 0x16, 0x17, 0x18, 0x19, 0x1a, 0x1b,
+            0x1c, 0x1d, 0x1e, 0x1f,
+        ])
+        .unwrap();
+        let mut block = [
+            0x00, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88, 0x99, 0xaa, 0xbb, 0xcc, 0xdd,
+            0xee, 0xff,
+        ];
+        let plain = hex(&block);
+        cipher.encrypt_block(&mut block);
+        assert_eq!(hex(&block), "8ea2b7ca516745bfeafc49904b496089");
+        cipher.decrypt_block(&mut block);
+        assert_eq!(hex(&block), plain, "decrypt must invert encrypt");
+
+        // RFC 3962 appendix B: AES-128 CBC-CTS with a zero IV.
+        let key = *b"chicken teriyaki";
+        let cases: [(&[u8], &str); 5] = [
+            (b"I would like the ", "c6353568f2bf8cb4d8a580362da7ff7f97"),
+            (
+                b"I would like the General Gau's ",
+                "fc00783e0efdb2c1d445d4c8eff7ed2297687268d6ecccc0c07b25e25ecfe5",
+            ),
+            (
+                b"I would like the General Gau's C",
+                "39312523a78662d5be7fcbcc98ebf5a897687268d6ecccc0c07b25e25ecfe584",
+            ),
+            (
+                b"I would like the General Gau's Chicken, please,",
+                "97687268d6ecccc0c07b25e25ecfe584b3fffd940c16a18c1b5549d2f838029e39312523a78662d5be7fcbcc98ebf5",
+            ),
+            (
+                b"I would like the General Gau's Chicken, please, and wonton soup.",
+                "97687268d6ecccc0c07b25e25ecfe58439312523a78662d5be7fcbcc98ebf5a84807efe836ee89a526730dbc2f7bc8409dad8bbb96c4cdc03bc103e1a194bbd8",
+            ),
+        ];
+        for (plaintext, expected) in cases {
+            let ciphertext = aes_cts_encrypt(&key, &[0u8; 16], plaintext).unwrap();
+            assert_eq!(hex(&ciphertext), expected, "CTS vector");
+            assert_eq!(ciphertext.len(), plaintext.len());
+            let roundtrip = aes_cts_decrypt(&key, &[0u8; 16], &ciphertext).unwrap();
+            assert_eq!(&roundtrip[..plaintext.len()], plaintext);
+        }
+        // Every length from 17 to 96 must round-trip, not just the vectors.
+        for length in 17..=96usize {
+            let data: Vec<u8> = (0..length).map(|value| value as u8).collect();
+            let ciphertext = aes_cts_encrypt(&key, &[0u8; 16], &data).unwrap();
+            assert_eq!(ciphertext.len(), data.len());
+            let roundtrip = aes_cts_decrypt(&key, &[0u8; 16], &ciphertext).unwrap();
+            assert_eq!(&roundtrip[..length], data.as_slice(), "length {length}");
+        }
+        // Input shorter than one block is padded to exactly one block.
+        let short = aes_cts_encrypt(&key, &[0u8; 16], b"x").unwrap();
+        assert_eq!(short.len(), 16);
+        assert_eq!(
+            &aes_cts_decrypt(&key, &[0u8; 16], &short).unwrap()[..1],
+            b"x"
+        );
+    }
+
+    #[test]
+    fn n_fold_matches_rfc3961_vectors() {
+        assert_eq!(hex(&n_fold(b"012345", 64).unwrap()), "be072631276b1955");
+        assert_eq!(hex(&n_fold(b"password", 56).unwrap()), "78a07b6caf85fa");
+        assert_eq!(
+            hex(&n_fold(b"kerberos", 128).unwrap()),
+            "6b65726265726f737b9b5b2b93132b93"
+        );
+        assert_eq!(
+            hex(&n_fold(b"kerberos", 168).unwrap()),
+            "8372c236344e5f1550cd0747e15d62ca7a5a3bcea4"
+        );
+        assert_eq!(
+            hex(&n_fold(b"kerberos", 256).unwrap()),
+            "6b65726265726f737b9b5b2b93132b935c9bdcdad95c9899c4cae4dee6d6cae4"
+        );
+        assert_eq!(
+            hex(&n_fold(b"Rough Consensus, and Running Code", 64).unwrap()),
+            "bb6ed30870b7f0e0"
+        );
+        assert_eq!(
+            hex(&n_fold(b"Q", 168).unwrap()),
+            "518a54a215a8452a518a54a215a8452a518a54a215"
+        );
+        assert_eq!(
+            hex(&n_fold(b"ba", 168).unwrap()),
+            "fb25d531ae8974499f52fd92ea9857c4ba24cf297e"
+        );
+    }
+
+    #[test]
+    fn kerberos_string_to_key_matches_rfc3962_vectors() {
+        // RFC 3962 appendix B: PBKDF2 output and the DK-derived AES key.
+        let cases: [(&[u8], &[u8], u32, &str); 5] = [
+            (
+                b"password",
+                b"ATHENA.MIT.EDUraeburn",
+                1,
+                "42263c6e89f4fc28b8df68ee09799f15",
+            ),
+            (
+                b"password",
+                b"ATHENA.MIT.EDUraeburn",
+                2,
+                "c651bf29e2300ac27fa469d693bdda13",
+            ),
+            (
+                b"password",
+                b"ATHENA.MIT.EDUraeburn",
+                1200,
+                "4c01cd46d632d01e6dbe230a01ed642a",
+            ),
+            (
+                b"password",
+                b"\x12\x34\x56\x78\x78\x56\x34\x12",
+                5,
+                "e9b23d52273747dd5c35cb55be619d8e",
+            ),
+            (
+                b"XXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX",
+                b"pass phrase equals block size",
+                1200,
+                "59d1bb789a828b1aa54ef9c2883f69ed",
+            ),
+        ];
+        for (password, salt, iterations, expected) in cases {
+            let key = kerberos_string_to_key(password, salt, iterations, 16).unwrap();
+            assert_eq!(hex(&key), expected, "AES-128 string-to-key");
+        }
+        // RFC 3962 also publishes the 256-bit keys for the same inputs.
+        let key = kerberos_string_to_key(b"password", b"ATHENA.MIT.EDUraeburn", 1, 32).unwrap();
+        assert_eq!(
+            hex(&key),
+            "fe697b52bc0d3ce14432ba036a92e65bbb522809 90a2fa27883998d72af30161".replace(' ', "")
+        );
+        // The UTF-8 g-clef passphrase (RFC 3962 appendix B, 50 iterations).
+        let key =
+            kerberos_string_to_key("\u{1d11e}".as_bytes(), b"EXAMPLE.COMpianist", 50, 16).unwrap();
+        assert_eq!(hex(&key), "f149c1f2e154a73452d43e7fe62a56e5");
+    }
+
+    #[test]
+    fn kerberos_profile_encryption_round_trips_and_authenticates() {
+        let key: [u8; 16] = std::array::from_fn(|i| i as u8 + 1);
+        let confounder = [0x42u8; 16];
+        let plaintext = b"kerberos profile plaintext, not a multiple of the block size";
+        let ciphertext = kerberos_encrypt(17, &key, 11, &confounder, plaintext).unwrap();
+        // Confounder and checksum add exactly one block plus 12 bytes.
+        assert_eq!(ciphertext.len(), 16 + plaintext.len() + 12);
+        assert_eq!(
+            kerberos_decrypt(17, &key, 11, &ciphertext).unwrap(),
+            plaintext
+        );
+        // The usage number is bound into the key, so a different usage fails.
+        assert!(kerberos_decrypt(17, &key, 12, &ciphertext).is_none());
+        // A tampered checksum fails.
+        let mut tampered = ciphertext.clone();
+        let last = tampered.len() - 1;
+        tampered[last] ^= 1;
+        assert!(kerberos_decrypt(17, &key, 11, &tampered).is_none());
+        // A tampered body fails the MAC as well.
+        tampered = ciphertext.clone();
+        tampered[0] ^= 1;
+        assert!(kerberos_decrypt(17, &key, 11, &tampered).is_none());
+        // AES-256 profile.
+        let key256: [u8; 32] = std::array::from_fn(|i| i as u8 + 1);
+        let ciphertext = kerberos_encrypt(18, &key256, 7, &confounder, plaintext).unwrap();
+        assert_eq!(
+            kerberos_decrypt(18, &key256, 7, &ciphertext).unwrap(),
+            plaintext
+        );
+        // Unsupported enctypes are refused rather than silently downgraded.
+        assert!(kerberos_encrypt(23, &key, 11, &confounder, plaintext).is_none());
+    }
+
+    #[test]
+    fn kerberos_profile_encryption_matches_reference_implementation() {
+        // Cross-checked against impacket's RFC 3961 simplified profile, which
+        // implements the same derivation independently.
+        let key: [u8; 16] = std::array::from_fn(|i| i as u8 + 1);
+        let confounder = [0x42u8; 16];
+        let plaintext = b"kerberos profile plaintext, not a multiple of the block size";
+        assert_eq!(
+            hex(&kerberos_encrypt(17, &key, 11, &confounder, plaintext).unwrap()),
+            "fdb614085cc450048895c71e47e9d15ad0f6fae17f3802bcd027852198bba88421c38caf8f344190c668e9f171780ec3e7ed79b32c9d9faa3dc737c13ade62586c1f290d78a58b019ba254fc4c0960597597e3447d2f3c3c"
+        );
+        let key256: [u8; 32] = std::array::from_fn(|i| i as u8 + 1);
+        assert_eq!(
+            hex(&kerberos_encrypt(18, &key256, 11, &confounder, plaintext).unwrap()),
+            "668b4a091791f4662fafad646b5ddd7597344df5843f17687e9c756ad3fa4d5b7c0d4bbbcbaa0c4ea6b762443878de69c4a9d4f600615e2cbe3b0d0191a958f3822edef8c8311cfeecfb9d9a73d6420d40f04ce33512c488"
+        );
+    }
+
+    #[test]
+    fn ad_drs_salt_is_realm_then_account() {
+        assert_eq!(ad_drs_salt("cumo.test", "Analyst"), "CUMO.TESTAnalyst");
+        assert_eq!(ad_drs_salt("LAB", "root"), "LABroot");
     }
 
     #[test]
