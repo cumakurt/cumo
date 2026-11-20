@@ -46,17 +46,19 @@ The shared NVD mirror lives under `/usr/local/cumo/nvd`, independently of `--dat
 
 ## Navigation and daily work
 
-The interface has 22 destinations, grouped by task:
+The interface has 23 destinations, grouped by task:
 
 - **Workspace:** Overview, Tasks, Web Scan, Findings and Assets.
-- **Investigate:** Analysis, Network, Web Security, Web, Screenshots and Accounts.
+- **Investigate:** SMB Scan, Analysis, Network, Web Security, Web, Screenshots and Accounts.
 - **Operate:** Operations, Assurance, Reports and Activity.
 - **Reference:** Rules, NVD, Icons, Capabilities and Services.
 - **Settings and About** are available from the sidebar footer.
 
-Web Scan is the web assessment launcher. Web Security reviews web findings; Web lists observed web resources. Analysis includes saved protocol analysis and Active Directory evidence. These views retain access to existing task and asset records. Existing hash routes and the AD route alias remain supported.
+SMB Scan is an independent share scanner with its own stored reports and evidence; it does not create workspace tasks or assets. Web Scan is the web assessment launcher. Web Security reviews web findings; Web lists observed web resources. Analysis includes saved protocol analysis and Active Directory evidence. These views retain access to existing task and asset records. Existing hash routes and the AD route alias remain supported.
 
 Shared typography, spacing, status labels, forms and inspection panels use Cumo's design system and custom circuit symbols. English/Turkish, dark/light/system theme, compact density, a collapsible sidebar and a narrow-screen navigation drawer are available. The command palette opens with Ctrl/Cmd+K. Task scope remains visible; view filters survive in-session back navigation, while saved views and column preferences use browser storage.
+
+Service identities use local SVG protocol graphics on neutral surfaces, with distinct common-service symbols and compact labels for other protocols. Structured product identification retains its catalog logo; port numbers alone never select a brand.
 
 ## Normal network scans
 
@@ -78,19 +80,29 @@ Pcap mode uses IPv4 SYN probes when raw-socket permissions are available. Otherw
 
 ## Dedicated Web Scan
 
-The launcher combines target selection, profile, configuration, start, live progress and result review. It has 21 profiles: Full, Discovery, Headers, Passive, API, Quick, OWASP, XSS, SQL injection, SQL differential, SQL timing, Traversal, Template, NoSQL, SSRF, Browser XSS execution, Command, LDAP, XPath, CRLF and Redirect.
+The launcher combines target selection, profile, configuration, start, live progress and result review. It has 22 profiles: Full, Deep, Discovery, Headers, Passive, API, Quick, OWASP, XSS, SQL injection, SQL differential, SQL timing, Traversal, Template, NoSQL, SSRF, Browser XSS execution, Command, LDAP, XPath, CRLF and Redirect.
+
+Both the normal scan wizard and the Web Scan launcher validate every target as it is typed. Only IPv4/IPv6 addresses, domain names and HTTP(S) URLs are accepted in the Web Scan launcher; the normal wizard additionally accepts CIDR, dotted netmasks, IP ranges and IPv4 wildcards. Credentials in URLs, fragments, backslashes, control characters, invalid ports, malformed percent-encoding and wildcard hosts in the Web Scan launcher are rejected inline with the specific reason, and an invalid target disables Preview and Start. The Rust API applies the same rules, so a rejected value never creates a task.
 
 Nuclei is **off by default in the dedicated Web Scan launcher** and can be enabled independently. This differs from the normal scan wizard. Prepared Web Scan tasks enable native web discovery, isolated browser Workflow discovery, path discovery and bounded HTTP evidence retention.
 
-Whole-site mode follows eligible resources throughout the selected origin, starting from its root and supplied paths. A supplied URL path is not an implicit subtree boundary. Cross-origin advertisements never become scan targets automatically. Quick mode uses explicit limits: 32 pages, 256 requests, depth four, 16 MiB and 120 seconds, with reduced path/query exploration and without timing or browser-execution families.
+Whole-site mode follows eligible resources throughout the selected origin, starting from its root and supplied paths. A supplied URL path is not an implicit subtree boundary. Cross-origin advertisements never become scan targets automatically. Deep mode runs every implemented family against the supplied paths only, with explicit limits of 256 pages, 8,192 requests, depth eight, 64 MiB and 600 seconds per target; an operator who already knows the URLs to assess does not pay for one whole-site crawl per URL. Quick mode uses explicit limits: 32 pages, 256 requests, depth four, 16 MiB and 120 seconds, with reduced path/query exploration and without timing or browser-execution families.
 
 Whole-site mode removes the bounded crawl's page/request/depth/template/query quotas. It does not promise exhaustive coverage: mandatory process-resource envelopes still bound pages, requests, retained response bytes, advertised surfaces, frontier size and execution lifetime, and reaching one stops the crawl with a partial report marked `limited`; transport, parsing, browser, runtime and storage safeguards also apply, and omissions or partial completion are reported. Generic API web-scanner configuration defaults are more conservative and are not the dedicated launcher's defaults. Bounded static crawl checkpoints can support continuation; browser/whole-site scans do not reuse legacy bounded checkpoints.
+
+Explicit path allow/deny rules apply to both original and canonical comparison paths; percent-encoded aliases cannot widen the configured scope. Request URL bytes are preserved.
 
 The native engine includes passive policies and explicitly configured probes for reflection/markup, SQL errors/differential/timing, traversal, template injection, NoSQL, SSRF, browser XSS, command, LDAP, XPath, XXE, CRLF and redirects. Passive response review covers the usual header and cookie policy, CORS and credential exposure, debug/error pages, version-bearing headers, advertised methods, synchronizer-token inventory, form actions, browsable directory indexes, non-production text artifacts and sensitive binary artifacts (keystore databases, access logs, SQL dumps, archives, key material and configuration backups); each row states its own boundary and never retains body values. Static JavaScript analysis also reads allowlisted GET client calls, interpolated route templates and declared `params` names without executing code. Stored XSS and XXE require explicit disposable-fixture contracts. Authorization, BOLA/BFLA, mass-assignment and workflow checks require verified sessions and declared expectations; Cumo does not invent accounts or permission rules.
 
 OpenAPI 2/3 JSON, a GraphQL subset, WSDL and OpenRPC can supply API inventories. Offline preview does not contact a server. Only explicitly eligible bound GET operations are discovered; advertised operations do not authorize arbitrary mutations.
 
 Browser discovery uses Chromium with pinned native transport and Linux egress restrictions. It can observe dynamic routes, fetches, frames and supported shadow-DOM activity. Missing isolation capabilities are reported as unassessed. Browser support is not a claim of complete arbitrary SPA, CAPTCHA, MFA or federated-login automation.
+
+### Assessment coverage
+
+The Web Scan overview separates task lifecycle from native assessment coverage. A completed task with a limited engine report remains partial; missing reports or responses remain unassessed. The matrix uses recorded family ledgers, showing executed, partial, unassessed, disabled and no-eligible-input states with evaluated/candidate/omitted counts. Zero findings and no eligible inputs do not establish safety. SQL boolean/timing currently share one differential ledger; browser, typed-input, sensitive-discovery and external-engine details remain in their individual reports.
+
+Detailed task API projections include a derived `web_coverage` summary and engine status, assessment time and role in `web_execution`. Summary polling and durable JSON task exports retain their previous schemas. HTML/PDF reports use the same coverage classification and bound family tables to 256 rows with an explicit truncation notice. The development backlog and acceptance criteria are tracked in [the roadmap](tasks/development-roadmap.md).
 
 ### Sensitive file, backup and directory discovery
 
@@ -112,7 +124,15 @@ This session workflow is separate from classic credential-audit HTTP form login,
 
 A web finding opens its provenance, severity/confidence, page/check context, recommendation and available coverage evidence. **Sent request** and **received response** are displayed separately. Inert escaped text prevents returned HTML from executing. Correlation uses origin and path; it does not by itself prove that a particular exchange caused the finding.
 
-Prepared Web Scan tasks retain at most **64 exchanges**, **1 MiB total**, and **16 KiB per request/response part**. Records distinguish sent bytes, received headers, decoded text and original-wire SHA-256. Authorization headers are redacted. Authenticated, binary, encoded or non-UTF-8 bodies can be omitted; absent/truncated evidence is labeled. External Nuclei output and every Chromium event do not automatically include complete raw exchanges. Older scans cannot reconstruct bodies that were never stored.
+Prepared Web Scan tasks retain at most **64 exchanges**, **1 MiB total**, and **16 KiB per request/response part**. Records distinguish sent bytes, received headers, decoded text and original-wire SHA-256. Credential headers and query/fragment values in retained request targets and URL headers are redacted. Recognized credential assignments in anonymous text are masked; JSON/form fields may be normalized and incomplete structured bodies omitted. Arbitrary personal data and unlabelled secrets are not comprehensively classified. Bodies sent with credential headers (including API keys) are omitted. This applies to newly collected evidence; existing saved evidence is not rewritten. Authenticated, binary, encoded or non-UTF-8 bodies can be omitted; absent/truncated evidence is labeled. External Nuclei output and every Chromium event do not automatically include complete raw exchanges. Older scans cannot reconstruct bodies that were never stored.
+
+## Dedicated SMB scan
+
+The SMB Scan view is a standalone share scanner with guest, username/password and NT hash authentication. It is deliberately separate from the workspace task, asset and finding model: each scan, its report and selected evidence are stored under `<data-dir>/smb-scans` (default `/usr/local/cumo/smb-scans`).
+
+A scan enumerates share advertisements, optionally follows an explicit share list, walks each share breadth-first within a bounded depth and entry budget, and classifies file names and paths for private keys, cloud/DevOps credentials, registry hives, `ntds.dit`, deployment answer files, application configuration, password databases, VPN profiles, backups and database exports. Matched files are downloaded within per-file and per-scan byte limits; content markers are recorded as labels, never as values. Every downloaded file is stored with mode `0600` and a SHA-256 digest.
+
+Review covers server-side filtering by text, host, share, severity and extension, aggregations, per-share detail, JSON/CSV export and per-finding evidence download. Passwords and NT hashes stay in memory for one scan and are never written to reports, logs or exports. Limits are 4,096 targets, two concurrent scans, depth 8, 5,000 entries per share and 2,000 findings; a reached limit marks the report truncated rather than complete. See [docs/smb-scan.md](docs/smb-scan.md).
 
 ## Reports and exports
 
@@ -141,7 +161,7 @@ Workspace JSON is local and **not encrypted at rest**; encrypted backup is a sep
 
 Optional dependencies are capability-specific:
 
-- Chromium: web screenshots, browser exploration and PDF.
+- Chromium: web screenshots, browser exploration and PDF. Chromium cannot open Internet sockets directly; screenshots use a pinned, read-only GET broker. Requests stay on the selected host; explicit URL targets also restrict scheme and port. WebSocket, UDP and unsupported child-target requests are blocked. Each capture has a fresh session. Captures allow at most 64 GETs, 8 MiB in total, 2 MiB per response and 15 seconds after name resolution; unsupported or external assets may be absent.
 - FreeRDP, Xvfb and X11 tools: RDP captures using a private display. VNC captures read unauthenticated framebuffers without input.
 - OpenSSH: pinned-host-key authenticated operations and collection.
 - PowerShell: explicitly configured WinRM collection.
@@ -149,6 +169,8 @@ Optional dependencies are capability-specific:
 - `curl` / `gzip`: intelligence downloads/decompression.
 
 Inventory screenshot TLS tolerance does not establish certificate trust for credential-bearing operations. Available tools, prerequisites and unsupported outcomes are visible in the application.
+
+Assets are the canonical record for a confirmed live target. A host that passes liveness, and every endpoint whose TCP connection is accepted, is written to the task's asset register before analysis, findings or captures reference it, so an address never appears only in findings. Each stored screenshot must be a decodable PNG with a non-zero pixel area; the page status is taken from a GET follow-up when a server rejects HEAD, so the recorded status and the captured image describe the same response.
 
 ## Development and verification
 
@@ -169,6 +191,8 @@ node tests/web_findings_contract.cjs
 ```
 
 `smoke` needs a current compiled product binary and uses stdio without scan workers. Its JSON contracts are inert test data; live session checks use a controlled loopback identity server. The installer tests use private archives and Rust command doubles with no network or sudo.
+
+`node tools/vulnforge-recall.cjs --truth lab/truth/vulns.json --export cumo-export.json` scores one workspace export against an external ground-truth document. It is read-only and offline: a record counts as detected only when the finding names the same path and belongs to a family that can answer that class, so a header-policy observation on an injection path is never counted. Rows are classified as detected, family-ran-no-finding, family-not-run, not-reachable-request-body, not-reachable-authentication or no-comparable-family, which keeps a transport gap distinct from a missing detector.
 
 `./tools/validate.sh` runs offline gates and prints `VALIDATE_OK` / `VALIDATE_FAILED`; `VALIDATE_SKIP_*` selects explicit skips and `VALIDATE_FORCE_FAIL` checks failure propagation. `cumo-dev validate-native` runs the strict batch with per-stage logs and optional exact local fixture groups (`--tls`, `--smb`, `--ssh`, etc.). A failed formatting/lint/test gate stops the batch; a skip is not a passed gate. The runner owns stage process groups and cleans descendants on timeout/interruption.
 

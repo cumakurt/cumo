@@ -14,6 +14,41 @@ pub struct Smb<'a> {
     key: Option<[u8; 16]>,
     healthy: bool,
 }
+/// Secret supplied to an SMB session. Hashes support pass-the-hash auditing
+/// without ever materialising the account password.
+pub enum SmbSecret<'a> {
+    Password(&'a str),
+    NtHash([u8; 16]),
+}
+pub struct SmbCredentials<'a> {
+    pub username: &'a str,
+    pub domain: &'a str,
+    pub secret: SmbSecret<'a>,
+}
+/// Access the server advertised for one authenticated tree connect.
+pub struct TreeInfo {
+    pub share_type: u8,
+    pub share_flags: u32,
+    pub capabilities: u32,
+    pub maximal_access: u32,
+}
+impl TreeInfo {
+    pub fn type_label(&self) -> &'static str {
+        match self.share_type {
+            0x01 => "disk",
+            0x02 => "pipe",
+            0x03 => "print",
+            _ => "unknown",
+        }
+    }
+    /// MaximalAccess is an ACCESS_MASK for the current session's account.
+    pub fn readable(&self) -> bool {
+        self.maximal_access & 0x0012_0089 != 0
+    }
+    pub fn writable(&self) -> bool {
+        self.maximal_access & 0x0010_0106 != 0
+    }
+}
 fn u16at(p: &[u8], n: usize) -> Result<u16, Error> {
     Ok(u16::from_le_bytes(
         p.get(n..n + 2)
@@ -146,6 +181,22 @@ impl<'a> Smb<'a> {
         deadline: Instant,
         active: &'a mut dyn FnMut() -> bool,
     ) -> Result<Self, Error> {
+        if audit.usernames.len() != 1 || audit.passwords.len() != 1 {
+            return Err(Error::InvalidResponse);
+        }
+        let credentials = SmbCredentials {
+            username: &audit.usernames[0],
+            domain: &audit.domain,
+            secret: SmbSecret::Password(&audit.passwords[0]),
+        };
+        Self::connect_with(endpoint, &credentials, deadline, active)
+    }
+    pub fn connect_with(
+        endpoint: Endpoint<'_>,
+        credentials: &SmbCredentials<'_>,
+        deadline: Instant,
+        active: &'a mut dyn FnMut() -> bool,
+    ) -> Result<Self, Error> {
         if endpoint.host.is_empty()
             || endpoint.host.len() > 253
             || endpoint
@@ -154,9 +205,10 @@ impl<'a> Smb<'a> {
                 .any(|c| c.is_control() || matches!(c, '\\' | '/'))
             || endpoint.tls
             || !endpoint.is_unicast()
-            || audit.usernames.len() != 1
-            || audit.passwords.len() != 1
-            || audit.usernames[0].is_empty()
+            || credentials.username.is_empty()
+            || credentials.username.len() > 256
+            || credentials.domain.len() > 256
+            || matches!(credentials.secret, SmbSecret::Password(password) if password.len() > 4096)
         {
             return Err(Error::InvalidResponse);
         }
@@ -219,13 +271,22 @@ impl<'a> Smb<'a> {
         let token = challenge
             .get(offset..offset + count)
             .ok_or(Error::InvalidResponse)?;
-        let (type3, key) = crate::auth_attempt::smb_ntlm_authenticate(
-            &audit.usernames[0],
-            &audit.passwords[0],
-            &audit.domain,
-            &type1,
-            token,
-        )?;
+        let (type3, key) = match &credentials.secret {
+            SmbSecret::Password(password) => crate::auth_attempt::smb_ntlm_authenticate(
+                credentials.username,
+                password,
+                credentials.domain,
+                &type1,
+                token,
+            )?,
+            SmbSecret::NtHash(hash) => crate::auth_attempt::smb_ntlm_authenticate_with_hash(
+                credentials.username,
+                hash,
+                credentials.domain,
+                &type1,
+                token,
+            )?,
+        };
         // The successful setup response is the first message protected by the exported session key.
         let response = smb.exchange(1, &setup(&type3))?;
         validate(&response, 1, 2, Some(smb.session), None, Some(&key))?;
@@ -294,6 +355,12 @@ impl<'a> Smb<'a> {
         self.wire.exact(length)
     }
     pub fn tree_connect(&mut self, host: &str, share: &str) -> Result<(), Error> {
+        self.tree_connect_info(host, share).map(|_| ())
+    }
+
+    /// Tree connect that also returns the server's advertised share type,
+    /// flags and maximal access mask for the authenticated account.
+    pub fn tree_connect_info(&mut self, host: &str, share: &str) -> Result<TreeInfo, Error> {
         let path = utf16(&format!("\\\\{host}\\{share}"));
         let mut body = vec![9, 0, 0, 0, 72, 0];
         body.extend_from_slice(&(path.len() as u16).to_le_bytes());
@@ -309,7 +376,13 @@ impl<'a> Smb<'a> {
         if self.tree == 0 {
             return Err(Error::InvalidResponse);
         }
-        Ok(())
+        let info = TreeInfo {
+            share_type: *response.get(66).ok_or(Error::InvalidResponse)?,
+            share_flags: u32at(&response, 68)?,
+            capabilities: u32at(&response, 72)?,
+            maximal_access: u32at(&response, 76)?,
+        };
+        Ok(info)
     }
     pub fn open(&mut self, path: &str, directory: bool) -> Result<[u8; 16], Error> {
         let name = utf16(path);
@@ -337,6 +410,65 @@ impl<'a> Smb<'a> {
             .ok_or(Error::InvalidResponse)?
             .try_into()
             .unwrap())
+    }
+    /// Open a file for read-only data access and return its identifier and size.
+    pub fn open_read(&mut self, path: &str) -> Result<([u8; 16], u64), Error> {
+        let name = utf16(path);
+        let mut body = vec![0; 56];
+        body[..2].copy_from_slice(&57u16.to_le_bytes());
+        body[4..8].copy_from_slice(&2u32.to_le_bytes());
+        // FILE_READ_DATA | FILE_READ_ATTRIBUTES | READ_CONTROL | SYNCHRONIZE
+        body[24..28].copy_from_slice(&0x0012_0081u32.to_le_bytes());
+        body[32..36].copy_from_slice(&7u32.to_le_bytes());
+        body[36..40].copy_from_slice(&1u32.to_le_bytes());
+        body[40..44].copy_from_slice(&0x40u32.to_le_bytes());
+        body[44..46].copy_from_slice(&120u16.to_le_bytes());
+        body[46..48].copy_from_slice(&(name.len() as u16).to_le_bytes());
+        body.extend(name);
+        let response = self.exchange(5, &body)?;
+        if u32at(&response, 8)? != 0 || u16at(&response, 64)? != 89 {
+            return Err(Error::InvalidResponse);
+        }
+        let file = response
+            .get(128..144)
+            .ok_or(Error::InvalidResponse)?
+            .try_into()
+            .unwrap();
+        Ok((file, u64at(&response, 112)?))
+    }
+    /// Bounded read-only data transfer. The transport frame limit caps each call
+    /// at 8 KiB and callers must stay within their own byte budget.
+    pub fn read_file(
+        &mut self,
+        file: [u8; 16],
+        offset: u64,
+        length: u32,
+    ) -> Result<Vec<u8>, Error> {
+        if length == 0 || length > 8192 {
+            return Err(Error::ByteLimit);
+        }
+        let mut body = vec![0u8; 49];
+        body[..2].copy_from_slice(&49u16.to_le_bytes());
+        body[4..8].copy_from_slice(&length.to_le_bytes());
+        body[8..16].copy_from_slice(&offset.to_le_bytes());
+        body[16..32].copy_from_slice(&file);
+        let response = self.exchange(8, &body)?;
+        let status = u32at(&response, 8)?;
+        if status == 0x8000_0006 {
+            return Ok(Vec::new());
+        }
+        if status != 0 || u16at(&response, 64)? != 17 {
+            return Err(Error::InvalidResponse);
+        }
+        let data_offset = *response.get(66).ok_or(Error::InvalidResponse)? as usize;
+        let data_length = u32at(&response, 68)? as usize;
+        if data_offset < 80 || data_length > length as usize {
+            return Err(Error::InvalidResponse);
+        }
+        Ok(response
+            .get(data_offset..data_offset + data_length)
+            .ok_or(Error::InvalidResponse)?
+            .to_vec())
     }
     pub fn close(&mut self, file: [u8; 16]) {
         let mut body = vec![24, 0, 0, 0, 0, 0, 0, 0];
@@ -379,6 +511,32 @@ impl<'a> Smb<'a> {
             return Err(Error::InvalidResponse);
         }
         directory_entries(
+            response
+                .get(offset..offset + size)
+                .ok_or(Error::InvalidResponse)?,
+        )
+    }
+    /// One bounded QUERY_DIRECTORY page with name, size, attributes and mtime.
+    pub fn query_directory(&mut self, file: [u8; 16]) -> Result<Vec<DirEntry>, Error> {
+        let mut body = vec![33, 0, 1, 1, 0, 0, 0, 0];
+        body.extend(file);
+        body.extend([96, 0, 2, 0]);
+        body.extend(8192u32.to_le_bytes());
+        body.extend([b'*', 0]);
+        let response = self.exchange(14, &body)?;
+        let status = u32at(&response, 8)?;
+        if status == 0x80000006 {
+            return Ok(vec![]);
+        }
+        if status != 0 || u16at(&response, 64)? != 9 {
+            return Err(Error::InvalidResponse);
+        }
+        let offset = u16at(&response, 66)? as usize;
+        let size = u32at(&response, 68)? as usize;
+        if offset < 72 || size > 8192 {
+            return Err(Error::InvalidResponse);
+        }
+        directory_records(
             response
                 .get(offset..offset + size)
                 .ok_or(Error::InvalidResponse)?,
@@ -446,6 +604,43 @@ impl Drop for Smb<'_> {
             key.fill(0)
         }
     }
+}
+pub struct DirEntry {
+    pub name: String,
+    pub size: u64,
+    pub attributes: u32,
+    pub last_write: u64,
+}
+/// FILE_DIRECTORY_INFORMATION records from a QUERY_DIRECTORY reply.
+pub fn directory_records(mut bytes: &[u8]) -> Result<Vec<DirEntry>, Error> {
+    let mut result = vec![];
+    for _ in 0..64 {
+        if bytes.len() < 64 {
+            return Err(Error::InvalidResponse);
+        }
+        let next = u32at(bytes, 0)? as usize;
+        let length = u32at(bytes, 60)? as usize;
+        if length > 1024
+            || !length.is_multiple_of(2)
+            || next != 0 && (next < 64 + length || !next.is_multiple_of(8))
+        {
+            return Err(Error::InvalidResponse);
+        }
+        let name = decode_utf16(bytes.get(64..64 + length).ok_or(Error::InvalidResponse)?)?;
+        if name != "." && name != ".." {
+            result.push(DirEntry {
+                name,
+                size: u64at(bytes, 40)?,
+                attributes: u32at(bytes, 56)?,
+                last_write: u64at(bytes, 24)?,
+            });
+        }
+        if next == 0 {
+            return Ok(result);
+        }
+        bytes = bytes.get(next..).ok_or(Error::InvalidResponse)?;
+    }
+    Err(Error::ByteLimit)
 }
 pub fn directory_entries(mut bytes: &[u8]) -> Result<Vec<String>, Error> {
     let mut result = vec![];

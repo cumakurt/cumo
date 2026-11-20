@@ -1,0 +1,109 @@
+# Dedicated SMB scan
+
+The SMB scan view is a self-contained share scanner. It does not create scan
+tasks, assets or findings inside the workspace assessment model. Every scan,
+its report and its downloaded evidence live in the shared data directory:
+
+```
+<data-dir>/smb-scans/<scan-id>/scan.json
+<data-dir>/smb-scans/<scan-id>/files/<host>/<share>/<path>
+```
+
+With the default `--data-dir`, this is `/usr/local/cumo/smb-scans`. Scan
+directories use mode `0700`; generated files use mode `0600`.
+
+## Authentication
+
+| Mode | Behaviour |
+| --- | --- |
+| Guest | Connects as `guest` with an empty password. Interactive logons disabled, guest allowed or anonymous shares are usually required. |
+| Password | NTLMv2 with the supplied username, password and domain (default `WORKGROUP`). |
+| NT hash | NTLMv2 pass-the-hash using a 32-character hexadecimal NT hash. An `LMHASH:NTHASH` pair is accepted; only the NT half is used. |
+
+Credentials stay in process memory for the duration of one scan. The scan
+record stores only the authentication mode, username and domain; passwords and
+hashes are never serialized, logged or included in exports.
+
+Connections use SMB 2.0.2 / 2.1 over TCP/445 with mandatory response signature
+validation, bounded framing and a 30-second per-host budget. SMB1-only servers
+and SMB3-only servers are reported as rejected rather than silently downgraded.
+
+## Collection
+
+1. Enumerate share advertisements through the `srvsvc` pipe. When enumeration
+   is refused, an explicit share list supplied in the form is used instead.
+2. Skip `IPC$`, and skip hidden/administrative shares (`*$`, `ADMIN$`,
+   `PRINT$`) unless **Include administrative shares** is selected.
+3. Walk each share breadth-first. Depth is limited to 8 (default 3); each share
+   stops at 5,000 entries and the scan at 2,000 findings.
+4. Classify each file name and path. Matched sensitive files are downloaded to
+   the evidence store when the size limits allow it.
+5. Read at most the first 64 KiB of a downloaded file for marker detection.
+   Markers are stored as labels (`aws_secret_key`, `private_key_field`, …);
+   matched values are never retained.
+
+The SMB2 tree connect reply is recorded per share: advertised share type
+(disk, print, pipe), share flags, capabilities and the maximal access mask for
+the authenticated account. A mask without read bits is shown as **no read
+access advertised**; write bits are reported separately. These are the
+server's own claims for one account and never a guarantee about other accounts.
+
+Name and path rules cover private keys, SSH/GnuPG material, cloud and DevOps
+credential files, registry hives, `ntds.dit`, deployment answer files,
+application configuration, password databases, VPN profiles, backups and
+database exports. Severity is `critical`, `high` or `medium`.
+
+## Limits
+
+| Limit | Value |
+| --- | --- |
+| Targets per scan | 4,096 |
+| Concurrent scans | 2 |
+| Directory depth | 8 |
+| Entries per share | 5,000 |
+| Findings per scan | 2,000 |
+| Download per file | 32 MiB (default 8 MiB) |
+| Download per scan | 512 MiB (default 128 MiB) |
+| Content prefix inspected | 64 KiB |
+
+Reaching a limit marks the affected share `truncated`; an incomplete report is
+never presented as exhaustive.
+
+## Review
+
+- Scan list with status, target/share/finding/download totals and elapsed state.
+- Server-side query filters: free text, host, share, severity and extension.
+- Aggregations by severity, host, share and extension.
+- Per-host and per-share detail with paths, sizes, categories and markers.
+- JSON and CSV export of the stored scan.
+- Evidence download per finding, including SHA-256 of the stored bytes.
+
+Polling is limited to the SMB view; the rest of the interface is unaffected.
+
+## API
+
+| Method | Path | Purpose |
+| --- | --- | --- |
+| GET | `/api/smb-scan/scans` | List stored scans and the evidence root |
+| GET | `/api/smb-scan/scan?id=<id>` | Full stored scan |
+| POST | `/api/smb-scan/start` | Start a scan |
+| POST | `/api/smb-scan/query` | Filtered findings and aggregations |
+| POST | `/api/smb-scan/cancel` | Request cancellation |
+| POST | `/api/smb-scan/delete` | Delete a finished scan and its evidence |
+| GET | `/smb-files/<scan-id>/<finding-id>` | Download stored evidence |
+
+`POST` requests require the local session token and `Content-Type:
+application/json`. Scan identifiers are restricted to ASCII alphanumerics and
+hyphens; evidence paths are resolved only inside that scan's `files` directory.
+
+## Safety notes
+
+- Only scan systems you are authorized to assess. Guest access can be
+  read-only, but the scan still enumerates share content.
+- Pass-the-hash is destructive to credential hygiene assumptions; use a
+  dedicated, authorized account.
+- Download policy is content-based selection, not a data classification
+  guarantee. Unknown or unlabelled sensitive data can be missed, and a clean
+  report does not prove that a share is free of sensitive content.
+- Access decisions are made by the remote server. A directory that cannot be
+  opened is skipped; it does not establish that the path is empty.

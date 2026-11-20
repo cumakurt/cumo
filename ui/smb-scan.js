@@ -1,0 +1,561 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+'use strict';
+
+// Standalone SMB share scanner workspace. The module owns its own state,
+// polling and reports; it never participates in scan tasks or the workspace
+// asset model. Evidence download links point at /smb-files/<scan>/<finding>.
+let smbScanList = [];
+let smbScanListRoot = '';
+let smbScanSelected = '';
+let smbScanDetail = null;
+let smbScanQuery = null;
+let smbScanBusy = false;
+let smbScanLoading = false;
+let smbScanMessage = '';
+let smbScanLast = 0;
+let smbScanTimer = null;
+let smbScanOffset = 0;
+let smbScanWorkspace = '';
+let smbScanFilters = { text: '', host: '', share: '', severity: '', extension: '' };
+
+function smbScanText(en, tr) {
+  return state.settings.language === 'tr' ? tr : en;
+}
+
+const smbScanStatusLabels = {
+  queued: ['Queued', 'Sırada'],
+  running: ['Running', 'Çalışıyor'],
+  cancelling: ['Cancelling', 'İptal ediliyor'],
+  cancelled: ['Cancelled', 'İptal edildi'],
+  completed: ['Completed', 'Tamamlandı'],
+  failed: ['Failed', 'Başarısız'],
+  interrupted: ['Interrupted', 'Kesildi'],
+  skipped: ['Skipped', 'Atlandı'],
+};
+
+function smbScanStatus(status) {
+  const labels = smbScanStatusLabels[status];
+  return labels ? smbScanText(labels[0], labels[1]) : String(status || '—');
+}
+
+function smbScanSeverity(value) {
+  const labels = { critical: ['Critical', 'Kritik'], high: ['High', 'Yüksek'], medium: ['Medium', 'Orta'] };
+  const labelsForValue = labels[value];
+  return labelsForValue ? smbScanText(labelsForValue[0], labelsForValue[1]) : String(value);
+}
+
+function smbScanBytes(value) {
+  const bytes = Number(value || 0);
+  if (bytes < 1024) return bytes + ' B';
+  const units = ['KiB', 'MiB', 'GiB', 'TiB'];
+  let size = bytes / 1024;
+  let index = 0;
+  while (size >= 1024 && index < units.length - 1) {
+    size /= 1024;
+    index += 1;
+  }
+  return size.toFixed(size >= 10 ? 0 : 1) + ' ' + units[index];
+}
+
+function smbScanActive(list) {
+  return (list || []).some(scan => ['queued', 'running', 'cancelling'].includes(scan.status));
+}
+
+function smbScanSchedule() {
+  if (smbScanTimer !== null) return;
+  smbScanTimer = setTimeout(() => {
+    smbScanTimer = null;
+    if (page === 'smb-scan') smbScanRefresh(true);
+  }, 3000);
+}
+
+async function smbScanRefresh(force = false) {
+  if (smbScanLoading) return;
+  if (!force && Date.now() - smbScanLast < 3000) return;
+  const workspace = currentWorkspaceId();
+  smbScanLast = Date.now();
+  smbScanLoading = true;
+  let changed = false;
+  try {
+    const listing = await api('/api/smb-scan/scans');
+    if (workspace !== currentWorkspaceId()) return;
+    changed = JSON.stringify(listing.scans || []) !== JSON.stringify(smbScanList);
+    smbScanList = listing.scans || [];
+    smbScanListRoot = listing.root || '';
+    smbScanWorkspace = workspace;
+    if (!smbScanSelected && smbScanList.length) smbScanSelected = smbScanList[0].id;
+    if (smbScanSelected && !smbScanList.some(scan => scan.id === smbScanSelected)) {
+      smbScanSelected = smbScanList[0]?.id || '';
+      smbScanDetail = null;
+      smbScanQuery = null;
+      changed = true;
+    }
+    if (smbScanSelected) {
+      const before = JSON.stringify([smbScanDetail, smbScanQuery]);
+      await smbScanLoad();
+      changed = changed || before !== JSON.stringify([smbScanDetail, smbScanQuery]);
+    }
+    if (smbScanActive(smbScanList)) smbScanSchedule();
+  } catch (error) {
+    if (workspace !== currentWorkspaceId()) return;
+    smbScanMessage = error.message;
+    changed = true;
+  } finally {
+    smbScanLoading = false;
+  }
+  if (changed && page === 'smb-scan') smbScanRender();
+}
+
+async function smbScanLoad() {
+  if (!smbScanSelected) {
+    smbScanDetail = null;
+    smbScanQuery = null;
+    return;
+  }
+  const workspace = currentWorkspaceId();
+  const id = smbScanSelected;
+  const [detail, query] = await Promise.all([
+    api('/api/smb-scan/scan?id=' + encodeURIComponent(id)),
+    api('/api/smb-scan/query', {
+      id,
+      ...smbScanFilters,
+      offset: smbScanOffset,
+      limit: 50,
+    }),
+  ]);
+  if (workspace !== currentWorkspaceId() || id !== smbScanSelected) return;
+  smbScanDetail = detail;
+  smbScanQuery = query;
+  smbScanMessage = '';
+}
+
+function smbScanRender() {
+  if (page !== 'smb-scan' || smbScanLoading) return;
+  const focused = content.contains(document.activeElement) && document.activeElement.closest('#smb-scan-form, #smb-scan-filters');
+  if (focused) return;
+  render();
+}
+
+function smbScanView() {
+  const workspace = currentWorkspaceId();
+  if ((smbScanWorkspace !== workspace || !smbScanLast) && !smbScanLoading) smbScanRefresh(true);
+  return heading(
+    'SMB scan',
+    smbScanText(
+      'Analyse SMB shares with guest, password or NT hash authentication and retain selected evidence locally.',
+      'SMB paylaşımlarını guest, parola veya NT hash kimlik doğrulamasıyla analiz edin ve seçilen kanıtları yerel olarak saklayın.'
+    ),
+    button('smb-scan-refresh', smbScanText('Refresh', 'Yenile'), 'refresh')
+  ) + smbScanForm() + smbScanRuns() + smbScanResults();
+}
+
+function smbScanForm() {
+  return `<section class="panel space-top"><div class="panel-header"><h2>${smbScanText('New SMB scan', 'Yeni SMB taraması')}</h2><span class="badge outline">${smbScanText('445/tcp', '445/tcp')}</span></div>
+  <form id="smb-scan-form" class="panel-body">
+   <p>${smbScanText(
+     'Targets are IP addresses, CIDR ranges or ranges. Guest mode uses the guest account with an empty password. Supplied credentials stay in memory for this scan only; neither passwords nor hashes are written to the report.',
+     'Hedefler IP adresi, CIDR veya aralık olabilir. Guest modu boş parolayla guest hesabını kullanır. Girilen kimlik bilgileri yalnızca bu tarama boyunca bellekte kalır; parola veya hash rapora yazılmaz.'
+   )}</p>
+   <div class="field"><label for="smb-scan-name">${smbScanText('Scan name', 'Tarama adı')}</label><input id="smb-scan-name" name="name" maxlength="120" placeholder="${attr(smbScanText('File server review', 'Dosya sunucusu incelemesi'))}"></div>
+   <div class="field"><label for="smb-scan-targets">${smbScanText('Targets', 'Hedefler')}</label><textarea id="smb-scan-targets" name="targets" required rows="3" spellcheck="false" placeholder="192.168.1.10&#10;192.168.1.0/24"></textarea><small>${smbScanText('Up to 4,096 addresses per scan. Port 445 must be reachable.', 'Tarama başına en fazla 4.096 adres. 445 portuna erişilebilir olmalıdır.')}</small></div>
+   <div class="field-row">
+    <div class="field"><label for="smb-scan-auth">${smbScanText('Authentication', 'Kimlik doğrulama')}</label><select id="smb-scan-auth" name="auth">
+     <option value="guest">${smbScanText('Guest (empty password)', 'Guest (boş parola)')}</option>
+     <option value="password">${smbScanText('Username and password', 'Kullanıcı adı ve parola')}</option>
+     <option value="hash">${smbScanText('Pass the hash (NT hash)', 'Pass the hash (NT hash)')}</option>
+    </select></div>
+    <div class="field" data-smb-auth="password hash"><label for="smb-scan-user">${smbScanText('Username', 'Kullanıcı adı')}</label><input id="smb-scan-user" name="username" autocomplete="off" maxlength="256" spellcheck="false"></div>
+   </div>
+   <div class="field-row">
+    <div class="field" data-smb-auth="password"><label for="smb-scan-password">${smbScanText('Password', 'Parola')}</label><input id="smb-scan-password" name="password" type="password" autocomplete="new-password" maxlength="4096"></div>
+    <div class="field" data-smb-auth="hash"><label for="smb-scan-hash">${smbScanText('NT hash', 'NT hash')}</label><input id="smb-scan-hash" name="nt_hash" autocomplete="off" maxlength="65" spellcheck="false" placeholder="NTHASH or LMHASH:NTHASH"><small>${smbScanText('Use only with written authorization for this account.', 'Yalnızca bu hesap için yazılı yetkiniz varsa kullanın.')}</small></div>
+    <div class="field"><label for="smb-scan-domain">${smbScanText('Domain', 'Domain')}</label><input id="smb-scan-domain" name="domain" maxlength="256" spellcheck="false" placeholder="WORKGROUP"></div>
+   </div>
+   <details data-view-key="smb-scan-options" class="space-top" open><summary>${smbScanText('Collection settings', 'Toplama ayarları')}</summary>
+    <div class="field-row">
+     <div class="field"><label for="smb-scan-depth">${smbScanText('Maximum directory depth', 'En fazla dizin derinliği')}</label><input id="smb-scan-depth" name="max_depth" type="number" min="0" max="8" value="3"></div>
+     <div class="field"><label for="smb-scan-shares">${smbScanText('Only these shares (optional)', 'Yalnızca bu paylaşımlar (isteğe bağlı)')}</label><input id="smb-scan-shares" name="shares" maxlength="2048" spellcheck="false" placeholder="Finance, Projects"></div>
+    </div>
+    <div class="field-row">
+     <div class="field"><label for="smb-scan-file-bytes">${smbScanText('Maximum download per file (MiB)', 'Dosya başına indirme sınırı (MiB)')}</label><input id="smb-scan-file-bytes" name="max_file_mib" type="number" min="1" max="32" value="8"></div>
+     <div class="field"><label for="smb-scan-total-bytes">${smbScanText('Maximum download per scan (MiB)', 'Tarama başına indirme sınırı (MiB)')}</label><input id="smb-scan-total-bytes" name="max_total_mib" type="number" min="1" max="512" value="128"></div>
+    </div>
+    <label class="checkbox-label"><input type="checkbox" name="download" checked>${smbScanText('Download sensitive files to the local evidence store', 'Hassas dosyaları yerel kanıt deposuna indir')}</label>
+    <label class="checkbox-label"><input type="checkbox" name="include_admin_shares">${smbScanText('Include administrative shares (C$, ADMIN$, …)', 'Yönetici paylaşımlarını dahil et (C$, ADMIN$, …)')}</label>
+    <p class="muted">${smbScanText('Only name-selected sensitive files are read; content markers are recorded as labels, never as values.', 'Yalnızca adı hassas olarak eşleşen dosyalar okunur; içerik işaretleri değer olarak değil etiket olarak kaydedilir.')}</p>
+   </details>
+   <label class="checkbox-label"><input type="checkbox" name="authorized" required>${smbScanText('I am authorized to assess these SMB targets.', 'Bu SMB hedeflerini denetlemeye yetkiliyim.')}</label>
+   <button class="button primary space-top" type="submit" ${smbScanBusy ? 'disabled' : ''}>${icon('scan-start')}${smbScanText('Start SMB scan', 'SMB taramasını başlat')}</button>
+   <p id="smb-scan-status" role="status" aria-live="polite">${esc(smbScanMessage)}</p>
+   <p class="muted">${smbScanListRoot ? esc(smbScanText('Evidence store', 'Kanıt deposu')) + ': ' + esc(smbScanListRoot) : ''}</p>
+  </form></section>`;
+}
+
+function smbScanRuns() {
+  if (!smbScanList.length) {
+    return `<section class="panel space-top"><div class="panel-header"><h2>${smbScanText('SMB scans', 'SMB taramaları')}</h2></div><div class="panel-body"><p class="muted">${smbScanText('No SMB scan has been recorded yet.', 'Henüz kayıtlı SMB taraması yok.')}</p></div></section>`;
+  }
+  const rows = smbScanList.map(scan => {
+    const totals = scan.totals || {};
+    const selected = scan.id === smbScanSelected;
+    return `<tr class="${selected ? 'selected' : ''}">
+     <td><strong>${esc(scan.name)}</strong><br><span class="muted mono">${esc(scan.id)}</span></td>
+     <td>${badge(scan.status)}</td>
+     <td>${esc(Number(scan.targets || 0))}</td>
+     <td>${esc(Number(totals.shares || 0))}</td>
+     <td>${esc(Number(totals.findings || 0))}</td>
+     <td>${esc(Number(totals.downloaded || 0))}<br><span class="muted">${smbScanBytes(totals.downloaded_bytes)}</span></td>
+     <td>${esc(date(scan.created_at))}</td>
+     <td><div class="actions">
+      ${button('smb-scan-open', smbScanText('Open', 'Aç'), 'arrow', false, `data-id="${attr(scan.id)}"`)}
+      ${['queued', 'running'].includes(scan.status) ? button('smb-scan-cancel', smbScanText('Cancel', 'İptal'), 'scan-stop', false, `data-id="${attr(scan.id)}"`) : ''}
+      ${['queued', 'running', 'cancelling'].includes(scan.status) ? '' : button('smb-scan-delete', smbScanText('Delete', 'Sil'), 'trash', false, `data-id="${attr(scan.id)}"`)}
+     </div></td>
+    </tr>`;
+  }).join('');
+  return `<section class="panel space-top"><div class="panel-header"><h2>${smbScanText('SMB scans', 'SMB taramaları')}</h2><span class="badge outline">${smbScanList.length}</span></div>
+   <div class="panel-body">${table([
+     smbScanText('Scan', 'Tarama'),
+     smbScanText('Status', 'Durum'),
+     smbScanText('Targets', 'Hedef'),
+     smbScanText('Shares', 'Paylaşım'),
+     smbScanText('Findings', 'Bulgular'),
+     smbScanText('Saved', 'Kaydedilen'),
+     smbScanText('Created', 'Oluşturma'),
+     '',
+   ], rows, 'record-table')}</div></section>`;
+}
+
+function smbScanResults() {
+  if (!smbScanSelected) return '';
+  const scan = smbScanDetail && smbScanDetail.id === smbScanSelected ? smbScanDetail : null;
+  const query = smbScanQuery && smbScanQuery.scan && smbScanQuery.scan.id === smbScanSelected ? smbScanQuery : null;
+  if (!scan) {
+    return `<section class="panel space-top"><div class="panel-body"><p class="muted">${smbScanText('Loading scan results…', 'Tarama sonuçları yükleniyor…')}</p></div></section>`;
+  }
+  const totals = scan.totals || {};
+  const stats = [
+    [smbScanText('Hosts', 'Sunucular'), `${totals.completed_hosts || 0}/${totals.hosts || 0}`],
+    [smbScanText('Shares', 'Paylaşımlar'), totals.shares || 0],
+    [smbScanText('Directories', 'Dizinler'), totals.directories || 0],
+    [smbScanText('Files seen', 'Görülen dosyalar'), totals.files || 0],
+    [smbScanText('Findings', 'Bulgular'), totals.findings || 0],
+    [smbScanText('Downloads', 'İndirmeler'), `${totals.downloaded || 0} · ${smbScanBytes(totals.downloaded_bytes)}`],
+  ].map(([label, value]) => `<div class="stat"><span class="stat-top">${esc(label)}</span><strong>${esc(typeof value === 'number' ? value.toLocaleString() : value)}</strong></div>`).join('');
+  return `<section class="panel space-top"><div class="panel-header"><h2>${esc(scan.name)}</h2>
+   <div class="actions">${badge(scan.status)}
+    ${button('smb-scan-json', smbScanText('Export JSON', 'JSON indir'), 'download')}
+    ${button('smb-scan-csv', smbScanText('Export CSV', 'CSV indir'), 'download')}
+    ${button('smb-scan-close', smbScanText('Close', 'Kapat'), 'close')}</div></div>
+   <div class="panel-body">
+    <p class="muted">${esc(scan.auth)} · ${esc(scan.username || 'guest')}${scan.domain ? ' · ' + esc(scan.domain) : ''} · ${scan.targets.length} ${smbScanText('targets', 'hedef')} · ${esc(date(scan.created_at))}${scan.error ? ' · ' + esc(scan.error) : ''}</p>
+    ${totals.truncated ? `<p class="notice"><span>${smbScanText('One or more shares exceeded the entry or finding limit. The report is bounded and may be incomplete.', 'Bir veya daha fazla paylaşım giriş veya bulgu sınırını aştı. Rapor sınırlıdır ve eksik olabilir.')}</span></p>` : ''}
+    <div class="stats">${stats}</div>
+    ${smbScanFilterForm()}
+    ${query ? smbScanFindings(query) : ''}
+    ${smbScanHosts(scan)}
+   </div></section>`;
+}
+
+function smbScanFilterForm() {
+  const severity = ['', 'critical', 'high', 'medium'];
+  return `<form id="smb-scan-filters" class="space-top">
+   <div class="field-row">
+    <div class="field"><label for="smb-scan-filter-text">${smbScanText('Search findings', 'Bulgularda ara')}</label><input id="smb-scan-filter-text" name="text" maxlength="200" value="${attr(smbScanFilters.text)}" placeholder="${attr(smbScanText('path, marker or category', 'yol, işaret veya kategori'))}"></div>
+    <div class="field"><label for="smb-scan-filter-host">${smbScanText('Host', 'Sunucu')}</label><input id="smb-scan-filter-host" name="host" maxlength="64" value="${attr(smbScanFilters.host)}"></div>
+    <div class="field"><label for="smb-scan-filter-share">${smbScanText('Share', 'Paylaşım')}</label><input id="smb-scan-filter-share" name="share" maxlength="128" value="${attr(smbScanFilters.share)}"></div>
+   </div>
+   <div class="field-row">
+    <div class="field"><label for="smb-scan-filter-severity">${smbScanText('Severity', 'Önem')}</label><select id="smb-scan-filter-severity" name="severity">${severity.map(value => `<option value="${value}" ${smbScanFilters.severity === value ? 'selected' : ''}>${value ? esc(smbScanSeverity(value)) : smbScanText('All severities', 'Tüm önemler')}</option>`).join('')}</select></div>
+    <div class="field"><label for="smb-scan-filter-extension">${smbScanText('Extension', 'Uzantı')}</label><input id="smb-scan-filter-extension" name="extension" maxlength="32" value="${attr(smbScanFilters.extension)}" placeholder="pem, sql"></div>
+    <div class="field"><label>&nbsp;</label><button class="button primary" type="submit">${icon('search')}${smbScanText('Apply filters', 'Filtreleri uygula')}</button></div>
+   </div>
+  </form>`;
+}
+
+function smbScanFindings(query) {
+  const findings = query.findings || [];
+  const total = Number(query.total || 0);
+  const limit = Number(query.limit || 50) || 50;
+  const offset = Number(query.offset || 0);
+  const pages = Math.max(1, Math.ceil(total / limit));
+  const pageIndex = Math.floor(offset / limit) + 1;
+  const summary = Object.entries(query.by_severity || {}).map(([key, value]) => `<span class="badge ${attr(key)}">${esc(key)} · ${esc(value)}</span>`).join(' ');
+  if (!findings.length) {
+    return `<div class="space-top"><p>${summary}</p><p class="muted">${smbScanText('No findings match these filters.', 'Bu filtrelerle eşleşen bulgu yok.')}</p></div>`;
+  }
+  const rows = findings.map(finding => `<tr>
+   <td>${badge(finding.severity)}</td>
+   <td class="mono">${esc(finding.host)}<br><span class="muted">${esc(finding.share)}</span></td>
+   <td class="mono">${esc(finding.path)}</td>
+   <td>${esc(smbScanBytes(finding.size))}<br><span class="muted">${finding.modified ? esc(date(finding.modified)) : '—'}</span></td>
+   <td>${esc(finding.category)}${finding.markers.length ? '<br><span class="muted">' + finding.markers.map(esc).join(', ') + '</span>' : ''}</td>
+   <td>${finding.download ? button('smb-scan-download', smbScanText('Download', 'İndir'), 'download', false, `data-id="${attr(finding.id)}" data-name="${attr(finding.name)}"`) + `<br><span class="muted mono" title="${attr(finding.download.sha256)}">${esc(finding.download.sha256.slice(0, 16))}…</span>` : `<span class="muted">${smbScanText('Not stored', 'Saklanmadı')}</span>`}</td>
+  </tr>`).join('');
+  const groups = [
+    [smbScanText('Hosts', 'Sunucular'), query.by_host],
+    [smbScanText('Shares', 'Paylaşımlar'), query.by_share],
+    [smbScanText('Extensions', 'Uzantılar'), query.by_extension],
+  ].map(([label, values]) => {
+    const entries = Object.entries(values || {}).sort((left, right) => right[1] - left[1]).slice(0, 8);
+    return entries.length
+      ? `<p class="muted">${esc(label)}: ${entries.map(([key, value]) => `<span class="mono">${esc(key || '—')}</span> ${esc(value)}`).join(' · ')}</p>`
+      : '';
+  }).join('');
+  return `<div class="space-top"><div class="actions">${summary}<span class="muted">${esc(total)} ${smbScanText('matching findings', 'eşleşen bulgu')}</span></div>${groups}
+   ${table([
+     smbScanText('Severity', 'Önem'),
+     smbScanText('Host / share', 'Sunucu / paylaşım'),
+     smbScanText('Path', 'Yol'),
+     smbScanText('Size', 'Boyut'),
+     smbScanText('Category', 'Kategori'),
+     smbScanText('Evidence', 'Kanıt'),
+   ], rows, 'record-table')}
+   ${pages > 1 ? `<div class="panel-footer"><span>${pageIndex} / ${pages}</span><div class="actions">${button('smb-scan-page', smbScanText('Previous', 'Önceki'), 'arrow', false, `data-delta="-1" ${offset === 0 ? 'disabled' : ''}`)}${button('smb-scan-page', smbScanText('Next', 'Sonraki'), 'arrow', false, `data-delta="1" ${offset + limit >= total ? 'disabled' : ''}`)}</div></div>` : ''}
+  </div>`;
+}
+
+function smbScanHosts(scan) {
+  const hosts = scan.hosts || [];
+  if (!hosts.length) return '';
+  return `<details class="space-top" data-view-key="${attr('smb-scan-hosts:' + scan.id)}"><summary>${smbScanText('Host and share detail', 'Sunucu ve paylaşım ayrıntısı')}</summary>
+   ${hosts.map(host => `<section class="space-top">
+    <h3 class="mono">${esc(host.host)} ${badge(host.status)}</h3>
+    ${host.error ? `<p class="muted">${esc(host.error)}</p>` : ''}
+    ${(host.shares || []).map(share => `<details class="space-top" data-view-key="${attr(JSON.stringify(['smb-share', scan.id, host.host, share.name]))}"><summary class="mono">${esc(share.name)} · ${esc(share.files)} ${smbScanText('files', 'dosya')} · ${esc(share.findings.length)} ${smbScanText('findings', 'bulgu')}${share.truncated ? ' · ' + smbScanText('limited', 'sınırlı') : ''}</summary>
+     <p class="muted">${esc(smbScanStatus(share.status))}${share.share_type ? ' · ' + esc(share.share_type) : ''}${share.status === 'completed' ? ' · ' + (share.readable ? smbScanText('read access', 'okuma erişimi') : smbScanText('no read access advertised', 'okuma erişimi bildirilmedi')) + (share.writable ? ' · ' + smbScanText('write access advertised', 'yazma erişimi bildirildi') : '') : ''}${share.error ? ' · ' + esc(share.error) : ''}</p>
+     ${share.findings.slice(0, 100).map(finding => `<div class="status-line"><span class="badge ${attr(finding.severity)}">${esc(finding.severity)}</span> <span class="mono">${esc(finding.path)}</span> · ${esc(smbScanBytes(finding.size))} · ${esc(finding.category)}</div>`).join('')}
+     ${share.findings.length > 100 ? `<p class="muted">${smbScanText('Further findings are available through the filters above.', 'Diğer bulgulara yukarıdaki filtrelerden ulaşabilirsiniz.')}</p>` : ''}
+    </details>`).join('')}
+   </section>`).join('')}
+  </details>`;
+}
+
+function smbScanAllFindings() {
+  const scan = smbScanDetail;
+  if (!scan || scan.id !== smbScanSelected) return [];
+  return (scan.hosts || []).flatMap(host => (host.shares || []).flatMap(share => (share.findings || []).map(finding => ({ ...finding, host: host.host, share: share.name }))));
+}
+
+function smbScanCsvCell(value) {
+  const text = String(value ?? '');
+  return /[",\r\n]/.test(text) ? '"' + text.replaceAll('"', '""') + '"' : text;
+}
+
+async function smbScanDownload(findingId, name) {
+  if (!findingId || !smbScanSelected) return;
+  const workspaceId = currentWorkspaceId();
+  const query = workspaceId ? '?workspace=' + encodeURIComponent(workspaceId) : '';
+  try {
+    const response = await fetch(
+      '/smb-files/' + encodeURIComponent(smbScanSelected) + '/' + encodeURIComponent(findingId) + query,
+      { headers: { 'X-Cumo-Token': token }, signal: AbortSignal.timeout(120000) }
+    );
+    if (!response.ok) {
+      throw new Error((await response.text()).slice(0, 200) || smbScanText('Evidence download failed', 'Kanıt indirilemedi'));
+    }
+    const blob = await response.blob();
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = name || 'smb-evidence';
+    document.body.append(link);
+    link.click();
+    link.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  } catch (error) {
+    toast(error.message);
+  }
+}
+
+function smbScanAction(element) {
+  const action = element.dataset.action;
+  if (action === 'smb-scan-refresh') {
+    smbScanRefresh(true);
+    return true;
+  }
+  if (action === 'smb-scan-open') {
+    smbScanSelected = element.dataset.id || '';
+    smbScanOffset = 0;
+    smbScanDetail = null;
+    smbScanQuery = null;
+    smbScanRefresh(true);
+    return true;
+  }
+  if (action === 'smb-scan-close') {
+    smbScanSelected = '';
+    smbScanDetail = null;
+    smbScanQuery = null;
+    render();
+    return true;
+  }
+  if (action === 'smb-scan-cancel') {
+    const id = element.dataset.id;
+    if (!id) return true;
+    api('/api/smb-scan/cancel', { id })
+      .then(() => {
+        toast(smbScanText('SMB scan cancellation requested', 'SMB taraması için iptal istendi'));
+        smbScanRefresh(true);
+      })
+      .catch(error => toast(error.message));
+    return true;
+  }
+  if (action === 'smb-scan-delete') {
+    const id = element.dataset.id;
+    const scan = smbScanList.find(entry => entry.id === id);
+    if (!id || !scan) return true;
+    showDialog(
+      dialogHeader(
+        smbScanText('Delete SMB scan', 'SMB taramasını sil'),
+        smbScanText(
+          'The stored report and every downloaded evidence file are removed. This cannot be undone.',
+          'Saklanan rapor ve indirilen tüm kanıt dosyaları silinir. Bu işlem geri alınamaz.'
+        )
+      ) +
+        `<div class="dialog-body"><dl class="web-scan-facts">
+         <div><dt>${smbScanText('Scan', 'Tarama')}</dt><dd>${esc(scan.name)}</dd></div>
+         <div><dt>${smbScanText('Identifiers', 'Kimlik')}</dt><dd class="mono">${esc(scan.id)}</dd></div>
+         <div><dt>${smbScanText('Stored evidence', 'Saklanan kanıt')}</dt><dd>${esc(Number(scan.totals?.downloaded || 0))} · ${smbScanBytes(scan.totals?.downloaded_bytes)}</dd></div>
+        </dl></div><div class="dialog-footer">
+         <button class="button" type="button" data-action="close">${smbScanText('Cancel', 'Vazgeç')}</button>
+         <button class="button primary" type="button" data-action="smb-scan-delete-confirm" data-id="${attr(scan.id)}">${icon('trash')}${smbScanText('Delete scan', 'Taramayı sil')}</button>
+        </div>`
+    );
+    return true;
+  }
+  if (action === 'smb-scan-delete-confirm') {
+    const id = element.dataset.id;
+    if (!id) return true;
+    element.disabled = true;
+    api('/api/smb-scan/delete', { id })
+      .then(() => {
+        if (smbScanSelected === id) {
+          smbScanSelected = '';
+          smbScanDetail = null;
+          smbScanQuery = null;
+        }
+        dialog.close();
+        toast(smbScanText('SMB scan deleted', 'SMB taraması silindi'));
+        smbScanRefresh(true);
+      })
+      .catch(error => toast(error.message))
+      .finally(() => {
+        if (element.isConnected) element.disabled = false;
+      });
+    return true;
+  }
+  if (action === 'smb-scan-page') {
+    smbScanOffset = Math.max(0, smbScanOffset + Number(element.dataset.delta || 0) * 50);
+    smbScanRefresh(true);
+    return true;
+  }
+  if (action === 'smb-scan-download') {
+    smbScanDownload(element.dataset.id, element.dataset.name);
+    return true;
+  }
+  if (action === 'smb-scan-json') {
+    const scan = smbScanDetail;
+    if (scan) download('cumo-smb-scan-' + scan.id + '.json', 'application/json', JSON.stringify(scan, null, 2));
+    return true;
+  }
+  if (action === 'smb-scan-csv') {
+    const scan = smbScanDetail;
+    if (!scan) return true;
+    const fields = ['Host', 'Share', 'Path', 'Size', 'Severity', 'Category', 'Markers', 'Downloaded', 'SHA-256'];
+    const rows = smbScanAllFindings().map(finding => [
+      finding.host,
+      finding.share,
+      finding.path,
+      finding.size,
+      finding.severity,
+      finding.category,
+      (finding.markers || []).join(' '),
+      finding.download ? 'yes' : 'no',
+      finding.download ? finding.download.sha256 : '',
+    ]);
+    download('cumo-smb-scan-' + scan.id + '.csv', 'text/csv;charset=utf-8', [fields, ...rows].map(row => row.map(smbScanCsvCell).join(',')).join('\r\n'));
+    return true;
+  }
+  return false;
+}
+
+function smbScanToggleAuth(form) {
+  const selected = form.elements.auth.value;
+  for (const field of form.querySelectorAll('[data-smb-auth]')) {
+    field.hidden = !field.dataset.smbAuth.split(/\s+/).includes(selected);
+  }
+}
+
+document.addEventListener('change', event => {
+  if (event.target?.id !== 'smb-scan-auth') return;
+  const form = event.target.closest('#smb-scan-form');
+  if (form) smbScanToggleAuth(form);
+});
+
+document.addEventListener('submit', async event => {
+  const form = event.target;
+  if (form.id === 'smb-scan-filters') {
+    event.preventDefault();
+    smbScanFilters = {
+      text: form.elements.text.value.trim(),
+      host: form.elements.host.value.trim(),
+      share: form.elements.share.value.trim(),
+      severity: form.elements.severity.value,
+      extension: form.elements.extension.value.trim(),
+    };
+    smbScanOffset = 0;
+    smbScanRefresh(true);
+    return;
+  }
+  if (form.id !== 'smb-scan-form') return;
+  event.preventDefault();
+  if (smbScanBusy) return;
+  const workspace = currentWorkspaceId();
+  const submit = form.querySelector('[type=submit]');
+  const status = form.querySelector('#smb-scan-status');
+  const fileBytes = Math.max(1, Math.min(32, Number(form.elements.max_file_mib.value || 8))) * 1024 * 1024;
+  const totalBytes = Math.max(1, Math.min(512, Number(form.elements.max_total_mib.value || 128))) * 1024 * 1024;
+  const request = {
+    name: form.elements.name.value.trim(),
+    targets: form.elements.targets.value,
+    auth: form.elements.auth.value,
+    username: form.elements.username.value.trim(),
+    password: form.elements.password.value,
+    domain: form.elements.domain.value.trim(),
+    nt_hash: form.elements.nt_hash.value.trim(),
+    download: form.elements.download.checked,
+    max_depth: Number(form.elements.max_depth.value || 3),
+    include_admin_shares: form.elements.include_admin_shares.checked,
+    shares: form.elements.shares.value.trim(),
+    max_file_bytes: fileBytes,
+    max_total_bytes: totalBytes,
+    authorized: form.elements.authorized.checked,
+  };
+  smbScanBusy = true;
+  submit.disabled = true;
+  status.textContent = smbScanText('Starting SMB scan…', 'SMB taraması başlatılıyor…');
+  try {
+    const result = await api('/api/smb-scan/start', request);
+    if (workspace !== currentWorkspaceId()) return;
+    form.elements.password.value = '';
+    form.elements.nt_hash.value = '';
+    smbScanSelected = result.id;
+    smbScanOffset = 0;
+    smbScanDetail = null;
+    smbScanQuery = null;
+    status.textContent = smbScanText('SMB scan queued.', 'SMB taraması sıraya alındı.');
+    toast(smbScanText('SMB scan started', 'SMB taraması başladı'));
+    await smbScanRefresh(true);
+  } catch (error) {
+    status.textContent = error.message;
+  } finally {
+    smbScanBusy = false;
+    submit.disabled = false;
+  }
+});
+
+function smbScanLifecycle() {
+  if (page !== 'smb-scan') return;
+  const form = document.getElementById('smb-scan-form');
+  if (form) smbScanToggleAuth(form);
+}

@@ -437,6 +437,22 @@ impl Store {
     pub fn directory(&self) -> &Path {
         self.path.parent().expect("workspace directory")
     }
+    /// Data directory shared by all workspaces. Engine-managed workspaces live
+    /// under `<data-dir>/workspaces/<slug>`; standalone stores are their own root.
+    pub fn data_directory(&self) -> &Path {
+        let directory = self.directory();
+        match directory
+            .parent()
+            .and_then(|parent| parent.file_name())
+            .and_then(|name| name.to_str())
+        {
+            Some("workspaces") => directory
+                .parent()
+                .and_then(|parent| parent.parent())
+                .unwrap_or(directory),
+            _ => directory,
+        }
+    }
     /// Monotonic committed-snapshot generation for this workspace instance.
     pub fn revision(&self) -> u64 {
         self.snapshot_writer.generation()

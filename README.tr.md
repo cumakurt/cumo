@@ -46,17 +46,19 @@ Ortak NVD aynası `--data-dir` seçeneğinden bağımsız olarak `/usr/local/cum
 
 ## Gezinme ve günlük kullanım
 
-Arayüz, göreve göre gruplanmış 22 bölüme sahiptir:
+Arayüz, göreve göre gruplanmış 23 bölüme sahiptir:
 
 - **Çalışma alanı:** Genel Bakış, Görevler, Web Scan, Bulgular, Varlıklar.
-- **İnceleme:** Analiz, Ağ, Web Güvenliği, Web, Ekran Görüntüleri, Hesaplar.
+- **İnceleme:** SMB Scan, Analiz, Ağ, Web Güvenliği, Web, Ekran Görüntüleri, Hesaplar.
 - **İşletim:** Operasyonlar, Güvence, Raporlar, Etkinlik.
 - **Başvuru:** Kurallar, NVD, İkonlar, Yetenekler, Servisler.
 - **Ayarlar ve Hakkında**, yan menünün alt bölümündedir.
 
-Web Scan web değerlendirmesini başlatır; Web Güvenliği web bulgularını, Web ise gözlenen web kaynaklarını inceler. Analiz içinde kayıtlı protokol analizi ve Active Directory kanıtları bulunur. Mevcut görev/varlık kayıtlarına erişim, hash bağlantıları ve AD yol takma adı korunur.
+SMB Scan, kendi raporlarını ve kanıtlarını saklayan bağımsız bir paylaşım tarayıcısıdır; çalışma alanı görev veya varlığı oluşturmaz. Web Scan web değerlendirmesini başlatır; Web Güvenliği web bulgularını, Web ise gözlenen web kaynaklarını inceler. Analiz içinde kayıtlı protokol analizi ve Active Directory kanıtları bulunur. Mevcut görev/varlık kayıtlarına erişim, hash bağlantıları ve AD yol takma adı korunur.
 
 Ortak tipografi, boşluklar, durum adları, formlar ve inceleme panelleri Cumo tasarım dilini ve uygulamaya özel devre sembollerini kullanır. Türkçe/İngilizce, açık/koyu/sistem teması, sıkı görünüm, daraltılabilir yan menü ve dar ekran menüsü desteklenir. Komut paleti Ctrl/Cmd+K ile açılır. Görev kapsamı görünür kalır; görünüm filtreleri oturum içi geri gezinmede, kayıtlı görünümler ve sütun tercihleri tarayıcı depolamasında korunur.
+
+Servis kimlikleri nötr zeminlerde yerel SVG grafiklerle gösterilir; yaygın servislerin ayrı simgeleri, diğer protokollerin kısa kimlikleri vardır. Yapılandırılmış ürün tanımlaması katalog logosunu korur; yalnızca port numarasından marka seçilmez.
 
 ## Normal ağ taraması
 
@@ -78,19 +80,29 @@ Pcap modu ham soket yetkisi varsa IPv4 SYN kullanır; yoksa Socket moduna geçil
 
 ## Ayrı Web Scan akışı
 
-Başlatıcı hedef seçimi, profil, yapılandırma, başlatma, gerçek ilerleme ve sonuç incelemesini bir araya getirir. 21 profil vardır: Full, Discovery, Headers, Passive, API, Quick, OWASP, XSS, SQL injection, SQL differential, SQL timing, Traversal, Template, NoSQL, SSRF, Browser XSS execution, Command, LDAP, XPath, CRLF ve Redirect.
+Başlatıcı hedef seçimi, profil, yapılandırma, başlatma, gerçek ilerleme ve sonuç incelemesini bir araya getirir. 22 profil vardır: Full, Deep, Discovery, Headers, Passive, API, Quick, OWASP, XSS, SQL injection, SQL differential, SQL timing, Traversal, Template, NoSQL, SSRF, Browser XSS execution, Command, LDAP, XPath, CRLF ve Redirect.
+
+Hem normal tarama sihirbazı hem Web Scan başlatıcısı her hedefi yazılırken doğrular. Web Scan başlatıcısı yalnızca IPv4/IPv6 adreslerini, alan adlarını ve HTTP(S) URL'lerini kabul eder; normal sihirbaz ek olarak CIDR, noktalı ağ maskesi, IP aralığı ve IPv4 jokerlerini kabul eder. URL içinde kimlik bilgisi, fragment, ters bölü, kontrol karakteri, geçersiz port, bozuk yüzde kodlaması ve Web Scan başlatıcısında joker ana bilgisayar adları gerekçesiyle birlikte anında reddedilir; geçersiz hedef Preview ve Başlat düğmelerini kapatır. Rust API aynı kuralları uyguladığı için reddedilen bir değer hiçbir zaman görev oluşturmaz.
 
 Ayrı Web Scan başlatıcısında **Nuclei varsayılan olarak kapalıdır**; bağımsız açılabilir. Bu davranış normal tarama sihirbazından farklıdır. Hazırlanan görevler yerel web keşfini, yalıtılmış tarayıcı Workflow keşfini, yol keşfini ve sınırlı HTTP kanıt saklamayı açar.
 
-Bütün site modu seçili origin’in kökünden ve verilen yollardan başlayarak uygun kaynakları izler. URL yolunun verilmesi tek başına alt ağaç sınırı oluşturmaz. Başka origin reklamları otomatik hedefe dönüştürülmez. Quick modu 32 sayfa, 256 istek, dört derinlik, 16 MiB ve 120 saniye sınırları kullanır; yol/sorgu keşfi azaltılır, zamanlama ve tarayıcıda çalıştırma aileleri kullanılmaz.
+Bütün site modu seçili origin’in kökünden ve verilen yollardan başlayarak uygun kaynakları izler. URL yolunun verilmesi tek başına alt ağaç sınırı oluşturmaz. Başka origin reklamları otomatik hedefe dönüştürülmez. Deep modu uygulanmış her aileyi yalnızca verilen yollarda çalıştırır ve hedef başına 256 sayfa, 8.192 istek, sekiz derinlik, 64 MiB ve 600 saniye sınırları kullanır; değerlendirilecek URL’leri bilen operatör her URL için bütün site taraması ödemez. Quick modu 32 sayfa, 256 istek, dört derinlik, 16 MiB ve 120 saniye sınırları kullanır; yol/sorgu keşfi azaltılır, zamanlama ve tarayıcıda çalıştırma aileleri kullanılmaz.
 
 Bütün site modu sınırlı tarayıcının sayfa/istek/derinlik/şablon/sorgu kotalarını kaldırır. Eksiksiz kapsama garantisi değildir: zorunlu süreç kaynak zarfları sayfa, istek, saklanan yanıt baytları, bildirilen yüzeyler, frontier boyutu ve çalışma süresini sınırlar; bunlardan birine ulaşılması taramayı durdurur ve `limited` olarak işaretlenmiş kısmi bir rapor üretir. Aktarım, ayrıştırma, tarayıcı, çalışma süresi ve depolama korumaları geçerlidir; atlanan ve kısmi kapsam açıklanır. Genel API web tarayıcısının varsayılanları daha tutucudur ve ayrı başlatıcının varsayılanlarıyla aynı değildir. Sınırlı statik keşifte sonlandırılmış kontrol noktaları devam için kullanılabilir; tarayıcı/bütün site taramaları eski sınırlı kontrol noktalarını kullanmaz.
+
+Açık yol izin/ret kuralları hem özgün hem kanonik karşılaştırma yoluna uygulanır; yüzde kodlamalı eşdeğer yollar yapılandırılan kapsamı genişletemez. İstek URL baytları korunur.
 
 Yerel motor pasif politikaları ve açıkça yapılandırılmış yansıma/işaretleme, SQL hata/fark/zamanlama, traversal, şablon, NoSQL, SSRF, tarayıcı XSS, komut, LDAP, XPath, XXE, CRLF ve yönlendirme kontrollerini içerir. Pasif yanıt incelemesi olağan başlık ve çerez politikasını, CORS ve kimlik bilgisi ifşasını, debug/hata sayfalarını, sürüm bildiren başlıkları, reklam edilen metotları, eşitleyici token envanterini, form eylemlerini, gezilebilir dizin indekslerini, üretim dışı metin dosyalarını ve hassas ikili dosyaları (kasa veritabanları, erişim kayıtları, SQL dökümleri, arşivler, anahtar materyali ve yapılandırma yedekleri) kapsar; her satır kendi sınırını belirtir ve gövde değerlerini saklamaz. Statik JavaScript analizi ayrıca izin listesindeki GET istemci çağrılarını, enterpolasyonlu rota şablonlarını ve tanımlı `params` adlarını kod çalıştırmadan okur. Kalıcı XSS ve XXE için açık, gözden çıkarılabilir test ortamı sözleşmesi gerekir. Yetkilendirme, BOLA/BFLA, toplu alan ataması ve iş akışı kontrolleri doğrulanmış oturumlar ve tanımlı beklentiler gerektirir; uygulama hesap veya izin kuralı uydurmaz.
 
 OpenAPI 2/3 JSON, GraphQL alt kümesi, WSDL ve OpenRPC ile API envanteri hazırlanabilir. Çevrimdışı önizleme sunucuya bağlanmaz. Yalnızca açıkça uygun ve kapsama bağlı GET işlemleri keşfedilir; reklam edilen işlem keyfî değişiklik yetkisi vermez.
 
 Tarayıcı keşfi Chromium’u sabitlenmiş yerel aktarım ve Linux ağ çıkış kısıtlarıyla kullanır. Dinamik yollar, fetch istekleri, çerçeveler ve desteklenen shadow-DOM etkinliği gözlenebilir. Yalıtım yeteneği yoksa değerlendirilmedi olarak gösterilir. Bu destek her SPA, CAPTCHA, MFA veya dış kimlik sağlayıcı akışının otomatik tamamlanacağı anlamına gelmez.
+
+### Değerlendirme kapsamı
+
+Web Scan genel görünümü görev durumunu yerel motorun değerlendirme kapsamından ayırır. Görev tamamlanmış olsa da motor raporu kısmi ise kapsam kısmi kalır; rapor veya yanıt yoksa değerlendirilmedi olarak gösterilir. Matris, kayıtlı ailelerden çalıştırıldı, kısmi, değerlendirilmedi, seçilmedi ve uygun girdi yok durumlarını; değerlendirilen/uygun/atlanan sayıları gösterir. Sıfır bulgu ve uygun girdi bulunamaması güvenli olunduğunu kanıtlamaz. SQL boolean/zamanlama şimdilik ortak fark kaydını kullanır; tarayıcı, türlenmiş girdi, hassas keşif ve haricî motor ayrıntıları kendi raporlarında kalır.
+
+Ayrıntılı görev API görünümündeki `web_coverage` türetilmiştir; `web_execution` motor durumu, değerlendirme zamanı ve rol içerir. Hafif özet sorgusu ve kalıcı JSON aktarım şeması korunur. HTML/PDF aynı kapsam sınıflandırmasını kullanır; aile tablosu 256 satırla sınırlanır ve kesinti açıkça belirtilir. Geliştirme işleri ve kabul ölçütleri [plan dosyasında](tasks/development-roadmap.md) izlenir.
 
 ### Hassas dosya, yedek ve dizin keşfi
 
@@ -112,7 +124,15 @@ Bu akış klasik kimlik bilgisi denetimindeki basit HTTP form girişinden ayrıd
 
 Bulgu açıldığında kaynak, önem/güven, sayfa/kontrol bağlamı, öneri ve mevcut kapsam kanıtı gösterilir. **Gönderilen istek** ve **alınan yanıt** ayrı incelenir. HTML metni güvenli biçimde kaçırılarak gösterilir ve çalıştırılmaz. Origin/yol ilişkisi tek başına belirli bir alışverişin bulguya neden olduğunu kanıtlamaz.
 
-Hazırlanan Web Scan görevleri en fazla **64 HTTP alışverişi**, **toplam 1 MiB** ve **istek/yanıt bölümü başına 16 KiB** saklar. Gönderilen baytlar, yanıt başlıkları, çözümlenmiş metin ve özgün aktarım SHA-256 değeri ayrılır. Yetkilendirme başlıkları gizlenir. Kimlik doğrulanmış, ikili, kodlanmış veya UTF-8 olmayan gövdeler atlanabilir; eksik/kesilmiş kanıt etiketlenir. Haricî Nuclei çıktısı ve her Chromium olayı otomatik tam ham kayıt içermez. Önceden saklanmamış tarihî gövdeler sonradan üretilemez.
+Hazırlanan Web Scan görevleri en fazla **64 HTTP alışverişi**, **toplam 1 MiB** ve **istek/yanıt bölümü başına 16 KiB** saklar. Gönderilen baytlar, yanıt başlıkları, çözümlenmiş metin ve özgün aktarım SHA-256 değeri ayrılır. Kimlik bilgisi başlıkları ile saklanan istek hedefleri ve URL başlıklarındaki sorgu/fragment değerleri gizlenir. Anonim metindeki tanınan kimlik bilgisi alanları maskelenir; JSON/form alanları normalleştirilebilir ve eksik yapılandırılmış gövdeler atlanabilir. Etiketsiz sırlar ve kişisel veriler kapsamlı biçimde sınıflandırılmaz. API anahtarı dahil kimlik bilgisi başlığı taşıyan alışverişlerin gövdeleri atlanır. Bu işlem yeni toplanan kanıta uygulanır; önceki kayıtlar yeniden yazılmaz. Kimlik doğrulanmış, ikili, kodlanmış veya UTF-8 olmayan gövdeler atlanabilir; eksik/kesilmiş kanıt etiketlenir. Haricî Nuclei çıktısı ve her Chromium olayı otomatik tam ham kayıt içermez. Önceden saklanmamış tarihî gövdeler sonradan üretilemez.
+
+## Ayrı SMB Scan akışı
+
+SMB Scan görünümü guest, kullanıcı adı/parola ve NT hash kimlik doğrulamasını destekleyen bağımsız bir paylaşım tarayıcısıdır. Çalışma alanı görev, varlık ve bulgu modelinden bilinçli olarak ayrıdır: her tarama, raporu ve seçilen kanıtlar `<data-dir>/smb-scans` altında saklanır (varsayılan `/usr/local/cumo/smb-scans`).
+
+Tarama paylaşım duyurularını listeler, isteğe bağlı açık paylaşım listesini izler, her paylaşımı sınırlı derinlik ve giriş bütçesiyle genişlik öncelikli gezer ve dosya adı/yolunu özel anahtarlar, bulut/DevOps kimlik dosyaları, kayıt defteri kovanları, `ntds.dit`, kurulum yanıt dosyaları, uygulama yapılandırması, parola veritabanları, VPN profilleri, yedekler ve veritabanı dışa aktarımları için sınıflandırır. Eşleşen dosyalar dosya ve tarama başına bayt sınırları içinde indirilir; içerik işaretleri değer olarak değil etiket olarak saklanır. Her indirilen dosya `0600` izniyle ve SHA-256 özetiyle tutulur.
+
+İnceleme; metin, sunucu, paylaşım, önem ve uzantıya göre sunucu tarafı filtreleme, dağılımlar, paylaşım ayrıntısı, JSON/CSV dışa aktarma ve bulgu başına kanıt indirmeyi kapsar. Parolalar ve NT hash değerleri tek tarama boyunca bellekte kalır; raporlara, günlüklere veya dışa aktarımlara yazılmaz. Sınırlar 4.096 hedef, iki eşzamanlı tarama, derinlik 8, paylaşım başına 5.000 giriş ve 2.000 bulgudur; sınıra ulaşan rapor tamamlanmış değil sınırlı olarak işaretlenir. Ayrıntılar: [docs/smb-scan.md](docs/smb-scan.md).
 
 ## Raporlar ve dışa aktarma
 
@@ -141,7 +161,7 @@ FOFA, açık kimlik bilgili HTTPS isteğiyle hedef hazırlayabilir. Uzak Cumo d�
 
 İsteğe bağlı bağımlılıklar:
 
-- Chromium: web görüntüsü, tarayıcı keşfi, PDF.
+- Chromium: web görüntüsü, tarayıcı keşfi, PDF. Chromium doğrudan Internet soketi açamaz; ekran görüntüleri sabitlenmiş, salt okunur GET aracısından geçer. İstekler seçilen ana makineyle sınırlıdır; açık URL hedeflerinde şema ve port da sınırlanır. WebSocket, UDP ve desteklenmeyen alt hedef istekleri engellenir. Her görüntü yeni oturumla alınır. Ad çözümlemesinden sonra görüntü başına en fazla 64 GET, toplam 8 MiB, yanıt başına 2 MiB ve 15 saniye sınırı vardır; desteklenmeyen veya haricî kaynaklar görüntüde bulunmayabilir.
 - FreeRDP, Xvfb, X11 araçları: özel ekran üzerinden RDP görüntüsü. VNC görüntüsü kimlik doğrulanmamış framebuffer’ı girdi göndermeden okur.
 - OpenSSH: sabitlenmiş sunucu anahtarıyla kimlik doğrulanmış işlemler/toplama.
 - PowerShell: açıkça yapılandırılmış WinRM toplama.
@@ -149,6 +169,8 @@ FOFA, açık kimlik bilgili HTTPS isteğiyle hedef hazırlayabilir. Uzak Cumo d�
 - `curl` / `gzip`: istihbarat indirme/açma.
 
 Envanter ekran görüntüsündeki TLS toleransı, kimlik bilgisi taşıyan işlemler için sertifika güveni oluşturmaz. Araç durumu, ön koşullar ve desteklenmeyen sonuçlar arayüzde gösterilir.
+
+Varlıklar, doğrulanmış canlı hedefin asıl kaydıdır. Canlılığı doğrulanan ana bilgisayar ve TCP bağlantısı kabul edilen her uç nokta, analiz, bulgu veya ekran görüntüsü ona başvurmadan önce görevin varlık kaydına yazılır; böylece bir adres yalnızca bulgularda görünmez. Saklanan her ekran görüntüsü sıfırdan büyük piksel alanına sahip, çözülebilir bir PNG olmalıdır; sunucu HEAD isteğini reddettiğinde sayfa durumu GET yoklamasından alınır, böylece kayıtlı durum kodu ile görüntü aynı yanıtı tanımlar.
 
 ## Geliştirme ve doğrulama
 

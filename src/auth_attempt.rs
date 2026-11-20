@@ -1937,26 +1937,30 @@ fn mssql(
     Ok(true)
 }
 
+/// NTLM NT one-way function of a password (UTF-16LE, MD4).
+pub(crate) fn nt_hash(password: &str) -> [u8; 16] {
+    digest::md4(
+        &password
+            .encode_utf16()
+            .flat_map(|unit| unit.to_le_bytes())
+            .collect::<Vec<_>>(),
+    )
+}
+
 fn ntlmv2_material(
     username: &str,
-    password: &str,
+    nt_hash: &[u8; 16],
     domain: &str,
     server_challenge: &[u8],
     client_challenge: &[u8],
     timestamp: u64,
     target_info: &[u8],
 ) -> (Vec<u8>, Vec<u8>, [u8; 16]) {
-    let nt_hash = digest::md4(
-        &password
-            .encode_utf16()
-            .flat_map(|unit| unit.to_le_bytes())
-            .collect::<Vec<_>>(),
-    );
     let identity = format!("{}{domain}", username.to_uppercase())
         .encode_utf16()
         .flat_map(|unit| unit.to_le_bytes())
         .collect::<Vec<_>>();
-    let response_key = digest::hmac_md5(&nt_hash, &identity);
+    let response_key = digest::hmac_md5(nt_hash, &identity);
     let mut temp = vec![0x01, 0x01, 0, 0, 0, 0, 0, 0];
     temp.extend_from_slice(&timestamp.to_le_bytes());
     temp.extend_from_slice(client_challenge);
@@ -2155,11 +2159,25 @@ pub(crate) fn smb_ntlm_authenticate(
     type1: &[u8],
     security_token: &[u8],
 ) -> Result<(Vec<u8>, [u8; 16]), crate::native_wire::Error> {
+    if password.len() > 4096 {
+        return Err(crate::native_wire::Error::InvalidResponse);
+    }
+    smb_ntlm_authenticate_with_hash(username, &nt_hash(password), domain, type1, security_token)
+}
+
+/// NTLMv2 response from an already derived NT hash: pass-the-hash sessions use
+/// the same bounded message construction as password sessions.
+pub(crate) fn smb_ntlm_authenticate_with_hash(
+    username: &str,
+    nt_hash: &[u8; 16],
+    domain: &str,
+    type1: &[u8],
+    security_token: &[u8],
+) -> Result<(Vec<u8>, [u8; 16]), crate::native_wire::Error> {
     use crate::native_wire::Error;
     if username.is_empty()
         || username.len() > 256
         || domain.len() > 256
-        || password.len() > 4096
         || security_token.len() > 16384
         || type1 != ntlm_type1()
     {
@@ -2251,7 +2269,7 @@ pub(crate) fn smb_ntlm_authenticate(
     let client = random_bytes(8).map_err(|_| Error::Crypto)?;
     let (nt, mut lm, session_base) = ntlmv2_material(
         username,
-        password,
+        nt_hash,
         domain,
         &challenge,
         &client,
@@ -2476,7 +2494,7 @@ fn smb_login(
     let client_challenge = random_bytes(8)?;
     let (nt_response, lm_response, session_base) = ntlmv2_material(
         &login,
-        password,
+        &nt_hash(password),
         &claimed,
         &server_challenge,
         &client_challenge,
@@ -3137,7 +3155,7 @@ mod tests {
             hex_literal("02000c0044006f006d00610069006e0001000c0053006500720076006500720000000000");
         let (nt_response, _, _) = ntlmv2_material(
             "User",
-            "Password",
+            &nt_hash("Password"),
             "Domain",
             &hex_literal("0123456789abcdef"),
             &hex_literal("aaaaaaaaaaaaaaaa"),

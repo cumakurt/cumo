@@ -149,7 +149,8 @@ fn bind_accepted(packet: &[u8]) -> Result<(), Error> {
     }
     Ok(())
 }
-fn shares(smb: &mut Smb<'_>, host: &str) -> Result<Vec<String>, Error> {
+/// Bounded SRVSVC NetrShareEnum level-0 advertisement list for one session.
+pub(crate) fn shares(smb: &mut Smb<'_>, host: &str) -> Result<Vec<String>, Error> {
     smb.tree_connect(host, "IPC$")?;
     let file = smb.open("srvsvc", false)?;
     let result = (|| {

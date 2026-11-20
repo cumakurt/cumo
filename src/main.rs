@@ -459,8 +459,7 @@ mod scan_runtime;
 mod scanner;
 mod service_detect;
 mod service_probe;
-mod smb_local_review;
-mod smb_posture;
+mod smb_scan;
 #[cfg(test)]
 mod state_benchmark_tests;
 mod store;
@@ -547,7 +546,7 @@ const SURFACE_JS: &str = include_str!("../ui/surface.js");
 const WEB_FINDINGS_JS: &str = include_str!("../ui/web-findings.js");
 const SURFACE_CSS: &str = include_str!("../ui/surface.css");
 const AD_JS: &str = include_str!("../ui/ad.js");
-const SMB_REVIEW_JS: &str = include_str!("../ui/smb-review.js");
+const SMB_SCAN_JS: &str = include_str!("../ui/smb-scan.js");
 const DETECTION_JS: &str = include_str!("../ui/detection.js");
 const WEB_RECORDER_JS: &str = include_str!("../ui/web-recorder.js");
 const ASSURANCE_JS: &str = include_str!("../ui/assurance.js");
@@ -967,6 +966,19 @@ fn serve(
         );
     }
     let path_for_auth = path.split_once('?').map(|(base, _)| base).unwrap_or(path);
+    // Downloaded SMB evidence can contain credentials; anchors cannot carry a
+    // header, so the client fetches it with the session token.
+    if method == "GET"
+        && path_for_auth.starts_with("/smb-files/")
+        && !valid_token(field("x-cumo-token"))
+    {
+        return respond(
+            stream,
+            403,
+            "text/plain",
+            b"A valid session token is required for SMB evidence",
+        );
+    }
     // Dictionary documents include full credential rows; require the session token.
     if method == "GET"
         && path_for_auth.starts_with("/api/dictionaries/")
@@ -1063,6 +1075,40 @@ fn serve(
             Err(error) => respond(stream, 400, "text/plain", error.as_bytes()),
         };
     }
+    if method == "GET"
+        && let Some(rest) = path_base.strip_prefix("/smb-files/")
+    {
+        let parsed = rest
+            .split_once('/')
+            .and_then(|(scan_id, file_id)| Some((scan_id, file_id.parse::<u64>().ok()?)))
+            .ok_or_else(|| "Invalid SMB evidence path".to_string());
+        let result = parsed.and_then(|(scan_id, file_id)| {
+            let (_, store) = engine.resolve(workspace_header)?;
+            let (name, path) = smb_scan::download_path(&store, scan_id, file_id)?;
+            let bytes =
+                std::fs::read(&path).map_err(|_| "SMB evidence file is unavailable".to_string())?;
+            Ok((name, bytes))
+        });
+        return match result {
+            Ok((name, bytes)) => {
+                stream.set_write_timeout(Some(Duration::from_secs(60)))?;
+                // The remote file name is untrusted header input; keep it ASCII
+                // and let attachment_header strip quotes and line breaks.
+                let filename: String = name
+                    .chars()
+                    .map(|character| {
+                        if character.is_ascii_graphic() && character != '"' {
+                            character
+                        } else {
+                            '_'
+                        }
+                    })
+                    .collect();
+                respond_attachment(stream, "application/octet-stream", &filename, &bytes)
+            }
+            Err(error) => respond(stream, 404, "text/plain", error.as_bytes()),
+        };
+    }
     if path_base.starts_with("/api/") {
         let long_job = path_base.ends_with("/recheck") || path_base == "/api/detection/verify";
         let _slot = if long_job {
@@ -1116,7 +1162,7 @@ fn serve(
         "/web-findings.js"=>respond(stream,200,"text/javascript; charset=utf-8",WEB_FINDINGS_JS.as_bytes()),
         "/surface.css"=>respond(stream,200,"text/css; charset=utf-8",SURFACE_CSS.as_bytes()),
         "/ad.js"=>respond(stream,200,"text/javascript; charset=utf-8",AD_JS.as_bytes()),
-        "/smb-review.js"=>respond(stream,200,"text/javascript; charset=utf-8",SMB_REVIEW_JS.as_bytes()),
+        "/smb-scan.js"=>respond(stream,200,"text/javascript; charset=utf-8",SMB_SCAN_JS.as_bytes()),
         "/detection.js"=>respond(stream,200,"text/javascript; charset=utf-8",DETECTION_JS.as_bytes()),
         "/web-recorder.js"=>respond(stream,200,"text/javascript; charset=utf-8",WEB_RECORDER_JS.as_bytes()),
         "/assurance.js"=>respond(stream,200,"text/javascript; charset=utf-8",ASSURANCE_JS.as_bytes()),

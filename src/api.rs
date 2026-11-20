@@ -1577,11 +1577,8 @@ pub fn dispatch(
     if path == "/api/ad" || path.starts_with("/api/ad/") {
         return crate::ad_api::dispatch(store, method, path, body);
     }
-    if method == "POST" && path == "/api/smb/posture" {
-        return crate::smb_posture::review(store, body);
-    }
-    if method == "POST" && path == "/api/smb/local-review" {
-        return crate::smb_local_review::review(body);
+    if path == "/api/smb-scan" || path.starts_with("/api/smb-scan/") {
+        return crate::smb_scan::dispatch(store, method, path, body);
     }
     if path == "/api/detection" || path.starts_with("/api/detection/") {
         return crate::detection_api::dispatch(store, method, path, body);

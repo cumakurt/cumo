@@ -44,7 +44,7 @@ const paths = {
 // Hand-drawn Cumo circuit symbols; familiar action icons remain unchanged.
 const cumoSymbols = {"overview": "M8 7h7v4H8zM8 15h3m4 0h3m-7 0v3m4-3v3", "findings": "m9 8 4-2 4 2v5l-4 4-4-4zM13 9v3m0 2v.1", "tasks": "M9 6h8v12H9zM11 9h4m-4 3h4m-4 3h2", "assets": "M8 7h10v4H8zM8 14h10v4H8zM11 9h.1m0 7h.1", "web-scan": "M8 12h11m-6-5v10M9 8l8 8M17 8l-8 8", "web-security": "M8 9l5-3 5 3v5l-5 4-5-4zM11 12l2 2 3-4", "analysis": "M9 17V11m4 6V6m4 11v-7M8 18h11", "network": "M9 7h4v4H9zM7 15h4v4H7zM16 14h4v4h-4zM11 11v2H9v2m2-2h7v1", "web": "M8 8h11v9H8zM8 11h11M11 9.5h.1m2 4-2 2m3-2 2 2", "screenshots": "M8 7h11v11H8zM8 14l3-3 3 4 2-2 3 3M16 10h.1", "accounts": "M9 17v-2l4-2 4 2v2M13 7a2 2 0 1 0 0 4 2 2 0 0 0 0-4M17 10h3m-1-1v2", "operations": "M8 8h4v4H8zM15 13h4v4h-4zM12 10h5v3M10 12v5h5", "assurance": "M8 8l5-2 5 2v6l-5 4-5-4zM11 11h4m-4 3h4", "reports": "M9 6h6l3 3v9H9zM15 6v4h3M11 13h4m-4 3h3", "activity": "M8 8h3m3 0h4M8 12h7m2 0h2M8 16h2m3 0h5", "rules": "M9 6v12m8-12v12M7 9h4m4 6h4M13 8v8m-2-4h4", "nvd": "m13 6 5 3-5 3-5-3zM8 9v7l5 3 5-3V9M13 12v7", "icons": "M8 7h4v4H8zM15 7h4v4h-4zM8 14h4v4H8zm9 0 3 2-3 3-3-3z", "capabilities": "M8 8h3v3H8zM15 8h3v3h-3zM8 15h3v3H8zM15 16l2 2 3-5", "services": "M8 9h4v6H8zM16 9h4v6h-4zM12 12h4M10 7v2m8-2v2", "settings": "M8 8h11M8 16h11M11 6v4m5 4v4M8 12h11", "about": "M9 8l4-2 5 4-5 8-4-4zM13 10v4m0-6v.1"};
 cumoSymbols['active-directory']='M13 7l5 2v5l-5 4-5-4V9zM11 12h4m-2-2v4';
-cumoSymbols['smb-review']='M8 9h4l2 2h5v6H8zM8 12h11';
+cumoSymbols['smb-scan']='M5 7h6l2 2h6v8H5zM9 11h8';
 cumoSymbols['remote-desktop']='M8 7h11v8H8zM11 18h5m-2-3v3';
 for(const [name,drawing] of Object.entries(cumoSymbols)){
   paths["cumo-"+name]=`<path d="M20 4h-9L4 11v6l3 3h13"/><path d="${drawing}"/>`;
@@ -406,9 +406,9 @@ Object.assign(trText,{
  'Server family attributions use recorded product and technology evidence; they are not a guaranteed inventory of installed software.':'Sunucu ailesi atıfları kayıtlı ürün ve teknoloji kanıtına dayanır; kurulu yazılımın kesin envanteri değildir.',
  'Interface captures belong on Screenshots. This view ranks how discovered web applications present themselves.':'Arayüz görüntüleri Ekran Görüntüleri’ndedir. Bu görünüm keşfedilen web uygulamalarının nasıl göründüğünü sıralar.'
 });
-Object.assign(trText,{'SMB review':'SMB incelemesi','Review recorded SMB negotiation and inspect selected local text files.':'Kayıtlı SMB müzakeresini ve seçtiğiniz yerel metin dosyalarını inceleyin.'});
-const pageNames={'smb-review':'SMB review','active-directory':'Active Directory scan',assurance:'Control and assurance',operations:'Operations center',analysis:'Analysis',icons:'Technology icon catalog',about:'About Cumo',overview:'Overview',assets:'Assets',findings:'Findings & exposure','web-security':'Web security','web-scan':'Web scan',nvd:'NVD catalog',accounts:'Accounts',tasks:'Scan tasks',network:'Network map','remote-desktop':'Remote desktop',screenshots:'Screenshots',web:'Web landscape',rules:'Exposure rules',reports:'Reports',activity:'Activity log',capabilities:'Capabilities',services:'Connected services',settings:'Settings'};
-const navigation=[['smb-review','assets','SMB review'],['active-directory','shield','Active Directory scan'],['overview','overview','Overview'],['analysis','analysis','Analysis'],['operations','tasks','Operations center'],['assurance','shield','Control and assurance'],['tasks','tasks','Scan tasks'],['network','network','Network map'],['assets','assets','Assets'],['web','globe','Web landscape'],['screenshots','screenshots','Screenshots'],['remote-desktop','screenshots','Remote desktop'],null,['findings','shield','Findings & exposure'],['web-security','globe','Web security'],['web-scan','globe','Web scan'],['accounts','shield','Accounts'],['reports','reports','Reports'],['activity','activity','Activity log'],null,['rules','rules','Exposure rules'],['nvd','download','NVD catalog'],['icons','layers','Technology icon catalog'],['capabilities','layers','Capabilities'],['services','globe','Connected services']];
+Object.assign(trText,{'SMB scan':'SMB taraması','SMB Scan':'SMB taraması','SMB scans':'SMB taramaları','SMB evidence':'SMB kanıtı','Analyse SMB shares with guest, password or NT hash authentication and retain selected evidence locally.':'SMB paylaşımlarını guest, parola veya NT hash kimlik doğrulamasıyla analiz edin ve seçilen kanıtları yerel olarak saklayın.'});
+const pageNames={'smb-scan':'SMB scan','active-directory':'Active Directory scan',assurance:'Control and assurance',operations:'Operations center',analysis:'Analysis',icons:'Technology icon catalog',about:'About Cumo',overview:'Overview',assets:'Assets',findings:'Findings & exposure','web-security':'Web security','web-scan':'Web scan',nvd:'NVD catalog',accounts:'Accounts',tasks:'Scan tasks',network:'Network map','remote-desktop':'Remote desktop',screenshots:'Screenshots',web:'Web landscape',rules:'Exposure rules',reports:'Reports',activity:'Activity log',capabilities:'Capabilities',services:'Connected services',settings:'Settings'};
+const navigation=[['smb-scan','assets','SMB scan'],['active-directory','shield','Active Directory scan'],['overview','overview','Overview'],['analysis','analysis','Analysis'],['operations','tasks','Operations center'],['assurance','shield','Control and assurance'],['tasks','tasks','Scan tasks'],['network','network','Network map'],['assets','assets','Assets'],['web','globe','Web landscape'],['screenshots','screenshots','Screenshots'],['remote-desktop','screenshots','Remote desktop'],null,['findings','shield','Findings & exposure'],['web-security','globe','Web security'],['web-scan','globe','Web scan'],['accounts','shield','Accounts'],['reports','reports','Reports'],['activity','activity','Activity log'],null,['rules','rules','Exposure rules'],['nvd','download','NVD catalog'],['icons','layers','Technology icon catalog'],['capabilities','layers','Capabilities'],['services','globe','Connected services']];
 // Frequency-ranked port numbers are a frozen snapshot, not a runtime Nmap dependency.
 // See docs/SCAN-PROFILES.md for provenance. UDP discovery is always an explicit opt-in
 // and is never merged into a TCP port profile.
@@ -656,11 +656,11 @@ function applyDensity(){
   control.setAttribute('aria-label',tr('Compact tables'));control.title=tr('Compact tables');
   control.innerHTML=icon('layers')+`<span>${tr(visualDensity==='compact'?'Compact':'Comfortable')}</span>`;
 }
-const NAV_GROUPS=[['workspace','Workspace',['overview','findings','tasks','active-directory','assets']],['investigate','Investigate',['web-scan','web-security','analysis','network','web','remote-desktop','smb-review','screenshots','accounts']],['operate','Operate',['operations','assurance','reports','activity']],['reference','Reference',['rules','nvd','icons','capabilities','services']]];
+const NAV_GROUPS=[['workspace','Workspace',['overview','findings','tasks','active-directory','assets']],['investigate','Investigate',['web-scan','web-security','analysis','network','web','remote-desktop','smb-scan','screenshots','accounts']],['operate','Operate',['operations','assurance','reports','activity']],['reference','Reference',['rules','nvd','icons','capabilities','services']]];
 // Short navigation labels; the full page name stays in breadcrumbs and headings.
 // Every short label is a substring of the full page name so the accessible
 // name still contains the visible text (WCAG 2.5.3 Label in Name).
-const NAV_LABELS={findings:'Findings',operations:'Operations',assurance:'Assurance','web-security':'Web security',capabilities:'Capabilities',icons:'Icon catalog'};
+const NAV_LABELS={findings:'Findings',operations:'Operations',assurance:'Assurance','web-security':'Web security',capabilities:'Capabilities',icons:'Icon catalog','smb-scan':'SMB scan'};
 function navLabel(id,fallback){return tr(NAV_LABELS[id]||fallback);}
 function pageSection(){const group=NAV_GROUPS.find(([, ,pages])=>pages.includes(page));return tr(group?group[1]:'Workspace');}
 function renderNavigation(){
@@ -736,7 +736,7 @@ function enhanceWorkspace(root){
 }
 document.addEventListener('click',event=>{for(const menu of document.querySelectorAll('.row-menu[open],.analysis-extra-filters[open]'))if(!menu.contains(event.target))menu.open=false;});
 function handleWorkspaceAction(element){
-  if(typeof smbReviewAction==='function'&&smbReviewAction(element))return true;
+  if(typeof smbScanAction==='function'&&smbScanAction(element))return true;
   const action=element.dataset.action;
   if(action==='clear-view-filters'){query='';severityFilter='all';statusFilter='all';confidenceFilter='all';taskFilter='all';document.getElementById('global-search').value='';render();return true;}
   if(action==='web-landscape-tab'){if(['overview','servers','technologies','endpoints'].includes(element.dataset.tab)){webLandscapeTab=element.dataset.tab;render();document.getElementById('web-tab-'+webLandscapeTab)?.focus({preventScroll:true});}return true;}
@@ -1110,7 +1110,7 @@ function scanActions(task,omitPrimary=false){
 let renderedViewScope='';
 function captureWorkspaceView(){
  if(renderedViewScope!==JSON.stringify([currentWorkspaceId(),page]))return null;
- const forms=Array.from(content.querySelectorAll('#ad-form,#ad-subnet-form,#surface-scan-form,#smb-posture-form,#smb-local-form')).map(form=>({
+ const forms=Array.from(content.querySelectorAll('#ad-form,#ad-subnet-form,#surface-scan-form,#smb-scan-form,#smb-scan-filters')).map(form=>({
   id:form.id,fields:Array.from(form.elements).filter(el=>el.name&&!['file','submit','button','password'].includes(el.type)).map(el=>({name:el.name,value:el.value,checked:el.checked})),
   expanded:(()=>{const states=[];for(let el=form.parentElement;el&&el!==content;el=el.parentElement)if(el.tagName==='DETAILS')states.push(el.open);return states;})()
  }));
@@ -1135,8 +1135,8 @@ function render(){
   if(searchRenderTimer!==null){clearTimeout(searchRenderTimer);searchRenderTimer=null;}
   if(document.activeElement?.closest('[data-speed-task]')?.dataset.page===page||[...document.querySelectorAll('[data-speed-task]')].some(panel=>panel.dataset.page===page&&liveSpeedRequests.has(panel.dataset.speedTask))){updateLiveSpeedCharts();return;}
   if(page==='tasks'&&document.activeElement?.closest('#surface-scan-form'))return;
-  if(page==='smb-review'&&renderedViewScope===JSON.stringify([currentWorkspaceId(),page])&&
-    (smbPending||document.activeElement?.closest('#smb-posture-form,#smb-local-form')))return;
+  if(page==='smb-scan'&&renderedViewScope===JSON.stringify([currentWorkspaceId(),page])&&
+    (smbScanBusy||content.querySelector('#smb-scan-password')?.value||document.activeElement?.closest('#smb-scan-form,#smb-scan-filters')))return;
   if(page==='active-directory'&&renderedViewScope===JSON.stringify([currentWorkspaceId(),page])&&
     (adBusy||content.querySelector('#ad-password')?.value||document.activeElement?.closest('#ad-form,#ad-subnet-form')))return;
   if(page==='nvd'&&document.activeElement?.closest('#detection-panel')?.dataset?.detectionWorkspace===currentWorkspaceId()&&document.activeElement?.matches?.('input,select,textarea'))return;
@@ -1148,7 +1148,7 @@ function render(){
   document.getElementById('breadcrumb').textContent=tr(pageNames[page]);document.title=`${tr(pageNames[page])} · Cumo · ${tr("Attack Surface Mapping")}`;
   document.getElementById('navigation').innerHTML=renderNavigation();
   document.querySelectorAll('.sidebar-bottom [data-page]').forEach(link=>{const active=link.dataset.page===page;link.classList.toggle('active',active);if(active)link.setAttribute('aria-current','page');else link.removeAttribute('aria-current');});
-  const views={'smb-review':()=>smbReviewView(),'active-directory':adScanView,assurance:assuranceView,operations:operationsView,analysis:analysisView,icons:iconCatalogView,about:aboutView,overview:overviewView,assets:assetsView,findings:findingsView,'web-security':webSecurityView,'web-scan':webScanView,nvd:nvdView,accounts:accountsView,tasks:tasksView,network:networkView,web:webView,'remote-desktop':remoteDesktopView,screenshots:screenshotsView,rules:rulesView,reports:reportsView,activity:activityView,settings:settingsView,capabilities:capabilitiesView,services:connectedServicesView};
+  const views={'smb-scan':smbScanView,'active-directory':adScanView,assurance:assuranceView,operations:operationsView,analysis:analysisView,icons:iconCatalogView,about:aboutView,overview:overviewView,assets:assetsView,findings:findingsView,'web-security':webSecurityView,'web-scan':webScanView,nvd:nvdView,accounts:accountsView,tasks:tasksView,network:networkView,web:webView,'remote-desktop':remoteDesktopView,screenshots:screenshotsView,rules:rulesView,reports:reportsView,activity:activityView,settings:settingsView,capabilities:capabilitiesView,services:connectedServicesView};
   // Keep the settings form intact while the user edits it.
   if(page==='settings' && renderedLanguage===state.settings.language && content.querySelector('#settings-form') && document.activeElement?.closest('#settings-form, #nuclei-settings-form'))return;
   content.innerHTML=(disconnected?`<div class="error-box connection-error">The engine is disconnected. Displayed data may be out of date. ${button('refresh','Reconnect','refresh')}</div>`:'')+views[page]();
@@ -1157,6 +1157,7 @@ function render(){
   if(typeof restoreDetectionDraft==='function')restoreDetectionDraft(detectionDraft);
   if(typeof webRecorderLifecycle==='function')webRecorderLifecycle();
   if(typeof webScanLifecycle==='function')webScanLifecycle();
+  if(typeof smbScanLifecycle==='function')smbScanLifecycle();
   document.documentElement.lang=state.settings.language==='tr'?'tr':'en';updateNavigationControl();enhanceWorkspace(content);markInspectedAsset();localizeDom(document.body);
   renderedLanguage=state.settings.language;
   const replacement=focusId?document.getElementById(focusId):focusData&&(focusData.action||focusData.adAnalysisFilter||focusData.sectionSelect)?Array.from(content.querySelectorAll('[data-action],[data-ad-analysis-filter],[data-section-select]')).find(el=>Object.entries(focusData).every(([key,value])=>el.dataset[key]===value)):null;

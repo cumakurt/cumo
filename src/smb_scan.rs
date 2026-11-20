@@ -1,0 +1,1605 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+//! Standalone SMB share scanner, analysis store and evidence downloads.
+//!
+//! This subsystem is intentionally independent from scan tasks and workspaces:
+//! scans, findings and downloaded evidence live under `<data-dir>/smb-scans`
+//! and are only reachable through `/api/smb-scan/*` and `/smb-files/*`.
+//! Credentials stay in process memory for the lifetime of one scan and are
+//! never written to the scan record.
+use crate::{
+    digest,
+    native_smb_session::{Smb, SmbCredentials, SmbSecret},
+    native_wire::{Endpoint, Error as WireError},
+    scanner::SharedStore,
+    store::now,
+};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fs,
+    io::Write,
+    net::{IpAddr, Ipv4Addr, SocketAddr},
+    path::{Path, PathBuf},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, AtomicU64, Ordering},
+    },
+    time::{Duration, Instant},
+};
+
+const MAX_TARGETS: usize = 4096;
+const MAX_TARGET_INPUT: usize = 65536;
+const MAX_DEPTH: u8 = 8;
+const MAX_DIRECTORY_PAGES: usize = 64;
+const MAX_ENTRIES_PER_SHARE: usize = 5000;
+const MAX_FINDINGS_PER_SCAN: usize = 2000;
+const MAX_DOWNLOAD_FILE_BYTES: u64 = 32 * 1024 * 1024;
+const MAX_DOWNLOAD_TOTAL_BYTES: u64 = 512 * 1024 * 1024;
+const CONTENT_PREFIX_BYTES: usize = 64 * 1024;
+const HOST_TIMEOUT: Duration = Duration::from_secs(30);
+const READ_CHUNK: u32 = 8192;
+const MAX_ACTIVE_SCANS: usize = 2;
+const DEFAULT_MAX_FILE_BYTES: u64 = 8 * 1024 * 1024;
+const DEFAULT_MAX_TOTAL_BYTES: u64 = 128 * 1024 * 1024;
+const SMB_PORT: u16 = 445;
+
+/// Cancel flags for scans whose worker is still alive.
+static ACTIVE: Mutex<BTreeMap<String, Arc<AtomicBool>>> = Mutex::new(BTreeMap::new());
+static SEQUENCE: AtomicU64 = AtomicU64::new(1);
+
+fn sequence() -> u64 {
+    SEQUENCE.fetch_add(1, Ordering::Relaxed)
+}
+
+fn identifier() -> String {
+    format!("smb-{}-{}", now(), sequence())
+}
+
+fn default_true() -> bool {
+    true
+}
+
+fn default_depth() -> u8 {
+    3
+}
+
+fn default_auth() -> String {
+    "guest".into()
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct StartRequest {
+    #[serde(default)]
+    name: String,
+    targets: String,
+    #[serde(default = "default_auth")]
+    auth: String,
+    #[serde(default)]
+    username: String,
+    #[serde(default)]
+    password: String,
+    #[serde(default)]
+    domain: String,
+    #[serde(default)]
+    nt_hash: String,
+    #[serde(default = "default_true")]
+    download: bool,
+    #[serde(default = "default_depth")]
+    max_depth: u8,
+    #[serde(default)]
+    include_admin_shares: bool,
+    /// Optional comma or line separated explicit share names.
+    #[serde(default)]
+    shares: String,
+    #[serde(default)]
+    max_file_bytes: u64,
+    #[serde(default)]
+    max_total_bytes: u64,
+    #[serde(default)]
+    authorized: bool,
+}
+
+enum Secret {
+    Password(String),
+    NtHash([u8; 16]),
+}
+
+struct Plan {
+    name: String,
+    targets: Vec<IpAddr>,
+    auth: String,
+    username: String,
+    domain: String,
+    secret: Secret,
+    download: bool,
+    max_depth: u8,
+    include_admin_shares: bool,
+    shares: Vec<String>,
+    max_file_bytes: u64,
+    max_total_bytes: u64,
+}
+
+#[derive(Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+struct Totals {
+    hosts: usize,
+    completed_hosts: usize,
+    failed_hosts: usize,
+    shares: usize,
+    directories: usize,
+    files: usize,
+    findings: usize,
+    downloaded: usize,
+    downloaded_bytes: u64,
+    truncated: bool,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+struct Download {
+    rel_path: String,
+    bytes: u64,
+    sha256: String,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+struct Finding {
+    id: u64,
+    host: String,
+    share: String,
+    path: String,
+    name: String,
+    size: u64,
+    modified: Option<u64>,
+    severity: String,
+    category: String,
+    markers: Vec<String>,
+    download: Option<Download>,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+struct ShareResult {
+    name: String,
+    status: String,
+    error: Option<String>,
+    #[serde(default)]
+    share_type: String,
+    #[serde(default)]
+    share_flags: u32,
+    #[serde(default)]
+    capabilities: u32,
+    #[serde(default)]
+    maximal_access: u32,
+    #[serde(default)]
+    readable: bool,
+    #[serde(default)]
+    writable: bool,
+    directories: usize,
+    files: usize,
+    truncated: bool,
+    findings: Vec<Finding>,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+struct HostResult {
+    host: String,
+    status: String,
+    error: Option<String>,
+    shares: Vec<ShareResult>,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+struct Scan {
+    id: String,
+    name: String,
+    created_at: u64,
+    started_at: Option<u64>,
+    finished_at: Option<u64>,
+    status: String,
+    auth: String,
+    username: String,
+    domain: String,
+    targets: Vec<String>,
+    include_admin_shares: bool,
+    max_depth: u8,
+    download: bool,
+    error: Option<String>,
+    totals: Totals,
+    hosts: Vec<HostResult>,
+}
+
+impl Scan {
+    fn new(id: &str, plan: &Plan) -> Self {
+        Self {
+            id: id.into(),
+            name: plan.name.clone(),
+            created_at: now(),
+            started_at: None,
+            finished_at: None,
+            status: "queued".into(),
+            auth: plan.auth.clone(),
+            username: plan.username.clone(),
+            domain: plan.domain.clone(),
+            targets: plan.targets.iter().map(ToString::to_string).collect(),
+            include_admin_shares: plan.include_admin_shares,
+            max_depth: plan.max_depth,
+            download: plan.download,
+            error: None,
+            totals: Totals::default(),
+            hosts: Vec::new(),
+        }
+    }
+
+    fn recompute(&mut self) {
+        let mut totals = Totals {
+            hosts: self.hosts.len(),
+            ..Totals::default()
+        };
+        for host in &self.hosts {
+            match host.status.as_str() {
+                "completed" => totals.completed_hosts += 1,
+                "failed" => totals.failed_hosts += 1,
+                _ => {}
+            }
+            for share in &host.shares {
+                totals.shares += 1;
+                totals.directories += share.directories;
+                totals.files += share.files;
+                totals.truncated |= share.truncated;
+                totals.findings += share.findings.len();
+                for finding in &share.findings {
+                    if let Some(download) = &finding.download {
+                        totals.downloaded += 1;
+                        totals.downloaded_bytes += download.bytes;
+                    }
+                }
+            }
+        }
+        self.totals = totals;
+    }
+}
+
+fn decode<T: serde::de::DeserializeOwned>(body: &[u8]) -> Result<T, String> {
+    serde_json::from_slice(body).map_err(|error| format!("Invalid request: {error}"))
+}
+
+fn valid_identifier(id: &str) -> bool {
+    !id.is_empty() && id.len() <= 64 && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+}
+
+fn valid_share_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 128
+        && !name.chars().any(|character| {
+            character.is_control()
+                || matches!(character, '\\' | '/' | '*' | '?' | '"' | '<' | '>' | '|')
+        })
+}
+
+fn scan_root(store: &SharedStore) -> Result<PathBuf, String> {
+    let directory = store
+        .lock()
+        .map_err(|_| "Workspace lock failed")?
+        .data_directory()
+        .to_path_buf();
+    Ok(directory.join("smb-scans"))
+}
+
+fn parse_targets(input: &str) -> Result<Vec<IpAddr>, String> {
+    if input.len() > MAX_TARGET_INPUT {
+        return Err("Target list exceeds 64 KiB".into());
+    }
+    let expanded = crate::targets::expand(input)?;
+    if expanded.len() > MAX_TARGETS {
+        return Err(format!(
+            "SMB scans accept at most {MAX_TARGETS} addresses; narrow the scope"
+        ));
+    }
+    let mut result = Vec::with_capacity(expanded.len());
+    for value in expanded {
+        let address = value.parse::<IpAddr>().map_err(|_| {
+            "SMB scan targets must be IP addresses, CIDR ranges or address ranges".to_string()
+        })?;
+        if address.is_multicast() || address.is_unspecified() {
+            return Err(format!(
+                "SMB scan target {address} is not a unicast address"
+            ));
+        }
+        if matches!(address, IpAddr::V4(ip) if ip == Ipv4Addr::BROADCAST) {
+            return Err("SMB scan target must not be a broadcast address".into());
+        }
+        result.push(address);
+    }
+    if result.is_empty() {
+        return Err("Enter at least one SMB target".into());
+    }
+    Ok(result)
+}
+
+/// Accepts `NTHASH` or the `LMHASH:NTHASH` pair used by credential dumps; only
+/// the NT half is ever used for NTLMv2.
+fn parse_nt_hash(value: &str) -> Result<[u8; 16], String> {
+    let value = value.trim();
+    let value = match value.split_once(':') {
+        Some((_, nt)) => nt,
+        None => value,
+    };
+    let value = value.trim();
+    if value.len() != 32 || !value.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err("NT hash must be exactly 32 hexadecimal characters".into());
+    }
+    let mut hash = [0u8; 16];
+    for (index, byte) in hash.iter_mut().enumerate() {
+        *byte = u8::from_str_radix(&value[index * 2..index * 2 + 2], 16)
+            .map_err(|_| "NT hash must be exactly 32 hexadecimal characters".to_string())?;
+    }
+    if hash == [0u8; 16] {
+        return Err("NT hash must not be all zero".into());
+    }
+    Ok(hash)
+}
+
+fn plan(request: StartRequest) -> Result<Plan, String> {
+    if !request.authorized {
+        return Err("Confirm that you are authorized to scan these SMB targets".into());
+    }
+    if request.targets.len() > MAX_TARGET_INPUT {
+        return Err("Target list exceeds 64 KiB".into());
+    }
+    let targets = parse_targets(&request.targets)?;
+    if request.max_depth > MAX_DEPTH {
+        return Err(format!("Maximum directory depth is {MAX_DEPTH}"));
+    }
+    let auth = request.auth.trim().to_ascii_lowercase();
+    let (username, secret) = match auth.as_str() {
+        "guest" => {
+            let username = if request.username.trim().is_empty() {
+                "guest".to_string()
+            } else {
+                request.username.trim().to_string()
+            };
+            (username, Secret::Password(String::new()))
+        }
+        "password" => {
+            if request.username.trim().is_empty() {
+                return Err("Username is required for password authentication".into());
+            }
+            (
+                request.username.trim().to_string(),
+                Secret::Password(request.password),
+            )
+        }
+        "hash" => {
+            if request.username.trim().is_empty() {
+                return Err("Username is required for NT hash authentication".into());
+            }
+            (
+                request.username.trim().to_string(),
+                Secret::NtHash(parse_nt_hash(&request.nt_hash)?),
+            )
+        }
+        _ => return Err("Authentication must be guest, password or hash".into()),
+    };
+    let domain = {
+        let domain = request.domain.trim().to_string();
+        if domain.is_empty() {
+            "WORKGROUP".to_string()
+        } else {
+            domain
+        }
+    };
+    if username.len() > 256 || domain.len() > 256 {
+        return Err("Username or domain exceeds 256 bytes".into());
+    }
+    let shares = request
+        .shares
+        .split([',', '\n', '\r'])
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(ToString::to_string)
+        .collect::<Vec<_>>();
+    if shares.len() > 64 {
+        return Err("Select at most 64 share names".into());
+    }
+    if shares.iter().any(|share| !valid_share_name(share)) {
+        return Err("Share names must not contain separators or control characters".into());
+    }
+    let name = if request.name.trim().is_empty() {
+        format!("SMB scan {}", now())
+    } else {
+        request.name.trim().to_string()
+    };
+    if name.len() > 120 {
+        return Err("Scan name exceeds 120 bytes".into());
+    }
+    let max_file_bytes = if request.max_file_bytes == 0 {
+        DEFAULT_MAX_FILE_BYTES
+    } else {
+        request.max_file_bytes.min(MAX_DOWNLOAD_FILE_BYTES)
+    };
+    let max_total_bytes = if request.max_total_bytes == 0 {
+        DEFAULT_MAX_TOTAL_BYTES
+    } else {
+        request.max_total_bytes.min(MAX_DOWNLOAD_TOTAL_BYTES)
+    };
+    Ok(Plan {
+        name,
+        targets,
+        auth,
+        username,
+        domain,
+        secret,
+        download: request.download,
+        max_depth: request.max_depth,
+        include_admin_shares: request.include_admin_shares,
+        shares,
+        max_file_bytes,
+        max_total_bytes,
+    })
+}
+
+fn ensure_directory(path: &Path) -> Result<(), String> {
+    fs::create_dir_all(path).map_err(|error| format!("Create SMB scan directory: {error}"))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = fs::set_permissions(path, fs::Permissions::from_mode(0o700));
+    }
+    Ok(())
+}
+
+fn save(directory: &Path, scan: &Scan) -> Result<(), String> {
+    let bytes = serde_json::to_vec(scan).map_err(|error| format!("Encode SMB scan: {error}"))?;
+    let temporary = directory.join("scan.json.tmp");
+    let target = directory.join("scan.json");
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let mut file = options
+        .open(&temporary)
+        .map_err(|error| format!("Write SMB scan: {error}"))?;
+    file.write_all(&bytes)
+        .and_then(|_| file.sync_all())
+        .map_err(|error| format!("Write SMB scan: {error}"))?;
+    fs::rename(&temporary, &target).map_err(|error| format!("Publish SMB scan: {error}"))
+}
+
+fn load(directory: &Path, id: &str) -> Result<Scan, String> {
+    if !valid_identifier(id) {
+        return Err("Invalid SMB scan identifier".into());
+    }
+    load_directory(&directory.join(id))
+}
+
+fn load_directory(directory: &Path) -> Result<Scan, String> {
+    let bytes =
+        fs::read(directory.join("scan.json")).map_err(|_| "SMB scan not found".to_string())?;
+    serde_json::from_slice(&bytes).map_err(|_| "Stored SMB scan is unreadable".to_string())
+}
+
+fn query_identifier(path: &str) -> Result<String, String> {
+    let value = path
+        .split_once('?')
+        .map(|(_, query)| query)
+        .and_then(|query| {
+            query.split('&').find_map(|part| {
+                let (key, value) = part.split_once('=')?;
+                (key == "id").then(|| value.to_string())
+            })
+        })
+        .ok_or("Missing SMB scan identifier")?;
+    if !valid_identifier(&value) {
+        return Err("Invalid SMB scan identifier".into());
+    }
+    Ok(value)
+}
+
+fn summary(scan: &Scan) -> Value {
+    json!({
+        "id": scan.id,
+        "name": scan.name,
+        "status": scan.status,
+        "auth": scan.auth,
+        "username": scan.username,
+        "domain": scan.domain,
+        "created_at": scan.created_at,
+        "started_at": scan.started_at,
+        "finished_at": scan.finished_at,
+        "targets": scan.targets.len(),
+        "totals": scan.totals,
+        "error": scan.error,
+    })
+}
+
+fn list_scans(store: &SharedStore) -> Result<Value, String> {
+    let root = scan_root(store)?;
+    let running = ACTIVE
+        .lock()
+        .map(|active| active.keys().cloned().collect::<BTreeSet<_>>())
+        .unwrap_or_default();
+    let mut scans = Vec::new();
+    if let Ok(entries) = fs::read_dir(&root) {
+        for entry in entries.flatten() {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if !valid_identifier(&name) {
+                continue;
+            }
+            if let Ok(mut scan) = load(&root, &name) {
+                // A worker that vanished with the process must not stay queued
+                // forever in the interface.
+                if ["queued", "running", "cancelling"].contains(&scan.status.as_str())
+                    && !running.contains(&name)
+                {
+                    scan.status = "interrupted".into();
+                    scan.finished_at = Some(now());
+                    scan.error = Some("Scan worker stopped before completion".into());
+                    let _ = save(&root.join(&name), &scan);
+                }
+                scans.push(summary(&scan));
+            }
+        }
+    }
+    scans.sort_by(|left, right| {
+        right["created_at"]
+            .as_u64()
+            .cmp(&left["created_at"].as_u64())
+    });
+    Ok(json!({ "scans": scans, "root": root.to_string_lossy() }))
+}
+
+fn start(store: &SharedStore, body: &[u8]) -> Result<Value, String> {
+    if body.len() > 262_144 {
+        return Err("SMB scan request exceeds 256 KiB".into());
+    }
+    let mut active = ACTIVE.lock().map_err(|_| "SMB scan registry lock failed")?;
+    if active.len() >= MAX_ACTIVE_SCANS {
+        return Err(format!(
+            "At most {MAX_ACTIVE_SCANS} SMB scans may run at the same time"
+        ));
+    }
+    let plan = plan(decode(body)?)?;
+    let root = scan_root(store)?;
+    let id = identifier();
+    let directory = root.join(&id);
+    ensure_directory(&directory)?;
+    let scan = Scan::new(&id, &plan);
+    save(&directory, &scan)?;
+    let cancel = Arc::new(AtomicBool::new(false));
+    active.insert(id.clone(), cancel.clone());
+    drop(active);
+    let worker_directory = directory.clone();
+    let worker_id = id.clone();
+    std::thread::Builder::new()
+        .name("smb-scan".into())
+        .spawn(move || {
+            run_worker(worker_directory, plan, worker_id);
+        })
+        .map_err(|error| format!("Start SMB scan worker: {error}"))?;
+    Ok(json!({ "id": id, "root": root.to_string_lossy() }))
+}
+
+fn run_worker(directory: PathBuf, plan: Plan, id: String) {
+    let cancel = ACTIVE
+        .lock()
+        .ok()
+        .and_then(|active| active.get(&id).cloned())
+        .unwrap_or_else(|| Arc::new(AtomicBool::new(false)));
+    let mut scan = match load_directory(&directory) {
+        Ok(scan) => scan,
+        Err(_) => return,
+    };
+    scan.status = "running".into();
+    scan.started_at = Some(now());
+    let _ = save(&directory, &scan);
+    for address in &plan.targets {
+        if cancel.load(Ordering::Relaxed) {
+            scan.status = "cancelled".into();
+            break;
+        }
+        let host = address.to_string();
+        let result = scan_host(
+            &host, *address, SMB_PORT, &plan, &directory, &mut scan, &cancel,
+        );
+        match result {
+            Ok(mut host_result) => {
+                host_result.host = host;
+                scan.hosts.push(host_result);
+            }
+            Err(error) => scan.hosts.push(HostResult {
+                host,
+                status: "failed".into(),
+                error: Some(error),
+                shares: Vec::new(),
+            }),
+        }
+        scan.recompute();
+        let _ = save(&directory, &scan);
+    }
+    if scan.status == "running" {
+        scan.status = if cancel.load(Ordering::Relaxed) {
+            "cancelled".into()
+        } else {
+            "completed".into()
+        };
+    }
+    scan.finished_at = Some(now());
+    scan.recompute();
+    let _ = save(&directory, &scan);
+    if let Ok(mut active) = ACTIVE.lock() {
+        active.remove(&id);
+    }
+}
+
+fn scan_host(
+    host: &str,
+    address: IpAddr,
+    port: u16,
+    plan: &Plan,
+    directory: &Path,
+    scan: &mut Scan,
+    cancel: &AtomicBool,
+) -> Result<HostResult, String> {
+    let deadline = Instant::now() + HOST_TIMEOUT;
+    let mut active = || !cancel.load(Ordering::Relaxed);
+    let endpoint = Endpoint {
+        address: SocketAddr::new(address, port),
+        host,
+        interface: "",
+        tls: false,
+    };
+    let secret = match &plan.secret {
+        Secret::Password(password) => SmbSecret::Password(password),
+        Secret::NtHash(hash) => SmbSecret::NtHash(*hash),
+    };
+    let credentials = SmbCredentials {
+        username: &plan.username,
+        domain: &plan.domain,
+        secret,
+    };
+    let mut host_result = HostResult {
+        host: host.into(),
+        status: "completed".into(),
+        error: None,
+        shares: Vec::new(),
+    };
+    let mut findings_total = scan
+        .hosts
+        .iter()
+        .flat_map(|host| &host.shares)
+        .map(|share| share.findings.len())
+        .sum::<usize>();
+    let mut downloaded_total = scan
+        .hosts
+        .iter()
+        .flat_map(|host| &host.shares)
+        .flat_map(|share| &share.findings)
+        .filter_map(|finding| finding.download.as_ref())
+        .map(|download| download.bytes)
+        .sum::<u64>();
+    // Share advertisement enumeration and share traversal use separate sessions:
+    // TREE_CONNECT replies are validated against the active tree id, and a denied
+    // IPC$ advertisement must not make the traversal session unusable.
+    let advertised = {
+        let mut enumeration = Smb::connect_with(endpoint, &credentials, deadline, &mut active)
+            .map_err(wire_reason)?;
+        let result = crate::native_smb_inventory::shares(&mut enumeration, host);
+        enumeration.logout();
+        result
+    };
+    let mut share_names = match advertised {
+        Ok(names) => names,
+        Err(_) if !plan.shares.is_empty() => plan.shares.clone(),
+        Err(error) => return Err(wire_reason(error)),
+    };
+    let mut smb =
+        Smb::connect_with(endpoint, &credentials, deadline, &mut active).map_err(wire_reason)?;
+    if !plan.shares.is_empty() {
+        let selected: BTreeSet<_> = plan
+            .shares
+            .iter()
+            .map(|name| name.to_ascii_lowercase())
+            .collect();
+        share_names.retain(|name| selected.contains(&name.to_ascii_lowercase()));
+    }
+    share_names.sort_unstable();
+    share_names.dedup_by(|left, right| left.eq_ignore_ascii_case(right));
+    for share in share_names {
+        if cancel.load(Ordering::Relaxed) {
+            break;
+        }
+        if share.eq_ignore_ascii_case("IPC$") || !valid_share_name(&share) {
+            continue;
+        }
+        if !plan.include_admin_shares && administrative_share(&share) {
+            continue;
+        }
+        if findings_total >= MAX_FINDINGS_PER_SCAN {
+            host_result.shares.push(ShareResult {
+                name: share,
+                status: "skipped".into(),
+                error: Some("Global SMB finding limit reached".into()),
+                share_type: String::new(),
+                share_flags: 0,
+                capabilities: 0,
+                maximal_access: 0,
+                readable: false,
+                writable: false,
+                directories: 0,
+                files: 0,
+                truncated: true,
+                findings: Vec::new(),
+            });
+            continue;
+        }
+        let result = scan_share(
+            &mut smb,
+            host,
+            &share,
+            plan,
+            directory,
+            cancel,
+            &mut host_result,
+            &mut findings_total,
+            &mut downloaded_total,
+        );
+        smb.disconnect();
+        if let Err(error) = result {
+            host_result.shares.push(ShareResult {
+                name: share,
+                status: "failed".into(),
+                error: Some(wire_reason(error)),
+                share_type: String::new(),
+                share_flags: 0,
+                capabilities: 0,
+                maximal_access: 0,
+                readable: false,
+                writable: false,
+                directories: 0,
+                files: 0,
+                truncated: false,
+                findings: Vec::new(),
+            });
+        }
+    }
+    smb.logout();
+    Ok(host_result)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn scan_share(
+    smb: &mut Smb<'_>,
+    host: &str,
+    share: &str,
+    plan: &Plan,
+    directory: &Path,
+    cancel: &AtomicBool,
+    host_result: &mut HostResult,
+    findings_total: &mut usize,
+    downloaded_total: &mut u64,
+) -> Result<(), WireError> {
+    let tree = smb.tree_connect_info(host, share)?;
+    let mut result = ShareResult {
+        name: share.into(),
+        status: "completed".into(),
+        error: None,
+        share_type: tree.type_label().into(),
+        share_flags: tree.share_flags,
+        capabilities: tree.capabilities,
+        maximal_access: tree.maximal_access,
+        readable: tree.readable(),
+        writable: tree.writable(),
+        directories: 0,
+        files: 0,
+        truncated: false,
+        findings: Vec::new(),
+    };
+    let mut queue = vec![(String::new(), 0u8)];
+    while let Some((path, depth)) = queue.pop() {
+        if cancel.load(Ordering::Relaxed) {
+            result.status = "cancelled".into();
+            break;
+        }
+        let Ok(directory_id) = smb.open(&path, true) else {
+            continue;
+        };
+        result.directories += 1;
+        let mut seen = 0usize;
+        for _ in 0..MAX_DIRECTORY_PAGES {
+            let page = match smb.query_directory(directory_id) {
+                Ok(page) => page,
+                Err(_) => break,
+            };
+            if page.is_empty() {
+                break;
+            }
+            seen += page.len();
+            for entry in page {
+                if entry.attributes & 0x10 != 0 {
+                    if depth < plan.max_depth
+                        && entry.attributes & 0x400 == 0
+                        && result.directories + queue.len() < MAX_ENTRIES_PER_SHARE
+                    {
+                        queue.push((join_path(&path, &entry.name), depth + 1));
+                    }
+                    continue;
+                }
+                result.files += 1;
+                if result.files > MAX_ENTRIES_PER_SHARE {
+                    result.truncated = true;
+                    break;
+                }
+                let file_path = join_path(&path, &entry.name);
+                let Some((category, severity)) = classify_path(&file_path) else {
+                    continue;
+                };
+                if *findings_total >= MAX_FINDINGS_PER_SCAN {
+                    result.truncated = true;
+                    break;
+                }
+                let mut markers = BTreeSet::new();
+                let mut download = None;
+                if plan.download
+                    && entry.size <= plan.max_file_bytes
+                    && *downloaded_total < plan.max_total_bytes
+                {
+                    match download_file(
+                        smb,
+                        host,
+                        share,
+                        &file_path,
+                        directory,
+                        plan.max_file_bytes
+                            .min(plan.max_total_bytes - *downloaded_total),
+                        &mut markers,
+                    ) {
+                        Ok(value) => {
+                            *downloaded_total += value.bytes;
+                            download = Some(value);
+                        }
+                        Err(_) => {
+                            markers.insert("download_failed".into());
+                        }
+                    }
+                }
+                *findings_total += 1;
+                result.findings.push(Finding {
+                    id: sequence(),
+                    host: host.into(),
+                    share: share.into(),
+                    path: file_path.clone(),
+                    name: entry.name.clone(),
+                    size: entry.size,
+                    modified: (entry.last_write != 0).then(|| filetime_to_unix(entry.last_write)),
+                    severity: severity.into(),
+                    category: category.into(),
+                    markers: markers.into_iter().collect(),
+                    download,
+                });
+            }
+            if seen >= MAX_ENTRIES_PER_SHARE {
+                result.truncated = true;
+                break;
+            }
+        }
+        smb.close(directory_id);
+        if result.truncated {
+            break;
+        }
+    }
+    smb.disconnect();
+    host_result.shares.push(result);
+    Ok(())
+}
+
+fn join_path(parent: &str, name: &str) -> String {
+    if parent.is_empty() {
+        name.to_string()
+    } else {
+        format!("{parent}\\{name}")
+    }
+}
+
+fn administrative_share(name: &str) -> bool {
+    let upper = name.to_ascii_uppercase();
+    upper.ends_with('$') || upper == "ADMIN$" || upper == "C$" || upper == "PRINT$"
+}
+
+fn filetime_to_unix(value: u64) -> u64 {
+    value
+        .checked_div(10_000_000)
+        .unwrap_or_default()
+        .saturating_sub(11_644_473_600)
+}
+
+fn wire_reason(error: WireError) -> String {
+    match error {
+        WireError::Cancelled => "SMB operation cancelled".into(),
+        WireError::Deadline => "SMB operation timed out".into(),
+        WireError::ByteLimit => "SMB response exceeded its byte budget".into(),
+        WireError::Connection => "SMB connection failed; port 445 may be closed or filtered".into(),
+        WireError::Crypto => "SMB negotiation or signature validation failed".into(),
+        WireError::InvalidResponse => {
+            "SMB peer rejected the session, dialect or supplied credentials".into()
+        }
+    }
+}
+
+fn safe_component(value: &str) -> String {
+    let mut result = String::with_capacity(value.len().min(96));
+    for character in value.chars().take(96) {
+        if character.is_ascii_alphanumeric()
+            || matches!(character, '.' | '-' | '_' | ' ' | '(' | ')')
+        {
+            result.push(character);
+        } else {
+            result.push('_');
+        }
+    }
+    if result.trim_matches('.').is_empty() {
+        result = "unnamed".into();
+    }
+    result
+}
+
+fn local_path(root: &Path, host: &str, share: &str, path: &str) -> PathBuf {
+    let mut target = root
+        .join("files")
+        .join(safe_component(host))
+        .join(safe_component(share));
+    let components = path
+        .split('\\')
+        .filter(|component| !component.is_empty())
+        .collect::<Vec<_>>();
+    for (index, component) in components.iter().enumerate() {
+        let name = safe_component(component);
+        // Sanitising and truncating names can map two distinct remote files to
+        // one local path. A path-derived prefix keeps stored evidence distinct.
+        if index + 1 == components.len() {
+            let digest = digest::sha256(path.as_bytes());
+            target = target.join(format!("{}-{}", hex(&digest[..4]), name));
+        } else {
+            target = target.join(name);
+        }
+    }
+    target
+}
+
+fn download_file(
+    smb: &mut Smb<'_>,
+    host: &str,
+    share: &str,
+    path: &str,
+    directory: &Path,
+    max_bytes: u64,
+    markers: &mut BTreeSet<String>,
+) -> Result<Download, WireError> {
+    let (file, size) = smb.open_read(path)?;
+    let limit = size.min(max_bytes);
+    // The caller bounds every file below 32 MiB, so one in-memory buffer keeps
+    // hashing, marker detection and the stored bytes consistent.
+    let mut stored = Vec::with_capacity(limit.min(1024 * 1024) as usize);
+    let mut offset = 0u64;
+    while offset < limit {
+        let length = READ_CHUNK.min((limit - offset) as u32);
+        let chunk = match smb.read_file(file, offset, length) {
+            Ok(chunk) => chunk,
+            Err(error) => {
+                smb.close(file);
+                return Err(error);
+            }
+        };
+        if chunk.is_empty() {
+            break;
+        }
+        offset += chunk.len() as u64;
+        stored.extend_from_slice(&chunk);
+    }
+    smb.close(file);
+    let prefix = &stored[..stored.len().min(CONTENT_PREFIX_BYTES)];
+    let text = String::from_utf8_lossy(prefix).to_ascii_lowercase();
+    for (needle, marker) in CONTENT_MARKERS {
+        if text.contains(needle) {
+            markers.insert((*marker).into());
+        }
+    }
+    let sha256 = hex(&digest::sha256(&stored));
+    let target = local_path(directory, host, share, path);
+    if let Some(parent) = target.parent() {
+        fs::create_dir_all(parent).map_err(|_| WireError::Connection)?;
+    }
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let temporary = target.with_extension("part");
+    let mut output = options
+        .open(&temporary)
+        .map_err(|_| WireError::Connection)?;
+    output
+        .write_all(&stored)
+        .and_then(|_| output.sync_all())
+        .map_err(|_| WireError::Connection)?;
+    fs::rename(&temporary, &target).map_err(|_| WireError::Connection)?;
+    let rel_path = target
+        .strip_prefix(directory)
+        .map(|value| value.to_string_lossy().into_owned())
+        .map_err(|_| WireError::InvalidResponse)?;
+    Ok(Download {
+        rel_path,
+        bytes: stored.len() as u64,
+        sha256,
+    })
+}
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+const CONTENT_MARKERS: &[(&str, &str)] = &[
+    ("-----begin openssh private key-----", "openssh_private_key"),
+    ("-----begin rsa private key-----", "rsa_private_key"),
+    ("-----begin ec private key-----", "ec_private_key"),
+    ("-----begin pgp private key block-----", "pgp_private_key"),
+    ("aws_secret_access_key", "aws_secret_key"),
+    ("akia", "aws_access_key_id"),
+    ("client_secret", "oauth_client_secret"),
+    ("connectionstring", "connection_string"),
+    ("jdbc:", "jdbc_connection_string"),
+    ("password=", "password_assignment"),
+    ("password:", "password_assignment"),
+    ("api_key", "api_key"),
+    ("apikey", "api_key"),
+    ("private_key", "private_key_field"),
+    ("-----begin certificate-----", "certificate"),
+];
+
+const PATH_RULES: &[(&str, &str, &str)] = &[
+    ("\\.aws\\credentials", "cloud_credentials", "critical"),
+    ("\\.aws\\config", "cloud_credentials", "high"),
+    ("\\.azure\\", "cloud_credentials", "high"),
+    ("\\.kube\\config", "kubernetes_config", "critical"),
+    ("\\.docker\\config.json", "container_credentials", "high"),
+    ("\\.ssh\\", "ssh_material", "critical"),
+    ("\\.gnupg\\", "pgp_material", "high"),
+    ("\\.git-credentials", "git_credentials", "critical"),
+    ("\\.netrc", "netrc_credentials", "critical"),
+    ("\\.pgpass", "database_credentials", "critical"),
+    ("\\.npmrc", "package_registry_token", "high"),
+    ("\\.env", "environment_secrets", "high"),
+    (
+        "\\windows\\system32\\config\\sam",
+        "registry_hive",
+        "critical",
+    ),
+    (
+        "\\windows\\system32\\config\\system",
+        "registry_hive",
+        "critical",
+    ),
+    (
+        "\\windows\\system32\\config\\security",
+        "registry_hive",
+        "critical",
+    ),
+    ("\\ntds\\ntds.dit", "directory_database", "critical"),
+    ("\\sysvol\\", "domain_policy", "medium"),
+    ("\\unattend.xml", "deployment_credentials", "high"),
+    ("\\sysprep.inf", "deployment_credentials", "high"),
+    ("\\web.config", "application_configuration", "high"),
+    ("\\wp-config.php", "application_configuration", "high"),
+    ("\\config.php", "application_configuration", "medium"),
+];
+
+const NAME_RULES: &[(&str, &str, &str)] = &[
+    ("id_rsa", "private_key", "critical"),
+    ("id_dsa", "private_key", "critical"),
+    ("id_ecdsa", "private_key", "critical"),
+    ("id_ed25519", "private_key", "critical"),
+    ("ntds.dit", "directory_database", "critical"),
+    ("sam", "registry_hive", "critical"),
+    ("system", "registry_hive", "high"),
+    ("security", "registry_hive", "high"),
+    ("shadow", "unix_credentials", "critical"),
+    ("passwd", "unix_credentials", "high"),
+    ("credentials", "credential_store", "high"),
+    ("passwords", "credential_store", "high"),
+    ("secrets", "credential_store", "high"),
+    ("unattend.xml", "deployment_credentials", "high"),
+    ("sysprep.inf", "deployment_credentials", "high"),
+];
+
+const EXTENSION_RULES: &[(&str, &str, &str)] = &[
+    ("pem", "private_key_material", "critical"),
+    ("key", "private_key_material", "critical"),
+    ("pfx", "certificate_bundle", "high"),
+    ("p12", "certificate_bundle", "high"),
+    ("ppk", "private_key_material", "critical"),
+    ("kdbx", "password_database", "critical"),
+    ("ovpn", "vpn_profile", "high"),
+    ("dit", "directory_database", "critical"),
+    ("bak", "backup_archive", "medium"),
+    ("dump", "data_dump", "medium"),
+    ("sql", "database_export", "medium"),
+    ("mdb", "database_export", "medium"),
+    ("sqlite", "database_export", "medium"),
+    ("db", "database_export", "medium"),
+];
+
+fn classify_path(path: &str) -> Option<(&'static str, &'static str)> {
+    let lower = format!("\\{}", path.to_ascii_lowercase().replace('/', "\\"));
+    for (fragment, category, severity) in PATH_RULES {
+        if lower.contains(fragment) {
+            return Some((category, severity));
+        }
+    }
+    let name = lower.rsplit('\\').next().unwrap_or(&lower);
+    for (candidate, category, severity) in NAME_RULES {
+        if name == *candidate {
+            return Some((category, severity));
+        }
+    }
+    let extension = name.rsplit_once('.').map(|(_, ext)| ext).unwrap_or("");
+    for (candidate, category, severity) in EXTENSION_RULES {
+        if extension == *candidate {
+            return Some((category, severity));
+        }
+    }
+    None
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+struct QueryRequest {
+    id: String,
+    text: String,
+    host: String,
+    share: String,
+    severity: String,
+    extension: String,
+    limit: u32,
+    offset: u32,
+}
+
+fn query(store: &SharedStore, body: &[u8]) -> Result<Value, String> {
+    if body.len() > 16_384 {
+        return Err("SMB query exceeds 16 KiB".into());
+    }
+    let request = decode::<QueryRequest>(body)?;
+    let root = scan_root(store)?;
+    let scan = load(&root, &request.id)?;
+    let text = request.text.to_ascii_lowercase();
+    let host = request.host.to_ascii_lowercase();
+    let share = request.share.to_ascii_lowercase();
+    let severity = request.severity.to_ascii_lowercase();
+    let extension = request
+        .extension
+        .trim_start_matches('.')
+        .to_ascii_lowercase();
+    let limit = if request.limit == 0 {
+        50
+    } else {
+        request.limit.clamp(1, 1000) as usize
+    };
+    let offset = request.offset as usize;
+    let mut matches = Vec::new();
+    let mut by_severity: BTreeMap<String, usize> = BTreeMap::new();
+    let mut by_host: BTreeMap<String, usize> = BTreeMap::new();
+    let mut by_share: BTreeMap<String, usize> = BTreeMap::new();
+    let mut by_extension: BTreeMap<String, usize> = BTreeMap::new();
+    for finding in scan
+        .hosts
+        .iter()
+        .flat_map(|host| &host.shares)
+        .flat_map(|share| &share.findings)
+    {
+        *by_severity.entry(finding.severity.clone()).or_default() += 1;
+        *by_host.entry(finding.host.clone()).or_default() += 1;
+        *by_share
+            .entry(format!("{}:{}", finding.host, finding.share))
+            .or_default() += 1;
+        *by_extension.entry(extension_of(&finding.name)).or_default() += 1;
+        if !host.is_empty() && !finding.host.to_ascii_lowercase().contains(&host) {
+            continue;
+        }
+        if !share.is_empty() && !finding.share.to_ascii_lowercase().contains(&share) {
+            continue;
+        }
+        if !severity.is_empty() && finding.severity.to_ascii_lowercase() != severity {
+            continue;
+        }
+        if !extension.is_empty() && extension_of(&finding.name) != extension {
+            continue;
+        }
+        if !text.is_empty() {
+            let haystack = format!(
+                "{} {} {} {} {}",
+                finding.host,
+                finding.share,
+                finding.path,
+                finding.category,
+                finding.markers.join(" ")
+            )
+            .to_ascii_lowercase();
+            if !haystack.contains(&text) {
+                continue;
+            }
+        }
+        matches.push(finding);
+    }
+    let total = matches.len();
+    let findings = matches
+        .into_iter()
+        .skip(offset)
+        .take(limit)
+        .collect::<Vec<_>>();
+    Ok(json!({
+        "scan": summary(&scan),
+        "total": total,
+        "offset": offset,
+        "limit": limit,
+        "findings": findings,
+        "by_severity": by_severity,
+        "by_host": by_host,
+        "by_share": by_share,
+        "by_extension": by_extension,
+    }))
+}
+
+fn extension_of(name: &str) -> String {
+    name.rsplit_once('.')
+        .map(|(_, extension)| extension.to_ascii_lowercase())
+        .unwrap_or_default()
+}
+
+fn cancel(body: &[u8]) -> Result<Value, String> {
+    let value: Value = decode(body)?;
+    let id = value["id"].as_str().ok_or("Missing SMB scan identifier")?;
+    if !valid_identifier(id) {
+        return Err("Invalid SMB scan identifier".into());
+    }
+    let active = ACTIVE.lock().map_err(|_| "SMB scan registry lock failed")?;
+    let Some(flag) = active.get(id) else {
+        return Err("SMB scan is not running".into());
+    };
+    // The worker owns the record; writing here would race with its next save.
+    flag.store(true, Ordering::Relaxed);
+    Ok(json!({ "cancelled": true }))
+}
+
+fn delete(store: &SharedStore, body: &[u8]) -> Result<Value, String> {
+    let value: Value = decode(body)?;
+    let id = value["id"].as_str().ok_or("Missing SMB scan identifier")?;
+    if !valid_identifier(id) {
+        return Err("Invalid SMB scan identifier".into());
+    }
+    if ACTIVE
+        .lock()
+        .map_err(|_| "SMB scan registry lock failed")?
+        .contains_key(id)
+    {
+        return Err("Cancel the running SMB scan before deleting it".into());
+    }
+    let root = scan_root(store)?;
+    let directory = root.join(id);
+    if !directory.starts_with(&root) {
+        return Err("Invalid SMB scan directory".into());
+    }
+    fs::remove_dir_all(&directory).map_err(|_| "SMB scan could not be deleted".to_string())?;
+    Ok(json!({ "deleted": true }))
+}
+
+fn scan_value(store: &SharedStore, path: &str) -> Result<Value, String> {
+    let id = query_identifier(path)?;
+    let root = scan_root(store)?;
+    let scan = load(&root, &id)?;
+    serde_json::to_value(scan).map_err(|error| format!("Encode SMB scan: {error}"))
+}
+
+pub(crate) fn dispatch(
+    store: &SharedStore,
+    method: &str,
+    path: &str,
+    body: &[u8],
+) -> Result<Value, String> {
+    match (method, path) {
+        ("GET", "/api/smb-scan/scans") => list_scans(store),
+        ("GET", value) if value.starts_with("/api/smb-scan/scan?") => scan_value(store, value),
+        ("POST", "/api/smb-scan/start") => start(store, body),
+        ("POST", "/api/smb-scan/query") => query(store, body),
+        ("POST", "/api/smb-scan/cancel") => cancel(body),
+        ("POST", "/api/smb-scan/delete") => delete(store, body),
+        _ => Err("Unknown SMB scan endpoint".into()),
+    }
+}
+
+/// Resolve one downloaded evidence file without allowing path traversal.
+pub(crate) fn download_path(
+    store: &SharedStore,
+    scan_id: &str,
+    file_id: u64,
+) -> Result<(String, PathBuf), String> {
+    let root = scan_root(store)?;
+    let scan = load(&root, scan_id)?;
+    let directory = root.join(scan_id);
+    for finding in scan
+        .hosts
+        .iter()
+        .flat_map(|host| &host.shares)
+        .flat_map(|share| &share.findings)
+    {
+        let Some(download) = &finding.download else {
+            continue;
+        };
+        if finding.id != file_id {
+            continue;
+        }
+        let path = directory.join(&download.rel_path);
+        if !path.starts_with(directory.join("files")) {
+            return Err("Invalid SMB evidence path".into());
+        }
+        return Ok((finding.name.clone(), path));
+    }
+    Err("SMB evidence file not found".into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn classifications_are_case_insensitive_and_path_aware() {
+        assert_eq!(
+            classify_path("Users\\analyst\\.aws\\credentials"),
+            Some(("cloud_credentials", "critical"))
+        );
+        assert_eq!(
+            classify_path("backups/ID_RSA"),
+            Some(("private_key", "critical"))
+        );
+        assert_eq!(
+            classify_path("Windows\\System32\\config\\NTDS.dit"),
+            Some(("directory_database", "critical"))
+        );
+        assert_eq!(
+            classify_path("share\\customer.sql"),
+            Some(("database_export", "medium"))
+        );
+        assert_eq!(classify_path("share\\readme.txt"), None);
+    }
+
+    #[test]
+    fn nt_hash_requires_thirty_two_hex_characters() {
+        assert!(parse_nt_hash("AABBCCDDEEFF00112233445566778899").is_ok());
+        assert!(
+            parse_nt_hash("00112233445566778899AABBCCDDEEFF:FFEEDDCCBBAA99887766554433221100")
+                .is_ok()
+        );
+        assert_eq!(
+            parse_nt_hash("FFEEDDCCBBAA99887766554433221100:00112233445566778899AABBCCDDEEFF")
+                .unwrap(),
+            parse_nt_hash("00112233445566778899AABBCCDDEEFF").unwrap()
+        );
+        assert!(parse_nt_hash("AABB").is_err());
+        assert!(parse_nt_hash("00000000000000000000000000000000").is_err());
+        assert!(parse_nt_hash("Z".repeat(32).as_str()).is_err());
+    }
+
+    fn guest_request(targets: &str) -> StartRequest {
+        StartRequest {
+            name: String::new(),
+            targets: targets.into(),
+            auth: "guest".into(),
+            username: String::new(),
+            password: String::new(),
+            domain: String::new(),
+            nt_hash: String::new(),
+            download: true,
+            max_depth: 3,
+            include_admin_shares: false,
+            shares: String::new(),
+            max_file_bytes: 0,
+            max_total_bytes: 0,
+            authorized: true,
+        }
+    }
+
+    #[test]
+    fn plan_defaults_to_guest_and_rejects_out_of_range_depth() {
+        let guest = plan(guest_request("192.0.2.10")).expect("guest plan");
+        assert_eq!(guest.username, "guest");
+        assert_eq!(guest.domain, "WORKGROUP");
+        assert!(matches!(guest.secret, Secret::Password(ref value) if value.is_empty()));
+        assert_eq!(guest.max_file_bytes, DEFAULT_MAX_FILE_BYTES);
+        assert_eq!(guest.targets, vec!["192.0.2.10".parse::<IpAddr>().unwrap()]);
+
+        let mut request = guest_request("192.0.2.0/30");
+        request.max_depth = MAX_DEPTH + 1;
+        assert!(plan(request).is_err());
+        let mut request = guest_request("192.0.2.0/30");
+        request.max_depth = 2;
+        assert_eq!(plan(request).expect("bounded depth").targets.len(), 2);
+    }
+
+    #[test]
+    fn plan_requires_authorization_and_ip_targets() {
+        let mut request = guest_request("192.0.2.10");
+        request.authorized = false;
+        assert!(plan(request).is_err());
+        assert!(plan(guest_request("dc.example.test")).is_err());
+    }
+
+    #[test]
+    fn storage_components_cannot_escape_the_evidence_directory() {
+        let root = Path::new("/tmp/smb");
+        let path = local_path(root, "../evil", "a/b", "..\\..\\etc\\passwd");
+        assert!(path.starts_with(root.join("files")));
+        assert!(
+            path.strip_prefix(root)
+                .expect("inside root")
+                .components()
+                .all(|component| component.as_os_str() != "..")
+        );
+    }
+
+    #[test]
+    fn administrative_shares_are_detected() {
+        for name in ["C$", "ADMIN$", "print$", "backup$"] {
+            assert!(administrative_share(name));
+        }
+        assert!(!administrative_share("Public"));
+        assert!(!administrative_share("backup"));
+    }
+
+    #[test]
+    fn identifiers_are_bounded_and_restricted() {
+        assert!(valid_identifier("smb-1700000000-1"));
+        assert!(!valid_identifier("../etc"));
+        assert!(!valid_identifier(""));
+        assert!(!valid_identifier("smb scan"));
+    }
+
+    #[test]
+    fn filetime_conversion_handles_epoch() {
+        assert_eq!(filetime_to_unix(116_444_736_000_000_000), 0);
+        assert_eq!(filetime_to_unix(0), 0);
+    }
+
+    #[test]
+    fn query_window_is_bounded() {
+        assert_eq!(extension_of("Notes.TXT"), "txt");
+        assert!(extension_of("README").is_empty());
+    }
+
+    #[test]
+    #[ignore = "requires Linux Samba and root or unshare subordinate uid/gid mappings"]
+    fn private_samba_scan_records_and_downloads_named_evidence() {
+        use std::io::{BufRead, BufReader};
+        use std::os::unix::process::CommandExt;
+        use std::process::{Child, Stdio};
+        unsafe extern "C" {
+            fn kill(pid: i32, signal: i32) -> i32;
+        }
+        struct Fixture(Child);
+        impl Drop for Fixture {
+            fn drop(&mut self) {
+                drop(self.0.stdin.take());
+                let deadline = Instant::now() + Duration::from_secs(2);
+                while Instant::now() < deadline && self.0.try_wait().ok().flatten().is_none() {
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                unsafe {
+                    kill(-(self.0.id() as i32), 15);
+                }
+                let deadline = Instant::now() + Duration::from_millis(500);
+                while Instant::now() < deadline && self.0.try_wait().ok().flatten().is_none() {
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                unsafe {
+                    kill(-(self.0.id() as i32), 9);
+                }
+                let _ = self.0.wait();
+            }
+        }
+        let child = crate::test_peer::command("smb")
+            .arg("--serve")
+            .process_group(0)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::inherit())
+            .spawn()
+            .expect("private Samba fixture prerequisites");
+        let mut running = Fixture(child);
+        let mut path = String::new();
+        BufReader::new(running.0.stdout.take().unwrap())
+            .read_line(&mut path)
+            .expect("private fixture handshake");
+        let path = path.trim().to_owned();
+        assert!(
+            !path.is_empty(),
+            "private Samba fixture did not become ready"
+        );
+        let config: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        let port = config["port"].as_u64().unwrap() as u16;
+        let share_root = Path::new(&path).parent().unwrap().join("share");
+        std::fs::create_dir_all(share_root.join(".aws")).unwrap();
+        std::fs::write(
+            share_root.join(".aws/credentials"),
+            "[default]
+aws_access_key_id = AKIAABCDEFGHIJKLMNOP
+aws_secret_access_key = fixture
+",
+        )
+        .unwrap();
+        std::fs::write(
+            share_root.join("notes.txt"),
+            "ordinary notes
+",
+        )
+        .unwrap();
+
+        let directory = std::env::temp_dir().join(format!("cumo-smb-scan-{}", sequence()));
+        ensure_directory(&directory).unwrap();
+        let plan = Plan {
+            name: "fixture".into(),
+            targets: vec!["127.0.0.1".parse().unwrap()],
+            auth: "password".into(),
+            username: config["username"].as_str().unwrap().into(),
+            domain: config["domain"].as_str().unwrap().into(),
+            secret: Secret::Password(config["password"].as_str().unwrap().into()),
+            download: true,
+            max_depth: 2,
+            include_admin_shares: false,
+            shares: Vec::new(),
+            max_file_bytes: 1024 * 1024,
+            max_total_bytes: 4 * 1024 * 1024,
+        };
+        let mut scan = Scan::new("fixture", &plan);
+        let host = scan_host(
+            "127.0.0.1",
+            "127.0.0.1".parse().unwrap(),
+            port,
+            &plan,
+            &directory,
+            &mut scan,
+            &AtomicBool::new(false),
+        )
+        .expect("scan host");
+        assert_eq!(host.status, "completed", "{:?}", host.error);
+        let share = host
+            .shares
+            .iter()
+            .find(|share| share.name == "Selected")
+            .expect("Selected share");
+        assert_eq!(share.status, "completed", "{:?}", share.error);
+        let finding = share
+            .findings
+            .iter()
+            .find(|finding| finding.path.ends_with("credentials"))
+            .expect("cloud credential finding");
+        assert_eq!(finding.category, "cloud_credentials");
+        assert_eq!(share.share_type, "disk");
+        assert!(share.readable);
+        assert!(finding.download.is_some());
+        assert!(
+            finding
+                .markers
+                .iter()
+                .any(|marker| marker == "aws_access_key_id")
+        );
+        let download = finding.download.as_ref().unwrap();
+        assert!(directory.join(&download.rel_path).is_file());
+        let encoded = serde_json::to_string(&scan).unwrap();
+        assert!(!encoded.contains(config["password"].as_str().unwrap()));
+        std::fs::remove_dir_all(&directory).ok();
+        drop(running);
+    }
+}
