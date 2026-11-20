@@ -243,6 +243,28 @@ never presented as exhaustive.
 
 Polling is limited to the SMB view; the rest of the interface is unaffected.
 
+### Resume
+
+A scan that stopped early (cancelled, interrupted by a restart, or failed) can
+continue without redoing finished work:
+
+- `POST /api/smb-scan/resume` takes the scan id plus the secret.
+- Every configuration input — targets, shares, depth, filters, categories,
+  custom terms, exclusions, severity floor, download policy, byte limits and the
+  account — is rebuilt from the stored record, never from the request. A
+  `config_fingerprint` over that non-secret configuration is stored with the
+  scan and re-checked before resuming, so a drifted or hand-edited record is
+  refused instead of producing a report that mixes two different scopes.
+- Only targets without a recorded result are revisited; the original target
+  order is preserved. When every target already has a result the request is
+  rejected rather than starting an empty run.
+- `retry_recorded: true` clears the recorded hosts and re-scans everything, for
+  example after a network or account fix.
+- Passwords and NT hashes are never stored, so they must be supplied again.
+  A guest scan needs no secret.
+- `resumed_at` records each resume attempt, and the original `started_at` is
+  kept so elapsed time stays honest.
+
 ### Retention
 
 `Prune evidence` removes old scans together with their downloaded files. It
@@ -264,6 +286,7 @@ never touches a running scan.
 | POST | `/api/smb-scan/cancel` | Request cancellation |
 | POST | `/api/smb-scan/delete` | Delete a finished scan and its evidence |
 | POST | `/api/smb-scan/prune` | Remove scans beyond the retention bounds (`dry_run` previews) |
+| POST | `/api/smb-scan/resume` | Continue a stopped scan (`id`, secret, optional `retry_recorded`) |
 | GET | `/api/smb-scan/report.html?id=<id>` | standalone HTML report document |
 | GET | `/api/smb-scan/report.sarif?id=<id>` | SARIF 2.1.0 document |
 | POST | `/api/smb-scan/compare` | diff two finished scans |

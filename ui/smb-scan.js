@@ -393,6 +393,7 @@ function smbScanRuns() {
      <td><div class="actions">
       ${button('smb-scan-open', smbScanText('Open', 'Aç'), 'arrow', false, `data-id="${attr(scan.id)}"`)}
       ${['queued', 'running'].includes(scan.status) ? button('smb-scan-cancel', smbScanText('Cancel', 'İptal'), 'scan-stop', false, `data-id="${attr(scan.id)}"`) : ''}
+      ${scan.resumable ? button('smb-scan-resume', smbScanText('Resume', 'Sürdür'), 'scan-start', false, `data-id="${attr(scan.id)}"`) : ''}
       ${['queued', 'running', 'cancelling'].includes(scan.status) ? '' : button('smb-scan-delete', smbScanText('Delete', 'Sil'), 'trash', false, `data-id="${attr(scan.id)}"`)}
      </div></td>
     </tr>`;
@@ -611,7 +612,41 @@ function smbScanPruneDialog() {
   );
 }
 
-async function smbScanCompareDialog() {
+/// Resume needs the secret again because it is never stored with the scan.
+function smbScanResumeDialog(id) {
+  const scan = smbScanList.find(entry => entry.id === id);
+  if (!scan) return;
+  const remaining = Math.max(0, Number(scan.targets || 0) - Number(scan.totals?.hosts || 0));
+  const secretField =
+    scan.auth === 'password'
+      ? `<div class="field"><label for="smb-resume-password">${smbScanText('Password', 'Parola')}</label><input id="smb-resume-password" name="password" type="password" autocomplete="new-password" maxlength="4096" required></div>`
+      : scan.auth === 'hash'
+        ? `<div class="field"><label for="smb-resume-hash">${smbScanText('NT hash', 'NT hash')}</label><input id="smb-resume-hash" name="nt_hash" autocomplete="off" maxlength="65" spellcheck="false" placeholder="NTHASH or LMHASH:NTHASH" required></div>`
+        : '';
+  showDialog(
+    dialogHeader(
+      smbScanText('Resume SMB scan', 'SMB taramasını sürdür'),
+      smbScanText(
+        'Only targets without a recorded result are visited again. Scope, filters, limits and the account are taken from the stored scan; credentials are never stored, so they must be supplied again.',
+        'Yalnızca sonucu kayıtlı olmayan hedefler yeniden ziyaret edilir. Kapsam, filtreler, limitler ve hesap kayıtlı taramadan alınır; kimlik bilgileri saklanmadığı için yeniden girilmelidir.'
+      )
+    ) +
+      `<form id="smb-scan-resume-form"><div class="dialog-body">
+       <dl class="web-scan-facts">
+        <div><dt>${smbScanText('Scan', 'Tarama')}</dt><dd>${esc(scan.name)}</dd></div>
+        <div><dt>${smbScanText('Account', 'Hesap')}</dt><dd class="mono">${esc(scan.auth)} · ${esc(scan.username || 'guest')}</dd></div>
+        <div><dt>${smbScanText('Targets left', 'Kalan hedef')}</dt><dd>${esc(remaining)} / ${esc(Number(scan.targets || 0))}</dd></div>
+       </dl>
+       ${secretField}
+       <p class="error-inline" id="smb-resume-status" role="alert" aria-live="polite"></p>
+      </div><div class="dialog-footer">
+        <button class="button" type="button" data-action="close">${smbScanText('Cancel', 'Vazgeç')}</button>
+        <button class="button primary" type="button" data-action="smb-scan-resume-confirm" data-id="${attr(scan.id)}">${icon('scan-start')}${smbScanText('Resume scan', 'Taramayı sürdür')}</button>
+      </div></form>`
+  );
+}
+
+function smbScanCompareDialog() {
   const options = smbScanList
     .filter(scan => !['queued', 'running', 'cancelling'].includes(scan.status))
     .map(scan => `<option value="${attr(scan.id)}">${esc(scan.name)} · ${esc(scan.id)}</option>`)
@@ -800,6 +835,43 @@ function smbScanAction(element) {
   }
   if (action === 'smb-scan-compare') {
     smbScanCompareDialog();
+    return true;
+  }
+  if (action === 'smb-scan-resume') {
+    smbScanResumeDialog(element.dataset.id);
+    return true;
+  }
+  if (action === 'smb-scan-resume-confirm') {
+    const id = element.dataset.id;
+    const form = document.getElementById('smb-scan-resume-form');
+    if (!id || !form) return true;
+    element.disabled = true;
+    const request = { id, retry_recorded: false };
+    if (form.elements.nt_hash) request.nt_hash = form.elements.nt_hash.value.trim();
+    if (form.elements.password) request.password = form.elements.password.value;
+    api('/api/smb-scan/resume', request)
+      .then(result => {
+        dialog.close();
+        smbScanSelected = id;
+        smbScanOffset = 0;
+        smbScanDetail = null;
+        smbScanQuery = null;
+        toast(
+          smbScanText(
+            `Resumed: ${result.remaining} target(s) left`,
+            `Sürdürüldü: ${result.remaining} hedef kaldı`
+          )
+        );
+        return smbScanRefresh(true);
+      })
+      .catch(error => {
+        const status = form.querySelector('#smb-resume-status');
+        if (status) status.textContent = error.message;
+        else toast(error.message);
+      })
+      .finally(() => {
+        if (element.isConnected) element.disabled = false;
+      });
     return true;
   }
   if (action === 'smb-scan-download') {

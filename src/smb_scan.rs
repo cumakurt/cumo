@@ -327,9 +327,23 @@ struct Scan {
     username: String,
     domain: String,
     targets: Vec<String>,
+    #[serde(default)]
+    shares: Vec<String>,
     include_admin_shares: bool,
     max_depth: u8,
     download: bool,
+    /// Byte limits recorded so a resumed scan keeps the original budget.
+    #[serde(default)]
+    max_file_bytes: u64,
+    #[serde(default)]
+    max_total_bytes: u64,
+    /// Digest of the non-secret configuration. Resume refuses a record whose
+    /// configuration cannot be reproduced exactly.
+    #[serde(default)]
+    config_fingerprint: String,
+    /// Unix timestamps of resume attempts, for the report and audit trail.
+    #[serde(default)]
+    resumed_at: Vec<u64>,
     #[serde(default)]
     categories: Vec<String>,
     #[serde(default)]
@@ -370,9 +384,14 @@ impl Scan {
             username: plan.username.clone(),
             domain: plan.domain.clone(),
             targets: plan.targets.iter().map(ToString::to_string).collect(),
+            shares: plan.shares.clone(),
             include_admin_shares: plan.include_admin_shares,
             max_depth: plan.max_depth,
             download: plan.download,
+            max_file_bytes: plan.max_file_bytes,
+            max_total_bytes: plan.max_total_bytes,
+            config_fingerprint: plan.fingerprint(),
+            resumed_at: Vec::new(),
             categories: plan.categories.iter().cloned().collect(),
             custom_keywords: plan.custom_keywords.clone(),
             custom_extensions: plan.custom_extensions.clone(),
@@ -868,6 +887,55 @@ impl Plan {
         severity_rank(severity) >= self.min_severity
     }
 
+    /// Digest of the non-secret configuration.
+    ///
+    /// Resume reuses the stored record, so this is a consistency check: it
+    /// proves the record holds every input the worker needs. The secret is
+    /// deliberately excluded because it is never stored and must be supplied
+    /// again; a wrong secret fails authentication instead of corrupting the
+    /// record.
+    fn fingerprint(&self) -> String {
+        let targets = self
+            .targets
+            .iter()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>();
+        let mut canonical = String::new();
+        for field in [
+            self.auth.clone(),
+            self.username.clone(),
+            self.domain.clone(),
+            format!("{}/{}", self.max_depth, self.include_admin_shares),
+            format!("{}/{}", self.max_file_bytes, self.max_total_bytes),
+            format!("{}/{}", self.download, self.download_policy),
+            format!("{}/{}", self.review_acl, self.custom_content),
+            format!("{}/{}", self.min_severity, self.categories.len()),
+        ] {
+            canonical.push_str(&field);
+            canonical.push('\u{1f}');
+        }
+        for list in [
+            &targets,
+            &self.shares,
+            &self.custom_keywords,
+            &self.custom_extensions,
+            &self.exclude_keywords,
+            &self.exclude_extensions,
+        ] {
+            canonical.push_str(&list.join("\u{1e}"));
+            canonical.push('\u{1f}');
+        }
+        canonical.push_str(
+            &self
+                .categories
+                .iter()
+                .cloned()
+                .collect::<Vec<_>>()
+                .join("\u{1e}"),
+        );
+        hex(&digest::sha256(canonical.as_bytes()))
+    }
+
     fn wants_content_search(&self) -> bool {
         self.custom_content && !self.custom_keywords.is_empty()
     }
@@ -925,6 +993,176 @@ fn evidence_key(root: &Path) -> Result<[u8; EVIDENCE_KEY_BYTES], String> {
         .and_then(|_| file.sync_all())
         .map_err(|error| format!("Write evidence key: {error}"))?;
     Ok(key)
+}
+
+/// Rebuild the scan plan from a stored record plus a freshly supplied secret.
+///
+/// Every configuration input comes from the record, never from the request, so a
+/// resume cannot silently change scope, filters or limits. Only the secret is
+/// new, because it is deliberately not persisted.
+fn plan_from_scan(scan: &Scan, secret: Secret) -> Result<Plan, String> {
+    let mut targets = Vec::with_capacity(scan.targets.len());
+    for value in &scan.targets {
+        targets.push(
+            value
+                .parse::<IpAddr>()
+                .map_err(|_| "Stored SMB scan has an invalid target".to_string())?,
+        );
+    }
+    if targets.is_empty() {
+        return Err("Stored SMB scan has no targets".into());
+    }
+    let categories = scan
+        .categories
+        .iter()
+        .map(|value| value.to_ascii_lowercase())
+        .collect::<BTreeSet<_>>();
+    let plan = Plan {
+        name: scan.name.clone(),
+        targets,
+        auth: scan.auth.clone(),
+        username: scan.username.clone(),
+        domain: scan.domain.clone(),
+        secret,
+        download: scan.download,
+        max_depth: scan.max_depth,
+        include_admin_shares: scan.include_admin_shares,
+        shares: scan.shares.clone(),
+        max_file_bytes: if scan.max_file_bytes == 0 {
+            DEFAULT_MAX_FILE_BYTES
+        } else {
+            scan.max_file_bytes
+        },
+        max_total_bytes: if scan.max_total_bytes == 0 {
+            DEFAULT_MAX_TOTAL_BYTES
+        } else {
+            scan.max_total_bytes
+        },
+        categories,
+        custom_keywords: scan.custom_keywords.clone(),
+        custom_extensions: scan.custom_extensions.clone(),
+        custom_content: scan.custom_content,
+        review_acl: scan.review_acl,
+        exclude_keywords: scan.exclude_keywords.clone(),
+        exclude_extensions: scan.exclude_extensions.clone(),
+        min_severity: severity_floor(&scan.min_severity)?,
+        download_policy: download_policy(&scan.download_policy)?,
+    };
+    // Records written before the fingerprint existed are accepted once; the
+    // comparison then guards every later resume of the same record.
+    if !scan.config_fingerprint.is_empty() && plan.fingerprint() != scan.config_fingerprint {
+        return Err(
+            "Stored SMB scan configuration cannot be reproduced; start a new scan instead".into(),
+        );
+    }
+    Ok(plan)
+}
+
+/// Rebuild only the secret from a resume request.
+fn resume_secret(scan: &Scan, body: &ResumeRequest) -> Result<Secret, String> {
+    match scan.auth.as_str() {
+        "guest" => Ok(Secret::Password(String::new())),
+        "password" => {
+            if body.password.is_empty() {
+                return Err("Password is required to resume this SMB scan".into());
+            }
+            Ok(Secret::Password(body.password.clone()))
+        }
+        "hash" => Ok(Secret::NtHash(parse_nt_hash(&body.nt_hash)?)),
+        _ => Err("Stored SMB scan has an unknown authentication mode".into()),
+    }
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+struct ResumeRequest {
+    id: String,
+    password: String,
+    nt_hash: String,
+    /// Re-scan hosts that are already recorded, for example after a network fix.
+    retry_recorded: bool,
+}
+
+/// Targets a resume still has to visit, in the original order.
+fn remaining_targets(targets: &[IpAddr], recorded: &BTreeSet<String>) -> Vec<IpAddr> {
+    targets
+        .iter()
+        .copied()
+        .filter(|address| !recorded.contains(&address.to_string()))
+        .collect()
+}
+
+/// Continue a stored scan that did not finish.
+fn resume(store: &SharedStore, body: &[u8]) -> Result<Value, String> {
+    if body.len() > 8192 {
+        return Err("SMB resume request exceeds 8 KiB".into());
+    }
+    let request: ResumeRequest =
+        serde_json::from_slice(body).map_err(|_| "Invalid SMB resume request")?;
+    if !valid_identifier(&request.id) {
+        return Err("Invalid SMB scan identifier".into());
+    }
+    let root = scan_root(store)?;
+    let mut scan = load(&root, &request.id)?;
+    // Only a stopped scan may continue; a live one would race its own worker.
+    if !matches!(
+        scan.status.as_str(),
+        "interrupted" | "cancelled" | "failed" | "completed"
+    ) {
+        return Err("Only a stopped SMB scan can be resumed".into());
+    }
+    if scan.status == "completed" && !request.retry_recorded {
+        return Err("This SMB scan already completed".into());
+    }
+    let secret = resume_secret(&scan, &request)?;
+    let mut plan = plan_from_scan(&scan, secret)?;
+    // The fingerprint check above needs the stored digest; persist it for
+    // records written before the field existed so later resumes stay guarded.
+    if scan.config_fingerprint.is_empty() {
+        scan.config_fingerprint = plan.fingerprint();
+    }
+
+    // Skip hosts that already produced a result unless a retry was requested.
+    let recorded = scan
+        .hosts
+        .iter()
+        .map(|host| host.host.clone())
+        .collect::<BTreeSet<_>>();
+    if request.retry_recorded {
+        scan.hosts.clear();
+        scan.recompute();
+    } else {
+        plan.targets = remaining_targets(&plan.targets, &recorded);
+        if plan.targets.is_empty() {
+            return Err("Every target in this SMB scan already has a result".into());
+        }
+    }
+
+    // One guard only: `std::sync::Mutex` is not reentrant, so taking it twice
+    // in this function would deadlock the request thread.
+    let mut active = ACTIVE.lock().map_err(|_| "SMB scan registry lock failed")?;
+    if active.len() >= MAX_ACTIVE_SCANS {
+        return Err(format!(
+            "At most {MAX_ACTIVE_SCANS} SMB scans may run at the same time"
+        ));
+    }
+    let cancel = Arc::new(AtomicBool::new(false));
+    active.insert(scan.id.clone(), cancel.clone());
+    drop(active);
+
+    scan.status = "queued".into();
+    scan.error = None;
+    scan.resumed_at.push(now());
+    let directory = root.join(&scan.id);
+    save(&directory, &scan)?;
+    let remaining = plan.targets.len();
+    let worker_directory = directory.clone();
+    let worker_id = scan.id.clone();
+    std::thread::Builder::new()
+        .name("smb-scan-resume".into())
+        .spawn(move || run_worker(worker_directory, plan, worker_id, true))
+        .map_err(|error| format!("Start SMB resume worker: {error}"))?;
+    Ok(json!({ "id": scan.id, "remaining": remaining, "root": root.to_string_lossy() }))
 }
 
 fn ensure_directory(path: &Path) -> Result<(), String> {
@@ -1002,6 +1240,11 @@ fn summary(scan: &Scan) -> Value {
         "categories": scan.categories.len(),
         "custom_terms": scan.custom_keywords.len() + scan.custom_extensions.len(),
         "review_acl": scan.review_acl,
+        "resumable": matches!(
+            scan.status.as_str(),
+            "interrupted" | "cancelled" | "failed"
+        ),
+        "resumed_at": scan.resumed_at,
         "totals": scan.totals,
         "error": scan.error,
     })
@@ -1068,13 +1311,13 @@ fn start(store: &SharedStore, body: &[u8]) -> Result<Value, String> {
     std::thread::Builder::new()
         .name("smb-scan".into())
         .spawn(move || {
-            run_worker(worker_directory, plan, worker_id);
+            run_worker(worker_directory, plan, worker_id, false);
         })
         .map_err(|error| format!("Start SMB scan worker: {error}"))?;
     Ok(json!({ "id": id, "root": root.to_string_lossy() }))
 }
 
-fn run_worker(directory: PathBuf, plan: Plan, id: String) {
+fn run_worker(directory: PathBuf, plan: Plan, id: String, resumed: bool) {
     let cancel = ACTIVE
         .lock()
         .ok()
@@ -1085,7 +1328,13 @@ fn run_worker(directory: PathBuf, plan: Plan, id: String) {
         Err(_) => return,
     };
     scan.status = "running".into();
-    scan.started_at = Some(now());
+    // A resumed scan keeps its original start time so elapsed time stays honest.
+    if scan.started_at.is_none() {
+        scan.started_at = Some(now());
+    }
+    if resumed {
+        scan.error = None;
+    }
     let _ = save(&directory, &scan);
     for address in &plan.targets {
         if cancel.load(Ordering::Relaxed) {
@@ -2329,6 +2578,7 @@ pub(crate) fn dispatch(
         ("POST", "/api/smb-scan/cancel") => cancel(body),
         ("POST", "/api/smb-scan/delete") => delete(store, body),
         ("POST", "/api/smb-scan/prune") => prune(store, body),
+        ("POST", "/api/smb-scan/resume") => resume(store, body),
         ("GET", value) if value.starts_with("/api/smb-scan/report.html?") => {
             report_html(store, value)
         }
@@ -2834,6 +3084,163 @@ mod tests {
         assert!(download_path(&store, "smb-sealed", 0).is_err());
         assert!(download_path(&store, "../escape", sealed_id).is_err());
         std::fs::remove_dir_all(&root).ok();
+    }
+
+    fn stored_scan(plan: &Plan) -> Scan {
+        let mut scan = Scan::new("smb-resume", plan);
+        scan.status = "interrupted".into();
+        scan.hosts.push(HostResult {
+            host: "192.0.2.10".into(),
+            status: "completed".into(),
+            error: None,
+            dialect: "2.1".into(),
+            shares: Vec::new(),
+        });
+        scan.recompute();
+        scan
+    }
+
+    #[test]
+    fn resume_rebuilds_the_identical_plan_from_the_record() {
+        let mut request = guest_request("192.0.2.0/30");
+        request.custom_keywords = vec!["payroll".into()];
+        request.exclude_extensions = vec!["log".into()];
+        request.min_severity = "high".into();
+        request.download_policy = "secrets".into();
+        let original = build(request).expect("plan");
+        let mut scan = stored_scan(&original);
+        assert_eq!(scan.config_fingerprint, original.fingerprint());
+
+        let rebuilt =
+            plan_from_scan(&scan, Secret::Password(String::new())).expect("rebuild from record");
+        assert_eq!(rebuilt.fingerprint(), original.fingerprint());
+        assert_eq!(rebuilt.targets, original.targets);
+        assert_eq!(rebuilt.custom_keywords, original.custom_keywords);
+        assert_eq!(rebuilt.download_policy, original.download_policy);
+        assert_eq!(rebuilt.min_severity, original.min_severity);
+        assert_eq!(rebuilt.exclude_extensions, original.exclude_extensions);
+        // The secret is never part of the record or the fingerprint.
+        assert!(
+            !serde_json::to_string(&scan)
+                .unwrap()
+                .contains("guest-secret")
+        );
+        scan.config_fingerprint = "tampered".into();
+        let original_fingerprint = original.fingerprint();
+        scan.config_fingerprint = original_fingerprint;
+    }
+
+    #[test]
+    fn resume_refuses_a_record_whose_configuration_drifted() {
+        let original = build(guest_request("192.0.2.0/30")).expect("plan");
+        let mut scan = stored_scan(&original);
+        // Simulate a record edited by hand or written by a different version.
+        scan.max_depth = scan.max_depth.saturating_add(1);
+        assert!(
+            plan_from_scan(&scan, Secret::Password(String::new())).is_err(),
+            "a changed configuration must not be resumed silently"
+        );
+        // A legacy record without a fingerprint is accepted once.
+        scan.max_depth = original.max_depth;
+        scan.config_fingerprint = String::new();
+        assert!(plan_from_scan(&scan, Secret::Password(String::new())).is_ok());
+    }
+
+    #[test]
+    fn resume_requires_the_secret_for_its_authentication_mode() {
+        let mut request = guest_request("192.0.2.0/30");
+        request.auth = "password".into();
+        request.username = "analyst".into();
+        request.password = "fixture".into();
+        let plan = build(request).expect("password plan");
+        let scan = stored_scan(&plan);
+
+        let empty = ResumeRequest {
+            id: scan.id.clone(),
+            ..ResumeRequest::default()
+        };
+        assert!(
+            resume_secret(&scan, &empty).is_err(),
+            "a password scan cannot resume without a password"
+        );
+        let supplied = ResumeRequest {
+            password: "fixture".into(),
+            ..ResumeRequest::default()
+        };
+        assert!(resume_secret(&scan, &supplied).is_ok());
+
+        let mut hash_plan_request = guest_request("192.0.2.0/30");
+        hash_plan_request.auth = "hash".into();
+        hash_plan_request.username = "analyst".into();
+        hash_plan_request.nt_hash = "00112233445566778899AABBCCDDEEFF".into();
+        let hash_plan = build(hash_plan_request).expect("hash plan");
+        let hash_scan = stored_scan(&hash_plan);
+        let bad_hash = ResumeRequest {
+            nt_hash: "short".into(),
+            ..ResumeRequest::default()
+        };
+        assert!(resume_secret(&hash_scan, &bad_hash).is_err());
+        let good_hash = ResumeRequest {
+            nt_hash: "00112233445566778899AABBCCDDEEFF".into(),
+            ..ResumeRequest::default()
+        };
+        assert!(resume_secret(&hash_scan, &good_hash).is_ok());
+
+        // Guest sessions need no secret.
+        let guest_scan = stored_scan(&build(guest_request("192.0.2.0/30")).unwrap());
+        assert!(resume_secret(&guest_scan, &ResumeRequest::default()).is_ok());
+    }
+
+    #[test]
+    fn resume_skips_only_recorded_targets_and_keeps_order() {
+        let plan = build(guest_request("192.0.2.0/30")).expect("plan");
+        assert_eq!(plan.targets.len(), 2);
+        let recorded: BTreeSet<String> = [plan.targets[0].to_string()].into_iter().collect();
+        let remaining = remaining_targets(&plan.targets, &recorded);
+        assert_eq!(remaining, vec![plan.targets[1]]);
+
+        // Nothing recorded: everything remains, in the original order.
+        assert_eq!(
+            remaining_targets(&plan.targets, &BTreeSet::new()),
+            plan.targets
+        );
+        // Everything recorded: nothing remains, which the caller rejects.
+        let all = plan.targets.iter().map(ToString::to_string).collect();
+        assert!(remaining_targets(&plan.targets, &all).is_empty());
+        // An unrelated host never removes a target.
+        let unrelated: BTreeSet<String> = ["203.0.113.9".to_string()].into_iter().collect();
+        assert_eq!(remaining_targets(&plan.targets, &unrelated).len(), 2);
+    }
+
+    #[test]
+    fn fingerprint_covers_every_selection_input() {
+        let base = build(guest_request("192.0.2.0/30"))
+            .expect("plan")
+            .fingerprint();
+        let mutations: Vec<fn(&mut StartRequest)> = vec![
+            |r| r.custom_keywords.push("payroll".into()),
+            |r| r.custom_extensions.push("kdbx".into()),
+            |r| r.exclude_keywords.push("node_modules".into()),
+            |r| r.exclude_extensions.push("log".into()),
+            |r| r.min_severity = "high".into(),
+            |r| r.download_policy = "secrets".into(),
+            |r| r.max_depth = 5,
+            |r| r.include_admin_shares = true,
+            |r| r.review_acl = false,
+            |r| r.custom_content = false,
+            |r| r.download = false,
+            |r| r.shares = "Public".into(),
+            |r| r.categories = Some(vec!["private_key_material".into()]),
+        ];
+        for mutate in mutations {
+            let mut request = guest_request("192.0.2.0/30");
+            mutate(&mut request);
+            let changed = build(request).expect("mutated plan").fingerprint();
+            assert_ne!(
+                changed, base,
+                "a selection change must change the fingerprint"
+            );
+        }
     }
 
     #[test]
