@@ -154,7 +154,8 @@ never presented as exhaustive.
   extension.
 - Aggregations by severity, category, host, share and extension.
 - Per-host and per-share detail with paths, sizes, categories and markers.
-- JSON and CSV export of the stored scan.
+- Standalone HTML report, deterministic SARIF 2.1.0 export and cross-scan
+  comparison, in addition to JSON and CSV.
 - Evidence download per finding, including SHA-256 of the stored bytes.
 
 Polling is limited to the SMB view; the rest of the interface is unaffected.
@@ -180,11 +181,33 @@ never touches a running scan.
 | POST | `/api/smb-scan/cancel` | Request cancellation |
 | POST | `/api/smb-scan/delete` | Delete a finished scan and its evidence |
 | POST | `/api/smb-scan/prune` | Remove scans beyond the retention bounds (`dry_run` previews) |
+| GET | `/api/smb-scan/report.html?id=<id>` | standalone HTML report document |
+| GET | `/api/smb-scan/report.sarif?id=<id>` | SARIF 2.1.0 document |
+| POST | `/api/smb-scan/compare` | diff two finished scans |
 | GET | `/smb-files/<scan-id>/<finding-id>` | Download stored evidence |
 
 `POST` requests require the local session token and `Content-Type:
 application/json`. Scan identifiers are restricted to ASCII alphanumerics and
 hyphens; evidence paths are resolved only inside that scan's `files` directory.
+
+## Reports and comparison
+
+The HTML report is one self-contained document with no external assets and a
+`default-src 'none'` policy. It states the authentication mode, account, totals,
+per-host status, per-share rights and DACL status, access findings and sensitive
+file findings with their SHA-256 digests. Absent findings are worded as
+"nothing was observed", never as "safe".
+
+SARIF 2.1.0 output is derived only from the stored record, so repeated exports
+of one scan are byte-identical. Access findings keep their own rule identifiers
+(`smb-acl-*`, `smb-share-*`); file findings use `smb-file-<category>`.
+
+Comparison matches files by host, share and path (case-insensitive) rather than
+by internal id, and access findings by their rule id. A missing file is reported
+as **removed** only when both scans finished without truncation, used the same
+authentication mode and account, and used the same directory depth; otherwise
+the difference is reported as a coverage gap with explicit notes. That prevents
+the most dangerous comparison error: calling an unvisited file "deleted".
 
 ## Safety notes
 

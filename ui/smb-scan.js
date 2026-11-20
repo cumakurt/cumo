@@ -353,6 +353,9 @@ function smbScanResults() {
   ].map(([label, value]) => `<div class="stat"><span class="stat-top">${esc(label)}</span><strong>${esc(typeof value === 'number' ? value.toLocaleString() : value)}</strong></div>`).join('');
   return `<section class="panel space-top"><div class="panel-header"><h2>${esc(scan.name)}</h2>
    <div class="actions">${badge(scan.status)}
+    ${button('smb-scan-report', smbScanText('HTML report', 'HTML rapor'), 'reports')}
+    ${button('smb-scan-sarif', smbScanText('SARIF', 'SARIF'), 'download')}
+    ${button('smb-scan-compare', smbScanText('Compare', 'Karşılaştır'), 'compare')}
     ${button('smb-scan-json', smbScanText('Export JSON', 'JSON indir'), 'download')}
     ${button('smb-scan-csv', smbScanText('Export CSV', 'CSV indir'), 'download')}
     ${button('smb-scan-close', smbScanText('Close', 'Kapat'), 'close')}</div></div>
@@ -447,6 +450,29 @@ function smbScanHosts(scan) {
   </details>`;
 }
 
+function smbScanComparisonTable(title, rows) {
+  if (!rows || !rows.length) return '';
+  return `<h3>${esc(title)} · ${rows.length}</h3>${table(
+    [smbScanText('Host', 'Sunucu'), smbScanText('Share', 'Paylaşım'), smbScanText('Path', 'Yol'), smbScanText('Severity', 'Önem')],
+    rows.slice(0, 200).map(row => `<tr><td class="mono">${esc(row.host)}</td><td class="mono">${esc(row.share)}</td><td class="mono">${esc(row.path)}</td><td>${badge(row.severity)}</td></tr>`),
+    'analysis-record-table'
+  )}${rows.length > 200 ? `<p class="muted">${esc(smbScanText('Showing the first 200 differences.', 'İlk 200 fark gösteriliyor.'))}</p>` : ''}`;
+}
+
+function smbScanComparisonHtml(result) {
+  const total = ['added', 'removed', 'changed', 'added_access', 'removed_access']
+    .reduce((sum, key) => sum + (result[key] || []).length, 0);
+  const notes = (result.notes || []).map(note => `<li>${esc(note)}</li>`).join('');
+  return `<p class="muted">${esc(result.baseline_id)} → ${esc(result.current_id)} · ${total} ${smbScanText('differences', 'fark')}${result.incomplete ? ' · ' + smbScanText('incomplete coverage', 'kapsam eksik') : ''}</p>
+   ${notes ? `<div class="notice"><span><ul>${notes}</ul></span></div>` : ''}
+   ${total === 0 ? `<p class="muted">${smbScanText('No difference was observed between these scans.', 'Bu taramalar arasında fark gözlenmedi.')}</p>` : ''}
+   ${smbScanComparisonTable(smbScanText('New files', 'Yeni dosyalar'), result.added)}
+   ${smbScanComparisonTable(smbScanText('Missing files', 'Eksik dosyalar'), result.removed)}
+   ${smbScanComparisonTable(smbScanText('Changed files', 'Değişen dosyalar'), result.changed)}
+   ${smbScanComparisonTable(smbScanText('New access findings', 'Yeni erişim bulguları'), result.added_access)}
+   ${smbScanComparisonTable(smbScanText('Resolved access findings', 'Giderilen erişim bulguları'), result.removed_access)}`;
+}
+
 function smbScanShareAccess(share) {
   const findings = share.access_findings || [];
   const rights = (share.rights || []).map(esc).join(', ') || '—';
@@ -503,6 +529,34 @@ function smbScanPruneDialog() {
       </div><div class="dialog-footer">
         <button class="button" type="button" data-action="close">${smbScanText('Cancel', 'Vazgeç')}</button>
         <button class="button primary" type="submit">${smbScanText('Preview removal', 'Silinecekleri önizle')}</button>
+      </div></form>`
+  );
+}
+
+async function smbScanCompareDialog() {
+  const options = smbScanList
+    .filter(scan => !['queued', 'running', 'cancelling'].includes(scan.status))
+    .map(scan => `<option value="${attr(scan.id)}">${esc(scan.name)} · ${esc(scan.id)}</option>`)
+    .join('');
+  if (!options) {
+    toast(smbScanText('Two finished scans are required.', 'İki tamamlanmış tarama gerekir.'));
+    return;
+  }
+  showDialog(
+    dialogHeader(
+      smbScanText('Compare SMB scans', 'SMB taramalarını karşılaştır'),
+      smbScanText(
+        'Differences are reported by host, share and path. Missing files are only called removed when both scans are complete and used the same account and depth.',
+        'Farklar sunucu, paylaşım ve yol bazında raporlanır. Eksik dosyalar yalnızca iki tarama da tamamlandığında ve aynı hesap/derinlik kullanıldığında silinmiş sayılır.'
+      )
+    ) +
+      `<form id="smb-scan-compare-form"><div class="dialog-body">
+       <div class="field"><label for="smb-compare-baseline">${smbScanText('Baseline scan', 'Temel tarama')}</label><select id="smb-compare-baseline" name="baseline_id">${options}</select></div>
+       <div class="field"><label for="smb-compare-current">${smbScanText('Current scan', 'Güncel tarama')}</label><select id="smb-compare-current" name="current_id">${options}</select></div>
+       <div id="smb-compare-result" aria-live="polite"></div>
+      </div><div class="dialog-footer">
+        <button class="button" type="button" data-action="close">${smbScanText('Close', 'Kapat')}</button>
+        <button class="button primary" type="submit">${smbScanText('Compare', 'Karşılaştır')}</button>
       </div></form>`
   );
 }
@@ -631,6 +685,26 @@ function smbScanAction(element) {
     smbScanSyncCategories();
     return true;
   }
+  if (action === 'smb-scan-report') {
+    const id = smbScanSelected;
+    if (!id) return true;
+    api('/api/smb-scan/report.html?id=' + encodeURIComponent(id))
+      .then(result => download('cumo-smb-report-' + id + '.html', 'text/html;charset=utf-8', result.document || ''))
+      .catch(error => toast(error.message));
+    return true;
+  }
+  if (action === 'smb-scan-sarif') {
+    const id = smbScanSelected;
+    if (!id) return true;
+    api('/api/smb-scan/report.sarif?id=' + encodeURIComponent(id))
+      .then(result => download('cumo-smb-report-' + id + '.sarif', 'application/json', JSON.stringify(result, null, 2)))
+      .catch(error => toast(error.message));
+    return true;
+  }
+  if (action === 'smb-scan-compare') {
+    smbScanCompareDialog();
+    return true;
+  }
   if (action === 'smb-scan-download') {
     smbScanDownload(element.dataset.id, element.dataset.name);
     return true;
@@ -698,6 +772,24 @@ document.addEventListener('change', event => {
 
 document.addEventListener('submit', async event => {
   const form = event.target;
+  if (form.id === 'smb-scan-compare-form') {
+    event.preventDefault();
+    const output = form.querySelector('#smb-compare-result');
+    const submit = form.querySelector('[type=submit]');
+    submit.disabled = true;
+    try {
+      const result = await api('/api/smb-scan/compare', {
+        baseline_id: form.elements.baseline_id.value,
+        current_id: form.elements.current_id.value,
+      });
+      output.innerHTML = smbScanComparisonHtml(result);
+    } catch (error) {
+      output.innerHTML = `<p class="error-inline">${esc(error.message)}</p>`;
+    } finally {
+      if (submit.isConnected) submit.disabled = false;
+    }
+    return;
+  }
   if (form.id === 'smb-scan-prune-form') {
     event.preventDefault();
     const output = form.querySelector('#smb-prune-preview');

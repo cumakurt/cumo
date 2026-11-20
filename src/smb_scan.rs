@@ -1776,6 +1776,206 @@ fn prune(store: &SharedStore, body: &[u8]) -> Result<Value, String> {
     }))
 }
 
+/// Read-only projection used by reports and comparison. It deliberately carries
+/// no credential material and no evidence payload.
+#[derive(Clone, serde::Serialize)]
+pub(crate) struct FindingSnapshot {
+    pub id: u64,
+    pub path: String,
+    pub name: String,
+    pub size: u64,
+    pub severity: String,
+    pub category: String,
+    pub markers: Vec<String>,
+    pub sha256: String,
+    pub downloaded: bool,
+}
+
+#[derive(Clone, serde::Serialize)]
+pub(crate) struct AccessFindingSnapshot {
+    pub id: String,
+    pub severity: String,
+    pub title: String,
+    pub evidence: String,
+}
+
+#[derive(Clone, serde::Serialize)]
+pub(crate) struct ShareSnapshot {
+    pub name: String,
+    pub status: String,
+    pub rights: Vec<String>,
+    pub acl_status: String,
+    pub maximal_access: u32,
+    pub files: usize,
+    pub truncated: bool,
+    pub findings: Vec<FindingSnapshot>,
+    pub access_findings: Vec<AccessFindingSnapshot>,
+}
+
+#[derive(Clone, serde::Serialize)]
+pub(crate) struct HostSnapshot {
+    pub host: String,
+    pub status: String,
+    pub error: Option<String>,
+    pub shares: Vec<ShareSnapshot>,
+}
+
+#[derive(Clone, serde::Serialize)]
+pub(crate) struct ScanSnapshot {
+    pub id: String,
+    pub name: String,
+    pub status: String,
+    pub created_at: u64,
+    pub auth: String,
+    pub username: String,
+    pub domain: Option<String>,
+    pub targets: usize,
+    pub max_depth: u8,
+    pub review_acl: bool,
+    pub truncated: bool,
+    pub totals_hosts: usize,
+    pub totals_shares: usize,
+    pub totals_files: usize,
+    pub totals_findings: usize,
+    pub totals_access_findings: usize,
+    pub hosts: Vec<HostSnapshot>,
+}
+
+impl Scan {
+    fn snapshot(&self) -> ScanSnapshot {
+        ScanSnapshot {
+            id: self.id.clone(),
+            name: self.name.clone(),
+            status: self.status.clone(),
+            created_at: self.created_at,
+            auth: self.auth.clone(),
+            username: self.username.clone(),
+            domain: (!self.domain.is_empty()).then(|| self.domain.clone()),
+            targets: self.targets.len(),
+            max_depth: self.max_depth,
+            review_acl: self.review_acl,
+            truncated: self.totals.truncated,
+            totals_hosts: self.totals.hosts,
+            totals_shares: self.totals.shares,
+            totals_files: self.totals.files,
+            totals_findings: self.totals.findings,
+            totals_access_findings: self.totals.access_findings,
+            hosts: self
+                .hosts
+                .iter()
+                .map(|host| HostSnapshot {
+                    host: host.host.clone(),
+                    status: host.status.clone(),
+                    error: host.error.clone(),
+                    shares: host
+                        .shares
+                        .iter()
+                        .map(|share| ShareSnapshot {
+                            name: share.name.clone(),
+                            status: share.status.clone(),
+                            rights: share.rights.clone(),
+                            acl_status: share.acl_status.clone(),
+                            maximal_access: share.maximal_access,
+                            files: share.files,
+                            truncated: share.truncated,
+                            findings: share
+                                .findings
+                                .iter()
+                                .map(|finding| FindingSnapshot {
+                                    id: finding.id,
+                                    path: finding.path.clone(),
+                                    name: finding.name.clone(),
+                                    size: finding.size,
+                                    severity: finding.severity.clone(),
+                                    category: finding.category.clone(),
+                                    markers: finding.markers.clone(),
+                                    sha256: finding
+                                        .download
+                                        .as_ref()
+                                        .map(|download| download.sha256.clone())
+                                        .unwrap_or_default(),
+                                    downloaded: finding.download.is_some(),
+                                })
+                                .collect(),
+                            access_findings: share
+                                .access_findings
+                                .iter()
+                                .map(|finding| AccessFindingSnapshot {
+                                    id: finding.id.clone(),
+                                    severity: finding.severity.clone(),
+                                    title: finding.title.clone(),
+                                    evidence: finding.evidence.clone(),
+                                })
+                                .collect(),
+                        })
+                        .collect(),
+                })
+                .collect(),
+        }
+    }
+}
+
+fn report_html(store: &SharedStore, path: &str) -> Result<Value, String> {
+    let id = query_identifier(path)?;
+    let scan = snapshot(store, &id)?;
+    Ok(json!({
+        "id": scan.id,
+        "name": scan.name,
+        "document": crate::smb_report::html(&scan),
+    }))
+}
+
+fn report_sarif(store: &SharedStore, path: &str) -> Result<Value, String> {
+    let id = query_identifier(path)?;
+    let scan = snapshot(store, &id)?;
+    crate::smb_report::sarif(&scan)
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+struct CompareRequest {
+    baseline_id: String,
+    current_id: String,
+}
+
+fn compare(store: &SharedStore, body: &[u8]) -> Result<Value, String> {
+    if body.len() > 4096 {
+        return Err("SMB comparison request exceeds 4 KiB".into());
+    }
+    let request: CompareRequest =
+        serde_json::from_slice(body).map_err(|_| "Invalid SMB comparison request")?;
+    let scans = snapshots(store)?;
+    let (baseline, current) =
+        crate::smb_report::pair(&scans, &request.baseline_id, &request.current_id)?;
+    Ok(crate::smb_report::comparison_value(
+        &crate::smb_report::compare(baseline, current),
+    ))
+}
+
+/// Load every stored scan as a report snapshot, newest first.
+fn snapshots(store: &SharedStore) -> Result<Vec<ScanSnapshot>, String> {
+    let root = scan_root(store)?;
+    let mut scans = Vec::new();
+    if let Ok(entries) = fs::read_dir(&root) {
+        for entry in entries.flatten() {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if !valid_identifier(&name) {
+                continue;
+            }
+            if let Ok(scan) = load(&root, &name) {
+                scans.push(scan);
+            }
+        }
+    }
+    scans.sort_by_key(|scan| std::cmp::Reverse(scan.finished_at.unwrap_or(scan.created_at)));
+    Ok(scans.iter().map(Scan::snapshot).collect())
+}
+
+fn snapshot(store: &SharedStore, id: &str) -> Result<ScanSnapshot, String> {
+    let root = scan_root(store)?;
+    Ok(load(&root, id)?.snapshot())
+}
+
 fn scan_value(store: &SharedStore, path: &str) -> Result<Value, String> {
     let id = query_identifier(path)?;
     let root = scan_root(store)?;
@@ -1827,6 +2027,13 @@ pub(crate) fn dispatch(
         ("POST", "/api/smb-scan/cancel") => cancel(body),
         ("POST", "/api/smb-scan/delete") => delete(store, body),
         ("POST", "/api/smb-scan/prune") => prune(store, body),
+        ("GET", value) if value.starts_with("/api/smb-scan/report.html?") => {
+            report_html(store, value)
+        }
+        ("GET", value) if value.starts_with("/api/smb-scan/report.sarif?") => {
+            report_sarif(store, value)
+        }
+        ("POST", "/api/smb-scan/compare") => compare(store, body),
         _ => Err("Unknown SMB scan endpoint".into()),
     }
 }

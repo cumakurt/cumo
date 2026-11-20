@@ -1,0 +1,842 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+//! Self-contained SMB scan reports and cross-scan comparison.
+//!
+//! Rendering is read-only and derives everything from the stored scan record, so
+//! two renders of one scan are byte-identical. Nothing here contacts a server or
+//! reads evidence payloads: findings carry paths, severities, markers and file
+//! digests, never file content.
+use crate::smb_scan::{ScanSnapshot, ShareSnapshot};
+use serde::Serialize;
+use serde_json::{Map, Value, json};
+use std::collections::BTreeMap;
+
+pub const SARIF_VERSION: &str = "2.1.0";
+pub const SARIF_SCHEMA: &str = "https://json.schemastore.org/sarif-2.1.0.json";
+const MAX_SARIF_RESULTS: usize = 10_000;
+const MAX_FIELD_BYTES: usize = 8 * 1024;
+
+/// Escape report text. Control bytes never reach the document.
+fn esc(value: &str) -> String {
+    let mut escaped = String::with_capacity(value.len());
+    for character in value.chars() {
+        match character {
+            '&' => escaped.push_str("&amp;"),
+            '<' => escaped.push_str("&lt;"),
+            '>' => escaped.push_str("&gt;"),
+            '"' => escaped.push_str("&quot;"),
+            '\'' => escaped.push_str("&#39;"),
+            '\n' | '\r' | '\t' => escaped.push(character),
+            control if control.is_control() => escaped.push(' '),
+            other => escaped.push(other),
+        }
+    }
+    escaped
+}
+
+fn severity_rank(severity: &str) -> u8 {
+    match severity {
+        "critical" => 3,
+        "high" => 2,
+        "medium" => 1,
+        _ => 0,
+    }
+}
+
+fn bytes_label(bytes: u64) -> String {
+    if bytes < 1024 {
+        return format!("{bytes} B");
+    }
+    let mut size = bytes as f64 / 1024.0;
+    let units = ["KiB", "MiB", "GiB", "TiB"];
+    let mut index = 0;
+    while size >= 1024.0 && index + 1 < units.len() {
+        size /= 1024.0;
+        index += 1;
+    }
+    format!("{size:.1} {}", units[index])
+}
+
+/// Build the standalone HTML report for one stored scan.
+pub fn html(scan: &ScanSnapshot) -> String {
+    let mut rows = Vec::new();
+    let mut access_rows = Vec::new();
+    for host in &scan.hosts {
+        for share in &host.shares {
+            for finding in &share.findings {
+                rows.push(format!(
+                    "<tr><td><span class=\"sev {}\">{}</span></td><td class=\"mono\">{}</td><td class=\"mono\">{}</td><td class=\"mono\">{}</td><td>{}</td><td>{}</td><td class=\"mono\">{}</td></tr>",
+                    esc(&finding.severity),
+                    esc(&finding.severity),
+                    esc(&host.host),
+                    esc(&share.name),
+                    esc(&finding.path),
+                    bytes_label(finding.size),
+                    esc(&finding.category),
+                    if finding.downloaded {
+                        esc(&finding.sha256)
+                    } else {
+                        "not stored".to_string()
+                    },
+                ));
+            }
+            for finding in &share.access_findings {
+                access_rows.push(format!(
+                    "<tr><td><span class=\"sev {}\">{}</span></td><td class=\"mono\">{}</td><td class=\"mono\">{}</td><td>{}</td><td class=\"mono\">{}</td></tr>",
+                    esc(&finding.severity),
+                    esc(&finding.severity),
+                    esc(&host.host),
+                    esc(&share.name),
+                    esc(&finding.title),
+                    esc(&finding.evidence),
+                ));
+            }
+        }
+    }
+
+    let mut shares = Vec::new();
+    for host in &scan.hosts {
+        for share in &host.shares {
+            shares.push(format!(
+                "<tr><td class=\"mono\">{}</td><td class=\"mono\">{}</td><td>{}</td><td class=\"mono\">{}</td><td>{}</td><td>{}</td><td>{}</td></tr>",
+                esc(&host.host),
+                esc(&share.name),
+                esc(&share.status),
+                if share.rights.is_empty() {
+                    "—".to_string()
+                } else {
+                    esc(&share.rights.join(", "))
+                },
+                esc(&share.acl_status),
+                share.files,
+                share.findings.len() + share.access_findings.len(),
+            ));
+        }
+    }
+
+    let hosts = scan
+        .hosts
+        .iter()
+        .map(|host| {
+            format!(
+                "<tr><td class=\"mono\">{}</td><td>{}</td><td>{}</td></tr>",
+                esc(&host.host),
+                esc(&host.status),
+                esc(host.error.as_deref().unwrap_or("—"))
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("");
+
+    let mut severity_counts: BTreeMap<&str, usize> = BTreeMap::new();
+    for finding in scan
+        .hosts
+        .iter()
+        .flat_map(|host| &host.shares)
+        .flat_map(|share| &share.findings)
+    {
+        *severity_counts.entry(&finding.severity).or_default() += 1;
+    }
+    let severity_summary = ["critical", "high", "medium"]
+        .iter()
+        .map(|severity| {
+            format!(
+                "<span class=\"pill {}\">{} · {}</span>",
+                severity,
+                severity,
+                severity_counts.get(severity).copied().unwrap_or(0)
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(" ");
+
+    format!(
+        "<!doctype html><html lang=\"en\"><meta charset=\"utf-8\">\
+<meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; style-src 'unsafe-inline'\">\
+<title>SMB scan report</title><style>\
+body{{margin:2rem auto;max-width:80rem;padding:0 1rem;font:15px/1.5 system-ui,sans-serif;color:#17312c}}\
+h1{{font-size:1.6rem;margin-bottom:.25rem}}h2{{font-size:1.15rem;margin-top:2.5rem;border-bottom:1px solid #d0d9d5;padding-bottom:.35rem}}\
+table{{border-collapse:collapse;width:100%;font-size:.86rem;margin-top:.75rem}}\
+th,td{{text-align:left;padding:.4rem .5rem;border-bottom:1px solid #e3e9e6;vertical-align:top}}\
+th{{font-weight:600;background:#f4f7f6}}td.mono,span.mono{{font-family:ui-monospace,monospace;font-size:.82rem;word-break:break-all}}\
+.meta{{color:#5a6b66;font-size:.86rem}}.pill{{display:inline-block;padding:.1rem .5rem;border-radius:99px;font-size:.75rem;margin-right:.35rem}}\
+.sev{{padding:.05rem .4rem;border-radius:4px;font-size:.75rem;text-transform:uppercase}}\
+.sev.critical{{background:#7f1d1d;color:#fff}}.sev.high{{background:#b45309;color:#fff}}.sev.medium{{background:#a16207;color:#fff}}\
+.pill.critical{{background:#fde8e8}}.pill.high{{background:#fdf0e3}}.pill.medium{{background:#fdf8e3}}\
+footer{{margin-top:3rem;color:#5a6b66;font-size:.8rem}}</style>\
+<h1>SMB scan report</h1>\
+<p class=\"meta\">{} · authentication {} · account {}{} · {} target(s)</p>\
+<p class=\"meta\">Created {} · {} · {} hosts · {} shares · {} files · {} file findings · {} access findings</p>\
+<p>{severity_summary}</p>\
+<h2>Hosts</h2><table><thead><tr><th>Host</th><th>Status</th><th>Error</th></tr></thead><tbody>{hosts}</tbody></table>\
+<h2>Shares</h2><table><thead><tr><th>Host</th><th>Share</th><th>Status</th><th>Session rights</th><th>DACL</th><th>Files</th><th>Findings</th></tr></thead><tbody>{}</tbody></table>\
+<h2>Access findings</h2>{}\
+<h2>Sensitive file findings</h2>{}\
+<footer>Share access is reviewed from the session's granted rights and the share DACL. \
+The DACL is share level; server configuration and NTFS permissions may restrict access further, \
+so an access finding is an exposure to verify rather than proof of write access. \
+Sensitive-file matching is content-based selection, not a data classification guarantee.</footer>\
+</html>",
+        esc(&scan.name),
+        esc(&scan.auth),
+        esc(&scan.username),
+        scan.domain
+            .as_deref()
+            .map(|domain| format!(" · {}", esc(domain)))
+            .unwrap_or_default(),
+        scan.targets,
+        crate::time_format::unix_utc(scan.created_at),
+        esc(&scan.status),
+        scan.totals_hosts,
+        scan.totals_shares,
+        scan.totals_files,
+        scan.totals_findings,
+        scan.totals_access_findings,
+        if shares.is_empty() {
+            "<tr><td colspan=\"7\">No shares were enumerated.</td></tr>".to_string()
+        } else {
+            shares.join("")
+        },
+        if access_rows.is_empty() {
+            "<p class=\"meta\">No share-permission finding was observed. This is not proof that permissions are restrictive.</p>".to_string()
+        } else {
+            format!(
+                "<table><thead><tr><th>Severity</th><th>Host</th><th>Share</th><th>Finding</th><th>Evidence</th></tr></thead><tbody>{}</tbody></table>",
+                access_rows.join("")
+            )
+        },
+        if rows.is_empty() {
+            "<p class=\"meta\">No sensitive file matched the selected categories or custom terms.</p>".to_string()
+        } else {
+            format!(
+                "<table><thead><tr><th>Severity</th><th>Host</th><th>Share</th><th>Path</th><th>Size</th><th>Category</th><th>SHA-256</th></tr></thead><tbody>{}</tbody></table>",
+                rows.join("")
+            )
+        },
+    )
+}
+
+/// Deterministic SARIF 2.1.0 export for one stored scan.
+pub fn sarif(scan: &ScanSnapshot) -> Result<Value, String> {
+    let total = scan.totals_findings + scan.totals_access_findings;
+    if total > MAX_SARIF_RESULTS {
+        return Err(format!(
+            "SARIF export exceeds the {MAX_SARIF_RESULTS} result limit"
+        ));
+    }
+    let mut rules: BTreeMap<String, Value> = BTreeMap::new();
+    let mut results = Vec::new();
+
+    let mut shares: Vec<(&str, &ShareSnapshot)> = scan
+        .hosts
+        .iter()
+        .flat_map(|host| {
+            host.shares
+                .iter()
+                .map(move |share| (host.host.as_str(), share))
+        })
+        .collect();
+    shares.sort_by(|(left_host, left), (right_host, right)| {
+        left_host
+            .cmp(right_host)
+            .then_with(|| left.name.cmp(&right.name))
+    });
+
+    for (host, share) in shares {
+        for finding in &share.access_findings {
+            let rule_id = truncate(&finding.id);
+            results.push(sarif_result(
+                &rule_id,
+                &finding.severity,
+                &format!("{}: {}", finding.title, finding.evidence),
+                host,
+                share,
+                &finding.id,
+            ));
+            rules.entry(rule_id).or_insert_with(|| {
+                json!({
+                    "id": finding.id,
+                    "shortDescription": {"text": finding.title},
+                    "properties": {"tags": ["security", "smb", "share-permission"]},
+                })
+            });
+        }
+        let mut findings = share.findings.iter().collect::<Vec<_>>();
+        findings.sort_by(|left, right| {
+            left.path
+                .cmp(&right.path)
+                .then_with(|| left.id.cmp(&right.id))
+        });
+        for finding in findings {
+            let rule_id = format!("smb-file-{}", truncate(&finding.category));
+            let message = format!(
+                "{} in {}\\{} ({}; {})",
+                finding.category,
+                share.name,
+                finding.path,
+                bytes_label(finding.size),
+                if finding.markers.is_empty() {
+                    "no content marker".to_string()
+                } else {
+                    finding.markers.join(", ")
+                }
+            );
+            results.push(sarif_result(
+                &rule_id,
+                &finding.severity,
+                &message,
+                host,
+                share,
+                &format!("{}-{}", finding.path, finding.id),
+            ));
+            rules.entry(rule_id).or_insert_with(|| {
+                json!({
+                    "id": format!("smb-file-{}", finding.category),
+                    "shortDescription": {"text": format!("Sensitive file: {}", finding.category)},
+                    "properties": {"tags": ["security", "smb", "sensitive-file"]},
+                })
+            });
+        }
+    }
+
+    let mut rule_descriptors = rules.into_values().collect::<Vec<_>>();
+    rule_descriptors.sort_by(|left, right| {
+        left["id"]
+            .as_str()
+            .unwrap_or_default()
+            .cmp(right["id"].as_str().unwrap_or_default())
+    });
+
+    Ok(json!({
+        "$schema": SARIF_SCHEMA,
+        "version": SARIF_VERSION,
+        "runs": [{
+            "tool": {
+                "driver": {
+                    "name": "Cumo SMB scan",
+                    "informationUri": "https://github.com/cumakurt/cumo",
+                    "rules": rule_descriptors,
+                }
+            },
+            "automationDetails": {"id": format!("cumo/smb-scan/{}", scan.id)},
+            "properties": {
+                "scan_id": scan.id,
+                "scan_name": scan.name,
+                "authentication": scan.auth,
+                "account": scan.username,
+                "review_acl": scan.review_acl,
+            },
+            "results": results,
+        }],
+    }))
+}
+
+fn sarif_result(
+    rule_id: &str,
+    severity: &str,
+    message: &str,
+    host: &str,
+    share: &ShareSnapshot,
+    fingerprint: &str,
+) -> Value {
+    json!({
+        "ruleId": rule_id,
+        "level": match severity_rank(severity) {
+            3 => "error",
+            2 => "warning",
+            _ => "note",
+        },
+        "message": {"text": truncate(message)},
+        "locations": [{
+            "logicalLocations": [{
+                "fullyQualifiedName": truncate(host),
+                "kind": "host",
+            }],
+            "physicalLocation": {
+                "artifactLocation": {"uri": truncate(&format!("smb://{host}/{}", share.name))}
+            }
+        }],
+        "properties": {
+            "host": truncate(host),
+            "share": truncate(&share.name),
+            "severity": severity,
+        },
+        "partialFingerprints": {"cumoSmbFindingId/v1": truncate(fingerprint)},
+    })
+}
+
+fn truncate(value: &str) -> String {
+    if value.len() <= MAX_FIELD_BYTES {
+        return value.to_string();
+    }
+    let mut boundary = MAX_FIELD_BYTES;
+    while boundary > 0 && !value.is_char_boundary(boundary) {
+        boundary -= 1;
+    }
+    value[..boundary].to_string()
+}
+
+/// One finding identity that survives between scans: the same path on the same
+/// host and share, regardless of inode, sequence id or severity change.
+fn file_key(host: &str, share: &str, path: &str) -> String {
+    format!(
+        "{}|{}|{}",
+        host.to_ascii_lowercase(),
+        share.to_ascii_lowercase(),
+        path.to_ascii_lowercase()
+    )
+}
+
+fn access_key(host: &str, share: &str, id: &str) -> String {
+    format!(
+        "{}|{}|{}",
+        host.to_ascii_lowercase(),
+        share.to_ascii_lowercase(),
+        id
+    )
+}
+
+#[derive(Default, Serialize)]
+pub struct Change {
+    pub host: String,
+    pub share: String,
+    pub path: String,
+    pub category: String,
+    pub severity: String,
+}
+
+#[derive(Default, Serialize)]
+pub struct Comparison {
+    pub baseline_id: String,
+    pub current_id: String,
+    pub added: Vec<Change>,
+    pub removed: Vec<Change>,
+    pub changed: Vec<Change>,
+    pub added_access: Vec<Change>,
+    pub removed_access: Vec<Change>,
+    /// True when either scan was truncated, so "removed" cannot be trusted.
+    pub incomplete: bool,
+    pub notes: Vec<String>,
+}
+
+/// Compare two stored scans by file identity and access-finding identity.
+///
+/// A disappeared file is reported as removed only when both scans completed
+/// without truncation and share the same authentication account; otherwise the
+/// difference is a coverage gap, not a deletion.
+pub fn compare(baseline: &ScanSnapshot, current: &ScanSnapshot) -> Comparison {
+    let mut result = Comparison {
+        baseline_id: baseline.id.clone(),
+        current_id: current.id.clone(),
+        ..Comparison::default()
+    };
+    result.incomplete = baseline.truncated || current.truncated;
+    if baseline.truncated || current.truncated {
+        result.notes.push(
+            "At least one scan reached an entry or finding limit, so missing files may be unvisited rather than deleted."
+                .into(),
+        );
+    }
+    if !baseline.username.eq_ignore_ascii_case(&current.username) || baseline.auth != current.auth {
+        result.notes.push(format!(
+            "The scans used different accounts ({} {} vs {} {}), so visibility differs.",
+            baseline.auth, baseline.username, current.auth, current.username
+        ));
+    }
+    if baseline.max_depth != current.max_depth {
+        result.notes.push(format!(
+            "Directory depth differs ({} vs {}), so deeper files are not comparable.",
+            baseline.max_depth, current.max_depth
+        ));
+    }
+    let comparable = !baseline.truncated
+        && !current.truncated
+        && baseline.username.eq_ignore_ascii_case(&current.username)
+        && baseline.auth == current.auth
+        && baseline.max_depth == current.max_depth;
+
+    type Item = (String, String, String, String, String);
+    let collect = |scan: &ScanSnapshot| -> (BTreeMap<String, Item>, BTreeMap<String, Item>) {
+        let mut files = BTreeMap::new();
+        let mut access = BTreeMap::new();
+        for host in &scan.hosts {
+            for share in &host.shares {
+                for finding in &share.findings {
+                    files.insert(
+                        file_key(&host.host, &share.name, &finding.path),
+                        (
+                            host.host.clone(),
+                            share.name.clone(),
+                            finding.path.clone(),
+                            finding.category.clone(),
+                            finding.severity.clone(),
+                        ),
+                    );
+                }
+                for finding in &share.access_findings {
+                    access.insert(
+                        access_key(&host.host, &share.name, &finding.id),
+                        (
+                            host.host.clone(),
+                            share.name.clone(),
+                            finding.id.clone(),
+                            finding.id.clone(),
+                            finding.severity.clone(),
+                        ),
+                    );
+                }
+            }
+        }
+        (files, access)
+    };
+
+    let (baseline_files, baseline_access) = collect(baseline);
+    let (current_files, current_access) = collect(current);
+
+    let change = |item: &Item| Change {
+        host: item.0.clone(),
+        share: item.1.clone(),
+        path: item.2.clone(),
+        category: item.3.clone(),
+        severity: item.4.clone(),
+    };
+
+    for (key, item) in &current_files {
+        match baseline_files.get(key) {
+            None => result.added.push(change(item)),
+            Some(previous) => {
+                if previous.4 != item.4 || previous.3 != item.3 {
+                    result.changed.push(change(item));
+                }
+            }
+        }
+    }
+    for (key, item) in &baseline_files {
+        if !current_files.contains_key(key) && comparable {
+            result.removed.push(change(item));
+        }
+    }
+    for (key, item) in &current_access {
+        if !baseline_access.contains_key(key) {
+            result.added_access.push(change(item));
+        }
+    }
+    for (key, item) in &baseline_access {
+        // Access findings are state claims, not inventory: a resolved permission
+        // is removed only when both scans actually reviewed the DACL.
+        if !current_access.contains_key(key) && baseline.review_acl && current.review_acl {
+            result.removed_access.push(change(item));
+        }
+    }
+    result
+        .added
+        .sort_by(|left, right| left.path.cmp(&right.path));
+    result
+        .removed
+        .sort_by(|left, right| left.path.cmp(&right.path));
+    result
+        .changed
+        .sort_by(|left, right| left.path.cmp(&right.path));
+    result
+        .added_access
+        .sort_by(|left, right| left.path.cmp(&right.path));
+    result
+        .removed_access
+        .sort_by(|left, right| left.path.cmp(&right.path));
+    result
+}
+
+/// Resolve the two scan identifiers a comparison request names.
+pub fn pair<'a>(
+    scans: &'a [ScanSnapshot],
+    baseline_id: &str,
+    current_id: &str,
+) -> Result<(&'a ScanSnapshot, &'a ScanSnapshot), String> {
+    if baseline_id == current_id {
+        return Err("Select two different SMB scans".into());
+    }
+    let baseline = scans
+        .iter()
+        .find(|scan| scan.id == baseline_id)
+        .ok_or("Baseline SMB scan not found")?;
+    let current = scans
+        .iter()
+        .find(|scan| scan.id == current_id)
+        .ok_or("Current SMB scan not found")?;
+    for scan in [baseline, current] {
+        if ["queued", "running", "cancelling"].contains(&scan.status.as_str()) {
+            return Err("Wait for both SMB scans to finish before comparing".into());
+        }
+    }
+    Ok((baseline, current))
+}
+
+/// Build the comparison response body the UI consumes.
+pub fn comparison_value(comparison: &Comparison) -> Value {
+    let mut map = Map::new();
+    map.insert("baseline_id".into(), json!(comparison.baseline_id));
+    map.insert("current_id".into(), json!(comparison.current_id));
+    map.insert("added".into(), json!(comparison.added));
+    map.insert("removed".into(), json!(comparison.removed));
+    map.insert("changed".into(), json!(comparison.changed));
+    map.insert("added_access".into(), json!(comparison.added_access));
+    map.insert("removed_access".into(), json!(comparison.removed_access));
+    map.insert("incomplete".into(), json!(comparison.incomplete));
+    map.insert("notes".into(), json!(comparison.notes));
+    Value::Object(map)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::smb_scan::{FindingSnapshot, HostSnapshot, ScanSnapshot, ShareSnapshot};
+
+    fn finding(path: &str, severity: &str, category: &str, id: u64) -> FindingSnapshot {
+        FindingSnapshot {
+            id,
+            path: path.into(),
+            name: path.rsplit('\\').next().unwrap_or(path).into(),
+            size: 128,
+            severity: severity.into(),
+            category: category.into(),
+            markers: vec!["custom_keyword:payroll".into()],
+            sha256: format!("{:064x}", id),
+            downloaded: true,
+        }
+    }
+
+    fn access(id: &str, severity: &str) -> crate::smb_scan::AccessFindingSnapshot {
+        crate::smb_scan::AccessFindingSnapshot {
+            id: id.into(),
+            severity: severity.into(),
+            title: format!("Finding {id}"),
+            evidence: "DACL allows Everyone mask 0x00000002.".into(),
+        }
+    }
+
+    fn share(
+        name: &str,
+        findings: Vec<FindingSnapshot>,
+        access: Vec<crate::smb_scan::AccessFindingSnapshot>,
+    ) -> ShareSnapshot {
+        ShareSnapshot {
+            name: name.into(),
+            status: "completed".into(),
+            rights: vec!["read".into()],
+            acl_status: "observed".into(),
+            maximal_access: 0x120089,
+            files: 10,
+            truncated: false,
+            findings,
+            access_findings: access,
+        }
+    }
+
+    fn scan(id: &str, username: &str, shares: Vec<ShareSnapshot>, truncated: bool) -> ScanSnapshot {
+        let totals_findings = shares.iter().map(|s| s.findings.len()).sum();
+        let totals_access = shares.iter().map(|s| s.access_findings.len()).sum();
+        ScanSnapshot {
+            id: id.into(),
+            name: format!("Scan {id}"),
+            status: "completed".into(),
+            created_at: 1_700_000_000,
+            auth: "password".into(),
+            username: username.into(),
+            domain: Some("WORKGROUP".into()),
+            targets: 1,
+            max_depth: 3,
+            review_acl: true,
+            truncated,
+            totals_hosts: 1,
+            totals_shares: shares.len(),
+            totals_files: 10,
+            totals_findings,
+            totals_access_findings: totals_access,
+            hosts: vec![HostSnapshot {
+                host: "192.0.2.10".into(),
+                status: "completed".into(),
+                error: None,
+                shares,
+            }],
+        }
+    }
+
+    #[test]
+    fn html_report_escapes_and_states_boundaries() {
+        let html = html(&scan(
+            "smb-1",
+            "analyst",
+            vec![share(
+                "Public",
+                vec![finding("dir\\<script>.key", "critical", "private_key", 1)],
+                vec![access("smb-acl-world-writable", "critical")],
+            )],
+            false,
+        ));
+        assert!(html.contains("SMB scan report"));
+        assert!(!html.contains("<script>"), "markup must be escaped");
+        assert!(html.contains("&lt;script&gt;"));
+        assert!(html.contains("smb-acl-world-writable"));
+        assert!(html.contains("private_key"));
+        assert!(
+            html.contains("not proof that permissions are restrictive")
+                || html.contains("may restrict access further")
+        );
+    }
+
+    #[test]
+    fn empty_scan_states_absence_without_claiming_safety() {
+        let html = html(&scan("smb-1", "analyst", Vec::new(), false));
+        assert!(html.contains("No shares were enumerated"));
+        assert!(html.contains("not proof that permissions are restrictive"));
+    }
+
+    #[test]
+    fn sarif_is_deterministic_and_classifies_levels() {
+        let value = scan(
+            "smb-1",
+            "analyst",
+            vec![share(
+                "Public",
+                vec![
+                    finding("dir\\a.key", "critical", "private_key", 2),
+                    finding("dir\\b.sql", "medium", "database_export", 1),
+                ],
+                vec![access("smb-acl-world-writable", "critical")],
+            )],
+            false,
+        );
+        let first = sarif(&value).unwrap();
+        let second = sarif(&value).unwrap();
+        assert_eq!(first, second, "SARIF must be byte-identical");
+        assert_eq!(first["version"], SARIF_VERSION);
+        let results = first["runs"][0]["results"].as_array().unwrap();
+        assert_eq!(results.len(), 3);
+        let levels = results
+            .iter()
+            .map(|result| result["level"].as_str().unwrap())
+            .collect::<Vec<_>>();
+        assert!(levels.contains(&"error"));
+        assert!(levels.contains(&"note"));
+        let rules = first["runs"][0]["tool"]["driver"]["rules"]
+            .as_array()
+            .unwrap();
+        // One rule per distinct file category plus the access rule.
+        assert_eq!(rules.len(), 3);
+        let ids = rules
+            .iter()
+            .map(|rule| rule["id"].as_str().unwrap())
+            .collect::<Vec<_>>();
+        assert_eq!(
+            ids,
+            vec![
+                "smb-acl-world-writable",
+                "smb-file-database_export",
+                "smb-file-private_key"
+            ]
+        );
+    }
+
+    #[test]
+    fn comparison_detects_added_removed_and_changed() {
+        let baseline = scan(
+            "smb-1",
+            "analyst",
+            vec![share(
+                "Public",
+                vec![
+                    finding("keep.key", "critical", "private_key", 1),
+                    finding("gone.key", "high", "private_key", 2),
+                    finding("moved.sql", "medium", "database_export", 3),
+                ],
+                vec![access("smb-share-write-access", "medium")],
+            )],
+            false,
+        );
+        let current = scan(
+            "smb-2",
+            "analyst",
+            vec![share(
+                "Public",
+                vec![
+                    finding("keep.key", "critical", "private_key", 4),
+                    finding("moved.sql", "high", "database_export", 5),
+                    finding("new.key", "critical", "private_key", 6),
+                ],
+                Vec::new(),
+            )],
+            false,
+        );
+        let comparison = compare(&baseline, &current);
+        assert_eq!(
+            comparison
+                .added
+                .iter()
+                .map(|c| c.path.as_str())
+                .collect::<Vec<_>>(),
+            vec!["new.key"]
+        );
+        assert_eq!(
+            comparison
+                .removed
+                .iter()
+                .map(|c| c.path.as_str())
+                .collect::<Vec<_>>(),
+            vec!["gone.key"]
+        );
+        assert_eq!(
+            comparison
+                .changed
+                .iter()
+                .map(|c| c.path.as_str())
+                .collect::<Vec<_>>(),
+            vec!["moved.sql"]
+        );
+        assert_eq!(comparison.added_access.len(), 0);
+        assert_eq!(
+            comparison.removed_access.first().map(|c| c.path.as_str()),
+            Some("smb-share-write-access")
+        );
+        assert!(!comparison.incomplete);
+        assert!(comparison.notes.is_empty());
+    }
+
+    #[test]
+    fn comparison_refuses_to_call_missing_files_removed_when_not_comparable() {
+        let baseline = scan(
+            "smb-1",
+            "analyst",
+            vec![share(
+                "Public",
+                vec![finding("gone.key", "high", "private_key", 1)],
+                Vec::new(),
+            )],
+            true,
+        );
+        let current = scan(
+            "smb-2",
+            "guest",
+            vec![share("Public", Vec::new(), Vec::new())],
+            false,
+        );
+        let comparison = compare(&baseline, &current);
+        assert!(comparison.incomplete);
+        assert!(
+            comparison.removed.is_empty(),
+            "a truncated or differently authenticated scan must not report deletions"
+        );
+        assert_eq!(comparison.notes.len(), 2);
+    }
+
+    #[test]
+    fn comparison_requires_two_finished_distinct_scans() {
+        let first = scan("smb-1", "analyst", Vec::new(), false);
+        let mut running = scan("smb-2", "analyst", Vec::new(), false);
+        running.status = "running".into();
+        let scans = vec![first.clone(), running];
+        assert!(pair(&scans, "smb-1", "smb-1").is_err());
+        assert!(pair(&scans, "smb-1", "missing").is_err());
+        assert!(pair(&scans, "smb-1", "smb-2").is_err());
+        let finished = vec![first, scan("smb-3", "analyst", Vec::new(), false)];
+        assert!(pair(&finished, "smb-1", "smb-3").is_ok());
+    }
+}
