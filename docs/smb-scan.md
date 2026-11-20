@@ -56,12 +56,23 @@ Windows instead verifies AES-128-CMAC for the whole 3.0.x session. Offering
 with a permission error that looks like a credential problem.
 
 SMB 3.1.1 removes the ambiguity: the signature algorithm is negotiated with
-`SIGNING_CAPABILITIES`, and pre-authorization integrity is negotiated with
-`PREAUTH_INTEGRITY_CAPABILITIES`. That is the correct path to add SMB3 and it is
-tracked as the next step. The AES-128-CMAC, SP800-108 KDF and dialect plumbing
-needed for it already exist and are covered by RFC 4493 and FIPS-197 test
-vectors, so this section documents a deliberate scope boundary rather than
-missing code.
+`SIGNING_CAPABILITIES` and pre-authorization integrity with
+`PREAUTH_INTEGRITY_CAPABILITIES`. Its building blocks are implemented and
+verified — SHA-512 (FIPS 180-4 vectors), AES-128-CMAC (RFC 4493),
+`KDF(SessionKey, "SMBSigningKey", PreAuthHash)` and the
+`H_i = SHA512(H_{i-1} || message)` transcript chain — but 3.1.1 is not enabled,
+because its NEGOTIATE layout is not backward compatible with a 3.0.2-capped
+server.
+
+The 3.1.1 request grows the fixed part from 36 to 44 bytes
+(`NegotiateContextOffset`, `NegotiateContextCount`, `Reserved2`), which moves
+the dialect array to offset 44. A server that only understands 2.x/3.0.x reads
+the dialect list at offset 36, interprets `0x0078` as a dialect and rejects the
+exchange; measured against the private Samba fixture capped at `SMB3_02`, the
+session failed at negotiate. Enabling 3.1.1 therefore needs an explicit
+probe-then-fallback layout (classic negotiate first, 3.1.1 second) with its own
+fixture, not a single request that is claimed to work for both. Keeping the
+boundary explicit avoids shipping an SMB3 path that fails on real servers.
 
 A regression test (`smb3_capable_server_still_negotiates_2_1`) proves that a
 server advertising SMB3 remains fully usable over 2.1.
