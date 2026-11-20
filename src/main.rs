@@ -460,6 +460,7 @@ mod scanner;
 mod service_detect;
 mod service_probe;
 mod smb_scan;
+mod smb_share_access;
 #[cfg(test)]
 mod state_benchmark_tests;
 mod store;

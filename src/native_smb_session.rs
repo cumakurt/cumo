@@ -41,13 +41,6 @@ impl TreeInfo {
             _ => "unknown",
         }
     }
-    /// MaximalAccess is an ACCESS_MASK for the current session's account.
-    pub fn readable(&self) -> bool {
-        self.maximal_access & 0x0012_0089 != 0
-    }
-    pub fn writable(&self) -> bool {
-        self.maximal_access & 0x0010_0106 != 0
-    }
 }
 fn u16at(p: &[u8], n: usize) -> Result<u16, Error> {
     Ok(u16::from_le_bytes(
@@ -385,12 +378,20 @@ impl<'a> Smb<'a> {
         Ok(info)
     }
     pub fn open(&mut self, path: &str, directory: bool) -> Result<[u8; 16], Error> {
+        let desired = if directory { 0x81u32 } else { 0x0012_0083u32 };
+        self.create(path, directory, desired)
+    }
+    fn create(
+        &mut self,
+        path: &str,
+        directory: bool,
+        desired_access: u32,
+    ) -> Result<[u8; 16], Error> {
         let name = utf16(path);
         let mut body = vec![0; 56];
         body[..2].copy_from_slice(&57u16.to_le_bytes());
         body[4..8].copy_from_slice(&2u32.to_le_bytes());
-        body[24..28]
-            .copy_from_slice(&(if directory { 0x81u32 } else { 0x0012_0083u32 }).to_le_bytes());
+        body[24..28].copy_from_slice(&desired_access.to_le_bytes());
         body[32..36].copy_from_slice(&7u32.to_le_bytes());
         body[36..40].copy_from_slice(&1u32.to_le_bytes());
         body[40..44]
@@ -410,6 +411,47 @@ impl<'a> Smb<'a> {
             .ok_or(Error::InvalidResponse)?
             .try_into()
             .unwrap())
+    }
+    /// Open a directory with the access needed to read its security descriptor.
+    pub fn open_for_security(&mut self, path: &str) -> Result<[u8; 16], Error> {
+        // FILE_READ_ATTRIBUTES | READ_CONTROL: no data access is requested.
+        self.create(path, true, 0x0002_0080)
+    }
+    /// Read the security descriptor of an open object.
+    ///
+    /// `additional` is an OWNER|GROUP|DACL mask (0x7). A server that denies
+    /// `READ_CONTROL` returns a non-zero status; the caller must treat that as
+    /// unassessed rather than as an absence of access.
+    pub fn query_security(&mut self, file: [u8; 16]) -> Result<Vec<u8>, Error> {
+        let mut body = vec![0u8; 40];
+        body[..2].copy_from_slice(&41u16.to_le_bytes());
+        body[2] = 3; // SMB2_O_INFO_SECURITY
+        body[3] = 0; // FileSecurityInformation
+        body[4..8].copy_from_slice(&8192u32.to_le_bytes());
+        body[8..10].copy_from_slice(&104u16.to_le_bytes());
+        body[12..16].copy_from_slice(&0u32.to_le_bytes());
+        // OWNER_SECURITY_INFORMATION | GROUP_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION
+        body[16..20].copy_from_slice(&0x7u32.to_le_bytes());
+        body[24..40].copy_from_slice(&file);
+        let response = self.exchange(16, &body)?;
+        if u32at(&response, 8)? != 0 || u16at(&response, 64)? != 9 {
+            return Err(Error::InvalidResponse);
+        }
+        let offset = u16::from_le_bytes(
+            response
+                .get(66..68)
+                .ok_or(Error::InvalidResponse)?
+                .try_into()
+                .unwrap(),
+        ) as usize;
+        let size = u32at(&response, 68)? as usize;
+        if offset < 72 || size == 0 || size > 8192 {
+            return Err(Error::InvalidResponse);
+        }
+        Ok(response
+            .get(offset..offset + size)
+            .ok_or(Error::InvalidResponse)?
+            .to_vec())
     }
     /// Open a file for read-only data access and return its identifier and size.
     pub fn open_read(&mut self, path: &str) -> Result<([u8; 16], u64), Error> {

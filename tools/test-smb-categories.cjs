@@ -68,7 +68,8 @@ function harness({ catalogFails = false, activeElement = null } = {}) {
     ...Object.keys(stubs),
     `${source}
      return { smbScanView, smbScanRefresh, smbScanCategoryOptions, smbScanHasEditableFocus,
-              smbScanActive, smbScanText, smbScanCategories: () => smbScanCategories };`
+              smbScanActive, smbScanText, smbScanShareAccess, smbScanAclStatus,
+              smbScanCategories: () => smbScanCategories };`
   );
   const module = factory(...Object.values(stubs));
   return { module, calls };
@@ -150,6 +151,61 @@ async function main() {
       'catalog failure must offer a retry action'
     );
     assert(!options.includes('Loading categories'), 'no permanent placeholder');
+  }
+
+  // 4. Share access analysis renders session rights, DACL entries and findings.
+  {
+    const { module } = harness();
+    const share = {
+      name: 'Public',
+      maximal_access: 0x1f01ff,
+      rights: ['read', 'write', 'delete'],
+      acl_status: 'observed',
+      aces: [
+        { sid: 'S-1-1-0', principal: 'Everyone', mask: 0x2, allow: true, inherited: false },
+        { sid: 'S-1-5-21-1-2-3-1001', principal: '', mask: 0x120089, allow: true, inherited: true },
+      ],
+      access_findings: [
+        {
+          id: 'smb-acl-world-writable',
+          severity: 'critical',
+          title: 'Share grants write access to Everyone',
+          evidence: 'DACL allows Everyone mask 0x00000002 (write).',
+        },
+      ],
+    };
+    const html = module.smbScanShareAccess(share);
+    for (const needle of [
+      'Share grants write access to Everyone',
+      'smb-acl-world-writable',
+      'DACL reviewed',
+      'S-1-1-0',
+      'S-1-5-21-1-2-3-1001',
+      'read, write, delete',
+      '0x1f01ff',
+    ]) {
+      assert(html.includes(needle), `share access view must include ${needle}`);
+    }
+    assert(
+      module.smbScanAclStatus('denied') === 'DACL not readable',
+      'a denied DACL read must be labelled, not hidden'
+    );
+
+    const clean = module.smbScanShareAccess({
+      name: 'Finance',
+      rights: ['read'],
+      acl_status: 'denied',
+      aces: [],
+      access_findings: [],
+    });
+    assert(
+      clean.includes('DACL not readable'),
+      'denied ACL must be visible as not reviewed'
+    );
+    assert(
+      clean.includes('No share-permission finding'),
+      'an empty finding list must not be presented as a clean DACL'
+    );
   }
 
   console.log('smb categories regression test: ok');

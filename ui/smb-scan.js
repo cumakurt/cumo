@@ -81,6 +81,18 @@ function smbScanCategoryLabel(id) {
   return labels ? smbScanText(labels[0], labels[1]) : String(id || '').replaceAll('_', ' ');
 }
 
+const smbScanAclStatusLabels = {
+  observed: ['DACL reviewed', 'DACL incelendi'],
+  denied: ['DACL not readable', 'DACL okunamadı'],
+  unsupported: ['DACL unsupported', 'DACL desteklenmiyor'],
+  not_requested: ['DACL not requested', 'DACL istenmedi'],
+};
+
+function smbScanAclStatus(status) {
+  const labels = smbScanAclStatusLabels[status];
+  return labels ? smbScanText(labels[0], labels[1]) : String(status || '—');
+}
+
 function smbScanBytes(value) {
   const bytes = Number(value || 0);
   if (bytes < 1024) return bytes + ' B';
@@ -243,6 +255,8 @@ function smbScanForm() {
     </div>
     <label class="checkbox-label"><input type="checkbox" name="download" checked>${smbScanText('Download sensitive files to the local evidence store', 'Hassas dosyaları yerel kanıt deposuna indir')}</label>
     <label class="checkbox-label"><input type="checkbox" name="include_admin_shares">${smbScanText('Include administrative shares (C$, ADMIN$, …)', 'Yönetici paylaşımlarını dahil et (C$, ADMIN$, …)')}</label>
+    <label class="checkbox-label"><input type="checkbox" name="review_acl" checked>${smbScanText('Review share permissions (DACL) for every principal', 'Paylaşım izinlerini (DACL) tüm asıllar için incele')}</label>
+    <p class="muted">${smbScanText('Reads each share security descriptor when the account holds READ_CONTROL. A denied read is reported as not reviewed, never as clean.', 'Hesapta READ_CONTROL varsa her paylaşımın güvenlik tanımlayıcısını okur. Reddedilen okuma temiz değil, incelenmedi olarak raporlanır.')}</p>
     <p class="muted">${smbScanText('Content markers are recorded as labels, never as values.', 'İçerik işaretleri değer olarak değil etiket olarak kaydedilir.')}</p>
    </details>
    <details data-view-key="smb-scan-sensitive" class="space-top" open><summary>${smbScanText('Sensitive file selection', 'Hassas dosya seçimi')}</summary>
@@ -334,6 +348,7 @@ function smbScanResults() {
     [smbScanText('Directories', 'Dizinler'), totals.directories || 0],
     [smbScanText('Files seen', 'Görülen dosyalar'), totals.files || 0],
     [smbScanText('Findings', 'Bulgular'), totals.findings || 0],
+    [smbScanText('Access findings', 'Erişim bulguları'), totals.access_findings || 0],
     [smbScanText('Downloads', 'İndirmeler'), `${totals.downloaded || 0} · ${smbScanBytes(totals.downloaded_bytes)}`],
   ].map(([label, value]) => `<div class="stat"><span class="stat-top">${esc(label)}</span><strong>${esc(typeof value === 'number' ? value.toLocaleString() : value)}</strong></div>`).join('');
   return `<section class="panel space-top"><div class="panel-header"><h2>${esc(scan.name)}</h2>
@@ -422,13 +437,40 @@ function smbScanHosts(scan) {
    ${hosts.map(host => `<section class="space-top">
     <h3 class="mono">${esc(host.host)} ${badge(host.status)}</h3>
     ${host.error ? `<p class="muted">${esc(host.error)}</p>` : ''}
-    ${(host.shares || []).map(share => `<details class="space-top" data-view-key="${attr(JSON.stringify(['smb-share', scan.id, host.host, share.name]))}"><summary class="mono">${esc(share.name)} · ${esc(share.files)} ${smbScanText('files', 'dosya')} · ${esc(share.findings.length)} ${smbScanText('findings', 'bulgu')}${share.truncated ? ' · ' + smbScanText('limited', 'sınırlı') : ''}</summary>
+    ${(host.shares || []).map(share => `<details class="space-top" data-view-key="${attr(JSON.stringify(['smb-share', scan.id, host.host, share.name]))}"><summary class="mono">${esc(share.name)} · ${esc(share.files)} ${smbScanText('files', 'dosya')} · ${esc(share.findings.length)} ${smbScanText('findings', 'bulgu')}${(share.access_findings || []).length ? ' · ' + esc(share.access_findings.length) + ' ' + smbScanText('access', 'erişim') : ''}${share.truncated ? ' · ' + smbScanText('limited', 'sınırlı') : ''}</summary>
      <p class="muted">${esc(smbScanStatus(share.status))}${share.share_type ? ' · ' + esc(share.share_type) : ''}${share.status === 'completed' ? ' · ' + (share.readable ? smbScanText('read access', 'okuma erişimi') : smbScanText('no read access advertised', 'okuma erişimi bildirilmedi')) + (share.writable ? ' · ' + smbScanText('write access advertised', 'yazma erişimi bildirildi') : '') : ''}${share.error ? ' · ' + esc(share.error) : ''}</p>
+     ${smbScanShareAccess(share)}
      ${share.findings.slice(0, 100).map(finding => `<div class="status-line"><span class="badge ${attr(finding.severity)}">${esc(finding.severity)}</span> <span class="mono">${esc(finding.path)}</span> · ${esc(smbScanBytes(finding.size))} · ${esc(smbScanCategoryLabel(finding.category))}</div>`).join('')}
      ${share.findings.length > 100 ? `<p class="muted">${smbScanText('Further findings are available through the filters above.', 'Diğer bulgulara yukarıdaki filtrelerden ulaşabilirsiniz.')}</p>` : ''}
     </details>`).join('')}
    </section>`).join('')}
   </details>`;
+}
+
+function smbScanShareAccess(share) {
+  const findings = share.access_findings || [];
+  const rights = (share.rights || []).map(esc).join(', ') || '—';
+  const aces = share.aces || [];
+  return `<div class="space-top">
+   <p class="muted">${smbScanText('Session rights', 'Oturum hakları')}: <span class="mono">${rights}</span> · ${esc(smbScanAclStatus(share.acl_status))}${share.maximal_access ? ' · <span class="mono">0x' + Number(share.maximal_access).toString(16) + '</span>' : ''}</p>
+   ${findings.length ? findings.map(finding => `<div class="status-line"><span class="badge ${attr(finding.severity)}">${esc(finding.severity)}</span> <strong>${esc(finding.title)}</strong> <span class="mono muted">${esc(finding.id)}</span><br><span class="muted">${esc(finding.evidence)}</span></div>`).join('') : `<p class="muted">${smbScanText('No share-permission finding for this account or DACL.', 'Bu hesap veya DACL için paylaşım izni bulgusu yok.')}</p>`}
+   ${aces.length ? `<details class="space-top" data-view-key="${attr(JSON.stringify(['smb-aces', share.name]))}"><summary>${smbScanText('DACL entries', 'DACL kayıtları')} · ${aces.length}</summary>
+    ${table([
+      smbScanText('Principal', 'Asıl'),
+      smbScanText('SID', 'SID'),
+      smbScanText('Effect', 'Etki'),
+      smbScanText('Mask', 'Maske'),
+      smbScanText('Inherited', 'Devralınan'),
+    ], aces.slice(0, 100).map(ace => `<tr>
+      <td>${esc(ace.principal || '—')}</td>
+      <td class="mono">${esc(ace.sid)}</td>
+      <td>${ace.allow ? smbScanText('Allow', 'İzin') : smbScanText('Deny', 'Ret')}</td>
+      <td class="mono">0x${Number(ace.mask).toString(16)}</td>
+      <td>${ace.inherited ? smbScanText('Yes', 'Evet') : smbScanText('No', 'Hayır')}</td>
+    </tr>`), 'analysis-record-table')}
+    <p class="muted">${smbScanText('The DACL is share-level only; NTFS permissions and server-side share options may restrict access further.', 'DACL yalnızca paylaşım düzeyindedir; NTFS izinleri ve sunucu tarafı paylaşım seçenekleri erişimi daha da kısıtlayabilir.')}</p>
+   </details>` : ''}
+  </div>`;
 }
 
 function smbScanAllFindings() {
@@ -613,7 +655,9 @@ function smbScanAction(element) {
       finding.download ? 'yes' : 'no',
       finding.download ? finding.download.sha256 : '',
     ]);
-    download('cumo-smb-scan-' + scan.id + '.csv', 'text/csv;charset=utf-8', [fields, ...rows].map(row => row.map(smbScanCsvCell).join(',')).join('\r\n'));
+    const accessFields = ['Host', 'Share', 'Severity', 'Finding', 'Evidence'];
+    const accessRows = (scan.hosts || []).flatMap(host => (host.shares || []).flatMap(share => (share.access_findings || []).map(finding => [host.host, share.name, finding.severity, finding.title, finding.evidence])));
+    download('cumo-smb-scan-' + scan.id + '.csv', 'text/csv;charset=utf-8', [fields, ...rows, [], accessFields, ...accessRows].map(row => row.map(smbScanCsvCell).join(',')).join('\r\n'));
     return true;
   }
   return false;
@@ -726,6 +770,7 @@ document.addEventListener('submit', async event => {
     download: form.elements.download.checked,
     max_depth: Number(form.elements.max_depth.value || 3),
     include_admin_shares: form.elements.include_admin_shares.checked,
+    review_acl: form.elements.review_acl.checked,
     shares: form.elements.shares.value.trim(),
     max_file_bytes: fileBytes,
     max_total_bytes: totalBytes,

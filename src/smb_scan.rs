@@ -113,6 +113,9 @@ struct StartRequest {
     /// Also search the bounded content prefix for custom keywords.
     #[serde(default = "default_true")]
     custom_content: bool,
+    /// Read each share's DACL to review grants for every principal.
+    #[serde(default = "default_true")]
+    review_acl: bool,
     #[serde(default)]
     authorized: bool,
 }
@@ -139,6 +142,8 @@ struct Plan {
     custom_keywords: Vec<String>,
     custom_extensions: Vec<String>,
     custom_content: bool,
+    /// Request the share DACL through SMB2 QUERY_INFO.
+    review_acl: bool,
 }
 
 #[derive(Clone, Default, Serialize, Deserialize)]
@@ -151,6 +156,8 @@ struct Totals {
     directories: usize,
     files: usize,
     findings: usize,
+    /// Share-permission findings, kept separate from file findings.
+    access_findings: usize,
     downloaded: usize,
     downloaded_bytes: u64,
     truncated: bool,
@@ -199,6 +206,16 @@ struct ShareResult {
     readable: bool,
     #[serde(default)]
     writable: bool,
+    /// Decoded rights from the TREE_CONNECT MaximalAccess mask.
+    #[serde(default)]
+    rights: Vec<String>,
+    /// Share DACL review: "observed", "denied", "unsupported" or "not_requested".
+    #[serde(default)]
+    acl_status: String,
+    #[serde(default)]
+    aces: Vec<crate::smb_share_access::Ace>,
+    #[serde(default)]
+    access_findings: Vec<crate::smb_share_access::AccessFinding>,
     directories: usize,
     files: usize,
     truncated: bool,
@@ -236,6 +253,8 @@ struct Scan {
     custom_extensions: Vec<String>,
     #[serde(default)]
     custom_content: bool,
+    #[serde(default)]
+    review_acl: bool,
     /// Evidence written by this scan is sealed at rest.
     #[serde(default)]
     evidence_encrypted: bool,
@@ -264,6 +283,7 @@ impl Scan {
             custom_keywords: plan.custom_keywords.clone(),
             custom_extensions: plan.custom_extensions.clone(),
             custom_content: plan.custom_content,
+            review_acl: plan.review_acl,
             evidence_encrypted: true,
             error: None,
             totals: Totals::default(),
@@ -288,6 +308,7 @@ impl Scan {
                 totals.files += share.files;
                 totals.truncated |= share.truncated;
                 totals.findings += share.findings.len();
+                totals.access_findings += share.access_findings.len();
                 for finding in &share.findings {
                     if let Some(download) = &finding.download {
                         totals.downloaded += 1;
@@ -574,6 +595,7 @@ fn plan(request: StartRequest) -> Result<Plan, String> {
         custom_keywords,
         custom_extensions,
         custom_content: request.custom_content,
+        review_acl: request.review_acl,
     })
 }
 
@@ -730,6 +752,7 @@ fn summary(scan: &Scan) -> Value {
         "targets": scan.targets.len(),
         "categories": scan.categories.len(),
         "custom_terms": scan.custom_keywords.len() + scan.custom_extensions.len(),
+        "review_acl": scan.review_acl,
         "totals": scan.totals,
         "error": scan.error,
     })
@@ -949,6 +972,10 @@ fn scan_host(
                 maximal_access: 0,
                 readable: false,
                 writable: false,
+                rights: Vec::new(),
+                acl_status: String::new(),
+                aces: Vec::new(),
+                access_findings: Vec::new(),
                 directories: 0,
                 files: 0,
                 truncated: true,
@@ -980,6 +1007,10 @@ fn scan_host(
                 maximal_access: 0,
                 readable: false,
                 writable: false,
+                rights: Vec::new(),
+                acl_status: String::new(),
+                aces: Vec::new(),
+                access_findings: Vec::new(),
                 directories: 0,
                 files: 0,
                 truncated: false,
@@ -1005,6 +1036,40 @@ fn scan_share(
     content_reads: &mut usize,
 ) -> Result<(), WireError> {
     let tree = smb.tree_connect_info(host, share)?;
+    let rights = crate::smb_share_access::AccessRights::decode(tree.maximal_access);
+    let guest_session = plan.username.eq_ignore_ascii_case("guest") || plan.auth == "guest";
+    let mut access_findings = crate::smb_share_access::session_findings(&rights, guest_session);
+    // A share DACL is the only way to see grants for principals other than the
+    // session's own account. Denial is reported as unassessed, never as clean.
+    let mut acl_status = if plan.review_acl {
+        "denied"
+    } else {
+        "not_requested"
+    }
+    .to_string();
+    let mut aces = Vec::new();
+    if plan.review_acl {
+        let root = smb.open_for_security("");
+        if let Ok(root) = root {
+            match smb.query_security(root) {
+                Ok(descriptor) => {
+                    smb.close(root);
+                    match crate::smb_share_access::parse_security_descriptor(&descriptor) {
+                        Some(parsed) => {
+                            access_findings.extend(crate::smb_share_access::acl_findings(&parsed));
+                            acl_status = "observed".into();
+                            aces = parsed;
+                        }
+                        None => acl_status = "unsupported".into(),
+                    }
+                }
+                Err(_) => {
+                    smb.close(root);
+                    acl_status = "unsupported".into();
+                }
+            }
+        }
+    }
     let mut result = ShareResult {
         name: share.into(),
         status: "completed".into(),
@@ -1013,8 +1078,12 @@ fn scan_share(
         share_flags: tree.share_flags,
         capabilities: tree.capabilities,
         maximal_access: tree.maximal_access,
-        readable: tree.readable(),
-        writable: tree.writable(),
+        readable: rights.can_read(),
+        writable: rights.can_write(),
+        rights: rights.labels().into_iter().map(str::to_string).collect(),
+        acl_status,
+        aces,
+        access_findings,
         directories: 0,
         files: 0,
         truncated: false,
@@ -1869,6 +1938,7 @@ mod tests {
             custom_keywords: Vec::new(),
             custom_extensions: Vec::new(),
             custom_content: true,
+            review_acl: true,
             authorized: true,
         }
     }
@@ -2073,6 +2143,7 @@ mod tests {
                     custom_keywords: Vec::new(),
                     custom_extensions: Vec::new(),
                     custom_content: true,
+                    review_acl: true,
                 },
             );
             scan.evidence_encrypted = true;
@@ -2090,6 +2161,10 @@ mod tests {
                     maximal_access: 0,
                     readable: true,
                     writable: false,
+                    rights: Vec::new(),
+                    acl_status: String::new(),
+                    aces: Vec::new(),
+                    access_findings: Vec::new(),
                     directories: 1,
                     files: 1,
                     truncated: false,
@@ -2255,6 +2330,7 @@ aws_secret_access_key = fixture
             custom_keywords: vec!["metadata-only".into()],
             custom_extensions: vec!["txt".into()],
             custom_content: true,
+            review_acl: true,
         };
         let mut scan = Scan::new("fixture", &plan);
         let host = scan_host(
@@ -2282,6 +2358,21 @@ aws_secret_access_key = fixture
         assert_eq!(finding.category, "cloud_credentials");
         assert_eq!(share.share_type, "disk");
         assert!(share.readable);
+        eprintln!(
+            "acl_status={} rights={:?} aces={:?} findings={:?}",
+            share.acl_status,
+            share.rights,
+            share
+                .aces
+                .iter()
+                .map(|ace| (&ace.sid, &ace.principal, ace.mask, ace.allow))
+                .collect::<Vec<_>>(),
+            share
+                .access_findings
+                .iter()
+                .map(|finding| (&finding.id, &finding.severity))
+                .collect::<Vec<_>>()
+        );
         assert!(finding.download.is_some());
         assert!(
             finding

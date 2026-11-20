@@ -55,9 +55,46 @@ and SMB3-only servers are reported as rejected rather than silently downgraded.
 
 The SMB2 tree connect reply is recorded per share: advertised share type
 (disk, print, pipe), share flags, capabilities and the maximal access mask for
-the authenticated account. A mask without read bits is shown as **no read
-access advertised**; write bits are reported separately. These are the
-server's own claims for one account and never a guarantee about other accounts.
+the authenticated account. The mask is decoded into named rights (read, write,
+append, execute, delete, delete-child, read-control, write-DAC, write-owner,
+system-security, generic and maximum-allowed bits) and shown per share.
+
+### Share access review
+
+Access is reviewed from two independent sources:
+
+| Source | Meaning | Limit |
+| --- | --- | --- |
+| `TREE_CONNECT` MaximalAccess | What the server grants the *current* account on the share | Describes one account only |
+| Share DACL via `QUERY_INFO` | What the *configured* permissions grant every principal | Requires `READ_CONTROL`; describes share level only |
+
+Findings produced from the session's own rights:
+
+| ID | Trigger | Severity |
+| --- | --- | --- |
+| `smb-share-write-access` | granted write or append data | high for a guest session, otherwise medium |
+| `smb-share-delete-access` | granted delete or delete-child | high |
+| `smb-share-permission-rights` | granted write-DAC, write-owner or system-security | high |
+
+Findings produced from the share DACL for broad principals (Everyone,
+Anonymous, Authenticated Users, Users, Guests):
+
+| ID | Trigger | Severity |
+| --- | --- | --- |
+| `smb-acl-permission-change` | change-permissions or take-ownership ACE | critical |
+| `smb-acl-world-writable` | write/append ACE | critical, or high when inherited |
+| `smb-acl-world-delete` | delete ACE without write | high |
+
+A **null DACL** (no DACL present) is reported as Everyone `GENERIC_ALL`, which
+is what it means. A denied or malformed security descriptor is reported as
+`denied` or `unsupported` and never as a clean result: the absence of a finding
+only means nothing was *observed*.
+
+The DACL is share level. NTFS permissions on the underlying files and
+server-side share options (for example a Samba `read only = yes` share) can
+restrict access further, so a DACL finding is an exposure to verify, not proof
+of successful write. Disable the review with **Review share permissions** when
+the account must not read security descriptors.
 
 Name and path rules cover private keys, SSH/GnuPG material, cloud and DevOps
 credential files, registry hives, `ntds.dit`, deployment answer files,
