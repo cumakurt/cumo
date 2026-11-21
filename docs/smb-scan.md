@@ -48,6 +48,9 @@ Preconditions:
 2. `krb5.conf` (`KRB5_CONFIG`, default `/etc/krb5.conf`) names a KDC for the
    realm in an explicit `[realms]` entry. DNS SRV discovery is not used, and
    `DIR:`/`KEYRING:`/`KCM:`/`API:` caches are refused with a clear error.
+3. Targets resolve to the name the service principal was registered for
+   (`cifs/<name>`). An IP address only works when the directory holds a
+   `cifs/<ip>` principal, so name targets for Kerberos scans.
 
 What the client does:
 

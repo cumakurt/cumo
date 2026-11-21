@@ -25,6 +25,10 @@ use std::{
 /// KDC frames are small; a larger reply is not a valid Kerberos message.
 const MAX_KDC_FRAME: usize = 64 * 1024;
 const MAX_TOKEN: usize = 64 * 1024;
+/// SMB2 SESSION_SETUP carries the SPNEGO token in a 16-bit length field and the
+/// transport frame limit is 16 KiB, so an oversized ticket is refused rather
+/// than truncated on the wire.
+const MAX_SESSION_SETUP_TOKEN: usize = 12 * 1024;
 const KRB5_OID: &[u8] = &[0x2a, 0x86, 0x48, 0x86, 0xf7, 0x12, 0x01, 0x02, 0x02];
 const SPNEGO_OID: &[u8] = &[0x2b, 0x06, 0x01, 0x05, 0x05, 0x02];
 
@@ -1033,6 +1037,9 @@ impl Context {
             now,
             None,
         )?;
+        if ticket.len() > MAX_SESSION_SETUP_TOKEN {
+            return Err("Kerberos service ticket is too large for an SMB2 session setup".into());
+        }
         let ap_req = ap_request(&ticket, &authenticator, true);
         let signing_key = SessionKey::from_parts(service_key.enctype, &service_key.bytes)?;
         Ok(Self {
