@@ -1096,6 +1096,17 @@ small,.muted{line-height:1.5}.record-table small{font-size:12px;line-height:1.5}
 .record-table tbody tr:hover,.record-table tbody tr:focus-within{background:var(--soft)}
 .record-table tbody tr:focus-within{box-shadow:inset 3px 0 var(--accent)}
 .record-table td:last-child{min-width:64px}
+/* SMB findings: keep every column wide enough to read. Long share paths have a
+   1-character min-content width, so auto layout otherwise collapses the path
+   column and breaks words mid-character; the wrap scrolls instead. */
+.smb-findings td[data-column-index="0"]{min-width:56px}
+.smb-findings td[data-column-index="1"]{min-width:88px}
+.smb-findings td[data-column-index="2"]{min-width:120px}
+.smb-findings td[data-column-index="3"]{min-width:150px;overflow-wrap:break-word}
+.smb-findings td[data-column-index="4"]{min-width:92px}
+.smb-findings td[data-column-index="5"]{min-width:112px}
+.smb-findings td[data-column-index="6"]{min-width:132px}
+@media(max-width:760px){.smb-findings td{min-width:0!important}}
 .table-wrap:focus-visible{outline:2px solid var(--focus-ring);outline-offset:-2px}
 :where(button,a,input,select,textarea,summary,[tabindex]):focus-visible{outline:2px solid var(--focus-ring);outline-offset:3px}
 .density-control{padding:6px 9px;min-height:34px;white-space:nowrap}.density-control .icon{width:14px}

@@ -1230,10 +1230,11 @@ fn resume(store: &SharedStore, body: &[u8]) -> Result<Value, String> {
     save(&directory, &scan)?;
     let remaining = plan.targets.len();
     let worker_directory = directory.clone();
+    let worker_root = root.clone();
     let worker_id = scan.id.clone();
     std::thread::Builder::new()
         .name("smb-scan-resume".into())
-        .spawn(move || run_worker(worker_directory, plan, worker_id, true))
+        .spawn(move || run_worker(worker_directory, worker_root, plan, worker_id, true))
         .map_err(|error| format!("Start SMB resume worker: {error}"))?;
     Ok(json!({ "id": scan.id, "remaining": remaining, "root": root.to_string_lossy() }))
 }
@@ -1299,6 +1300,14 @@ fn query_identifier(path: &str) -> Result<String, String> {
 }
 
 fn summary(scan: &Scan) -> Value {
+    // A stopped scan is only resumable while at least one target has no recorded
+    // result; otherwise the interface would offer a resume that can only fail.
+    let recorded: BTreeSet<String> = scan.hosts.iter().map(|host| host.host.clone()).collect();
+    let remaining = scan
+        .targets
+        .iter()
+        .filter(|target| !recorded.contains(&target.to_string()))
+        .count();
     json!({
         "id": scan.id,
         "name": scan.name,
@@ -1313,10 +1322,12 @@ fn summary(scan: &Scan) -> Value {
         "categories": scan.categories.len(),
         "custom_terms": scan.custom_keywords.len() + scan.custom_extensions.len(),
         "review_acl": scan.review_acl,
-        "resumable": matches!(
-            scan.status.as_str(),
-            "interrupted" | "cancelled" | "failed"
-        ),
+        "resumable": remaining > 0
+            && matches!(
+                scan.status.as_str(),
+                "interrupted" | "cancelled" | "failed"
+            ),
+        "remaining_targets": remaining,
         "resumed_at": scan.resumed_at,
         "totals": scan.totals,
         "error": scan.error,
@@ -1385,11 +1396,12 @@ fn launch(store: &SharedStore, plan: Plan) -> Result<Value, String> {
     active.insert(id.clone(), cancel.clone());
     drop(active);
     let worker_directory = directory.clone();
+    let worker_root = root.clone();
     let worker_id = id.clone();
     std::thread::Builder::new()
         .name("smb-scan".into())
         .spawn(move || {
-            run_worker(worker_directory, plan, worker_id, false);
+            run_worker(worker_directory, worker_root, plan, worker_id, false);
         })
         .map_err(|error| format!("Start SMB scan worker: {error}"))?;
     Ok(json!({ "id": id, "root": root.to_string_lossy() }))
@@ -1483,7 +1495,7 @@ pub(crate) fn monitor_comparison(
     Ok(crate::smb_report::compare(baseline, current))
 }
 
-fn run_worker(directory: PathBuf, plan: Plan, id: String, resumed: bool) {
+fn run_worker(directory: PathBuf, root: PathBuf, plan: Plan, id: String, resumed: bool) {
     let cancel = ACTIVE
         .lock()
         .ok()
@@ -1508,9 +1520,26 @@ fn run_worker(directory: PathBuf, plan: Plan, id: String, resumed: bool) {
             break;
         }
         let host = address.to_string();
-        let result = scan_host(
-            &host, *address, SMB_PORT, &plan, &directory, &mut scan, &cancel,
-        );
+        let key = match evidence_key(&root) {
+            Ok(key) => key,
+            Err(error) => {
+                scan.hosts.push(HostResult {
+                    host,
+                    status: "failed".into(),
+                    error: Some(error),
+                    dialect: String::new(),
+                    shares: Vec::new(),
+                });
+                scan.recompute();
+                let _ = save(&directory, &scan);
+                continue;
+            }
+        };
+        let store = EvidenceStore {
+            directory: &directory,
+            key,
+        };
+        let result = scan_host(&host, *address, SMB_PORT, &plan, &store, &mut scan, &cancel);
         match result {
             Ok(mut host_result) => {
                 host_result.host = host;
@@ -1587,12 +1616,22 @@ fn open_session<'a>(
     }
 }
 
+/// Where a scan writes and which key seals its evidence.
+///
+/// `directory` holds one scan's record and envelopes; `key` is the single
+/// installation-wide AES-256-GCM key, so the authenticated download can decrypt
+/// any scan without a per-scan secret.
+struct EvidenceStore<'a> {
+    directory: &'a Path,
+    key: [u8; EVIDENCE_KEY_BYTES],
+}
+
 fn scan_host(
     host: &str,
     address: IpAddr,
     port: u16,
     plan: &Plan,
-    directory: &Path,
+    store: &EvidenceStore<'_>,
     scan: &mut Scan,
     cancel: &AtomicBool,
 ) -> Result<HostResult, String> {
@@ -1689,7 +1728,7 @@ fn scan_host(
             host,
             &share,
             plan,
-            directory,
+            store,
             cancel,
             &mut host_result,
             &mut findings_total,
@@ -1729,7 +1768,7 @@ fn scan_share(
     host: &str,
     share: &str,
     plan: &Plan,
-    directory: &Path,
+    store: &EvidenceStore<'_>,
     cancel: &AtomicBool,
     host_result: &mut HostResult,
     findings_total: &mut usize,
@@ -1856,16 +1895,17 @@ fn scan_share(
                         EvidenceTarget {
                             host,
                             share,
-                            directory,
+                            directory: store.directory,
                             max_bytes: plan
                                 .max_file_bytes
                                 .min(plan.max_total_bytes - *downloaded_total),
                             custom_keywords: plan
                                 .wants_content_search()
                                 .then_some(plan.custom_keywords.as_slice()),
-                            seal_key: Some(
-                                evidence_key(directory).map_err(|_| WireError::Connection)?,
-                            ),
+                            // Evidence is sealed with the installation key; the
+                            // scan directory only holds the envelopes, so a
+                            // download can decrypt them from any scan.
+                            seal_key: Some(store.key),
                         },
                         &file_path,
                         &mut markers,
@@ -2311,13 +2351,6 @@ fn query(store: &SharedStore, body: &[u8]) -> Result<Value, String> {
         .flat_map(|host| &host.shares)
         .flat_map(|share| &share.findings)
     {
-        *by_severity.entry(finding.severity.clone()).or_default() += 1;
-        *by_host.entry(finding.host.clone()).or_default() += 1;
-        *by_share
-            .entry(format!("{}:{}", finding.host, finding.share))
-            .or_default() += 1;
-        *by_extension.entry(extension_of(&finding.name)).or_default() += 1;
-        *by_category.entry(finding.category.clone()).or_default() += 1;
         if !host.is_empty() && !finding.host.to_ascii_lowercase().contains(&host) {
             continue;
         }
@@ -2347,6 +2380,15 @@ fn query(store: &SharedStore, body: &[u8]) -> Result<Value, String> {
                 continue;
             }
         }
+        // Aggregations describe the matched set, so the counts shown next to
+        // "N matching findings" always add up to that number.
+        *by_severity.entry(finding.severity.clone()).or_default() += 1;
+        *by_host.entry(finding.host.clone()).or_default() += 1;
+        *by_share
+            .entry(format!("{}:{}", finding.host, finding.share))
+            .or_default() += 1;
+        *by_extension.entry(extension_of(&finding.name)).or_default() += 1;
+        *by_category.entry(finding.category.clone()).or_default() += 1;
         matches.push(finding);
     }
     let total = matches.len();
@@ -3267,7 +3309,17 @@ pub(crate) fn download_path(
         // Scans recorded before at-rest protection stored raw bytes and carry
         // `encrypted: false`, so older evidence keeps working.
         let plain = if download.encrypted {
-            crate::backup_crypto::open(&evidence_key(&root)?, &bytes)?
+            let sealed = crate::backup_crypto::open(&evidence_key(&root)?, &bytes);
+            match sealed {
+                Ok(plain) => plain,
+                // Scans written before the key became installation-wide sealed
+                // each file with a key inside the scan directory. Read those
+                // with their own key so old evidence stays downloadable.
+                Err(_error) if directory.join(EVIDENCE_KEY_FILE).is_file() => {
+                    crate::backup_crypto::open(&evidence_key(&directory)?, &bytes)?
+                }
+                Err(error) => return Err(error),
+            }
         } else {
             bytes
         };
@@ -3728,6 +3780,82 @@ mod tests {
 
         assert!(download_path(&store, "smb-sealed", 0).is_err());
         assert!(download_path(&store, "../escape", sealed_id).is_err());
+
+        // A scan written before the key became installation-wide carries its
+        // own .evidence-key; it must still decrypt instead of failing the
+        // integrity check against the installation key.
+        let legacy_key_dir = scans.join("smb-per-scan-key");
+        ensure_directory(&legacy_key_dir).unwrap();
+        let mut per_scan_key = [0u8; EVIDENCE_KEY_BYTES];
+        for (index, byte) in per_scan_key.iter_mut().enumerate() {
+            *byte = (index as u8).wrapping_mul(7).wrapping_add(1);
+        }
+        std::fs::write(legacy_key_dir.join(EVIDENCE_KEY_FILE), per_scan_key).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(
+                legacy_key_dir.join(EVIDENCE_KEY_FILE),
+                std::fs::Permissions::from_mode(0o600),
+            )
+            .unwrap();
+        }
+        std::fs::create_dir_all(legacy_key_dir.join("files")).unwrap();
+        std::fs::write(
+            legacy_key_dir.join("files/evidence.bin"),
+            crate::backup_crypto::seal(&per_scan_key, b"secret-fixture-payload").unwrap(),
+        )
+        .unwrap();
+        let legacy_file_id = sequence();
+        let mut legacy_scan = Scan::new("smb-per-scan-key", &case_plan("legacy-key"));
+        legacy_scan.evidence_encrypted = true;
+        legacy_scan.hosts.push(HostResult {
+            host: "192.0.2.10".into(),
+            status: "completed".into(),
+            error: None,
+            dialect: "2.1".into(),
+            shares: vec![ShareResult {
+                name: "Public".into(),
+                status: "completed".into(),
+                error: None,
+                share_type: "disk".into(),
+                share_flags: 0,
+                capabilities: 0,
+                maximal_access: 0,
+                readable: true,
+                writable: false,
+                rights: Vec::new(),
+                acl_status: String::new(),
+                aces: Vec::new(),
+                access_findings: Vec::new(),
+                directories: 1,
+                files: 1,
+                truncated: false,
+                findings: vec![Finding {
+                    id: legacy_file_id,
+                    host: "192.0.2.10".into(),
+                    share: "Public".into(),
+                    path: "evidence.bin".into(),
+                    name: "evidence.bin".into(),
+                    size: 22,
+                    modified: None,
+                    severity: "high".into(),
+                    category: "credential_store".into(),
+                    markers: Vec::new(),
+                    download: Some(Download {
+                        rel_path: "files/evidence.bin".into(),
+                        bytes: 22,
+                        sha256: hex(&digest::sha256(b"secret-fixture-payload")),
+                        encrypted: true,
+                    }),
+                }],
+            }],
+        });
+        legacy_scan.recompute();
+        save(&legacy_key_dir, &legacy_scan).unwrap();
+        let (_, old_evidence) =
+            download_path(&store, "smb-per-scan-key", legacy_file_id).expect("legacy key decrypt");
+        assert_eq!(old_evidence, b"secret-fixture-payload");
         std::fs::remove_dir_all(&root).ok();
     }
 
@@ -4047,12 +4175,16 @@ mod tests {
             download_policy: "none",
         };
         let mut scan = Scan::new("smb3-capable", &plan);
+        let store = EvidenceStore {
+            directory: &directory,
+            key: evidence_key(&directory).unwrap(),
+        };
         let host = scan_host(
             "127.0.0.1",
             "127.0.0.1".parse().unwrap(),
             port,
             &plan,
-            &directory,
+            &store,
             &mut scan,
             &AtomicBool::new(false),
         )
@@ -4060,7 +4192,7 @@ mod tests {
         assert_eq!(host.status, "completed", "{:?}", host.error);
         assert_eq!(
             host.dialect, "2.1",
-            "only 2.0.2/2.1 are offered until SMB 3.1.1 contexts exist"
+            "a server that selects 2.1 stays fully usable"
         );
         assert!(
             host.shares.iter().any(|share| share.name == "Selected"),
@@ -4148,7 +4280,8 @@ aws_secret_access_key = fixture
         )
         .unwrap();
 
-        let directory = std::env::temp_dir().join(format!("cumo-smb-scan-{}", sequence()));
+        let root = std::env::temp_dir().join(format!("cumo-smb-scan-root-{}", sequence()));
+        let directory = root.join("scan");
         ensure_directory(&directory).unwrap();
         let plan = Plan {
             name: "fixture".into(),
@@ -4177,12 +4310,16 @@ aws_secret_access_key = fixture
             download_policy: "all",
         };
         let mut scan = Scan::new("fixture", &plan);
+        let store = EvidenceStore {
+            directory: &directory,
+            key: evidence_key(&root).unwrap(),
+        };
         let host = scan_host(
             "127.0.0.1",
             "127.0.0.1".parse().unwrap(),
             port,
             &plan,
-            &directory,
+            &store,
             &mut scan,
             &AtomicBool::new(false),
         )
@@ -4274,7 +4411,11 @@ aws_secret_access_key = fixture
                 .any(|window| window == b"aws_secret_access_key"),
             "plaintext secret material must not be readable on disk"
         );
-        let key = evidence_key(&directory).unwrap();
+        // Evidence is sealed with the installation key only; a per-scan key
+        // would make the authenticated download fail to decrypt.
+        assert!(!directory.join(EVIDENCE_KEY_FILE).exists());
+        // Reads must use the same installation key the download handler uses.
+        let key = evidence_key(&root).unwrap();
         let plain = crate::backup_crypto::open(&key, &on_disk).unwrap();
         assert_eq!(
             hex(&digest::sha256(&plain)),
@@ -4288,7 +4429,7 @@ aws_secret_access_key = fixture
         );
         let encoded = serde_json::to_string(&scan).unwrap();
         assert!(!encoded.contains(config["password"].as_str().unwrap()));
-        std::fs::remove_dir_all(&directory).ok();
+        std::fs::remove_dir_all(&root).ok();
         drop(running);
     }
 
@@ -4384,6 +4525,38 @@ aws_secret_access_key = fixture
         });
         scan.recompute();
         save(&directory, &scan).unwrap();
+    }
+
+    #[test]
+    fn query_aggregations_describe_the_filtered_set() {
+        let (store, root) = case_store("aggregations");
+        save_case_scan(
+            &store,
+            "smb-filter",
+            "192.0.2.10",
+            "Users\\A\\.aws\\credentials",
+        );
+        let unfiltered =
+            query(&store, br#"{"id":"smb-filter","limit":10}"#).expect("unfiltered query");
+        assert_eq!(unfiltered["total"], 1);
+        assert_eq!(unfiltered["by_severity"]["critical"], 1);
+        // A filter that matches nothing must not echo the unfiltered
+        // distribution next to a zero result count.
+        let filtered = query(
+            &store,
+            br#"{"id":"smb-filter","severity":"high","limit":10}"#,
+        )
+        .expect("filtered query");
+        assert_eq!(filtered["total"], 0);
+        assert_eq!(
+            filtered["by_severity"].as_object().map(|v| v.len()),
+            Some(0)
+        );
+        assert_eq!(
+            filtered["by_category"].as_object().map(|v| v.len()),
+            Some(0)
+        );
+        std::fs::remove_dir_all(&root).ok();
     }
 
     #[test]

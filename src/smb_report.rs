@@ -141,6 +141,22 @@ pub fn html(scan: &ScanSnapshot) -> String {
     {
         *severity_counts.entry(&finding.severity).or_default() += 1;
     }
+    // A host that was never reached is a coverage gap, not a clean result.
+    let failed_hosts = scan
+        .hosts
+        .iter()
+        .filter(|host| host.status == "failed")
+        .count();
+    let coverage_notice = if failed_hosts > 0 {
+        format!(
+            "<p class=\"notice\">{} of {} host(s) could not be reached; their shares are not covered by this report.</p>",
+            failed_hosts,
+            scan.hosts.len()
+        )
+    } else {
+        String::new()
+    };
+
     let severity_summary = ["critical", "high", "medium"]
         .iter()
         .map(|severity| {
@@ -166,12 +182,14 @@ th{{font-weight:600;background:#f4f7f6}}td.mono,span.mono{{font-family:ui-monosp
 .meta{{color:#5a6b66;font-size:.86rem}}.pill{{display:inline-block;padding:.1rem .5rem;border-radius:99px;font-size:.75rem;margin-right:.35rem}}\
 .sev{{padding:.05rem .4rem;border-radius:4px;font-size:.75rem;text-transform:uppercase}}\
 .sev.critical{{background:#7f1d1d;color:#fff}}.sev.high{{background:#b45309;color:#fff}}.sev.medium{{background:#a16207;color:#fff}}\
+.notice{{background:#fdf0e3;border-left:4px solid #b45309;padding:.6rem .8rem;font-size:.88rem}}\
 .pill.critical{{background:#fde8e8}}.pill.high{{background:#fdf0e3}}.pill.medium{{background:#fdf8e3}}\
 footer{{margin-top:3rem;color:#5a6b66;font-size:.8rem}}</style>\
 <h1>SMB scan report</h1>\
 <p class=\"meta\">{} · authentication {} · account {}{} · {} target(s)</p>\
 <p class=\"meta\">Created {} · {} · {} hosts · {} shares · {} files · {} file findings · {} access findings</p>\
 <p>{severity_summary}</p>\
+{coverage_notice}\
 <h2>Hosts</h2><table><thead><tr><th>Host</th><th>Status</th><th>SMB dialect</th><th>Error</th></tr></thead><tbody>{hosts}</tbody></table>\
 <h2>Shares</h2><table><thead><tr><th>Host</th><th>Share</th><th>Status</th><th>Session rights</th><th>DACL</th><th>Files</th><th>Findings</th></tr></thead><tbody>{}</tbody></table>\
 <h2>Access findings</h2>{}\
@@ -690,6 +708,22 @@ mod tests {
         assert!(
             html.contains("not proof that permissions are restrictive")
                 || html.contains("may restrict access further")
+        );
+    }
+
+    #[test]
+    fn failed_hosts_are_reported_as_coverage_gaps() {
+        let mut snapshot = scan("smb-1", "analyst", Vec::new(), false);
+        snapshot.hosts[0].status = "failed".into();
+        snapshot.hosts[0].error = Some("SMB connection failed".into());
+        let html = html(&snapshot);
+        assert!(
+            html.contains("could not be reached"),
+            "an unreachable host must be visible in the report"
+        );
+        assert!(
+            html.contains("SMB connection failed"),
+            "the per-host failure reason must be shown"
         );
     }
 

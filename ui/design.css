@@ -1049,6 +1049,18 @@ html[data-theme=dark] .button.primary {
   flex: none;
 }
 
+/* A header with many actions must still fit: the action row wraps inside the
+   remaining width instead of pushing the panel wider than its container. */
+.panel-header {
+  flex-wrap: wrap;
+}
+
+.panel-header > .actions {
+  flex: 1 1 auto;
+  min-width: 0;
+  justify-content: flex-end;
+}
+
 .panel-body {
   padding: var(--s5);
 }

@@ -475,7 +475,7 @@ function smbScanRuns() {
       ${['queued', 'running', 'cancelling'].includes(scan.status) ? '' : button('smb-scan-delete', smbScanText('Delete', 'Sil'), 'trash', false, `data-id="${attr(scan.id)}"`)}
      </div></td>
     </tr>`;
-  }).join('');
+  });
   return `<section class="panel space-top"><div class="panel-header"><h2>${smbScanText('SMB scans', 'SMB taramaları')}</h2><div class="actions"><span class="badge outline">${smbScanList.length}</span>
     <button class="button small" type="button" data-action="smb-scan-prune-open">${icon('trash')}${smbScanText('Prune evidence', 'Kanıtları buda')}</button></div></div>
    <div class="panel-body">${table([
@@ -535,6 +535,10 @@ function smbScanResults() {
     <p class="muted">${smbScanText('Download policy', 'İndirme politikası')}: ${esc(scan.download_policy || 'all')}${scan.min_severity ? ' · ' + smbScanText('minimum severity', 'en düşük önem') + ': ' + esc(scan.min_severity) : ''}${(scan.exclude_keywords || []).length || (scan.exclude_extensions || []).length ? ' · ' + smbScanText('excluded', 'hariç') + ': ' + esc([...(scan.exclude_keywords || []), ...(scan.exclude_extensions || []).map(value => '*.' + value)].join(', ')) : ''}</p>
     ${totals.truncated ? `<p class="notice"><span>${smbScanText('One or more shares exceeded the entry or finding limit. The report is bounded and may be incomplete.', 'Bir veya daha fazla paylaşım giriş veya bulgu sınırını aştı. Rapor sınırlıdır ve eksik olabilir.')}</span></p>` : ''}
     <div class="stats">${stats}</div>
+    ${Number(totals.failed_hosts || 0) > 0 ? `<p class="notice"><span>${smbScanText(
+      `${totals.failed_hosts} host(s) could not be reached; their shares are not covered by this scan.`,
+      `${totals.failed_hosts} sunucuya ulaşılamadı; bu sunucuların paylaşımları taranmadı.`
+    )}</span></p>` : ''}
     ${smbScanCaseBar()}
     ${smbScanFilterForm()}
     ${query ? smbScanFindings(query) : ''}
@@ -578,7 +582,7 @@ function smbScanFindings(query) {
    <td>${esc(smbScanBytes(finding.size))}<br><span class="muted">${finding.modified ? esc(date(finding.modified)) : '—'}</span></td>
    <td>${esc(smbScanCategoryLabel(finding.category))}${finding.markers.length ? '<br><span class="muted">' + finding.markers.map(esc).join(', ') + '</span>' : ''}</td>
    <td>${finding.download ? button('smb-scan-download', smbScanText('Download', 'İndir'), 'download', false, `data-id="${attr(finding.id)}" data-name="${attr(finding.name)}"`) + `<br><span class="muted mono" title="${attr(finding.download.sha256)}">${esc(finding.download.sha256.slice(0, 16))}…</span>` : `<span class="muted">${smbScanText('Not stored', 'Saklanmadı')}</span>`}</td>
-  </tr>`).join('');
+  </tr>`);
   const groups = [
     [smbScanText('Categories', 'Kategoriler'), query.by_category, smbScanCategoryLabel],
     [smbScanText('Hosts', 'Sunucular'), query.by_host, value => value],
@@ -586,8 +590,11 @@ function smbScanFindings(query) {
     [smbScanText('Extensions', 'Uzantılar'), query.by_extension, value => value],
   ].map(([label, values, format]) => {
     const entries = Object.entries(values || {}).sort((left, right) => right[1] - left[1]).slice(0, 8);
+    // A finding with no extension would otherwise aggregate under an empty key
+    // and render as a lone dash followed by a count.
+    const name = (key) => esc(format(key) || smbScanText('no extension', 'uzantısız'));
     return entries.length
-      ? `<p class="muted">${esc(label)}: ${entries.map(([key, value]) => `<span class="mono">${esc(format(key) || '—')}</span> ${esc(value)}`).join(' · ')}</p>`
+      ? `<p class="muted">${esc(label)}: ${entries.map(([key, value]) => `<span class="mono">${name(key)}</span> ${esc(value)}`).join(' · ')}</p>`
       : '';
   }).join('');
   return `<div class="space-top"><div class="actions">${summary}<span class="muted">${esc(total)} ${smbScanText('matching findings', 'eşleşen bulgu')}</span></div>${groups}
@@ -599,7 +606,7 @@ function smbScanFindings(query) {
      smbScanText('Size', 'Boyut'),
      smbScanText('Category', 'Kategori'),
      smbScanText('Evidence', 'Kanıt'),
-   ], rows, 'record-table')}
+   ], rows, 'record-table smb-findings')}
    ${pages > 1 ? `<div class="panel-footer"><span>${pageIndex} / ${pages}</span><div class="actions">${button('smb-scan-page', smbScanText('Previous', 'Önceki'), 'arrow', false, `data-delta="-1" ${offset === 0 ? 'disabled' : ''}`)}${button('smb-scan-page', smbScanText('Next', 'Sonraki'), 'arrow', false, `data-delta="1" ${offset + limit >= total ? 'disabled' : ''}`)}</div></div>` : ''}
   </div>`;
 }
@@ -708,7 +715,10 @@ function smbScanPruneDialog() {
 function smbScanResumeDialog(id) {
   const scan = smbScanList.find(entry => entry.id === id);
   if (!scan) return;
-  const remaining = Math.max(0, Number(scan.targets || 0) - Number(scan.totals?.hosts || 0));
+  // The backend reports how many targets have no recorded result; a failed or
+  // cancelled run that already covered every target is not resumable.
+  const recordedLeft = Number(scan.targets || 0) - Number(scan.totals?.hosts || 0);
+  const remaining = Math.max(0, Number(scan.remaining_targets ?? recordedLeft));
   const secretField =
     scan.auth === 'password'
       ? `<div class="field"><label for="smb-resume-password">${smbScanText('Password', 'Parola')}</label><input id="smb-resume-password" name="password" type="password" autocomplete="new-password" maxlength="4096" required></div>`
@@ -741,14 +751,22 @@ function smbScanResumeDialog(id) {
 }
 
 function smbScanCompareDialog() {
-  const options = smbScanList
-    .filter(scan => !['queued', 'running', 'cancelling'].includes(scan.status))
-    .map(scan => `<option value="${attr(scan.id)}">${esc(scan.name)} · ${esc(scan.id)}</option>`)
+  const finished = smbScanList.filter(scan => !['queued', 'running', 'cancelling'].includes(scan.status));
+  const optionsFor = (selected) => finished
+    .map(scan => `<option value="${attr(scan.id)}" ${scan.id === selected ? 'selected' : ''}>${esc(scan.name)} · ${esc(scan.id)}</option>`)
     .join('');
-  if (!options) {
+  if (finished.length < 2) {
     toast(smbScanText('Two finished scans are required.', 'İki tamamlanmış tarama gerekir.'));
     return;
   }
+  // Default to the open scan as the current run and the newest other scan as
+  // the baseline, so the first submit cannot compare a scan with itself.
+  const current = finished.some(scan => scan.id === smbScanSelected)
+    ? smbScanSelected
+    : finished[0].id;
+  const baseline = (finished.find(scan => scan.id !== current) || finished[0]).id;
+  const options = optionsFor(baseline);
+  const currentOptions = optionsFor(current);
   showDialog(
     dialogHeader(
       smbScanText('Compare SMB scans', 'SMB taramalarını karşılaştır'),
@@ -759,7 +777,7 @@ function smbScanCompareDialog() {
     ) +
       `<form id="smb-scan-compare-form"><div class="dialog-body">
        <div class="field"><label for="smb-compare-baseline">${smbScanText('Baseline scan', 'Temel tarama')}</label><select id="smb-compare-baseline" name="baseline_id">${options}</select></div>
-       <div class="field"><label for="smb-compare-current">${smbScanText('Current scan', 'Güncel tarama')}</label><select id="smb-compare-current" name="current_id">${options}</select></div>
+       <div class="field"><label for="smb-compare-current">${smbScanText('Current scan', 'Güncel tarama')}</label><select id="smb-compare-current" name="current_id">${currentOptions}</select></div>
        <div id="smb-compare-result" aria-live="polite"></div>
       </div><div class="dialog-footer">
         <button class="button" type="button" data-action="close">${smbScanText('Close', 'Kapat')}</button>

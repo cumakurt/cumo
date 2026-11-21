@@ -17,10 +17,14 @@ directories use mode `0700`; generated files use mode `0600`.
 Downloaded evidence can contain passwords, private keys and directory
 databases, so stored files are sealed with AES-256-GCM. The key is generated
 once per installation at `<data-dir>/smb-scans/.evidence-key` with mode `0600`
-and is never written into a report. `/smb-files/...` decrypts in memory for the
-authenticated local operator; `scan.json` records only the plaintext SHA-256 so
-a report can be verified after decryption. Scans recorded before this
-protection existed keep `encrypted: false` and are served unchanged.
+and is never written into a report. Every scan seals with that one installation
+key; the per-scan directory only holds the envelopes. Envelopes written by an
+earlier build that sealed with a key inside the scan directory are still
+decrypted with their own key, so existing evidence stays downloadable.
+`/smb-files/...` decrypts in memory for the authenticated local operator;
+`scan.json` records only the plaintext SHA-256 so a report can be verified after
+decryption. Scans recorded before this protection existed keep
+`encrypted: false` and are served unchanged.
 
 ## Authentication
 
@@ -346,8 +350,9 @@ continue without redoing finished work:
   scan and re-checked before resuming, so a drifted or hand-edited record is
   refused instead of producing a report that mixes two different scopes.
 - Only targets without a recorded result are revisited; the original target
-  order is preserved. When every target already has a result the request is
-  rejected rather than starting an empty run.
+  order is preserved. `remaining_targets` in the scan list reports that count,
+  Resume is only offered while it is non-zero, and a request when every target
+  already has a result is rejected rather than starting an empty run.
 - `retry_recorded: true` clears the recorded hosts and re-scans everything, for
   example after a network or account fix.
 - Passwords and NT hashes are never stored, so they must be supplied again.
@@ -441,7 +446,9 @@ The HTML report is one self-contained document with no external assets and a
 `default-src 'none'` policy. It states the authentication mode, account, totals,
 per-host status, per-share rights and DACL status, access findings and sensitive
 file findings with their SHA-256 digests. Absent findings are worded as
-"nothing was observed", never as "safe".
+"nothing was observed", never as "safe". A host that could not be reached is
+called out as a coverage gap in both the report and the scan view, with the
+stored failure reason, so an unreachable server is never read as a clean one.
 
 SARIF 2.1.0 output is derived only from the stored record, so repeated exports
 of one scan are byte-identical. Access findings keep their own rule identifiers
