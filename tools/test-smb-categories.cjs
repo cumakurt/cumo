@@ -6,6 +6,9 @@
 //   2. Any focus inside #smb-scan-form blocked re-render; clicking the <details>
 //      summary focuses the summary and froze the view permanently.
 //
+// The report actions are also covered: the PDF report is a binary download and
+// must use the token-bearing fetch path rather than an anchor.
+//
 // Run with: node tools/test-smb-categories.cjs
 'use strict';
 
@@ -44,8 +47,10 @@ const CATALOG = {
   custom: { max_terms: 32, max_term_bytes: 64, max_content_reads: 500 },
 };
 
-function harness({ catalogFails = false, activeElement = null } = {}) {
+function harness({ catalogFails = false, activeElement = null, fetchOk = true } = {}) {
   const calls = [];
+  const toasts = [];
+  const fetches = [];
   const stubs = {
     state: { settings: { language: 'en' } },
     page: 'smb-scan',
@@ -62,10 +67,17 @@ function harness({ catalogFails = false, activeElement = null } = {}) {
     showDialog: () => {},
     dialog: { open: false, close() {} },
     dialogHeader: title => `<h2>${title}</h2>`,
-    toast: () => {},
+    toast: message => toasts.push(message),
     content: { contains: () => false },
     render: () => calls.push('render'),
     currentWorkspaceId: () => 'ws-1',
+    fetch: async (url, options) => {
+      fetches.push({ url, options });
+      return fetchOk
+        ? { ok: true, blob: async () => new Blob(['%PDF-1.7']) }
+        : { ok: false, text: async () => 'PDF rendering requires Chromium.' };
+    },
+    URL: { createObjectURL: () => 'blob:fixture', revokeObjectURL: () => {} },
     api: async url => {
       calls.push(url);
       if (url === '/api/smb-scan/categories') {
@@ -80,6 +92,8 @@ function harness({ catalogFails = false, activeElement = null } = {}) {
       addEventListener() {},
       querySelectorAll: () => [],
       getElementById: () => null,
+      body: { append() {} },
+      createElement: () => ({ click() {}, remove() {} }),
     },
   };
   const factory = new Function(
@@ -87,11 +101,12 @@ function harness({ catalogFails = false, activeElement = null } = {}) {
     `${source}
      return { smbScanView, smbScanRefresh, smbScanCategoryOptions, smbScanHasEditableFocus,
               smbScanActive, smbScanText, smbScanShareAccess, smbScanAclStatus,
-              smbScanForm, smbScanPresets, smbScanGroupLabel,
+              smbScanForm, smbScanPresets, smbScanGroupLabel, smbScanResults, smbScanAction,
+              smbScanSelect: (id, detail) => { smbScanSelected = id; smbScanDetail = detail; },
               smbScanCategories: () => smbScanCategories };`
   );
   const module = factory(...Object.values(stubs));
-  return { module, calls };
+  return { module, calls, toasts, fetches };
 }
 
 function flush() {
@@ -261,6 +276,51 @@ async function main() {
     assert(
       clean.includes('No share-permission finding'),
       'an empty finding list must not be presented as a clean DACL'
+    );
+  }
+
+  // 6. The PDF report is a binary download: the view must request it with the
+  //    session token instead of linking an anchor, and surface a render error.
+  {
+    const { module, fetches } = harness();
+    module.smbScanSelect('smb-1', {
+      id: 'smb-1',
+      name: 'Fixture',
+      status: 'completed',
+      auth: 'guest',
+      targets: [],
+      totals: {},
+      hosts: [],
+    });
+    const view = module.smbScanResults();
+    assert(
+      view.includes('data-action="smb-scan-pdf"'),
+      'the report actions must offer the PDF report'
+    );
+    assert(
+      module.smbScanAction({ dataset: { action: 'smb-scan-pdf' } }) === true,
+      'the PDF action must be handled'
+    );
+    await flush();
+    assert(fetches.length === 1, `expected one fetch, saw ${fetches.length}`);
+    assert(
+      fetches[0].url === '/api/smb-scan/report.pdf?id=smb-1&workspace=ws-1',
+      `unexpected PDF route ${fetches[0].url}`
+    );
+    assert(
+      fetches[0].options.headers['X-Cumo-Token'] === 'session-token',
+      'the PDF download must carry the session token'
+    );
+  }
+
+  {
+    const { module, toasts } = harness({ fetchOk: false });
+    module.smbScanSelect('smb-1', { id: 'smb-1', status: 'completed', auth: 'guest', targets: [], totals: {}, hosts: [] });
+    module.smbScanAction({ dataset: { action: 'smb-scan-pdf' } });
+    await flush();
+    assert(
+      toasts.includes('PDF rendering requires Chromium.'),
+      `a PDF render failure must be shown, saw ${JSON.stringify(toasts)}`
     );
   }
 

@@ -331,8 +331,8 @@ never presented as exhaustive.
   extension.
 - Aggregations by severity, category, host, share and extension.
 - Per-host and per-share detail with paths, sizes, categories and markers.
-- Standalone HTML report, deterministic SARIF 2.1.0 export and cross-scan
-  comparison, in addition to JSON and CSV.
+- Standalone HTML and PDF reports, deterministic SARIF 2.1.0 export and
+  cross-scan comparison, in addition to JSON and CSV.
 - Evidence download per finding, including SHA-256 of the stored bytes.
 
 Polling is limited to the SMB view; the rest of the interface is unaffected.
@@ -430,6 +430,7 @@ duplicates.
 | POST | `/api/smb-scan/prune` | Remove scans beyond the retention bounds (`dry_run` previews) |
 | POST | `/api/smb-scan/resume` | Continue a stopped scan (`id`, secret, optional `retry_recorded`) |
 | GET | `/api/smb-scan/report.html?id=<id>` | standalone HTML report document |
+| GET | `/api/smb-scan/report.pdf?id=<id>` | PDF rendered from the same HTML report through Chromium |
 | GET | `/api/smb-scan/report.sarif?id=<id>` | SARIF 2.1.0 document |
 | POST | `/api/smb-scan/compare` | diff two finished scans |
 | POST | `/api/smb-scan/cases` | Open selected findings as Operations cases (`id`, `files`, `access`) |
@@ -453,6 +454,12 @@ stored failure reason, so an unreachable server is never read as a clean one.
 SARIF 2.1.0 output is derived only from the stored record, so repeated exports
 of one scan are byte-identical. Access findings keep their own rule identifiers
 (`smb-acl-*`, `smb-share-*`); file findings use `smb-file-<category>`.
+
+The PDF report is rendered from the exact HTML document above through
+Chromium, so both formats always carry the same content. PDF rendering requires
+Chromium; when it is unavailable the endpoint returns
+`PDF rendering requires Chromium.`, while the HTML and SARIF reports continue to
+work.
 
 Comparison matches files by host, share and path (case-insensitive) rather than
 by internal id, and access findings by their rule id. A missing file is reported

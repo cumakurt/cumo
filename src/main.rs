@@ -1020,8 +1020,12 @@ fn serve(
     let workspace_header = field("x-cumo-workspace").or(workspace_query);
     let path_base = path.split_once('?').map(|(base, _)| base).unwrap_or(path);
     let ad_attachment = method == "GET" && ad_reporting::binary_route(path_base);
+    let smb_pdf = method == "GET" && path_base == "/api/smb-scan/report.pdf";
     if method == "GET"
-        && (path_base == "/api/report.html" || path_base == "/api/report.pdf" || ad_attachment)
+        && (path_base == "/api/report.html"
+            || path_base == "/api/report.pdf"
+            || ad_attachment
+            || smb_pdf)
     {
         stream.set_write_timeout(Some(Duration::from_secs(180)))?;
         let _slot = match LongJobSlot::acquire() {
@@ -1037,7 +1041,10 @@ fn serve(
                 return respond(stream, 400, "text/plain; charset=utf-8", error.as_bytes());
             }
         };
-        let rendered = if ad_attachment {
+        let rendered = if smb_pdf {
+            smb_scan::report_pdf(&store, path)
+                .map(|(filename, bytes)| ("application/pdf".to_owned(), filename, bytes))
+        } else if ad_attachment {
             ad_reporting::binary_export(&store, path).map(|attachment| {
                 (
                     attachment.mime.to_owned(),

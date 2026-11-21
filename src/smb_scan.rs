@@ -2719,6 +2719,36 @@ fn report_sarif(store: &SharedStore, path: &str) -> Result<Value, String> {
     crate::smb_report::sarif(&scan)
 }
 
+/// Render the stored scan through Chromium. The PDF is built from the same
+/// standalone HTML document the HTML endpoint returns, so the two outputs
+/// cannot drift apart.
+pub(crate) fn report_pdf(store: &SharedStore, path: &str) -> Result<(String, Vec<u8>), String> {
+    report_pdf_with(store, path, crate::chromium::render_pdf)
+}
+
+fn report_pdf_with(
+    store: &SharedStore,
+    path: &str,
+    render: impl FnOnce(&str) -> Result<Vec<u8>, String>,
+) -> Result<(String, Vec<u8>), String> {
+    let id = query_identifier(path)?;
+    let scan = snapshot(store, &id)?;
+    let document = crate::smb_report::html(&scan);
+    let bytes = checked_pdf(render, &document)?;
+    Ok((format!("cumo-smb-report-{id}.pdf"), bytes))
+}
+
+fn checked_pdf(
+    render: impl FnOnce(&str) -> Result<Vec<u8>, String>,
+    document: &str,
+) -> Result<Vec<u8>, String> {
+    let bytes = render(document)?;
+    if !bytes.starts_with(b"%PDF") {
+        return Err("PDF output was not a valid document.".into());
+    }
+    Ok(bytes)
+}
+
 #[derive(Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 struct CompareRequest {
@@ -3271,6 +3301,9 @@ pub(crate) fn dispatch(
         }
         ("GET", value) if value.starts_with("/api/smb-scan/report.sarif?") => {
             report_sarif(store, value)
+        }
+        ("GET", value) if value.starts_with("/api/smb-scan/report.pdf") => {
+            Err("Use the HTTP attachment endpoint for the SMB PDF report".into())
         }
         ("POST", "/api/smb-scan/compare") => compare(store, body),
         _ => Err("Unknown SMB scan endpoint".into()),
@@ -4781,6 +4814,86 @@ aws_secret_access_key = fixture
         .is_err(),
         "an unknown scan is rejected"
     );
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    /// Requires Chromium, like the workspace PDF report test.
+    #[test]
+    fn pdf_report_is_rendered_from_the_html_report() {
+        let (store, root) = case_store("pdf");
+        save_case_scan(
+            &store,
+            "smb-pdf",
+            "192.0.2.10",
+            "Users\\A\\.aws\\credentials",
+        );
+        let (filename, pdf) = report_pdf(&store, "/api/smb-scan/report.pdf?id=smb-pdf").unwrap();
+        assert_eq!(filename, "cumo-smb-report-smb-pdf.pdf");
+        assert!(pdf.starts_with(b"%PDF"));
+        assert!(pdf.len() > 1000);
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn pdf_report_renders_the_same_document_as_the_html_report() {
+        let (store, root) = case_store("pdf-source");
+        save_case_scan(
+            &store,
+            "smb-pdf-source",
+            "192.0.2.10",
+            "Users\\A\\.aws\\credentials",
+        );
+        let mut rendered = String::new();
+        let (_, bytes) = report_pdf_with(
+            &store,
+            "/api/smb-scan/report.pdf?id=smb-pdf-source",
+            |document| {
+                rendered = document.to_owned();
+                Ok(b"%PDF-1.7 fixture".to_vec())
+            },
+        )
+        .unwrap();
+        assert!(bytes.starts_with(b"%PDF"));
+        let expected = crate::smb_report::html(&snapshot(&store, "smb-pdf-source").unwrap());
+        assert_eq!(rendered, expected, "PDF must render the HTML document");
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn pdf_render_failures_and_invalid_output_are_returned() {
+        let missing = checked_pdf(
+            |_| Err("PDF rendering requires Chromium.".into()),
+            "<html></html>",
+        )
+        .unwrap_err();
+        assert_eq!(missing, "PDF rendering requires Chromium.");
+
+        let invalid = checked_pdf(|_| Ok(b"not a PDF".to_vec()), "<html></html>").unwrap_err();
+        assert_eq!(invalid, "PDF output was not a valid document.");
+    }
+
+    #[test]
+    fn pdf_report_rejects_unknown_scans() {
+        let (store, root) = case_store("pdf-missing");
+        let error = report_pdf(&store, "/api/smb-scan/report.pdf?id=smb-missing").unwrap_err();
+        assert_eq!(error, "SMB scan not found");
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn json_dispatch_refuses_the_binary_pdf_report() {
+        let (store, root) = case_store("pdf-json");
+        let error = dispatch(
+            &store,
+            "GET",
+            "/api/smb-scan/report.pdf?id=smb-pdf-json",
+            b"",
+        )
+        .unwrap_err();
+        assert_eq!(
+            error,
+            "Use the HTTP attachment endpoint for the SMB PDF report"
+        );
         std::fs::remove_dir_all(&root).ok();
     }
 }

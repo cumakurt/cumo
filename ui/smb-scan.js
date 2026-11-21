@@ -519,6 +519,7 @@ function smbScanResults() {
   return `<section class="panel space-top"><div class="panel-header"><h2>${esc(scan.name)}</h2>
    <div class="actions">${badge(scan.status)}
     ${button('smb-scan-report', smbScanText('HTML report', 'HTML rapor'), 'reports')}
+    ${button('smb-scan-pdf', smbScanText('PDF report', 'PDF rapor'), 'download')}
     ${button('smb-scan-sarif', smbScanText('SARIF', 'SARIF'), 'download')}
     ${button('smb-scan-schedule', smbScanText('Schedule this scan', 'Bu taramayı zamanla'), 'clock', false, schedulable ? '' : `disabled title="${attr(scheduleReason)}"`)}
     ${button('smb-scan-compare', smbScanText('Compare', 'Karşılaştır'), 'compare')}
@@ -786,6 +787,32 @@ function smbScanCompareDialog() {
   );
 }
 
+async function smbScanReportPdf(id) {
+  if (!id) return;
+  const workspaceId = currentWorkspaceId();
+  const query = '?id=' + encodeURIComponent(id) + (workspaceId ? '&workspace=' + encodeURIComponent(workspaceId) : '');
+  try {
+    const response = await fetch(
+      '/api/smb-scan/report.pdf' + query,
+      { headers: { 'X-Cumo-Token': token }, signal: AbortSignal.timeout(180000) }
+    );
+    if (!response.ok) {
+      throw new Error((await response.text()).slice(0, 200) || smbScanText('PDF report failed', 'PDF raporu oluşturulamadı'));
+    }
+    const blob = await response.blob();
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = 'cumo-smb-report-' + id + '.pdf';
+    document.body.append(link);
+    link.click();
+    link.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  } catch (error) {
+    toast(error.message);
+  }
+}
+
 async function smbScanDownload(findingId, name) {
   if (!findingId || !smbScanSelected) return;
   const workspaceId = currentWorkspaceId();
@@ -977,6 +1004,10 @@ function smbScanAction(element) {
     api('/api/smb-scan/report.sarif?id=' + encodeURIComponent(id))
       .then(result => download('cumo-smb-report-' + id + '.sarif', 'application/json', JSON.stringify(result, null, 2)))
       .catch(error => toast(error.message));
+    return true;
+  }
+  if (action === 'smb-scan-pdf') {
+    smbScanReportPdf(smbScanSelected);
     return true;
   }
   if (action === 'smb-scan-compare') {
