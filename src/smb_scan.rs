@@ -1363,13 +1363,18 @@ fn start(store: &SharedStore, body: &[u8]) -> Result<Value, String> {
     if body.len() > 262_144 {
         return Err("SMB scan request exceeds 256 KiB".into());
     }
+    let plan = plan(decode(body)?)?;
+    launch(store, plan)
+}
+
+/// Create and start one scan record for an already validated plan.
+fn launch(store: &SharedStore, plan: Plan) -> Result<Value, String> {
     let mut active = ACTIVE.lock().map_err(|_| "SMB scan registry lock failed")?;
     if active.len() >= MAX_ACTIVE_SCANS {
         return Err(format!(
             "At most {MAX_ACTIVE_SCANS} SMB scans may run at the same time"
         ));
     }
-    let plan = plan(decode(body)?)?;
     let root = scan_root(store)?;
     let id = identifier();
     let directory = root.join(&id);
@@ -1388,6 +1393,94 @@ fn start(store: &SharedStore, body: &[u8]) -> Result<Value, String> {
         })
         .map_err(|error| format!("Start SMB scan worker: {error}"))?;
     Ok(json!({ "id": id, "root": root.to_string_lossy() }))
+}
+
+/// Authentication modes that can be scheduled. Password and NT hash scans are
+/// excluded because their secret is intentionally never persisted, so a
+/// scheduled run could not reproduce the authenticated context.
+pub(crate) fn is_schedulable_auth(auth: &str) -> bool {
+    matches!(auth, "guest" | "kerberos")
+}
+
+pub(crate) struct MonitorTemplate {
+    pub auth: String,
+    pub status: String,
+}
+
+/// Read the scheduling-relevant fields of a stored scan without exposing the
+/// record to the operations layer.
+pub(crate) fn monitor_template(root: &Path, id: &str) -> Result<MonitorTemplate, String> {
+    if !valid_identifier(id) {
+        return Err("Invalid SMB scan identifier".into());
+    }
+    let scan = load(root, id)?;
+    Ok(MonitorTemplate {
+        auth: scan.auth.clone(),
+        status: scan.status.clone(),
+    })
+}
+
+/// Start a fresh scan from a stored template. Only guest and Kerberos templates
+/// can be reproduced without a secret from the request.
+pub(crate) fn start_from_template(
+    store: &SharedStore,
+    template_id: &str,
+) -> Result<String, String> {
+    if !valid_identifier(template_id) {
+        return Err("Invalid SMB scan identifier".into());
+    }
+    let root = scan_root(store)?;
+    let template = load(&root, template_id)?;
+    let secret = match template.auth.as_str() {
+        "guest" => Secret::Password(String::new()),
+        "kerberos" => Secret::Kerberos,
+        auth => {
+            return Err(format!(
+                "SMB scans using {auth} authentication cannot be scheduled because their secret is never stored; use guest or Kerberos"
+            ));
+        }
+    };
+    let mut plan = plan_from_scan(&template, secret)?;
+    plan.name = format!("{} · recurring", template.name);
+    while plan.name.len() > 120 {
+        plan.name.pop();
+    }
+    let value = launch(store, plan)?;
+    value["id"]
+        .as_str()
+        .map(ToString::to_string)
+        .ok_or("SMB scan did not return an identifier".into())
+}
+
+pub(crate) fn monitor_scan_status(store: &SharedStore, id: &str) -> Result<String, String> {
+    let root = scan_root(store)?;
+    let mut scan = load(&root, id)?;
+    // A worker that vanished with the process must not keep the monitor waiting
+    // forever, matching the reconciliation the scan list performs.
+    if ["queued", "running", "cancelling"].contains(&scan.status.as_str())
+        && !ACTIVE
+            .lock()
+            .map(|active| active.contains_key(id))
+            .unwrap_or(false)
+    {
+        scan.status = "interrupted".into();
+        scan.finished_at = Some(now());
+        scan.error = Some("Scan worker stopped before completion".into());
+        save(&root.join(id), &scan)?;
+    }
+    Ok(scan.status)
+}
+
+/// Compare two stored scans for the monitor worker using the same semantics as
+/// the manual comparison endpoint.
+pub(crate) fn monitor_comparison(
+    store: &SharedStore,
+    baseline_id: &str,
+    current_id: &str,
+) -> Result<crate::smb_report::Comparison, String> {
+    let scans = snapshots(store)?;
+    let (baseline, current) = crate::smb_report::pair(&scans, baseline_id, current_id)?;
+    Ok(crate::smb_report::compare(baseline, current))
 }
 
 fn run_worker(directory: PathBuf, plan: Plan, id: String, resumed: bool) {
@@ -2884,66 +2977,7 @@ fn open_cases(store: &SharedStore, body: &[u8]) -> Result<Value, String> {
     }
     let scan_id = scan.id.clone();
     let mut db = store.lock().map_err(|_| "Workspace lock failed")?;
-    let (created, updated) = db.change(|db| {
-        let time = now();
-        let mut created = 0usize;
-        let mut updated = 0usize;
-        for seed in seeds.values() {
-            if let Some(case) = db.workspace.operations.cases.get_mut(&seed.key) {
-                let relinked = case.smb_scan_id.as_deref() != Some(scan_id.as_str());
-                case.source = "smb".into();
-                case.host = seed.host.clone();
-                case.port = SMB_PORT;
-                case.title = seed.title.clone();
-                case.severity = seed.severity.clone();
-                case.evidence_class = seed.evidence_class.clone();
-                case.confidence = "observed".into();
-                case.last_seen = case.last_seen.max(observation);
-                case.smb_scan_id = Some(scan_id.clone());
-                case.smb_finding_key = Some(seed.finding_key.clone());
-                case.smb_source_removed = false;
-                if relinked {
-                    crate::operations::event(
-                        &mut case.history,
-                        "source_updated",
-                        &format!("Linked to SMB scan {scan_id}"),
-                        time,
-                    );
-                }
-                updated += 1;
-            } else {
-                if db.workspace.operations.cases.len() >= 30000 {
-                    return Err("Work queue limit (30000) reached; additional SMB findings remain available in the scan report".into());
-                }
-                let mut case = crate::operations::Case {
-                    key: seed.key.clone(),
-                    source: "smb".into(),
-                    smb_scan_id: Some(scan_id.clone()),
-                    smb_finding_key: Some(seed.finding_key.clone()),
-                    host: seed.host.clone(),
-                    port: SMB_PORT,
-                    title: seed.title.clone(),
-                    severity: seed.severity.clone(),
-                    evidence_class: seed.evidence_class.clone(),
-                    confidence: "observed".into(),
-                    first_seen: observation,
-                    last_seen: observation,
-                    state: "open".into(),
-                    ..Default::default()
-                };
-                crate::operations::event(
-                    &mut case.history,
-                    "observed",
-                    &format!("Opened from SMB scan {scan_id}"),
-                    time,
-                );
-                db.workspace.operations.cases.insert(seed.key.clone(), case);
-                created += 1;
-            }
-        }
-        crate::operations::validate(&db.workspace.operations)?;
-        Ok((created, updated))
-    })?;
+    let (created, updated) = db.change(|db| apply_case_seeds(db, &scan_id, observation, &seeds))?;
     Ok(json!({
         "scan_id": scan_id,
         "created": created,
@@ -2951,6 +2985,126 @@ fn open_cases(store: &SharedStore, body: &[u8]) -> Result<Value, String> {
         "skipped": skipped,
         "cases": seeds.keys().cloned().collect::<Vec<_>>(),
     }))
+}
+
+/// Insert or refresh cases for a set of stable finding seeds. Shared by the
+/// manual selection endpoint and the scheduled comparison worker so both use
+/// the same idempotent identity and history.
+fn apply_case_seeds(
+    db: &mut crate::store::Store,
+    scan_id: &str,
+    observation: u64,
+    seeds: &BTreeMap<String, CaseSeed>,
+) -> Result<(usize, usize), String> {
+    let time = now();
+    let mut created = 0usize;
+    let mut updated = 0usize;
+    for seed in seeds.values() {
+        if let Some(case) = db.workspace.operations.cases.get_mut(&seed.key) {
+            let relinked = case.smb_scan_id.as_deref() != Some(scan_id);
+            case.source = "smb".into();
+            case.host = seed.host.clone();
+            case.port = SMB_PORT;
+            case.title = seed.title.clone();
+            case.severity = seed.severity.clone();
+            case.evidence_class = seed.evidence_class.clone();
+            case.confidence = "observed".into();
+            case.last_seen = case.last_seen.max(observation);
+            case.smb_scan_id = Some(scan_id.to_string());
+            case.smb_finding_key = Some(seed.finding_key.clone());
+            case.smb_source_removed = false;
+            if relinked {
+                crate::operations::event(
+                    &mut case.history,
+                    "source_updated",
+                    &format!("Linked to SMB scan {scan_id}"),
+                    time,
+                );
+            }
+            updated += 1;
+        } else {
+            if db.workspace.operations.cases.len() >= 30000 {
+                return Err("Work queue limit (30000) reached; additional SMB findings remain available in the scan report".into());
+            }
+            let mut case = crate::operations::Case {
+                key: seed.key.clone(),
+                source: "smb".into(),
+                smb_scan_id: Some(scan_id.to_string()),
+                smb_finding_key: Some(seed.finding_key.clone()),
+                host: seed.host.clone(),
+                port: SMB_PORT,
+                title: seed.title.clone(),
+                severity: seed.severity.clone(),
+                evidence_class: seed.evidence_class.clone(),
+                confidence: "observed".into(),
+                first_seen: observation,
+                last_seen: observation,
+                state: "open".into(),
+                ..Default::default()
+            };
+            crate::operations::event(
+                &mut case.history,
+                "observed",
+                &format!("Opened from SMB scan {scan_id}"),
+                time,
+            );
+            db.workspace.operations.cases.insert(seed.key.clone(), case);
+            created += 1;
+        }
+    }
+    crate::operations::validate(&db.workspace.operations)?;
+    Ok((created, updated))
+}
+
+/// Open cases for findings that are new in a scheduled comparison. Only
+/// `added` and `added_access` are acted on: removed files and resolved access
+/// findings stay informational, and an incomplete comparison never closes
+/// anything.
+pub(crate) fn open_comparison_cases(
+    store: &SharedStore,
+    scan_id: &str,
+    comparison: &crate::smb_report::Comparison,
+) -> Result<(usize, usize), String> {
+    let root = scan_root(store)?;
+    let scan = load(&root, scan_id)?;
+    let observation = scan.finished_at.unwrap_or(scan.created_at);
+    let added = comparison
+        .added
+        .iter()
+        .map(|change| file_case_identity(&change.host, &change.share, &change.path))
+        .collect::<BTreeSet<_>>();
+    let added_access = comparison
+        .added_access
+        .iter()
+        .map(|change| access_case_identity(&change.host, &change.share, &change.path))
+        .collect::<BTreeSet<_>>();
+    let mut seeds = BTreeMap::<String, CaseSeed>::new();
+    for host in &scan.hosts {
+        for share in &host.shares {
+            for finding in &share.findings {
+                if added.contains(&file_case_identity(&host.host, &share.name, &finding.path))
+                    && let Some(seed) = CaseSeed::from_file(&host.host, &share.name, finding)
+                {
+                    seeds.entry(seed.key.clone()).or_insert(seed);
+                }
+            }
+            for finding in &share.access_findings {
+                if added_access.contains(&access_case_identity(
+                    &host.host,
+                    &share.name,
+                    &finding.id,
+                )) && let Some(seed) = CaseSeed::from_access(&host.host, &share.name, finding)
+                {
+                    seeds.entry(seed.key.clone()).or_insert(seed);
+                }
+            }
+        }
+    }
+    if seeds.is_empty() {
+        return Ok((0, 0));
+    }
+    let mut db = store.lock().map_err(|_| "Workspace lock failed")?;
+    db.change(|db| apply_case_seeds(db, scan_id, observation, &seeds))
 }
 
 fn optional_query_identifier(path: &str) -> Result<Option<String>, String> {
@@ -4165,6 +4319,8 @@ aws_secret_access_key = fixture
 
     fn case_store(label: &str) -> (SharedStore, PathBuf) {
         let root = std::env::temp_dir().join(format!("cumo-smb-cases-{label}-{}", sequence()));
+        // Leftovers from an aborted run must not leak scans into a new fixture.
+        std::fs::remove_dir_all(&root).ok();
         ensure_directory(&root).unwrap();
         let store: SharedStore = Arc::new(Mutex::new(
             crate::store::Store::open(&root).expect("standalone store"),
@@ -4304,6 +4460,69 @@ aws_secret_access_key = fixture
                 .all(|case| case.smb_scan_id.as_deref() == Some("smb-second"))
         );
         drop(db);
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn scheduled_comparison_opens_only_added_findings() {
+        let (store, root) = case_store("scheduled");
+        save_case_scan(
+            &store,
+            "smb-base",
+            "192.0.2.10",
+            "Users\\A\\.aws\\credentials",
+        );
+        save_case_scan(
+            &store,
+            "smb-current",
+            "192.0.2.10",
+            "Users\\B\\.aws\\credentials",
+        );
+        let comparison = monitor_comparison(&store, "smb-base", "smb-current").unwrap();
+        assert_eq!(comparison.added.len(), 1);
+        assert_eq!(comparison.removed.len(), 1);
+        let (created, updated) = open_comparison_cases(&store, "smb-current", &comparison).unwrap();
+        assert_eq!((created, updated), (1, 0));
+        {
+            let db = store.lock().unwrap();
+            assert_eq!(db.workspace.operations.cases.len(), 1);
+            let case = db.workspace.operations.cases.values().next().unwrap();
+            assert_eq!(case.smb_scan_id.as_deref(), Some("smb-current"));
+            assert_eq!(case.host, "192.0.2.10");
+            assert!(
+                case.smb_finding_key
+                    .as_deref()
+                    .is_some_and(|key| key.contains("users\\b\\.aws"))
+            );
+        }
+        // Re-applying the same comparison is idempotent.
+        let (created, updated) = open_comparison_cases(&store, "smb-current", &comparison).unwrap();
+        assert_eq!((created, updated), (0, 1));
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn only_guest_and_kerberos_templates_can_be_scheduled() {
+        assert!(is_schedulable_auth("guest"));
+        assert!(is_schedulable_auth("kerberos"));
+        assert!(!is_schedulable_auth("password"));
+        assert!(!is_schedulable_auth("hash"));
+
+        let (store, root) = case_store("schedule-auth");
+        save_case_scan(&store, "smb-password", "192.0.2.10", "a\\credentials");
+        let directory = scan_root(&store).unwrap();
+        let mut scan = load(&directory, "smb-password").unwrap();
+        scan.auth = "password".into();
+        scan.config_fingerprint.clear();
+        save(&directory.join("smb-password"), &scan).unwrap();
+
+        let info = monitor_template(&directory, "smb-password").unwrap();
+        assert_eq!(info.auth, "password");
+        let error = start_from_template(&store, "smb-password").unwrap_err();
+        assert!(
+            error.contains("cannot be scheduled"),
+            "unexpected error: {error}"
+        );
         std::fs::remove_dir_all(&root).ok();
     }
 

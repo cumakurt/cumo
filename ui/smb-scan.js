@@ -502,6 +502,11 @@ function smbScanResults() {
     return `<section class="panel space-top"><div class="panel-body"><p class="muted">${smbScanText('Loading scan results…', 'Tarama sonuçları yükleniyor…')}</p></div></section>`;
   }
   const totals = scan.totals || {};
+  const schedulable = ['guest', 'kerberos'].includes(scan.auth);
+  const scheduleReason = smbScanText(
+    'Only guest and Kerberos scans can be scheduled because password and NT hash secrets are never stored.',
+    'Yalnızca guest ve Kerberos taramaları zamanlanabilir; parola ve NT hash sırları hiçbir zaman saklanmaz.'
+  );
   const stats = [
     [smbScanText('Hosts', 'Sunucular'), `${totals.completed_hosts || 0}/${totals.hosts || 0}`],
     [smbScanText('Shares', 'Paylaşımlar'), totals.shares || 0],
@@ -515,6 +520,7 @@ function smbScanResults() {
    <div class="actions">${badge(scan.status)}
     ${button('smb-scan-report', smbScanText('HTML report', 'HTML rapor'), 'reports')}
     ${button('smb-scan-sarif', smbScanText('SARIF', 'SARIF'), 'download')}
+    ${button('smb-scan-schedule', smbScanText('Schedule this scan', 'Bu taramayı zamanla'), 'clock', false, schedulable ? '' : `disabled title="${attr(scheduleReason)}"`)}
     ${button('smb-scan-compare', smbScanText('Compare', 'Karşılaştır'), 'compare')}
     ${button('smb-scan-json', smbScanText('Export JSON', 'JSON indir'), 'download')}
     ${button('smb-scan-csv', smbScanText('Export CSV', 'CSV indir'), 'download')}
@@ -524,6 +530,7 @@ function smbScanResults() {
     <p class="muted">${scan.evidence_encrypted === false
       ? smbScanText('Evidence stored as plaintext (recorded before at-rest protection).', 'Kanıtlar düz metin olarak saklandı (dinlenme korumasından önce kaydedilmiş).')
       : smbScanText('Evidence sealed with AES-256-GCM at rest; downloads decrypt in memory.', 'Kanıtlar dinlenmede AES-256-GCM ile mühürlendi; indirmeler bellekte çözülür.')}</p>
+    ${schedulable ? '' : `<p class="muted">${esc(scheduleReason)}</p>`}
     <p class="muted">${smbScanText('Categories', 'Kategoriler')}: ${esc((scan.categories || []).length)}/${esc(smbScanCategories ? smbScanCategories.length : (scan.categories || []).length)}${(scan.custom_keywords || []).length || (scan.custom_extensions || []).length ? ' · ' + smbScanText('custom terms', 'özel terim') + ': ' + esc([...(scan.custom_keywords || []), ...(scan.custom_extensions || [])].map(value => value).join(', ')) : ''}${scan.custom_content ? ' · ' + smbScanText('content keyword search', 'içerik kelime araması') : ''}</p>
     <p class="muted">${smbScanText('Download policy', 'İndirme politikası')}: ${esc(scan.download_policy || 'all')}${scan.min_severity ? ' · ' + smbScanText('minimum severity', 'en düşük önem') + ': ' + esc(scan.min_severity) : ''}${(scan.exclude_keywords || []).length || (scan.exclude_extensions || []).length ? ' · ' + smbScanText('excluded', 'hariç') + ': ' + esc([...(scan.exclude_keywords || []), ...(scan.exclude_extensions || []).map(value => '*.' + value)].join(', ')) : ''}</p>
     ${totals.truncated ? `<p class="notice"><span>${smbScanText('One or more shares exceeded the entry or finding limit. The report is bounded and may be incomplete.', 'Bir veya daha fazla paylaşım giriş veya bulgu sınırını aştı. Rapor sınırlıdır ve eksik olabilir.')}</span></p>` : ''}
@@ -787,6 +794,40 @@ async function smbScanDownload(findingId, name) {
   }
 }
 
+function smbScanScheduleDialog(scan) {
+  if (!['guest', 'kerberos'].includes(scan.auth)) {
+    toast(smbScanText(
+      'Only guest and Kerberos scans can be scheduled because password and NT hash secrets are never stored.',
+      'Yalnızca guest ve Kerberos taramaları zamanlanabilir; parola ve NT hash sırları hiçbir zaman saklanmaz.'
+    ));
+    return;
+  }
+  showDialog(
+    dialogHeader(
+      smbScanText('Schedule SMB scan', 'SMB taramasını zamanla'),
+      smbScanText(
+        'A recurring monitor starts a new scan from this configuration and compares it with the previous completed scan.',
+        'Tekrarlanan izleme bu yapılandırmadan yeni bir tarama başlatır ve önceki tamamlanmış taramayla karşılaştırır.'
+      )
+    ) +
+      `<form id="smb-scan-schedule-form" data-id="${attr(scan.id)}"><div class="dialog-body">
+       <p class="muted">${smbScanText('Template', 'Şablon')}: <span class="mono" data-no-translate>${esc(scan.id)}</span></p>
+       <div class="field"><label for="smb-schedule-name">${smbScanText('Name', 'Ad')}</label><input id="smb-schedule-name" name="name" maxlength="120" required value="${attr(scan.name + ' · recurring')}"></div>
+       <div class="field"><label for="smb-schedule-interval">${smbScanText('Interval (minutes)', 'Aralık (dakika)')}</label><input id="smb-schedule-interval" name="interval_minutes" type="number" min="15" max="525600" value="10080" required></div>
+       <div class="field-row">
+        <div class="field"><label for="smb-schedule-window-start">${smbScanText('UTC window start hour', 'UTC başlangıç saati')}</label><input id="smb-schedule-window-start" name="window_start" type="number" min="0" max="23" value="0" required></div>
+        <div class="field"><label for="smb-schedule-window-end">${smbScanText('UTC window end hour', 'UTC bitiş saati')}</label><input id="smb-schedule-window-end" name="window_end" type="number" min="0" max="23" value="0" required></div>
+       </div>
+       <label class="checkbox-label"><input type="checkbox" name="enabled" checked>${smbScanText('Enable recurring scans', 'Tekrarlanan taramaları etkinleştir')}</label>
+       <p class="muted">${smbScanText('The first run compares against this scan. Later runs compare against the previous completed run. Only new file findings and new access findings open Operations cases; removed files and resolved access findings are reported but never close cases automatically.', 'İlk çalışma bu taramayla karşılaştırır. Sonraki çalışmalar önceki tamamlanmış taramayla karşılaştırır. Yalnızca yeni dosya bulguları ve yeni erişim bulguları Operations vakası açar; kaldırılan dosyalar ve çözülen erişim bulguları raporlanır ancak vakaları otomatik kapatmaz.')}</p>
+       <p id="smb-schedule-status" class="error-inline" role="alert"></p>
+      </div><div class="dialog-footer">
+        <button class="button" type="button" data-action="close">${smbScanText('Cancel', 'İptal')}</button>
+        <button class="button primary" type="submit">${smbScanText('Create monitor', 'İzleme oluştur')}</button>
+      </div></form>`
+  );
+}
+
 function smbScanAction(element) {
   const action = element.dataset.action;
   if (action === 'smb-scan-refresh') {
@@ -924,6 +965,13 @@ function smbScanAction(element) {
     smbScanCompareDialog();
     return true;
   }
+  if (action === 'smb-scan-schedule') {
+    const scan = smbScanDetail && smbScanDetail.id === smbScanSelected
+      ? smbScanDetail
+      : smbScanList.find(entry => entry.id === smbScanSelected);
+    if (scan) smbScanScheduleDialog(scan);
+    return true;
+  }
   if (action === 'smb-scan-resume') {
     smbScanResumeDialog(element.dataset.id);
     return true;
@@ -1036,6 +1084,34 @@ document.addEventListener('change', event => {
 
 document.addEventListener('submit', async event => {
   const form = event.target;
+  if (form.id === 'smb-scan-schedule-form') {
+    event.preventDefault();
+    const submit = form.querySelector('[type=submit]');
+    submit.disabled = true;
+    const status = form.querySelector('#smb-schedule-status');
+    try {
+      await api('/api/operations/monitor', {
+        name: form.elements.name.value.trim(),
+        source: 'smb',
+        source_task: '',
+        smb_scan_id: form.dataset.id,
+        smb_compare_to: 'previous',
+        enabled: form.elements.enabled.checked,
+        interval_seconds: Number(form.elements.interval_minutes.value) * 60,
+        window_start: Number(form.elements.window_start.value),
+        window_end: Number(form.elements.window_end.value),
+        next_run: 0,
+      });
+      dialog.close();
+      toast(smbScanText('Recurring SMB scan monitor created.', 'Tekrarlanan SMB tarama izlemesi oluşturuldu.'));
+    } catch (error) {
+      if (status) status.textContent = error.message;
+      else toast(error.message);
+    } finally {
+      if (submit.isConnected) submit.disabled = false;
+    }
+    return;
+  }
   if (form.id === 'smb-scan-compare-form') {
     event.preventDefault();
     const output = form.querySelector('#smb-compare-result');

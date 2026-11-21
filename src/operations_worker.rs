@@ -249,6 +249,9 @@ pub fn start(store: SharedStore) {
                     return;
                 }
             }
+            if let Err(error) = smb_monitors_tick(&store, time) {
+                eprintln!("SMB monitor scheduling stopped this tick: {error}");
+            }
             let verify = if let Ok(mut db) = store.lock() {
                 if !db.has_active_scan() && !db.nuclei.running() {
                     let job = db
@@ -425,6 +428,182 @@ pub fn start(store: SharedStore) {
         }
     });
 }
+/// Apply one change to a monitor through a durable transaction.
+fn update_monitor(
+    store: &SharedStore,
+    monitor_id: &str,
+    update: impl FnOnce(&mut Monitor),
+) -> Result<(), String> {
+    let mut db = store.lock().map_err(|_| "Workspace lock failed")?;
+    db.change(|db| {
+        if let Some(monitor) = db
+            .workspace
+            .operations
+            .monitors
+            .iter_mut()
+            .find(|monitor| monitor.id == monitor_id)
+        {
+            update(monitor);
+        }
+        Ok(())
+    })
+}
+
+/// SMB monitors start a standalone scan and compare it with their baseline.
+/// Scan data never enters the task, asset or finding model: the monitor only
+/// starts the scan and opens cases for findings that are new.
+fn smb_monitors_tick(store: &SharedStore, time: u64) -> Result<(), String> {
+    process_finished_smb_monitors(store)?;
+    start_due_smb_monitors(store, time)
+}
+
+fn process_finished_smb_monitors(store: &SharedStore) -> Result<(), String> {
+    let pending = {
+        let db = store.lock().map_err(|_| "Workspace lock failed")?;
+        db.workspace
+            .operations
+            .monitors
+            .iter()
+            .filter(|monitor| monitor.source == "smb")
+            .filter_map(|monitor| {
+                monitor.smb_last_scan.as_ref().map(|scan| {
+                    (
+                        monitor.id.clone(),
+                        scan.clone(),
+                        monitor.smb_baseline_id.clone(),
+                    )
+                })
+            })
+            .collect::<Vec<_>>()
+    };
+    for (monitor_id, scan_id, baseline_id) in pending {
+        let status = match crate::smb_scan::monitor_scan_status(store, &scan_id) {
+            Ok(status) => status,
+            Err(error) => {
+                update_monitor(store, &monitor_id, |monitor| {
+                    monitor.smb_last_scan = None;
+                    monitor.error = Some(format!("Scheduled SMB scan {scan_id}: {error}"));
+                })?;
+                continue;
+            }
+        };
+        if ["queued", "running", "cancelling"].contains(&status.as_str()) {
+            continue;
+        }
+        if status != "completed" {
+            update_monitor(store, &monitor_id, |monitor| {
+                monitor.smb_last_scan = None;
+                monitor.error = Some(format!(
+                    "Scheduled SMB scan {scan_id} ended as {status}; no comparison was made"
+                ));
+            })?;
+            continue;
+        }
+        let Some(baseline_id) = baseline_id else {
+            update_monitor(store, &monitor_id, |monitor| {
+                monitor.smb_baseline_id = Some(scan_id.clone());
+                monitor.smb_last_scan = None;
+                monitor.smb_last_summary =
+                    Some(format!("Baseline established from SMB scan {scan_id}"));
+                monitor.error = None;
+            })?;
+            continue;
+        };
+        let comparison = match crate::smb_scan::monitor_comparison(store, &baseline_id, &scan_id) {
+            Ok(comparison) => comparison,
+            Err(error) => {
+                let note = format!(
+                    "Baseline {baseline_id} could not be compared ({error}); SMB scan {scan_id} is now the baseline"
+                );
+                update_monitor(store, &monitor_id, |monitor| {
+                    monitor.smb_baseline_id = Some(scan_id.clone());
+                    monitor.smb_last_scan = None;
+                    monitor.smb_last_summary = Some(note.clone());
+                    monitor.error = Some(note);
+                })?;
+                continue;
+            }
+        };
+        let cases = match crate::smb_scan::open_comparison_cases(store, &scan_id, &comparison) {
+            Ok(cases) => cases,
+            Err(error) => {
+                update_monitor(store, &monitor_id, |monitor| {
+                    monitor.smb_last_scan = None;
+                    monitor.error =
+                        Some(format!("SMB comparison cases could not be opened: {error}"));
+                })?;
+                continue;
+            }
+        };
+        let summary = format!(
+            "Compared {baseline_id} → {scan_id}: {} new finding(s), {} new access finding(s), {} removed, {} resolved access, {} changed; {} case(s) opened, {} refreshed. Removed and resolved items are informational and do not close cases.",
+            comparison.added.len(),
+            comparison.added_access.len(),
+            comparison.removed.len(),
+            comparison.removed_access.len(),
+            comparison.changed.len(),
+            cases.0,
+            cases.1
+        );
+        let incomplete = comparison.incomplete.then(|| {
+            "Comparison was incomplete because a scan reached a collection limit; removed and resolved findings were not used and no case was closed automatically".to_string()
+        });
+        update_monitor(store, &monitor_id, |monitor| {
+            monitor.smb_baseline_id = Some(scan_id.clone());
+            monitor.smb_last_scan = None;
+            monitor.smb_last_summary = Some(summary.clone());
+            monitor.error = incomplete;
+        })?;
+    }
+    Ok(())
+}
+
+fn start_due_smb_monitors(store: &SharedStore, time: u64) -> Result<(), String> {
+    let due = {
+        let db = store.lock().map_err(|_| "Workspace lock failed")?;
+        db.workspace
+            .operations
+            .monitors
+            .iter()
+            .filter(|monitor| {
+                monitor.source == "smb"
+                    && monitor.enabled
+                    && monitor.next_run <= time
+                    && in_window(time, monitor.window_start, monitor.window_end)
+                    && monitor.smb_last_scan.is_none()
+            })
+            .filter_map(|monitor| {
+                monitor
+                    .smb_scan_id
+                    .clone()
+                    .map(|template| (monitor.id.clone(), template))
+            })
+            .collect::<Vec<_>>()
+    };
+    for (monitor_id, template_id) in due {
+        match crate::smb_scan::start_from_template(store, &template_id) {
+            Ok(scan_id) => {
+                update_monitor(store, &monitor_id, |monitor| {
+                    monitor.smb_last_scan = Some(scan_id);
+                    monitor.last_run = time;
+                    monitor.next_run = time.saturating_add(monitor.interval_seconds);
+                    monitor.error = None;
+                })?;
+            }
+            Err(error) => {
+                update_monitor(store, &monitor_id, |monitor| {
+                    monitor.error = Some(error);
+                    monitor.last_run = time;
+                    // Retry in 15 minutes so a conflict with a manual scan does
+                    // not postpone the run by a whole interval.
+                    monitor.next_run = time.saturating_add(900);
+                })?;
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Scheduled backups share a bounded in-memory retry delay with the durable
 /// policy. Save failure rolls back policy timestamps but must not trigger a new
 /// encrypted snapshot on each one-second worker tick.

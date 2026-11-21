@@ -374,6 +374,27 @@ findings and/or share-permission findings in the scan view and use
   a case. Share-permission findings with the same rule on the same share
   resolve to one case even when several principals trigger them.
 
+### Scheduled comparisons
+
+A finished scan can be scheduled from the scan view as an Operations monitor.
+Each run starts a fresh scan from the stored template, then compares it with the
+previous completed run (the template is the initial baseline). Only findings in
+`added` and `added_access` open cases, using the same stable identity as the
+manual bridge, so repeated observations update one case instead of creating
+duplicates.
+
+- Removed files and resolved access findings are reported in the comparison
+  summary and never close a case automatically; an operator makes that decision.
+- If either scan reached a collection limit, the comparison is marked
+  incomplete. Removed and resolved entries are then not used, and the monitor
+  records why in its error field instead of reporting false deletions.
+- Only guest and Kerberos templates can be scheduled. Password and NT hash
+  secrets are never stored, so a scheduled password/hash scan could not
+  reproduce the authenticated context; monitor creation is rejected with an
+  explicit error instead of silently producing failed scans.
+- Scheduled SMB runs do not create workspace tasks, assets or findings. The
+  monitor only starts the scan and opens cases.
+
 ## API
 
 | Method | Path | Purpose |

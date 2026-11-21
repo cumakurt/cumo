@@ -549,6 +549,41 @@ fn editing_monitor_keeps_last_run_history() {
 }
 
 #[test]
+fn legacy_monitor_records_default_to_the_task_source() {
+    let monitor: Monitor = serde_json::from_value(json!({
+        "id":"monitor-1",
+        "name":"Legacy monitor",
+        "source_task":"task-1",
+        "enabled":true,
+        "interval_seconds":900,
+        "next_run":100,
+        "window_start":0,
+        "window_end":0
+    }))
+    .unwrap();
+    assert_eq!(monitor.source, "task");
+    assert!(monitor.smb_scan_id.is_none());
+    assert!(monitor.smb_baseline_id.is_none());
+    assert!(monitor.smb_last_scan.is_none());
+}
+
+#[test]
+fn smb_monitor_validation_requires_a_template_scan() {
+    let monitor = Monitor {
+        id: "monitor-2".into(),
+        name: "SMB monitor".into(),
+        source: "smb".into(),
+        interval_seconds: 900,
+        ..Default::default()
+    };
+    let operations = Operations {
+        monitors: vec![monitor],
+        ..Default::default()
+    };
+    assert!(validate(&operations).is_err());
+}
+
+#[test]
 fn resaving_a_monitor_keeps_its_schedule_unless_the_cadence_changes() {
     let mut f = Fixture::new();
     let db = f.db();

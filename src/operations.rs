@@ -33,6 +33,10 @@ pub struct Operations {
 pub struct Monitor {
     pub id: String,
     pub name: String,
+    /// What a run starts: `task` for a workspace scan, `smb` for a standalone
+    /// SMB scan. Older records without this field are task monitors.
+    #[serde(default = "default_monitor_source")]
+    pub source: String,
     pub source_task: String,
     pub enabled: bool,
     pub interval_seconds: u64,
@@ -42,6 +46,22 @@ pub struct Monitor {
     pub last_task: Option<String>,
     pub last_run: u64,
     pub error: Option<String>,
+    /// SMB scan used as the template for each recurring run.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub smb_scan_id: Option<String>,
+    /// Comparison strategy. Currently only `previous`, which compares against
+    /// the last successfully completed run (or the template on first run).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub smb_compare_to: Option<String>,
+    /// Scan id used as the baseline for the next comparison.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub smb_baseline_id: Option<String>,
+    /// Scan started by this monitor that has not been compared yet.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub smb_last_scan: Option<String>,
+    /// Human-readable result of the last comparison.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub smb_last_summary: Option<String>,
 }
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(default)]
@@ -106,6 +126,10 @@ fn is_false(value: &bool) -> bool {
 }
 
 fn default_case_source() -> String {
+    "task".into()
+}
+
+fn default_monitor_source() -> String {
     "task".into()
 }
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -282,8 +306,29 @@ pub fn validate(o: &Operations) -> Result<(), String> {
         }
     }
     for m in &o.monitors {
+        let source_valid = match m.source.as_str() {
+            "task" => !m.source_task.is_empty(),
+            "smb" => {
+                m.smb_scan_id
+                    .as_deref()
+                    .is_some_and(|id| !id.is_empty() && id.len() <= 64)
+                    && m.smb_compare_to
+                        .as_deref()
+                        .is_none_or(|value| value == "previous")
+                    && m.smb_baseline_id
+                        .as_deref()
+                        .is_none_or(|id| !id.is_empty() && id.len() <= 64)
+                    && m.smb_last_scan
+                        .as_deref()
+                        .is_none_or(|id| !id.is_empty() && id.len() <= 64)
+                    && m.smb_last_summary
+                        .as_deref()
+                        .is_none_or(|text| bounded(text, 8000))
+            }
+            _ => false,
+        };
         if m.id.is_empty()
-            || m.source_task.is_empty()
+            || !source_valid
             || m.name.trim().is_empty()
             || m.name.len() > 120
             || !(900..=31_536_000).contains(&m.interval_seconds)
@@ -291,7 +336,8 @@ pub fn validate(o: &Operations) -> Result<(), String> {
             || m.window_end > 23
         {
             return Err(
-                "Monitor needs a name, a 15 minute–365 day interval and UTC hours 0–23".into(),
+                "Monitor needs a name, a source, a 15 minute–365 day interval and UTC hours 0–23"
+                    .into(),
             );
         }
     }
@@ -853,6 +899,11 @@ pub fn maintenance(w: &mut Workspace, time: u64) -> bool {
     }
     for index in 0..w.operations.monitors.len() {
         let m = w.operations.monitors[index].clone();
+        // SMB monitors are started by the operations worker because launching a
+        // scan needs the store and must never run while this lock is held.
+        if m.source != "task" {
+            continue;
+        }
         if !m.enabled || m.next_run > time || !in_window(time, m.window_start, m.window_end) {
             continue;
         }
@@ -985,25 +1036,81 @@ pub fn mutate(db: &mut Store, action: &str, value: Value) -> Result<Value, Strin
     match action {
         "monitor" => {
             let mut m: Monitor = serde_json::from_value(value).map_err(|e| e.to_string())?;
-            let source = db
-                .workspace
-                .tasks
-                .iter()
-                .find(|task| task.id == m.source_task)
-                .ok_or("Source scan not found")?;
-            if crate::desktop_import::is_imported_evidence(source) {
-                return Err("Imported remote desktop evidence cannot be scheduled".into());
-            }
             if m.id.is_empty() {
                 m.id = id("monitor");
             }
-            if let Some(previous) = db
+            if m.source.is_empty() {
+                m.source = if m.smb_scan_id.is_some() {
+                    "smb".into()
+                } else {
+                    "task".into()
+                };
+            }
+            let previous = db
                 .workspace
                 .operations
                 .monitors
                 .iter()
                 .find(|p| p.id == m.id)
-            {
+                .cloned();
+            match m.source.as_str() {
+                "smb" => {
+                    let template = m
+                        .smb_scan_id
+                        .clone()
+                        .ok_or("SMB monitor needs a source SMB scan")?;
+                    let root = db.data_directory().join("smb-scans");
+                    let info = crate::smb_scan::monitor_template(&root, &template)?;
+                    if !crate::smb_scan::is_schedulable_auth(&info.auth) {
+                        return Err(format!(
+                            "SMB scans using {} authentication cannot be scheduled because their secret is never stored; use guest or Kerberos",
+                            info.auth
+                        ));
+                    }
+                    if ["queued", "running", "cancelling"].contains(&info.status.as_str()) {
+                        return Err(
+                            "Wait for the source SMB scan to finish before scheduling it".into(),
+                        );
+                    }
+                    m.smb_compare_to = Some("previous".into());
+                    m.source_task.clear();
+                    if let Some(previous) = previous.as_ref().filter(|previous| {
+                        previous.source == "smb"
+                            && previous.smb_scan_id.as_deref() == Some(template.as_str())
+                    }) {
+                        m.smb_baseline_id = previous
+                            .smb_baseline_id
+                            .clone()
+                            .or_else(|| Some(template.clone()));
+                        m.smb_last_scan = previous.smb_last_scan.clone();
+                        m.smb_last_summary = previous.smb_last_summary.clone();
+                    } else {
+                        // The template is the first baseline so the first
+                        // recurring run reports drift since monitor creation.
+                        m.smb_baseline_id = Some(template);
+                        m.smb_last_scan = None;
+                        m.smb_last_summary = None;
+                    }
+                }
+                "task" => {
+                    m.smb_scan_id = None;
+                    m.smb_compare_to = None;
+                    m.smb_baseline_id = None;
+                    m.smb_last_scan = None;
+                    m.smb_last_summary = None;
+                    let source = db
+                        .workspace
+                        .tasks
+                        .iter()
+                        .find(|task| task.id == m.source_task)
+                        .ok_or("Source scan not found")?;
+                    if crate::desktop_import::is_imported_evidence(source) {
+                        return Err("Imported remote desktop evidence cannot be scheduled".into());
+                    }
+                }
+                _ => return Err("Monitor source must be task or smb".into()),
+            }
+            if let Some(previous) = previous.as_ref() {
                 m.last_run = previous.last_run;
                 m.last_task = previous.last_task.clone();
                 // The schedule belongs to the server. Re-saving a monitor to rename,
