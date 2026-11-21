@@ -2622,6 +2622,17 @@ pub(crate) struct ScanSnapshot {
     pub totals_findings: usize,
     pub totals_access_findings: usize,
     pub hosts: Vec<HostSnapshot>,
+    #[serde(skip)]
+    pub file_selection: ReportFileSelection,
+}
+
+#[derive(Clone, Default, PartialEq, Eq)]
+pub(crate) struct ReportFileSelection {
+    pub categories: Vec<String>,
+    pub custom_keywords: Vec<String>,
+    pub custom_extensions: Vec<String>,
+    pub custom_content: bool,
+    pub max_file_bytes: u64,
 }
 
 impl Scan {
@@ -2647,6 +2658,17 @@ impl Scan {
             totals_files: self.totals.files,
             totals_findings: self.totals.findings,
             totals_access_findings: self.totals.access_findings,
+            file_selection: ReportFileSelection {
+                categories: self.categories.clone(),
+                custom_keywords: self.custom_keywords.clone(),
+                custom_extensions: self.custom_extensions.clone(),
+                custom_content: self.custom_content,
+                max_file_bytes: if self.custom_content {
+                    self.max_file_bytes
+                } else {
+                    0
+                },
+            },
             hosts: self
                 .hosts
                 .iter()

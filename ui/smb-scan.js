@@ -646,7 +646,7 @@ function smbScanComparisonHtml(result) {
    ${notes ? `<div class="notice"><span><ul>${notes}</ul></span></div>` : ''}
    ${total === 0 ? `<p class="muted">${smbScanText('No difference was observed between these scans.', 'Bu taramalar arasında fark gözlenmedi.')}</p>` : ''}
    ${smbScanComparisonTable(smbScanText('New files', 'Yeni dosyalar'), result.added)}
-   ${smbScanComparisonTable(smbScanText('Missing files', 'Eksik dosyalar'), result.removed)}
+   ${smbScanComparisonTable(smbScanText('File findings no longer observed', 'Yeniden gözlenmeyen dosya bulguları'), result.removed)}
    ${smbScanComparisonTable(smbScanText('Changed files', 'Değişen dosyalar'), result.changed)}
    ${smbScanComparisonTable(smbScanText('New access findings', 'Yeni erişim bulguları'), result.added_access)}
    ${smbScanComparisonTable(smbScanText('Resolved access findings', 'Giderilen erişim bulguları'), result.removed_access)}`;
@@ -772,8 +772,8 @@ function smbScanCompareDialog() {
     dialogHeader(
       smbScanText('Compare SMB scans', 'SMB taramalarını karşılaştır'),
       smbScanText(
-        'Differences are reported by host, share and path. Missing files are only called removed when both scans are complete and used the same account and depth.',
-        'Farklar sunucu, paylaşım ve yol bazında raporlanır. Eksik dosyalar yalnızca iki tarama da tamamlandığında ve aynı hesap/derinlik kullanıldığında silinmiş sayılır.'
+        'Compare findings by host, share and path. Previously observed findings are shown only when the scan settings and recorded coverage allow a comparison.',
+        'Bulguları sunucu, paylaşım ve yol bazında karşılaştırın. Önceki bulgular, tarama ayarları ve kaydedilen kapsam karşılaştırmaya izin verdiğinde gösterilir.'
       )
     ) +
       `<form id="smb-scan-compare-form"><div class="dialog-body">

@@ -8,22 +8,33 @@ use crate::{
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
-/// Lock-free report input: an owned workspace copy plus the screenshot directory.
+/// Lock-free report input: selected workspace data plus the storage directory.
 ///
 /// Reports are assembled outside the workspace mutex so a render cannot block
-/// scan and API traffic. Screenshot validation and I/O mirror `Store` exactly so
-/// the rendered bytes stay identical.
+/// scan and API traffic.
 struct ReportSnapshot {
     workspace: Workspace,
-    screenshot_dir: PathBuf,
+    workspace_dir: PathBuf,
 }
 
 impl ReportSnapshot {
-    fn from_store(db: &Store) -> Self {
-        Self {
-            workspace: db.workspace.clone(),
-            screenshot_dir: db.directory().join("screenshots"),
-        }
+    fn from_store(db: &Store, ids: &[String], include_activity: bool) -> Result<Self, String> {
+        Ok(Self {
+            workspace: Workspace {
+                settings: db.workspace.settings.clone(),
+                tasks: select_tasks(&db.workspace, ids)?
+                    .into_iter()
+                    .cloned()
+                    .collect(),
+                events: if include_activity {
+                    db.workspace.events.clone()
+                } else {
+                    Vec::new()
+                },
+                ..Workspace::default()
+            },
+            workspace_dir: db.directory().to_path_buf(),
+        })
     }
 
     fn read_screenshot(&self, name: &str) -> Result<Vec<u8>, String> {
@@ -39,27 +50,26 @@ impl ReportSnapshot {
         {
             return Err("Screenshot is not referenced by this workspace".into());
         }
-        let path = self.screenshot_dir.join(name);
-        let metadata = std::fs::symlink_metadata(&path).map_err(|e| e.to_string())?;
-        if !metadata.is_file() || metadata.len() > 5 * 1024 * 1024 {
-            return Err("Invalid screenshot file".into());
-        }
-        let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
-        if !bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
-            return Err("Invalid PNG screenshot".into());
-        }
-        Ok(bytes)
+        crate::store::read_screenshot_file(&self.workspace_dir, name)
     }
 }
 
 pub fn html_report(store: &SharedStore, path: &str) -> Result<String, String> {
+    let ids = task_ids(path)?;
+    let template = report_template(path);
     let snapshot = {
         let db = store
             .lock()
             .map_err(|_| "Workspace lock failed".to_string())?;
-        ReportSnapshot::from_store(&db)
+        ReportSnapshot::from_store(&db, &ids, template == "technical")?
     };
-    render_html(&snapshot, path)
+    let tasks = snapshot.workspace.tasks.iter().collect::<Vec<_>>();
+    Ok(render_selected_html(
+        &snapshot,
+        &tasks,
+        template,
+        !ids.is_empty(),
+    ))
 }
 
 pub fn pdf_report(store: &SharedStore, path: &str) -> Result<Vec<u8>, String> {
@@ -136,7 +146,19 @@ pub fn render_scope_snapshot(
         let db = store
             .lock()
             .map_err(|_| "Workspace lock failed".to_string())?;
-        db.workspace.clone()
+        Workspace {
+            settings: db.workspace.settings.clone(),
+            tasks: db
+                .workspace
+                .tasks
+                .iter()
+                .filter(|task| {
+                    task_id.is_none_or(|id| task.id == id) || baseline_id == Some(task.id.as_str())
+                })
+                .cloned()
+                .collect(),
+            ..Workspace::default()
+        }
     };
     // Runs inside the lock-free section on purpose: the assertion hook checks
     // that the workspace mutex is already released. See `lock_scope` in api.rs.
@@ -1039,44 +1061,58 @@ fn report_template(path: &str) -> &'static str {
     "technical"
 }
 
+#[cfg(test)]
 fn render_html(db: &ReportSnapshot, path: &str) -> Result<String, String> {
-    let tasks = selected_tasks(db, path)?;
-    let template = report_template(path);
+    let ids = task_ids(path)?;
+    let tasks = select_tasks(&db.workspace, &ids)?;
+    Ok(render_selected_html(
+        db,
+        &tasks,
+        report_template(path),
+        !ids.is_empty(),
+    ))
+}
+
+fn render_selected_html(
+    db: &ReportSnapshot,
+    tasks: &[&Task],
+    template: &str,
+    scoped: bool,
+) -> String {
     if template == "web" {
         let mut document = String::from(STYLE);
-        document.push_str(&web_cover(db, &tasks));
-        document.push_str(&assessment_summary(db, &tasks, true));
-        document.push_str(&web_scope_and_engine(&tasks));
-        document.push_str(&web_discovery_coverage(&tasks));
-        document.push_str(&web_surfaces(&tasks));
-        document.push_str(&web_findings_table(&tasks));
-        document.push_str(&web_finding_details(&tasks));
-        document.push_str(&http_evidence_appendix(&tasks));
+        document.push_str(&web_cover(db, tasks));
+        document.push_str(&assessment_summary(tasks, true));
+        document.push_str(&web_scope_and_engine(tasks));
+        document.push_str(&web_discovery_coverage(tasks));
+        document.push_str(&web_surfaces(tasks));
+        document.push_str(&web_findings_table(tasks));
+        document.push_str(&web_finding_details(tasks));
+        document.push_str(&http_evidence_appendix(tasks));
         document.push_str(web_limitations());
         document.push_str("</body></html>");
-        return Ok(report_contents(document));
+        return report_contents(document);
     }
     let mut document = String::new();
     document.push_str(STYLE);
-    document.push_str(&cover(db, &tasks));
-    document.push_str(&summary(db, &tasks));
+    document.push_str(&cover(db, tasks));
+    document.push_str(&assessment_summary(tasks, false));
     if template != "executive" {
-        document.push_str(&method(&tasks));
+        document.push_str(&method(tasks));
     }
     if template == "remediation" {
-        document.push_str(&remediation_chapter(&tasks));
+        document.push_str(&remediation_chapter(tasks));
     } else if template != "executive" {
-        for task in &tasks {
+        for task in tasks {
             document.push_str(&task_section(db, task));
         }
         if template == "technical" {
-            document.push_str(&http_evidence_appendix(&tasks));
-            let scoped = !task_ids(path)?.is_empty();
-            document.push_str(&activity(db, scoped.then_some(tasks.as_slice())));
+            document.push_str(&http_evidence_appendix(tasks));
+            document.push_str(&activity(db, scoped.then_some(tasks)));
         }
     }
     document.push_str("<section class=\"chapter\"><h2>Limitations</h2><ul><li>UDP discovery is opt-in; silence means unknown, not open. ICMP silence does not establish a down host. OS/edge signatures are unverified service claims. Cumo FID v1 groups features rather than establishing product identity.</li><li>A conventional port name is not proof of the service.</li><li>Exposure findings are observations. They are not confirmed vulnerabilities or exploit results.</li><li>Credential results retain the username and password-list index only. Password values and dictionary rows are omitted.</li><li>Screenshots show the captured page at scan time. A missing image is reported with its capture error.</li></ul></section></body></html>");
-    Ok(report_contents(document))
+    report_contents(document)
 }
 
 const WEB_ENDPOINT_LIMIT: usize = 200;
@@ -1648,18 +1684,16 @@ fn remediation_chapter(tasks: &[&Task]) -> String {
     )
 }
 
-fn selected_tasks<'a>(db: &'a ReportSnapshot, path: &str) -> Result<Vec<&'a Task>, String> {
-    let ids = task_ids(path)?;
+fn select_tasks<'a>(workspace: &'a Workspace, ids: &[String]) -> Result<Vec<&'a Task>, String> {
     if ids.is_empty() {
-        return Ok(db.workspace.tasks.iter().collect());
+        return Ok(workspace.tasks.iter().collect());
     }
     let mut tasks = Vec::new();
     for id in ids {
-        let task = db
-            .workspace
+        let task = workspace
             .tasks
             .iter()
-            .find(|task| task.id == id)
+            .find(|task| task.id == *id)
             .ok_or_else(|| "Task not found".to_string())?;
         tasks.push(task);
     }
@@ -1692,12 +1726,12 @@ fn task_ids(path: &str) -> Result<Vec<String>, String> {
                 return Err("Task selection is invalid".into());
             }
             if !ids.iter().any(|selected| selected == id) {
+                if ids.len() == 200 {
+                    return Err("Select at most 200 tasks".into());
+                }
                 ids.push(id.to_owned());
             }
         }
-    }
-    if ids.len() > 200 {
-        return Err("Select at most 200 tasks".into());
     }
     Ok(ids)
 }
@@ -1768,11 +1802,7 @@ fn cover(db: &ReportSnapshot, tasks: &[&Task]) -> String {
     )
 }
 
-fn summary(db: &ReportSnapshot, tasks: &[&Task]) -> String {
-    assessment_summary(db, tasks, false)
-}
-
-fn assessment_summary(_db: &ReportSnapshot, tasks: &[&Task], web_only: bool) -> String {
+fn assessment_summary(tasks: &[&Task], web_only: bool) -> String {
     let hosts: usize = tasks
         .iter()
         .map(|task| {
@@ -1782,12 +1812,23 @@ fn assessment_summary(_db: &ReportSnapshot, tasks: &[&Task], web_only: bool) -> 
                 .count()
         })
         .sum();
-    let services: usize = tasks
+    let (services, matches) = tasks
         .iter()
         .flat_map(|task| &task.assets)
-        .map(|asset| asset.services.iter().filter(|s| s.is_endpoint()).count())
-        .sum();
-    let findings: Vec<_> = tasks
+        .flat_map(|asset| &asset.services)
+        .filter(|service| !web_only || (service.is_endpoint() && observed_web_service(service)))
+        .fold((0, 0), |(services, matches), service| {
+            (
+                services + usize::from(service.is_endpoint()),
+                matches + service.audit.matches.len(),
+            )
+        });
+    let services_label = if web_only {
+        "Observed web endpoints"
+    } else {
+        "Open services"
+    };
+    let mut findings: Vec<_> = tasks
         .iter()
         .flat_map(|task| {
             if web_only {
@@ -1804,16 +1845,9 @@ fn assessment_summary(_db: &ReportSnapshot, tasks: &[&Task], web_only: bool) -> 
     for finding in &findings {
         counts[severity_index(&finding.severity)] += 1;
     }
-    let matches: usize = tasks
-        .iter()
-        .flat_map(|task| &task.assets)
-        .flat_map(|asset| &asset.services)
-        .map(|service| service.audit.matches.len())
-        .sum();
     let mut highlights = String::new();
-    let mut ranked = findings.clone();
-    ranked.sort_by_key(|finding| severity_index(&finding.severity));
-    for finding in ranked.iter().take(8) {
+    findings.sort_by_key(|finding| severity_index(&finding.severity));
+    for finding in findings.iter().take(8) {
         highlights.push_str(&format!(
             "<li><strong>{}</strong> · {}:{} · {}</li>",
             esc(&finding.severity),
@@ -1843,7 +1877,7 @@ fn assessment_summary(_db: &ReportSnapshot, tasks: &[&Task], web_only: bool) -> 
             !["completed", "imported"].contains(&task.status.as_str()) || task.error.is_some()
         })
         .count();
-    let actions = ranked
+    let actions = findings
         .iter()
         .filter(|finding| finding.status == "open")
         .take(3)
@@ -1856,7 +1890,7 @@ fn assessment_summary(_db: &ReportSnapshot, tasks: &[&Task], web_only: bool) -> 
         })
         .collect::<String>();
     format!(
-        "<section class=\"chapter\"><h2>1. Executive summary</h2><p>The selected assessment records {open} open findings; {urgent} have high or critical severity. {verified} findings use verified evidence classes. Priorities below are derived from recorded observations and require review against the application’s business context.</p><div class=\"stats\"><div><b>{tasks}</b><span>Tasks</span></div><div><b>{hosts}</b><span>Target evidence records</span></div><div><b>{services}</b><span>Open services</span></div><div><b>{}</b><span>Findings</span></div><div><b>{matches}</b><span>Accepted credential sets</span></div></div><h3>Findings by severity</h3><table><thead><tr><th>Critical</th><th>High</th><th>Medium</th><th>Low</th><th>Info</th></tr></thead><tbody><tr><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td></tr></tbody></table><h3>Priority observations</h3><ul>{highlights}</ul><h3>Recommended next actions</h3><ul>{actions}</ul><p class=\"note\">{incomplete} selected tasks are unfinished, interrupted or contain a scan error. Review coverage and limitations before treating this assessment as complete. Automated evidence does not establish full penetration-test coverage.</p></section>",
+        "<section class=\"chapter\"><h2>1. Executive summary</h2><p>The selected assessment records {open} open findings; {urgent} have high or critical severity. {verified} findings use verified evidence classes. Priorities below are derived from recorded observations and require review against the application’s business context.</p><div class=\"stats\"><div><b>{tasks}</b><span>Tasks</span></div><div><b>{hosts}</b><span>Target evidence records</span></div><div><b>{services}</b><span>{services_label}</span></div><div><b>{}</b><span>Findings</span></div><div><b>{matches}</b><span>Accepted credential sets</span></div></div><h3>Findings by severity</h3><table><thead><tr><th>Critical</th><th>High</th><th>Medium</th><th>Low</th><th>Info</th></tr></thead><tbody><tr><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td></tr></tbody></table><h3>Priority observations</h3><ul>{highlights}</ul><h3>Recommended next actions</h3><ul>{actions}</ul><p class=\"note\">{incomplete} selected tasks are unfinished, interrupted or contain a scan error. Review coverage and limitations before treating this assessment as complete. Automated evidence does not establish full penetration-test coverage.</p></section>",
         findings.len(),
         counts[0],
         counts[1],
@@ -2397,7 +2431,7 @@ mod tests {
     use std::sync::{Arc, Mutex};
 
     fn snapshot(db: &Store) -> ReportSnapshot {
-        ReportSnapshot::from_store(db)
+        ReportSnapshot::from_store(db, &[], true).unwrap()
     }
 
     fn provider_key_export_fixture() -> (SharedStore, PathBuf, String) {
@@ -2808,7 +2842,7 @@ mod tests {
 
         let frozen = {
             let db = store.lock().unwrap();
-            ReportSnapshot::from_store(&db)
+            snapshot(&db)
         };
         let rendered = render_html(&frozen, path).unwrap();
         // The public path now renders from a snapshot; both must stay byte-identical.
@@ -2825,6 +2859,53 @@ mod tests {
 
         drop(store);
         fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn selected_report_snapshot_preserves_requested_order_and_skips_unrelated_state() {
+        let directory = std::env::temp_dir().join(crate::operations::id("cumo-report-scope-copy"));
+        let mut db = Store::open(&directory).unwrap();
+        for id in ["task-1", "task-2", "task-3"] {
+            let mut task = empty_task();
+            task.id = id.into();
+            db.workspace.tasks.push(task);
+        }
+        db.workspace.events.push(Event {
+            timestamp: 0,
+            message: "Activity".into(),
+        });
+        db.workspace
+            .dictionary_overrides
+            .insert("unused".into(), "unused".into());
+        let selected =
+            ReportSnapshot::from_store(&db, &["task-3".into(), "task-1".into()], false).unwrap();
+        assert_eq!(
+            selected
+                .workspace
+                .tasks
+                .iter()
+                .map(|task| task.id.as_str())
+                .collect::<Vec<_>>(),
+            vec!["task-3", "task-1"]
+        );
+        assert!(selected.workspace.events.is_empty());
+        assert!(selected.workspace.dictionary_overrides.is_empty());
+        drop(db);
+        fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn web_summary_counts_only_observed_web_endpoints() {
+        let mut task = web_task();
+        let mut other = task.assets[0].services[0].clone();
+        other.port = 22;
+        other.web_pages.clear();
+        other.fingerprint.web_scans.clear();
+        task.assets[0].services.push(other);
+        let web = assessment_summary(&[&task], true);
+        let network = assessment_summary(&[&task], false);
+        assert!(web.contains("<b>1</b><span>Observed web endpoints</span>"));
+        assert!(network.contains("<b>2</b><span>Open services</span>"));
     }
 
     #[test]
@@ -2888,7 +2969,12 @@ mod tests {
         db.event("Task task-10: unrelated-task-event".into());
         db.event("Unrelated workspace configuration event".into());
         let path = "/api/report.html?tasks=task-1,task-1&tasks=task-1";
-        assert_eq!(selected_tasks(&snapshot(&db), path).unwrap().len(), 1);
+        assert_eq!(
+            select_tasks(&db.workspace, &task_ids(path).unwrap())
+                .unwrap()
+                .len(),
+            1
+        );
         let scoped = render_html(&snapshot(&db), path).unwrap();
         assert!(scoped.contains("selected-task-event"));
         assert!(!scoped.contains("unrelated-task-event"));
@@ -3467,7 +3553,7 @@ mod tests {
         finding.severity = "High".into();
         task.findings.push(finding);
         task.status = "completed".into();
-        let summary = assessment_summary(&snapshot(&db), &[&task], false);
+        let summary = assessment_summary(&[&task], false);
         assert!(
             summary.contains("<td>0</td><td>1</td><td>0</td><td>0</td><td>0</td>"),
             "mixed-case high severity must not fall into the info bucket"

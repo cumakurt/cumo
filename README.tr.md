@@ -138,6 +138,8 @@ Oturumlar zorunlu imza doğrulamasıyla SMB 2.0.2, 2.1 veya 3.1.1 üzerinden kur
 
 ## Raporlar ve dışa aktarma
 
+Raporlar ekranındaki görev filtresi HTML/PDF değerlendirmelerinin, rapor paketlerinin, envanter ve düzeltme CSV’lerinin ve JSON aktarımındaki görev kayıtlarının kapsamını belirler. KML haritası girdiğiniz koordinatları kullanır.
+
 HTML ve PDF ortak rapor modeliyle sızma testi düzeni kullanır: gizlilik kapak sayfası, bağlantılı içindekiler, yönetici özeti, kapsam/kapsama açıklaması, önem sıralı bulgular, düzeltme ve tekrar test önerileri. Teknik, Yönetici, Düzeltme ve Web şablonları farklı okurlara yöneliktir. Web raporu bulguları yinelenmeyen istek/yanıt ekine bağlar; eksik tarihî kanıtı belirtir. Yönetici şablonu teknik eki içermez.
 
 PDF aynı HTML’den Chromium ve A4 baskı stilleriyle üretilir. Kurum, başlık, özet ve PNG logo kullanılabilir. Örnekler: [HTML](tasks/design-review/web-assessment.html), [PDF](tasks/design-review/web-assessment.pdf).

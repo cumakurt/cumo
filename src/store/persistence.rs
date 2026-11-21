@@ -136,8 +136,12 @@ impl Writer {
         // owns error recovery; a delayed worker must not silently undo that state.
         state.committed = revision;
         let temporary = path.with_extension("json.tmp");
+        // A killed writer can leave a partial file here. Unlink it before opening
+        // the reserved name so the new write cannot modify a preexisting link target.
+        super::remove_file_if_exists(&temporary)
+            .map_err(|e| format!("Reset workspace snapshot: {e}"))?;
         let mut options = fs::OpenOptions::new();
-        options.write(true).create(true).truncate(true);
+        options.write(true).create_new(true);
         #[cfg(unix)]
         {
             use std::os::unix::fs::OpenOptionsExt;
@@ -156,6 +160,7 @@ impl Writer {
         }
         file.sync_all()
             .map_err(|e| format!("Sync workspace: {e}"))?;
+        drop(file);
         fs::rename(&temporary, path).map_err(|e| format!("Commit workspace snapshot: {e}"))?;
         self.generation.fetch_add(1, Ordering::AcqRel);
         // The rename is the commit point. A failing parent-directory sync leaves the
@@ -194,6 +199,27 @@ impl ProgressSnapshot {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn stale_temporary_hard_link_does_not_truncate_its_target() {
+        let directory = std::env::temp_dir().join(crate::operations::id("snapshot-temp-link"));
+        fs::create_dir(&directory).unwrap();
+        let path = directory.join("workspace.json");
+        let other = directory.join("original.json");
+        fs::write(&other, b"original").unwrap();
+        fs::hard_link(&other, path.with_extension("json.tmp")).unwrap();
+
+        let writer = Writer::default();
+        writer
+            .write(&path, &Workspace::default(), writer.revision())
+            .unwrap();
+
+        assert_eq!(fs::read(&other).unwrap(), b"original");
+        assert!(path.is_file());
+        assert!(!path.with_extension("json.tmp").exists());
+        fs::remove_dir_all(directory).unwrap();
+    }
+
     #[test]
     fn delayed_progress_cannot_overwrite_newer_snapshot() {
         let directory = std::env::temp_dir().join(crate::operations::id("snapshot-order"));

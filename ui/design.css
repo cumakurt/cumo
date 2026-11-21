@@ -2583,23 +2583,26 @@ dialog::backdrop {
 
 /* ---------------------------------------------------------- focus mode */
 
-html[data-focus="1"] .sidebar,
-html[data-focus="1"] .topbar .breadcrumb,
-html[data-focus="1"] .footer {
-  display: none;
-}
+@media (min-width: 761px) {
+  html[data-focus="1"] .sidebar,
+  html[data-focus="1"] .topbar .breadcrumb,
+  html[data-focus="1"] .mobile-menu,
+  html[data-focus="1"] .footer {
+    display: none;
+  }
 
-html[data-focus="1"] .shell {
-  margin-left: 0;
-}
+  html[data-focus="1"] .shell {
+    margin-left: 0;
+  }
 
-html[data-focus="1"] main {
-  max-width: 1200px;
-  padding-top: var(--s7);
-}
+  html[data-focus="1"] main {
+    max-width: 1200px;
+    padding-top: var(--s7);
+  }
 
-html[data-focus="1"] #toast {
-  left: 50%;
+  html[data-focus="1"] #toast {
+    left: 50%;
+  }
 }
 
 /* ------------------------------------------------------------ utilities */
@@ -2753,6 +2756,7 @@ html[data-focus="1"] #toast {
 
   .sidebar {
     transform: translateX(-100%);
+    visibility: hidden;
     width: min(300px, 86vw);
     transition: transform 0.16s ease;
     box-shadow: var(--shadow-pop);
@@ -2760,6 +2764,7 @@ html[data-focus="1"] #toast {
 
   body.menu-open .sidebar {
     transform: translateX(0);
+    visibility: visible;
   }
 
   .shell {
@@ -2907,9 +2912,6 @@ html[data-focus="1"] #toast {
     left: 50%;
   }
 
-  html[data-focus="1"] .shell {
-    margin-left: 0;
-  }
 }
 
 @media (max-width: 440px) {

@@ -5,7 +5,7 @@ use crate::model::*;
 use std::{
     collections::BTreeSet,
     fs::{self, File},
-    io::Write,
+    io::{Read, Write},
     path::{Path, PathBuf},
     sync::{
         Arc,
@@ -19,6 +19,53 @@ pub fn now() -> u64 {
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
         .as_secs()
+}
+
+pub(crate) const MAX_SCREENSHOT_BYTES: usize = 5 * 1024 * 1024;
+
+pub(crate) fn existing_screenshot_dir(workspace_dir: &Path) -> Result<Option<PathBuf>, String> {
+    let directory = workspace_dir.join("screenshots");
+    match fs::symlink_metadata(&directory) {
+        Ok(metadata) if metadata.is_dir() => Ok(Some(directory)),
+        Ok(_) => Err("Screenshot directory must be a real directory".into()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(format!("Inspect screenshot directory: {error}")),
+    }
+}
+
+/// Read a screenshot whose workspace ownership the caller has already checked.
+pub(crate) fn read_screenshot_file(workspace_dir: &Path, name: &str) -> Result<Vec<u8>, String> {
+    if !crate::web::safe_filename(name) {
+        return Err("Invalid screenshot filename".into());
+    }
+    let path = existing_screenshot_dir(workspace_dir)?
+        .ok_or("Screenshot directory is missing")?
+        .join(name);
+    let metadata = fs::symlink_metadata(&path).map_err(|e| e.to_string())?;
+    if !metadata.is_file() || metadata.len() > MAX_SCREENSHOT_BYTES as u64 {
+        return Err("Invalid screenshot file".into());
+    }
+    let mut bytes = Vec::with_capacity(metadata.len() as usize);
+    File::open(path)
+        .and_then(|file| {
+            file.take(MAX_SCREENSHOT_BYTES as u64 + 1)
+                .read_to_end(&mut bytes)
+        })
+        .map_err(|e| e.to_string())?;
+    if bytes.len() > MAX_SCREENSHOT_BYTES {
+        return Err("Invalid screenshot file".into());
+    }
+    if !bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+        return Err("Invalid PNG screenshot".into());
+    }
+    Ok(bytes)
+}
+
+pub(crate) fn remove_file_if_exists(path: &Path) -> std::io::Result<()> {
+    match fs::remove_file(path) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        result => result,
+    }
 }
 
 /// Process-visible task activity counts for one workspace.
@@ -557,32 +604,52 @@ impl Store {
         }
     }
     pub fn screenshot_dir(&self) -> Result<PathBuf, String> {
-        let directory = self
-            .path
-            .parent()
-            .ok_or("Workspace has no parent directory")?
-            .join("screenshots");
-        fs::create_dir_all(&directory).map_err(|e| format!("Create screenshot directory: {e}"))?;
+        let workspace_dir = self.directory();
+        let directory = match existing_screenshot_dir(workspace_dir)? {
+            Some(directory) => directory,
+            None => {
+                fs::create_dir_all(workspace_dir.join("screenshots"))
+                    .map_err(|e| format!("Create screenshot directory: {e}"))?;
+                existing_screenshot_dir(workspace_dir)?.ok_or("Screenshot directory is missing")?
+            }
+        };
         fs::canonicalize(directory).map_err(|e| format!("Resolve screenshot directory: {e}"))
     }
+
+    pub(crate) fn screenshot_names(&self) -> impl Iterator<Item = &str> {
+        self.workspace
+            .tasks
+            .iter()
+            .flat_map(|task| &task.assets)
+            .flat_map(|asset| &asset.services)
+            .flat_map(|service| service.screenshot_names())
+    }
+
     pub fn remove_unreferenced_screenshots(&self, names: &[String]) {
-        for name in names {
-            if !crate::web::safe_filename(name) {
-                continue;
+        let mut candidates: BTreeSet<_> = names
+            .iter()
+            .map(String::as_str)
+            .filter(|name| crate::web::safe_filename(name))
+            .collect();
+        if candidates.is_empty() {
+            return;
+        }
+        for stored in self.screenshot_names() {
+            candidates.remove(stored);
+            if candidates.is_empty() {
+                return;
             }
-            if self
-                .workspace
-                .tasks
-                .iter()
-                .flat_map(|t| &t.assets)
-                .flat_map(|a| &a.services)
-                .flat_map(|service| service.screenshot_names())
-                .any(|stored| stored == name)
-            {
-                continue;
+        }
+        let directory = match existing_screenshot_dir(self.directory()) {
+            Ok(Some(directory)) => directory,
+            Ok(None) => return,
+            Err(error) => {
+                eprintln!("Remove unused screenshots: {error}");
+                return;
             }
-            if let Some(parent) = self.path.parent()
-                && let Err(error) = fs::remove_file(parent.join("screenshots").join(name))
+        };
+        for name in candidates {
+            if let Err(error) = fs::remove_file(directory.join(name))
                 && error.kind() != std::io::ErrorKind::NotFound
             {
                 eprintln!("Remove unused screenshot: {error}");
@@ -590,33 +657,11 @@ impl Store {
         }
     }
     pub fn read_screenshot(&self, name: &str) -> Result<Vec<u8>, String> {
-        if !crate::web::safe_filename(name)
-            || !self
-                .workspace
-                .tasks
-                .iter()
-                .flat_map(|t| &t.assets)
-                .flat_map(|a| &a.services)
-                .flat_map(|service| service.screenshot_names())
-                .any(|stored| stored == name)
+        if !crate::web::safe_filename(name) || !self.screenshot_names().any(|stored| stored == name)
         {
             return Err("Screenshot is not referenced by this workspace".into());
         }
-        let path = self
-            .path
-            .parent()
-            .ok_or("Workspace has no parent directory")?
-            .join("screenshots")
-            .join(name);
-        let metadata = fs::symlink_metadata(&path).map_err(|e| e.to_string())?;
-        if !metadata.is_file() || metadata.len() > 5 * 1024 * 1024 {
-            return Err("Invalid screenshot file".into());
-        }
-        let bytes = fs::read(path).map_err(|e| e.to_string())?;
-        if !bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
-            return Err("Invalid PNG screenshot".into());
-        }
-        Ok(bytes)
+        read_screenshot_file(self.directory(), name)
     }
     pub fn change<T>(
         &mut self,

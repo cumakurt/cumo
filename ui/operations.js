@@ -267,8 +267,8 @@ document.addEventListener('submit',async event=>{
    value={id:form.dataset.id,sha256:form.dataset.sha256,passphrase:form.__passphrase||'',confirmation:value.confirmation};
    // Keep the reviewed secret only on this form while a refused request is retryable.
    // Once the restore commits, close it before refreshing the replaced workspace.
-   await api('/api/operations/backups/restore',value,120000);form.__passphrase='';dialog.close();
-   await refreshOperations(true);await refresh();toast('Operations saved');return;
+   const restored=await api('/api/operations/backups/restore',value,120000);form.__passphrase='';dialog.close();
+   await refreshOperations(true);await refresh();toast(restored.warning||'Workspace restored');return;
   }
   const result=await opsMutation(route,value);
   if(kind==='verify-recorded'){
@@ -342,7 +342,7 @@ const operationsText={
  'Recorded severity':'Kayıtlı önem düzeyi','FIRST EPSS percentile':'FIRST EPSS yüzdelik','Triage signal, not exploit proof':'İnceleme sinyali; sömürü kanıtı değildir', 'Operator-declared critical asset: +20':'Kullanıcının beyan ettiği kritik varlık: +20','Operator-declared important asset: +10':'Kullanıcının beyan ettiği önemli varlık: +10','Operator-declared production: +10':'Kullanıcının beyan ettiği üretim ortamı: +10','Operator-declared internet exposure: +10':'Kullanıcının beyan ettiği internet erişimi: +10','Version-only candidate; installed build/backports require verification':'Yalnızca sürüm adayı; kurulu derleme ve geri taşınmış yamalar doğrulanmalıdır','CISA KEV reference: +20 (not proof of exploitation)':'CISA KEV referansı: +20 (sömürü kanıtı değildir)',
  'Backup passphrase must contain 12–1024 bytes':'Yedek parolası 12–1024 bayt içermelidir','Wrong passphrase or backup integrity check failed':'Parola yanlış veya yedek bütünlüğü doğrulanamadı','Key file permissions must be 0600 or stricter':'Anahtar dosyası izinleri 0600 veya daha sıkı olmalıdır','Risk acceptance and false-positive decisions need a rationale and future expiry':'Risk kabulü ve yanlış pozitif kararları için gerekçe ve gelecekte bitiş tarihi gerekir',
  'active':'aktif','all':'tümü','Enabled':'Etkin','Disabled':'Kapalı','False_positive':'Yanlış pozitif','Not_matched':'Eşleşmedi',
- 'Restore workspace':'Çalışma alanını geri yükle','Verify backup':'Yedeği doğrula','Create backup':'Yedek oluştur',
+ 'Restore workspace':'Çalışma alanını geri yükle','Workspace restored':'Çalışma alanı geri yüklendi','Verify backup':'Yedeği doğrula','Create backup':'Yedek oluştur',
  'Operations center':'Operasyon merkezi','Monitor change, manage remediation and protect your workspace.':'Değişiklikleri izleyin, düzeltmeleri yönetin ve çalışma alanını koruyun.',
  'Monitoring':'İzleme','Work queue':'İş kuyruğu','Asset profiles':'Varlık profilleri','Certificates':'Sertifikalar','Recovery':'Kurtarma','Event integrations':'Olay entegrasyonları','Operations views':'Operasyon görünümleri',
  'Recurring monitors':'Tekrarlanan izlemeler','Change alerts':'Değişiklik uyarıları','New monitor':'Yeni izleme','Edit':'Düzenle','Enable':'Etkinleştir','Disable':'Devre dışı bırak','enabled':'etkin','disabled':'kapalı','Last run':'Son çalışma','Next run':'Sonraki çalışma','Monitor / scope':'İzleme / kapsam','Cadence / UTC window':'Sıklık / UTC zaman aralığı','Recurring monitor':'Tekrarlanan izleme','Name':'Ad','Source scan':'Kaynak tarama','Interval (minutes)':'Aralık (dakika)','UTC window start hour':'UTC başlangıç saati','UTC window end hour':'UTC bitiş saati','Enable recurring scans':'Tekrarlanan taramaları etkinleştir',

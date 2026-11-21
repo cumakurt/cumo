@@ -461,12 +461,15 @@ Chromium; when it is unavailable the endpoint returns
 `PDF rendering requires Chromium.`, while the HTML and SARIF reports continue to
 work.
 
-Comparison matches files by host, share and path (case-insensitive) rather than
-by internal id, and access findings by their rule id. A missing file is reported
-as **removed** only when both scans finished without truncation, used the same
-authentication mode and account, and used the same directory depth; otherwise
-the difference is reported as a coverage gap with explicit notes. That prevents
-the most dangerous comparison error: calling an unvisited file "deleted".
+Comparison matches files by host, share and path (case-insensitive) and access
+findings by their rule id. A file finding appears under **File findings no longer observed** when
+both scans finished without truncation, used the same authentication mode,
+account, domain, depth and file selection, and successfully assessed the share
+in the current scan. An access finding appears under **Resolved access findings**
+when the same account reassesses the share and the current scan records its
+DACL. The comparison reports coverage gaps when those conditions are unmet.
+Missing observations establish what the current report contains. Individual
+read failures can still limit the underlying scan record.
 
 ## Safety notes
 

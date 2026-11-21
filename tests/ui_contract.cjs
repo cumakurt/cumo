@@ -20,11 +20,12 @@ function node(id) {
   return nodes.get(id);
 }
 const sandbox = {
-  console, URL, Blob, AbortSignal, Date, JSON, Map, Set,
+  console, URL, URLSearchParams, Blob, AbortSignal, Date, JSON, Map, Set,
   localStorage:{values:new Map(),getItem(key){return this.values.get(key)||null;},setItem(key,value){this.values.set(key,String(value));}},
   location:{hash:'#overview'}, setTimeout(){},clearTimeout(){},setInterval(){},
   matchMedia(){return {matches:false,addEventListener(){}};},
-  document:{querySelector:node,querySelectorAll(){return [];},getElementById:node,
+  document:{querySelector:node,querySelectorAll(){return [];},
+    getElementById(id){return id==='tasks-smb-scan-form'?null:node(id);},
     addEventListener(type,handler){
       const previous=listeners.get(type);
       listeners.set(type, previous ? async event=>{await previous(event);return handler(event);} : handler);
@@ -33,20 +34,17 @@ const sandbox = {
 };
 vm.createContext(sandbox);
 vm.runInContext('const technologyIconCatalog='+fs.readFileSync(path.join(root,'ui/catalog/brands.json'),'utf8')+';',sandbox);
-vm.runInContext(fs.readFileSync(path.join(root,'ui/technology-icons.js'),'utf8'),sandbox);
-vm.runInContext(fs.readFileSync(path.join(root,'ui/analysis.js'),'utf8'),sandbox);
-vm.runInContext(fs.readFileSync(path.join(root,'ui/operations.js'),'utf8'),sandbox);
-vm.runInContext(fs.readFileSync(path.join(root,'ui/assurance.js'),'utf8'),sandbox);
-vm.runInContext(fs.readFileSync(path.join(root,'ui/detection.js'),'utf8'),sandbox);
-vm.runInContext(fs.readFileSync(path.join(root,'ui/ad.js'),'utf8'),sandbox);
-vm.runInContext(fs.readFileSync(path.join(root,'ui/smb-review.js'),'utf8'),sandbox);
-vm.runInContext(fs.readFileSync(path.join(root,'ui/surface.js'),'utf8'),sandbox);
-vm.runInContext(fs.readFileSync(path.join(root,'ui/web-findings.js'),'utf8'),sandbox);
 const source=fs.readFileSync(path.join(root,'ui/app.js'),'utf8');
 // Leave initialization to a real browser; test the same view/export functions directly.
-vm.runInContext(source.replace('hydrateIcons();refresh();setInterval(', 'hydrateIcons();setInterval('),sandbox);
-vm.runInContext(fs.readFileSync(path.join(root,'ui/ux.js'),'utf8').replace('hydrateIcons();refresh();',''),sandbox);
+const shell=fs.readFileSync(path.join(root,'ui/index.html'),'utf8');
+for(const [,file] of shell.matchAll(/<script src="\/([^"]+)" defer>/g)){
+  if(file==='icon-catalog.js')continue;
+  const code=file==='app.js'?source.replace('hydrateIcons();refresh();setInterval(', 'hydrateIcons();setInterval('):fs.readFileSync(path.join(root,'ui',file),'utf8');
+  vm.runInContext(code,sandbox,{filename:file});
+}
 const run = code => vm.runInContext(code,sandbox);
+const clickAction = button => listeners.get('click')({preventDefault(){},target:{closest(selector){return selector==='[data-action]'?button:null;}}});
+run('initialLoad=false');
 let checks=0;
 // Explicit guest-session scope and optional DNS zone reach the existing scan API;
 // neither is enabled by ordinary task defaults.
@@ -117,9 +115,10 @@ run('applyTableColumns')({querySelectorAll(){return [columnTable];}});
 assert.equal(columnTable.__appends,0,'an already-ordered table must not be re-appended');
 checks+=1;
 
-for(const view of ['assuranceView','operationsView','analysisView','iconCatalogView','overviewView','assetsView','findingsView','webSecurityView','webScanView','nvdView','accountsView','tasksView','networkView','webView','remoteDesktopView','smbReviewView','screenshotsView','rulesView','reportsView','activityView','settingsView','capabilitiesView','connectedServicesView','aboutView']) {
+for(const view of ['assuranceView','operationsView','analysisView','iconCatalogView','overviewView','assetsView','findingsView','webSecurityView','webScanView','nvdView','accountsView','tasksView','networkView','webView','remoteDesktopView','smbScanView','screenshotsView','rulesView','reportsView','activityView','settingsView','capabilitiesView','connectedServicesView','aboutView']) {
   const html=run(`${view}()`);assert.ok(html.includes('<h1>'),view);assert.ok(!html.includes('undefined'),view);checks++;
 }
+assert.equal(run(`(()=>{const original=webSecurityScope;let calls=0;webSecurityScope=()=>{calls++;return original();};try{webSecurityView();return calls;}finally{webSecurityScope=original;}})()`),1,'The web findings register and counts share one filtered snapshot');
 // The operations view uses scoped, observed records and actionable priority order.
 sandbox.operationFixture=JSON.parse(fs.readFileSync(path.join(root,'examples/sample-tasks.json'),'utf8'));
 run(`state.tasks=operationFixture.tasks;taskFilter='all';query='';
@@ -182,7 +181,7 @@ fixture.tasks[0].assets[0].notes='</textarea><script>alert(1)</script>';
 fixture.tasks[0].assets[0].tags='=HYPERLINK("bad")';
 sandbox.fixture=fixture;
 run('state.tasks=fixture.tasks;state.events=[{timestamp:1,message:"<script>bad</script>"}];');
-for(const view of ['assuranceView','operationsView','analysisView','iconCatalogView','overviewView','assetsView','findingsView','webSecurityView','webScanView','tasksView','networkView','webView','remoteDesktopView','smbReviewView','screenshotsView','activityView']) {
+for(const view of ['assuranceView','operationsView','analysisView','iconCatalogView','overviewView','assetsView','findingsView','webSecurityView','webScanView','tasksView','networkView','webView','remoteDesktopView','smbScanView','screenshotsView','activityView']) {
   const html=run(`${view}()`);assert.ok(!html.includes('<img src=x'),view);assert.ok(!html.includes('<script>'),view);assert.ok(!html.includes('undefined'),view);checks++;
 }
 {
@@ -237,10 +236,16 @@ assert.equal(run('taskPhaseRows({...state.tasks[0],status:"completed",assets:[],
 assert.ok(run('evidenceEvents(state.tasks[0].findings[0].host,state.tasks[0].findings[0].port,state.tasks[0].findings[0].rule_id,state.tasks[0].findings[0].id).length')>0);
 assert.equal(run('evidenceEvents("missing-host",80,"none","none").length'),0);
 // Report links now call the backend document renderer with the selected task scope.
-sandbox.fetch=async (url,options={})=>{sandbox.reportUrl=url;sandbox.reportHeaders=options.headers||{};return {ok:true,blob:async()=>new Blob(['report'])};};
-run('state.workspace={id:"workspace-fixture",name:"Fixture"}');
+sandbox.fetch=async (url,options={})=>{
+  if(!url.startsWith('/api/report.'))return {ok:true,json:async()=>({})};
+  sandbox.reportUrl=url;sandbox.reportHeaders=options.headers||{};
+  return {ok:true,blob:async()=>new Blob(['report'])};
+};
+run('state.workspace={id:"workspace-fixture",name:"Fixture"};taskFilter=state.tasks[0].id');
 await run("downloadReport('html')");
-assert.ok(sandbox.reportUrl.startsWith('/api/report.html?tasks='));
+const reportUrl=new URL(sandbox.reportUrl,'http://localhost');
+assert.equal(reportUrl.pathname,'/api/report.html');
+assert.equal(reportUrl.searchParams.get('tasks'),run('taskFilter'));
 assert.equal(sandbox.reportHeaders['X-Cumo-Workspace'],'workspace-fixture');
 assert.ok(fs.readFileSync(path.join(root,'ui/app.js'),'utf8').includes("confidenceFilter='all'"));
 assert.ok(fs.readFileSync(path.join(root,'ui/operations.js'),'utf8').includes('?workspace='));
@@ -363,7 +368,7 @@ assert.ok(uxSource.includes('saved-view-save-form'));
 assert.ok(uxSource.includes('input,textarea,select,[contenteditable="true"]'));
 assert.ok(uxSource.includes('confidenceFilter'));
 assert.ok(uxSource.includes('findingFocusIndex>=filtered.length'));
-run('state.workspace={id:"default-ws",name:"Default"};adoptWorkspace("new-ws")');
+run('state.workspace={id:"default-ws",name:"Default"};adoptWorkspace("new-ws");initialLoad=false');
 assert.equal(run('currentWorkspaceId()'),'new-ws');
 assert.equal(sandbox.localStorage.getItem('cumo.workspaceId'),'new-ws');
 run('state.tasks=[{id:"append-fixture",name:"Append fixture",status:"finished",assets:[],findings:[]}];openTaskAppendDialog("append-fixture")');
@@ -399,7 +404,7 @@ run("state.settings.language='en'");
 assert.ok(run('connectedServicesView()').includes('FOFA search and subdomains'));
 assert.ok(run('connectedServicesView()').includes('Credentials are sent to fofa.info over HTTPS and are not saved'));
 node('fofa-domain').value='example.com';
-await listeners.get('click')({target:{closest:()=>({dataset:{action:'fofa-subdomains'}})}});
+await clickAction({dataset:{action:'fofa-subdomains'}});
 assert.equal(run('fofaQuery'),'domain="example.com"');
 // Local PoC debug targets remain literal loopback HTTP fixture URLs.
 assert.equal(run("localFixtureTarget('http://127.0.0.1:8080')"),'http://127.0.0.1:8080/');
@@ -453,13 +458,13 @@ assert.equal(run('customDraft().rules[0].id'),'custom-web-port');
 node('custom-rule-index').value='0';node('custom-rule-host').value='127.0.0.1';
 node('custom-rule-service').value=JSON.stringify({port:8080,protocol:'tcp',name:'unknown',evidence:'offline',basis:'port'});
 sandbox.fetch=async(url,request)=>{sandbox.validationRequest={url,body:JSON.parse(request.body)};return {ok:true,json:async()=>({valid:true,findings:[],message:'<script>not markup</script>'})};};
-await listeners.get('click')({target:{closest:()=>({dataset:{action:'custom-rules-validate'}})}});
+await clickAction({dataset:{action:'custom-rules-validate'}});
 assert.equal(sandbox.validationRequest.url,'/api/rules/validate');
 assert.equal(sandbox.validationRequest.body.rule.id,'custom-web-port');
 assert.equal(sandbox.validationRequest.body.service.port,8080);
 assert.ok(node('custom-rule-result').textContent.includes('not markup'));
  sandbox.fetch=async url=>({ok:true,json:async()=>({version:1,tasks:[],custom_rules:[run('sampleCustomRule()')],vulnerability_intel:[],kev_ids:[]})});
-await listeners.get('click')({target:{closest:()=>({dataset:{action:'json-export'}})}});
+await clickAction({dataset:{action:'json-export'}});
 const taskBackup=JSON.parse(sandbox.downloaded.text);
 assert.equal(taskBackup.version,1);
 assert.equal(taskBackup.custom_rules[0].id,'custom-web-port');
@@ -540,7 +545,7 @@ assert.ok(run('nvdMirrorView()').includes('NVD update needs attention'));assert.
 sandbox.calls=[];
 sandbox.fetch=async(url,request)=>{sandbox.calls.push({url,body:JSON.parse(request.body)});return {ok:true,json:async()=>({ok:true,started:true})};};
 const nvdButton={dataset:{action:'vulnerability-update-nvd'},disabled:false,isConnected:true};
-await listeners.get('click')({target:{closest:()=>nvdButton}});
+await clickAction(nvdButton);
 assert.equal(sandbox.calls.length,1);assert.equal(sandbox.calls[0].url,'/api/vulnerability-intel/nvd/update');assert.deepEqual(sandbox.calls[0].body,{});
 // Exercise the actual local catalog, identity boundaries and every rendering path.
 assert.equal(run("technologyBrand('FortiGate-100F')"),'fortinet');
@@ -884,7 +889,7 @@ assert.ok(!run("webScanTimeline({status:'failed',phase:'crawling'})").includes('
 
 assert.equal(run("webScanEffectiveState({effective:{crawl:{paths:true}}}).crawl"),true);
 assert.deepEqual(JSON.parse(JSON.stringify(run("webScanEffectiveState({request:{targets:'a.test\\nb.test'}}).targets"))),['a.test','b.test']);
-for(const route of ['overview','tasks','active-directory','assets','findings','web-scan','analysis','network','remote-desktop','smb-review','screenshots','web-security','operations','assurance','web','accounts','reports','activity','rules','nvd','icons','capabilities','services']){
+for(const route of ['overview','tasks','active-directory','assets','findings','web-scan','analysis','network','remote-desktop','smb-scan','screenshots','web-security','operations','assurance','web','accounts','reports','activity','rules','nvd','icons','capabilities','services']){
  assert.equal((run('renderNavigation()').match(new RegExp('href="#'+route+'"','g'))||[]).length,1,route);
 }
 // Profile policy derives all non-fixture families for `full` and crawl-only for `discovery`.
@@ -918,7 +923,7 @@ assert.equal(run("tr('Findings explorer')"),'Bulgu gezgini');
 assert.equal(run("tr('Full automated scan')"),'Tam otomatik tarama');
 assert.equal(run("tr('Latest findings')"),'Son bulgular');
 run("state.settings.language='en'");
-run('page="web-scan";render()');
+run('initialLoad=false;page="web-scan";render()');
 assert.equal(node('breadcrumb').textContent,'Web scan');
 assert.ok(node('navigation').innerHTML.includes('href="#web-scan" aria-current="page"'));
 assert.ok(node('content').innerHTML.includes('id="web-scan-form"'));
@@ -927,7 +932,7 @@ sandbox.calls=[];
 sandbox.fetch=async(url,request)=>{sandbox.calls.push({url,body:JSON.parse(request.body)});return {ok:true,json:async()=>({request:{name:'Fixture scan',targets:['https://example.test/','app.test','example.com'],scheme:'auto',port:null,nuclei:true,profile:'discovery'},effective:{targets:['https://example.test/','app.test','example.com'],ports:null,scheme:'auto',profile:'discovery',families:[],crawl:true,nuclei:true},warnings:[]})};};
 for(const [id,value] of [['web-scan-name','Fixture scan'],['web-scan-targets','https://example.test/'+String.fromCharCode(10)+'app.test, example.com'],['web-scan-scheme','auto'],['web-scan-port',''],['web-scan-profile','discovery']])node(id).value=value;
 node('web-scan-nuclei').checked=true;
-await listeners.get('click')({target:{closest:()=>({dataset:{action:'web-scan-preview'},disabled:false,isConnected:true})}});
+await clickAction({dataset:{action:'web-scan-preview'},disabled:false,isConnected:true});
 assert.equal(sandbox.calls.length,1);
 assert.equal(sandbox.calls[0].url,'/api/web-scan/prepare');
 assert.deepEqual(sandbox.calls[0].body,{name:'Fixture scan',targets:['https://example.test/','app.test','example.com'],scheme:'auto',port:null,nuclei:true,profile:'discovery'});
@@ -935,7 +940,7 @@ assert.ok(!('limits' in sandbox.calls[0].body));
 assert.ok(run('webScanPolicyCard()').includes('Crawl and path discovery only'));
 sandbox.calls=[];
 sandbox.fetch=async(url,request)=>{const body=JSON.parse(request.body);sandbox.calls.push({url,body});return url==='/api/web-scan/prepare'?{ok:true,json:async()=>({request:{name:'Prepared web scan',targets:['example.test'],web_scan:true},effective:{targets:['example.test'],ports:[443],scheme:'https',profile:'full',families:['headers','xss'],crawl:true,nuclei:false},warnings:[]})}:{ok:true,json:async()=>({id:'created-web-task'})};};
-await listeners.get('click')({target:{closest:()=>({dataset:{action:'web-scan-start'},disabled:false,isConnected:true})}});
+await clickAction({dataset:{action:'web-scan-start'},disabled:false,isConnected:true});
 assert.equal(sandbox.calls[0].url,'/api/web-scan/prepare');
 // Enqueue-time policy/limit checks run before anything is created.
 assert.equal(sandbox.calls[1].url,'/api/scan/preview');
@@ -947,7 +952,7 @@ assert.equal(run('webScanRememberedTaskIds()')[0],'created-web-task');
 run('webScanTaskId="web-scan-fixture"');
 sandbox.reportUrl='';sandbox.reportHeaders={};
 sandbox.fetch=async(url,options={})=>{sandbox.reportUrl=url;sandbox.reportHeaders=options.headers||{};return {ok:true,blob:async()=>new Blob(['report'])};};
-await listeners.get('click')({target:{closest:()=>({dataset:{action:'web-scan-report-pdf'},disabled:false,isConnected:true})}});
+await clickAction({dataset:{action:'web-scan-report-pdf'},disabled:false,isConnected:true});
 assert.equal(sandbox.reportUrl,'/api/report.pdf?tasks=web-scan-fixture&template=web');
 assert.equal(sandbox.reportHeaders['X-Cumo-Workspace'],run('currentWorkspaceId()'));
 // Remembered created-task ids are bounded and owned per workspace.

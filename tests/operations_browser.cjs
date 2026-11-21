@@ -132,6 +132,7 @@ try{
  assert.equal(await page.locator('#ops-form [name=passphrase]').count(),0);
  await page.locator('#ops-form [type=submit]').click();await page.locator('dialog').waitFor({state:'hidden'});
  assert.equal(await page.locator('#ops-form').evaluate(form=>form.__passphrase),'');
+ await page.getByText('Workspace restored',{exact:true}).waitFor();
  data=await api('GET','/api/operations');assert(data.operations.monitors.every(m=>!m.enabled));assert.equal(data.operations.backup.enabled,false);assert(data.operations.verifications.every(v=>v.status!=='queued'));assert(data.backups.length>=3);
  const names=['Monitoring','Work queue','Asset profiles','Certificates','Recovery','Event integrations','Remediation'];
  for(const width of [1440,700,390]){await page.setViewportSize({width,height:1050});for(const name of names){await chooseTab(page,name);assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),`${name} overflows at ${width}`);if(width===1440)await page.screenshot({path:path.join(output,'operations-'+name.toLowerCase().replaceAll(' ','-')+'.png'),fullPage:true});}await chooseTab(page,'Monitoring');await page.screenshot({path:path.join(output,`operations-${width}.png`),fullPage:true});}

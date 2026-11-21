@@ -519,6 +519,9 @@ let refreshGeneration=0,refreshSequence=0,refreshInFlight=0;
 function invalidateWorkspaceCaches(){
   if(typeof resetSmbReview==='function')resetSmbReview();
   viewFilters.clear();
+  comparisonResult=null;comparisonPages={};
+  webFocus={kind:'',value:''};
+  mapGroupOpen.clear();
   if(typeof selectedFindingKeys!=='undefined')selectedFindingKeys.clear();
   if(typeof findingFocusIndex!=='undefined')findingFocusIndex=-1;
   inspectionDrafts.clear();inspectionContext=null;inspectionHistory=[];
@@ -538,9 +541,16 @@ function adoptWorkspace(id){
   if(!id)return;
   if(typeof webRecorderReset==='function')webRecorderReset();
   try{localStorage.setItem('cumo.workspaceId',id);}catch{}
-  state.workspace=Object.assign({},state.workspace||{},{id});
-  invalidateWorkspaceCaches();
   refreshGeneration+=1;
+  const workspace=state.workspaces?.find(workspace=>workspace.id===id)||{id};
+  state={tasks:[],events:[],settings:state.settings,workspace,workspaces:state.workspaces};
+  initialLoad=true;
+  taskFilter='all';
+  invalidateWorkspaceCaches();
+  restoreViewFilters();
+  updateWorkspaceChrome();
+  updateRunningTaskCount();
+  content.innerHTML=`<p class="muted" role="status">${tr('Loading workspace…')}</p>`;
 }
 let tableColumnPreferences={};const openColumnSettings=new Set();
 function columnPlan(key,length){
@@ -667,6 +677,18 @@ function renderNavigation(){
   const groups=NAV_GROUPS;
   const link=id=>{const item=navigation.find(n=>n?.[0]===id);return `<a class="nav-item ${page===id?'active':''}" href="#${id}" ${page===id?'aria-current="page"':''} title="${attr(tr(item[2]))}" aria-label="${attr(tr(item[2]))}">${icon("cumo-"+id)}<span class="nav-label">${esc(navLabel(id,item[2]))}</span>${id==='tasks'?runningTaskBadge():id==='assets'?`<span class="nav-count">${new Set(state.tasks.flatMap(t=>t.assets.map(a=>a.host))).size}</span>`:id==='findings'?`<span class="nav-count">${state.tasks.reduce((n,t)=>n+t.findings.filter(f=>f.status==='open').length,0)}</span>`:id==='web-security'?`<span class="nav-count">${webSecurityEntries(state.tasks).filter(finding=>finding.status==='open').length}</span>`:''}</a>`;};
   return groups.map(([id,label,pages],index)=>index===0?`<div class="nav-daily">${pages.map(link).join('')}</div>`:`<details class="nav-group" data-group="${id}" ${(sidebarCollapsed&&matchMedia('(min-width: 761px)').matches)||pages.includes(page)||navGroupOpen[id]===true?'open':''}><summary>${tr(label)}${icon('arrow')}</summary><div class="nav-group-links">${pages.map(link).join('')}</div></details>`).join('');
+}
+function updateNavigationLinks(){
+  const nav=document.getElementById('navigation');
+  const focused=document.activeElement;
+  const hadFocus=nav.contains(focused);
+  const href=hadFocus?focused.getAttribute('href'):null;
+  const group=hadFocus?focused.closest('.nav-group')?.dataset.group:null;
+  nav.innerHTML=renderNavigation();
+  if(!hadFocus)return;
+  const link=href&&Array.from(nav.querySelectorAll('a[href]')).find(item=>item.getAttribute('href')===href&&item.getClientRects().length);
+  const summary=group&&nav.querySelector(`[data-group="${group}"] summary`);
+  (link||summary||nav.querySelector('a[href]'))?.focus({preventScroll:true});
 }
 function attentionPanel(){
   const live=selectedTasks().filter(t=>['running','paused','queued','failed'].includes(t.status)&&matches(t.name,t.targets)).slice(0,3);
@@ -938,8 +960,8 @@ async function refresh(renderView=true,force=false){
     }
     const next=await api('/api/state?view=workspace',undefined,60000);
     if(generation!==refreshGeneration||sequence!==refreshSequence)return;
-    if(expectedWorkspace&&next.workspace?.id&&next.workspace.id!==expectedWorkspace&&next.workspace.id!==currentWorkspaceId())return;
-    if(initialLoad&&next.workspace?.id){try{localStorage.setItem('cumo.workspaceId',next.workspace.id);}catch{}}
+    if(expectedWorkspace&&next.workspace?.id&&next.workspace.id!==expectedWorkspace)throw new Error(tr('The engine returned a different workspace.'));
+    if(initialLoad&&!expectedWorkspace&&next.workspace?.id){try{localStorage.setItem('cumo.workspaceId',next.workspace.id);}catch{}}
     if(!initialLoad)notifyTaskCompletions(state,next);
     const changed=JSON.stringify(stateWithoutMirror(next))!==JSON.stringify(stateWithoutMirror(state))||disconnected||initialLoad;
     for(const task of next.tasks||[])for(const preview of task.web_event_previews||[]){
@@ -958,7 +980,7 @@ async function refresh(renderView=true,force=false){
   }catch(error){
     if(generation!==refreshGeneration||sequence!==refreshSequence)return;
     disconnected=true;document.getElementById('connection-status').textContent=tr('Engine disconnected');
-    if(initialLoad)content.innerHTML=`<div class="error-box"><h2>Cannot open the workspace</h2><p>${esc(error.message)}</p><button class="button" data-action="refresh">${icon('refresh')}Retry connection</button></div>`;
+    if(initialLoad)content.innerHTML=`<div class="error-box" role="alert"><h2>${tr('Cannot open the workspace')}</h2><p>${esc(error.message)}</p><button class="button" data-action="refresh">${icon('refresh')}${tr('Retry connection')}</button></div>`;
     else if(renderView)render();
   }finally{refreshInFlight--;}
 }
@@ -1133,6 +1155,7 @@ function restoreWorkspaceView(snapshot){
 // a temporal dead zone when a view is rendered from an early event handler.
 let searchRenderTimer=null;
 function render(){
+  if(initialLoad&&state.workspace?.id)return;
   if(searchRenderTimer!==null){clearTimeout(searchRenderTimer);searchRenderTimer=null;}
   if(document.activeElement?.closest('[data-speed-task]')?.dataset.page===page||[...document.querySelectorAll('[data-speed-task]')].some(panel=>panel.dataset.page===page&&liveSpeedRequests.has(panel.dataset.speedTask))){updateLiveSpeedCharts();return;}
   if(page==='tasks'&&document.activeElement?.closest('#surface-scan-form'))return;
@@ -1149,7 +1172,7 @@ function render(){
   const focusId=focused?.id,selection=focused&&typeof focused.selectionStart==='number'?[focused.selectionStart,focused.selectionEnd]:null;const focusData=focused?.dataset?{...focused.dataset}:null;
   if(!state.tasks.some(t=>t.id===taskFilter))taskFilter='all';
   document.getElementById('breadcrumb').textContent=tr(pageNames[page]);document.title=`${tr(pageNames[page])} · Cumo · ${tr("Attack Surface Mapping")}`;
-  document.getElementById('navigation').innerHTML=renderNavigation();
+  updateNavigationLinks();
   document.querySelectorAll('.sidebar-bottom [data-page]').forEach(link=>{const active=link.dataset.page===page;link.classList.toggle('active',active);if(active)link.setAttribute('aria-current','page');else link.removeAttribute('aria-current');});
   const views={'smb-scan':smbScanView,'active-directory':adScanView,assurance:assuranceView,operations:operationsView,analysis:analysisView,icons:iconCatalogView,about:aboutView,overview:overviewView,assets:assetsView,findings:findingsView,'web-security':webSecurityView,'web-scan':webScanView,nvd:nvdView,accounts:accountsView,tasks:tasksView,network:networkView,web:webView,'remote-desktop':remoteDesktopView,screenshots:screenshotsView,rules:rulesView,reports:reportsView,activity:activityView,settings:settingsView,capabilities:capabilitiesView,services:connectedServicesView};
   // Keep the settings form intact while the user edits it.
@@ -2910,10 +2933,16 @@ function sampleCustomRule(){return {id:'custom-web-port',name:'Workspace web por
 function customRuleEditor(){const document={version:1,rules:state.custom_rules||[]};const service={port:8080,protocol:'tcp',name:'unknown',evidence:'Offline example',basis:'port',web_pages:[]};showDialog(dialogHeader('Custom rule library','Edit versioned JSON, test against offline evidence, then save to this workspace.')+`<form id="custom-rules-form"><div class="dialog-body"><div class="notice space-top">${icon('info')}<span>Saving replaces the custom library. Bundled rules stay available. Up to 128 passive rules; IDs begin with custom-. Import loads a draft for review.</span></div><div class="field"><label for="custom-rules-json">Library JSON</label><textarea class="code-editor" id="custom-rules-json" name="document" rows="13" spellcheck="false" required>${esc(JSON.stringify(document,null,2))}</textarea><small>Supported examples: port, verified_service, header_present, header_equals, http_status. Active request and exploit definitions are rejected.</small></div><div class="actions">${button('custom-rules-example','Append example','plus')}${button('custom-rules-import','Load JSON file','upload')}${button('custom-rules-export','Export saved library','download')}</div><details class="technology-detail space-top"><summary>Offline evidence validator</summary><p>Evaluate a draft rule using supplied evidence. No network request is sent.</p><div class="field-row"><div class="field"><label for="custom-rule-index">Rule index (starting at 0)</label><input id="custom-rule-index" type="number" min="0" value="0"></div><div class="field"><label for="custom-rule-host">Evidence host label</label><input id="custom-rule-host" value="127.0.0.1"></div></div><div class="field"><label for="custom-rule-service">Recorded service JSON</label><textarea class="code-editor" id="custom-rule-service" rows="7" spellcheck="false">${esc(JSON.stringify(service,null,2))}</textarea></div>${button('custom-rules-validate','Validate offline','check')}<pre id="custom-rule-result" role="status" aria-live="polite">No validation run yet.</pre></details><p class="error-inline" id="custom-rules-error" role="alert"></p></div><div class="dialog-footer"><button class="button" type="button" data-action="close">Cancel</button><button class="button primary" type="submit">Save custom library</button></div></form>`);}
 function customDraft(){const value=JSON.parse(document.getElementById('custom-rules-json').value);if(value.version!==1||!Array.isArray(value.rules))throw new Error('Use a version 1 document containing a rules array');return value;}
 
-function reportsView(){return heading('Reports & exports','Keep a portable record of your assessment, in the format you need.')+`<section class="panel space-top">${toolbar('','<span class="muted">Exports use the selected task scope</span>')}</section><div class="report-list space-top">${[
+Object.assign(trText,{
+ 'Loading workspace…':'Çalışma alanı yükleniyor…',
+ 'The engine returned a different workspace.':'Motor farklı bir çalışma alanı döndürdü.',
+ 'The task filter applies to reports, inventory and task exports. The location map uses the coordinates you enter.':'Görev filtresi raporlara, envantere ve görev dışa aktarımlarına uygulanır. Konum haritası girdiğiniz koordinatları kullanır.',
+ 'CSV of recorded services and host observations, with evidence, tags and source tasks.':'Kaydedilen servisleri ve sunucu gözlemlerini kanıt, etiket ve kaynak görev bilgileriyle birlikte içeren CSV.'
+});
+function reportsView(){return heading('Reports & exports','Keep a portable record of your assessment, in the format you need.')+`<section class="panel space-top">${toolbar('',`<span class="muted">${tr('The task filter applies to reports, inventory and task exports. The location map uses the coordinates you enter.')}</span>`)}</section><div class="report-list space-top">${[
   ['reports','PDF assessment','A paged A4 report with a cover, executive summary, scope, every recorded service, evidence, findings, credential outcomes without passwords, web screenshots and the activity log.','pdf-report','Download PDF'],
   ['reports','HTML assessment','The same assessment document as a self-contained HTML file, including embedded screenshots.','html-report','Download HTML'],
-  ['assets','Asset inventory','A spreadsheet-friendly CSV with one row per open service, including host, TCP port, identification basis, tags and source task.','csv','Download CSV'],
+  ['assets','Asset inventory',tr('CSV of recorded services and host observations, with evidence, tags and source tasks.'),'csv','Download CSV'],
   ['findings','Remediation plan','A spreadsheet-friendly list of findings, evidence, recommended actions, review states and asset context. Passwords are never included.','remediation-export','Download remediation CSV'],
   ['network','Location map','Create a portable KML map from explicitly supplied IP coordinates. No geolocation lookup, network query or scan.','geolocation-kml','Prepare KML'],
   ['tasks','Task backup','A versioned JSON export of the selected tasks. Import it into another Cumo workspace to revisit the same inventory and findings.','json-export','Download JSON'],
@@ -2924,7 +2953,7 @@ function reportsView(){return heading('Reports & exports','Keep a portable recor
 
 function connectedServicesView(){return heading('Connected services','Optional enrichment with credentials supplied for this request only.')+`<div class="notice warning">${icon('info')}<span>FOFA results are third-party observations, not proof of authorization. Results are only staged as target text; a scan starts only after you review and create it. Credentials are sent to fofa.info over HTTPS and are not saved.</span></div><section class="panel"><div class="panel-header"><div><h2>FOFA search and subdomains</h2><p>Search hosts or collect domain-associated hostnames using your FOFA account.</p></div></div><form id="fofa-search-form"><div class="panel-body"><div class="field-row"><div class="field"><label for="fofa-email">FOFA account email</label><input id="fofa-email" name="email" type="email" autocomplete="username" required maxlength="256"></div><div class="field"><label for="fofa-key">FOFA API key</label><input id="fofa-key" name="key" type="password" autocomplete="off" required maxlength="512"></div></div><div class="field"><label for="fofa-query">FOFA query</label><input id="fofa-query" name="query" value="${attr(fofaQuery)}" required maxlength="2048" placeholder="domain=example.com"></div><div class="field-row"><div class="field"><label for="fofa-domain">Domain for subdomain lookup</label><input id="fofa-domain" maxlength="253" placeholder="example.com"></div><button class="button" type="button" data-action="fofa-subdomains">Build domain query</button></div><p class="error-inline" id="fofa-error" role="alert"></p><button class="button primary" type="submit">Search FOFA</button></div></form></section>${fofaResults.length?`<section class="panel space-top"><div class="panel-header"><div><h2>Search results</h2><p>${fofaResults.length} results shown · ${esc(fofaTotal)} total reported</p></div><button class="button primary" data-action="fofa-import">Stage selected targets</button></div>${table(['Use','Host','IP','Port','Title'],fofaResults.map(row=>`<tr><td><input type="checkbox" name="fofa-target" value="${attr(row.host||row.ip)}" checked aria-label="Select ${attr(row.host||row.ip)}"></td><td class="mono">${esc(row.host||'—')}</td><td class="mono">${esc(row.ip||'—')}</td><td>${esc(row.port||'—')}</td><td>${esc(row.title||'—')}</td></tr>`))}</section>`:''}<section class="panel space-top"><div class="panel-header"><h2>Other connected services</h2></div><div class="panel-body"><p>Remote Cumo server management, license/account actions, marketplace extensions and AI providers/task center are not connected. Their service endpoints and authentication contracts were not included with this project, so Cumo does not send credentials or display simulated connection state.</p></div></section>`;}
 
-function activityView(){const rows=state.events.filter(e=>matches(e.message));return heading('Activity log','A local record of task actions, imports and workspace changes.',button('log-export','Export log','download'))+`<section class="panel"><div class="panel-header"><h2>Recent events</h2><span class="badge outline"${countLabel(rows.length,'event')}</span></div>${rows.length?rows.map(e=>`<div class="log-row">${icon('activity')}<div><strong>${esc(e.message)}</strong><small>${date(e.timestamp)}</small></div></div>`).join(''):empty('activity','No recorded events yet','Create a task or update your settings to see workspace activity here.')}<div class="panel-footer"><span>The latest 300 events are retained</span><span>Stored locally</span></div></section>`;}
+function activityView(){const rows=state.events.filter(e=>matches(e.message));return heading('Activity log','A local record of task actions, imports and workspace changes.',button('log-export','Export log','download'))+`<section class="panel"><div class="panel-header"><h2>Recent events</h2><span class="badge outline">${countLabel(rows.length,'event')}</span></div>${rows.length?rows.map(e=>`<div class="log-row">${icon('activity')}<div><strong>${esc(e.message)}</strong><small>${date(e.timestamp)}</small></div></div>`).join(''):empty('activity','No recorded events yet','Create a task or update your settings to see workspace activity here.')}<div class="panel-footer"><span>The latest 300 events are retained</span><span>Stored locally</span></div></section>`;}
 
 const NUCLEI_SPEED_PRESETS={balanced:{rate_limit:100,concurrency:25,bulk_size:25,timeout_seconds:7,retries:1,max_host_errors:15},fast:{rate_limit:200,concurrency:40,bulk_size:40,timeout_seconds:5,retries:0,max_host_errors:8}};
 function nucleiDefaults(){return {enabled:true,binary_path:'/usr/local/cumo/nuclei/nuclei',templates_path:'/usr/local/cumo/nuclei/templates',extra_template_paths:[],repositories:[],rate_limit:100,concurrency:25,bulk_size:25,timeout_seconds:7,retries:1,max_host_errors:15,max_minutes:60,headless:false,fuzzing:false,oast:false,interactsh_server:'',minimum_severity:'info',allow_unsigned:false,...state.settings.nuclei};}
@@ -3984,16 +4013,38 @@ function exportCsv(){const rows=[['Host','Protocol','Port','Service','State','Id
 
 function exportRemediationPlan(){
   const rows=[['Severity','Host','Port','Finding','Rule ID','Finding type','CVE','CVSS','Known exploited (CISA KEV)','Advisory references','Evidence','Recommended action','Review status','Asset tags','Asset owner / notes','Task']];
-  for(const item of findings()){
-    const asset=item.taskId?state.tasks.find(task=>task.id===item.taskId)?.assets.find(candidate=>candidate.host===item.host):null;
-    rows.push([item.severity,item.host,item.port,item.title,item.rule_id,item.finding_type||'exposure_observation',item.vulnerability_id||'',item.cvss_score??'',item.known_exploited?'yes':'no',(item.references||[]).join('; '),item.evidence,item.recommendation,item.status,asset?.tags||'',asset?.notes||'',item.taskName]);
+  for(const task of selectedTasks()){
+    if(!task.findings.length)continue;
+    const assetsByHost=new Map();
+    for(const asset of task.assets)if(!assetsByHost.has(asset.host))assetsByHost.set(asset.host,asset);
+    for(const item of task.findings){
+      const asset=assetsByHost.get(item.host);
+      rows.push([item.severity,item.host,item.port,item.title,item.rule_id,item.finding_type||'exposure_observation',item.vulnerability_id||'',item.cvss_score??'',item.known_exploited?'yes':'no',(item.references||[]).join('; '),item.evidence,item.recommendation,item.status,asset?.tags||'',asset?.notes||'',task.name]);
+    }
   }
   download('cumo-remediation-plan.csv','text/csv;charset=utf-8','\uFEFF'+rows.map(row=>row.map(csvCell).join(',')).join('\r\n'));
   toast(`Exported ${rows.length-1} remediation items`);
 }
 
-async function downloadReportPack(scope){const workspaceId=currentWorkspaceId();const headers={};if(workspaceId)headers['X-Cumo-Workspace']=workspaceId;const response=await fetch('/api/report/'+encodeURIComponent(scope),{headers,signal:AbortSignal.timeout(180000)});if(!response.ok){const message=await response.text();throw new Error(message.slice(0,300)||'Report pack could not be created');}const result=await response.json().catch(()=>null);const html=result&&typeof result.document==='string'?result.document:null;if(!html)throw new Error('Report pack response was not a document');const blob=new Blob([html],{type:'text/html; charset=utf-8'});const url=URL.createObjectURL(blob);const link=document.createElement('a');link.href=url;link.download='cumo-report-'+scope+'.html';document.body.append(link);link.click();link.remove();setTimeout(()=>URL.revokeObjectURL(url),1000);toast(tr('Report pack downloaded'));}
-async function downloadReport(kind,template='technical'){const tasks=selectedTasks();if(!tasks.length){toast('Create or import a task before generating a report');return;}const ids=tasks.map(task=>encodeURIComponent(task.id)).join(',');const workspaceId=currentWorkspaceId();const headers={};if(workspaceId)headers['X-Cumo-Workspace']=workspaceId;const response=await fetch(`/api/report.${kind}?tasks=${ids}&template=${encodeURIComponent(template||'technical')}`,{headers,signal:AbortSignal.timeout(180000)});if(!response.ok){const message=await response.text();throw new Error(message.slice(0,300)||'Report could not be created');}const blob=await response.blob();const url=URL.createObjectURL(blob);const link=document.createElement('a');link.href=url;link.download=kind==='pdf'?'cumo-assessment.pdf':`cumo-assessment-${template||'technical'}.html`;document.body.append(link);link.click();link.remove();setTimeout(()=>URL.revokeObjectURL(url),1000);toast(kind==='pdf'?'PDF assessment downloaded':'HTML assessment downloaded');}
+async function downloadReportPack(scope){
+  const selected=taskFilter==='all'?'':'/'+encodeURIComponent(taskFilter);
+  const result=await api('/api/report/'+encodeURIComponent(scope)+selected,undefined,180000);
+  if(typeof result?.document!=='string'||!result.document)throw new Error('Report pack response was not a document');
+  download('cumo-report-'+scope+'.html','text/html; charset=utf-8',result.document);
+  toast('Report pack downloaded');
+}
+async function downloadReport(kind,template='technical'){
+  if(!selectedTasks().length){toast('Create or import a task before generating a report');return;}
+  const params=new URLSearchParams({template});
+  if(taskFilter!=='all')params.set('tasks',taskFilter);
+  const workspaceId=currentWorkspaceId();
+  const headers=workspaceId?{'X-Cumo-Workspace':workspaceId}:{};
+  const response=await fetch(`/api/report.${kind}?${params}`,{headers,signal:AbortSignal.timeout(180000)});
+  if(!response.ok){const message=await response.text();throw new Error(message.slice(0,300)||'Report could not be created');}
+  const blob=await response.blob();
+  download(kind==='pdf'?'cumo-assessment.pdf':`cumo-assessment-${template}.html`,blob.type,blob);
+  toast(kind==='pdf'?'PDF assessment downloaded':'HTML assessment downloaded');
+}
 
 document.addEventListener('click',async event=>{
   const element=event.target.closest('[data-action]');if(!element)return;
@@ -4008,7 +4059,7 @@ document.addEventListener('click',async event=>{
     if(action==='settings'){location.hash='settings';return;}
     if(action==='workspace-select'){
       if(busy)return;busy=true;
-      try{await api('/api/workspaces/select',{id:element.dataset.id});adoptWorkspace(element.dataset.id);await refresh(true,true);if(typeof refreshOperations==='function')await refreshOperations(true);if(typeof refreshAssurance==='function')await refreshAssurance(true);toast(tr('Workspace switched'));}catch(error){toast(error.message);}finally{busy=false;}
+      try{await api('/api/workspaces/select',{id:element.dataset.id});adoptWorkspace(element.dataset.id);await refresh(true,true);if(typeof refreshOperations==='function')await refreshOperations(true);if(typeof refreshAssurance==='function')await refreshAssurance(true);if(!disconnected)toast(tr('Workspace switched'));}catch(error){toast(error.message);}finally{busy=false;}
       return;
     }
     if(action==='workspace-create'){openWorkspaceCreateDialog();return;}
@@ -4083,7 +4134,7 @@ document.addEventListener('click',async event=>{
     if(action==='geolocation-kml'){openLocationMap();return;}
     if(action==='csv'){exportCsv();return;}
     if(action==='remediation-export'){exportRemediationPlan();return;}
-    if(action==='json-export'){const backup=await api('/api/export');const ids=new Set(selectedTasks().map(task=>task.id));backup.tasks=backup.tasks.filter(task=>ids.has(task.id));download('cumo-tasks.json','application/json',JSON.stringify(backup,null,2));toast('Task and vulnerability intelligence backup downloaded');return;}
+    if(action==='json-export'){const ids=new Set(selectedTasks().map(task=>task.id));const backup=await api('/api/export',undefined,60000);backup.tasks=backup.tasks.filter(task=>ids.has(task.id));download('cumo-tasks.json','application/json',JSON.stringify(backup,null,2));toast('Task and vulnerability intelligence backup downloaded');return;}
     if(action==='html-report'||action==='pdf-report'){if(busy)return;busy=true;element.disabled=true;await downloadReport(action==='pdf-report'?'pdf':'html',element.dataset.template||'technical');element.disabled=false;return;}
     if(action==='report-pack'){if(busy)return;busy=true;element.disabled=true;try{await downloadReportPack(element.dataset.scope||'executive');}catch(error){toast(error.message);}finally{busy=false;if(element.isConnected)element.disabled=false;}return;}
     if(action==='task-append'){openTaskAppendDialog(element.dataset.id);return;}
@@ -4113,7 +4164,12 @@ document.addEventListener('submit',async event=>{
     if(form.id==='fofa-search-form'){errorId='fofa-error';fofaQuery=String(fields.get('query')||'');const result=await api('/api/integrations/fofa/search',{email:fields.get('email'),key:fields.get('key'),query:fofaQuery,size:100},25000);fofaResults=result.results||[];fofaTotal=result.total??fofaResults.length;render();toast(`Loaded ${fofaResults.length} FOFA results`);}
     else if(form.id==='comparison-form'){
       errorId='comparison-error';const baseline=fields.get('baseline');const current=fields.get('current');if(baseline===current)throw new Error('Choose two different scan tasks');
-      const result=await api(`/api/tasks/compare?baseline=${encodeURIComponent(baseline)}&current=${encodeURIComponent(current)}`);comparisonResult=result;comparisonPages={};const output=document.getElementById('comparison-results');output.innerHTML=comparisonView(result);enhanceWorkspace(output);localizeDom(output);toast(`${tr('Meaningful drift')} · ${(result.meaningful_changes||[]).length}`);
+      const generation=refreshGeneration;
+      const result=await api(`/api/tasks/compare?baseline=${encodeURIComponent(baseline)}&current=${encodeURIComponent(current)}`);
+      if(generation!==refreshGeneration)return;
+      comparisonResult=result;comparisonPages={};const output=document.getElementById('comparison-results');
+      if(output){output.innerHTML=comparisonView(result);enhanceWorkspace(output);localizeDom(output);}
+      toast(`${tr('Meaningful drift')} · ${(result.meaningful_changes||[]).length}`);
     }
     else if(form.id==='workspace-create-form'){
       errorId='workspace-create-error';
@@ -4154,7 +4210,7 @@ document.addEventListener('submit',async event=>{
 });
 
 document.addEventListener('toggle',event=>{if(event.target.matches?.('.nav-group')&&!(sidebarCollapsed&&matchMedia('(min-width: 761px)').matches)){navGroupOpen[event.target.dataset.group]=event.target.open;try{localStorage.setItem('cumo.navigationGroups',JSON.stringify(navGroupOpen));}catch{}}if(event.target.matches?.('[data-map-group]'))mapGroupOpen.set(event.target.dataset.mapGroup,event.target.open);if(event.target.matches?.('.column-settings')){if(event.target.open)openColumnSettings.add(event.target.dataset.columns);else openColumnSettings.delete(event.target.dataset.columns);}if(event.target.id==='nvd-update-details')nvdLogExpanded=event.target.open;},true);
-document.addEventListener('change',async event=>{const el=event.target;if(el.id==='view-search'){document.getElementById('global-search').value=query;flushSearchRender();return;}if(el.id==='workspace-switcher'){if(busy||!el.value||el.value===state.workspace?.id)return;busy=true;try{await api('/api/workspaces/select',{id:el.value});adoptWorkspace(el.value);await refresh(true,true);if(typeof refreshOperations==='function')await refreshOperations(true);if(typeof refreshAssurance==='function')await refreshAssurance(true);toast(tr('Workspace switched'));}catch(error){toast(error.message);updateWorkspaceChrome();}finally{busy=false;}return;}if(el.id==='report-logo'){const file=el.files?.[0];const hidden=document.getElementById('report-logo-b64');if(!file||!hidden)return;if(file.size>90*1024){toast(tr('Report logo exceeds 90 KiB'));el.value='';return;}const reader=new FileReader();reader.onload=()=>{const result=String(reader.result||'');const marker='base64,';const idx=result.indexOf(marker);hidden.value=idx>=0?result.slice(idx+marker.length):'';toast(tr('Report logo ready to save'));};reader.readAsDataURL(file);return;}
+document.addEventListener('change',async event=>{const el=event.target;if(el.id==='view-search'){document.getElementById('global-search').value=query;flushSearchRender();return;}if(el.id==='workspace-switcher'){if(busy||!el.value||el.value===state.workspace?.id)return;busy=true;try{await api('/api/workspaces/select',{id:el.value});adoptWorkspace(el.value);await refresh(true,true);if(typeof refreshOperations==='function')await refreshOperations(true);if(typeof refreshAssurance==='function')await refreshAssurance(true);if(!disconnected)toast(tr('Workspace switched'));}catch(error){toast(error.message);updateWorkspaceChrome();}finally{busy=false;}return;}if(el.id==='report-logo'){const file=el.files?.[0];const hidden=document.getElementById('report-logo-b64');if(!file||!hidden)return;if(file.size>90*1024){toast(tr('Report logo exceeds 90 KiB'));el.value='';return;}const reader=new FileReader();reader.onload=()=>{const result=String(reader.result||'');const marker='base64,';const idx=result.indexOf(marker);hidden.value=idx>=0?result.slice(idx+marker.length):'';toast(tr('Report logo ready to save'));};reader.readAsDataURL(file);return;}
 if(el.id==='scan-mode'){const preset=document.getElementById('scan-rate-preset-field');const socket=document.getElementById('socket-concurrency-field');const concurrency=document.getElementById('socket-concurrency');if(preset)preset.hidden=el.value!=='pcap';if(socket)socket.hidden=el.value!=='socket';if(concurrency)concurrency.required=el.value==='socket';return;}if(el.id==='capture-current'||el.id==='capture-baseline'){captureViewer[el.id==='capture-current'?'current':'baseline']=el.value;renderCaptureViewer();document.getElementById(el.id)?.focus({preventScroll:true});return;}if(el.id==='comparison-baseline'||el.id==='comparison-current'){comparisonResult=null;document.getElementById('comparison-results').innerHTML='';return;}if(el.dataset.columnKey){const table=content.querySelector(`table[data-column-key="${el.dataset.columnKey}"]`);if(!table)return;const plan=columnPlan(el.dataset.columnKey,table.querySelectorAll('thead th').length),index=Number(el.dataset.columnIndex);plan.hidden=plan.hidden.filter(n=>n!==index);if(!el.checked)plan.hidden.push(index);tableColumnPreferences[el.dataset.columnKey]=plan;saveTableColumns();applyTableColumns(content);return;}if(el.matches?.('[data-section-select]')){const tab=document.getElementById(el.value);tab?.click();const replacement=document.querySelector('[data-section-select="'+el.dataset.sectionSelect+'"]');replacement?.focus({preventScroll:true});return;}if(handleAnalysisChange(el))return;if(el.id==='task-log-follow'&&taskLogSession){taskLogSession.follow=el.checked;if(el.checked){const log=document.getElementById('task-log-entries');if(log)log.scrollTop=log.scrollHeight;}return;}if(el.id==='vulnerability-epss-file'){const file=el.files?.[0];if(!file||busy)return;busy=true;const output=document.getElementById('vulnerability-intel-error');try{if(file.size>48*1024*1024)throw new Error('EPSS CSV exceeds 48 MiB');if(output)output.textContent='Importing and validating EPSS scores…';const text=await file.text();const result=await api('/api/vulnerability-intel/epss/import',text,120000);await refresh();if(output)output.textContent=`${result.epss_scores} EPSS scores are now available.`;toast(tr('FIRST EPSS catalog imported'));}catch(error){if(output)output.textContent=tr(error.message);else toast(tr(error.message));}finally{busy=false;el.value='';}return;}if(el.id==='vulnerability-nvd-file'||el.id==='vulnerability-kev-file'){const file=el.files?.[0];if(!file||busy)return;busy=true;const output=document.getElementById('vulnerability-intel-error');try{if(file.size>16*1024*1024)throw new Error('Vulnerability feed exceeds 16 MiB');if(output)output.textContent='Importing and validating the feed…';const documentData=JSON.parse(await file.text());const kind=el.id==='vulnerability-nvd-file'?'nvd':'kev';const result=await api(`/api/vulnerability-intel/${kind}/import`,documentData);await refresh();if(output)output.textContent=kind==='nvd'?`${result.records} product/version ranges are now available.`:`${result.kev_ids} KEV identifiers loaded; ${result.matched_cves} matched imported version records.`;toast(tr(kind==='nvd'?'NVD vulnerability ranges imported':'CISA KEV catalog imported'));}catch(error){if(output)output.textContent=tr(error.message);else toast(tr(error.message));}finally{busy=false;el.value='';}return;} if(el.id==='poc-filter'){pocFilter=el.value;pocPage=0;renderPocRuntime();return;}if(el.id==='reference-mode'){referenceMode=el.value;referencePage=0;renderReference();return;}if(el.id==='rule-category'){ruleCategory=el.value;render();return;}if(el.id==='rule-severity'){ruleSeverity=el.value;render();return;}if(el.id==='desktop-notifications'){configureDesktopNotifications(el);return;}if(el.id==='audit-safety-profile'){const caps={conservative:{max:3,minDelay:2000},balanced:{max:10,minDelay:1000},custom:{max:100,minDelay:250}}[el.value];const attempts=document.getElementById('audit-attempts');const delay=document.getElementById('audit-delay');attempts.max=String(caps.max);if(Number(attempts.value)>caps.max)attempts.value=String(caps.max);delay.min=String(caps.minDelay);if(Number(delay.value)<caps.minDelay)delay.value=String(caps.minDelay);return;}if(el.id==='desktop-notifications'){configureDesktopNotifications(el);return;}if(el.id==='scan-audit-enabled'){document.getElementById('audit-settings').hidden=!el.checked;return;}if(el.id==='audit-protocols-all'){el.checked=true;el.indeterminate=false;document.querySelectorAll('#audit-protocols input[name=audit_protocols]').forEach(box=>{box.checked=true;});return;}if(el.name==='audit_protocols'){const boxes=[...document.querySelectorAll('#audit-protocols input[name=audit_protocols]')];const all=document.getElementById('audit-protocols-all');if(all){const count=boxes.filter(box=>box.checked).length;all.checked=count===boxes.length;all.indeterminate=count>0&&count<boxes.length;}return;}if(el.id==='task-filter')taskFilter=el.value;else if(el.id==='severity-filter')severityFilter=el.value;else if(el.id==='status-filter')statusFilter=el.value;else if(el.id==='confidence-filter')confidenceFilter=el.value;else return;render();});
 document.addEventListener('input',event=>{if(event.target.id==='fofa-query'){fofaQuery=event.target.value;return;}if(event.target.id==='unified-search'){unifiedQuery=event.target.value;unifiedPage=0;const node=document.getElementById('unified-rule-results');if(node)node.innerHTML=unifiedCatalogView();return;}if(event.target.id==='poc-search'){pocQuery=event.target.value;pocPage=0;renderPocRuntime();return;}if(event.target.id==='reference-search'){referenceQuery=event.target.value;referencePage=0;renderReference();}});
 // Search filters large registers, so a keystroke must not rebuild the whole view.
@@ -4206,6 +4262,8 @@ let sidebarCollapsed=false;
 function updateNavigationControl(){
   const desktop=matchMedia('(min-width: 761px)').matches;
   const expanded=desktop?!sidebarCollapsed:document.body.classList.contains('menu-open');
+  const sidebar=document.getElementById('sidebar');
+  if(sidebar)sidebar.inert=!desktop&&!expanded;
   const label=desktop?(expanded?'Collapse navigation':'Expand navigation'):'Toggle navigation';
   const control=document.querySelector('[data-action=menu]');if(!control)return;
   control.setAttribute('aria-expanded',String(expanded));
@@ -4213,7 +4271,7 @@ function updateNavigationControl(){
   control.setAttribute('aria-label',tr(label));control.setAttribute('title',tr(label));
 }
 function setSidebarCollapsed(collapsed){
-  sidebarCollapsed=collapsed;document.body.classList.toggle('nav-collapsed',collapsed);document.getElementById('navigation').innerHTML=renderNavigation();
+  sidebarCollapsed=collapsed;document.body.classList.toggle('nav-collapsed',collapsed);updateNavigationLinks();
   try{localStorage.setItem('cumo.navigationCollapsed',String(collapsed));}catch{}
   updateNavigationControl();
 }
@@ -4226,10 +4284,31 @@ function setNavigation(open){
   document.body.classList.toggle('menu-open',open);
   updateNavigationControl();
   const shell=document.querySelector('.shell');if(shell)shell.inert=open;
-  if(open)document.querySelector('#navigation a')?.focus();else if(wasOpen)document.querySelector('[data-action=menu]')?.focus();
+  if(open&&!wasOpen)document.querySelector('#sidebar .brand')?.focus();
+  else if(!open&&wasOpen)document.querySelector('[data-action=menu]')?.focus();
 }
 matchMedia('(min-width: 761px)').addEventListener('change',()=>{setNavigation(false);});
-document.addEventListener('keydown',event=>{if(event.key==='Tab'&&document.body.classList.contains('menu-open')){const links=Array.from(document.querySelectorAll('.sidebar a[href],.sidebar summary')).filter(el=>el.getClientRects().length);const first=links[0],last=links[links.length-1];if(event.shiftKey&&document.activeElement===first){event.preventDefault();last?.focus();}else if(!event.shiftKey&&document.activeElement===last){event.preventDefault();first?.focus();}}if(event.key==='Escape'&&document.body.classList.contains('menu-open')){setNavigation(false);document.querySelector('[data-action=menu]')?.focus();}});
+document.getElementById('sidebar')?.addEventListener('click',event=>{
+  const link=event.target.closest('a[href]');
+  if(link?.hash===location.hash&&document.body.classList.contains('menu-open'))setNavigation(false);
+});
+document.addEventListener('keydown',event=>{
+  if(!document.body.classList.contains('menu-open'))return;
+  if(event.key==='Escape'){
+    event.preventDefault();
+    setNavigation(false);
+  }
+  if(event.key==='Tab'){
+    const sidebar=document.getElementById('sidebar');
+    const controls=Array.from(sidebar.querySelectorAll('a[href],summary,select:enabled')).filter(el=>el.getClientRects().length);
+    const first=controls[0],last=controls.at(-1);
+    const focused=document.activeElement;
+    if(!sidebar.contains(focused)||focused===(event.shiftKey?first:last)){
+      event.preventDefault();
+      (event.shiftKey?last:first)?.focus();
+    }
+  }
+});
 window.addEventListener('hashchange',()=>{rememberViewFilters();page=location.hash==='#ad'?'active-directory':pageNames[location.hash.slice(1)]?location.hash.slice(1):'overview';restoreViewFilters();if(page==='findings'&&pendingFindingSeverity){severityFilter=pendingFindingSeverity;statusFilter='open';}pendingFindingSeverity=null;setNavigation(false);render();window.scrollTo(0,0);});
 matchMedia('(prefers-color-scheme: dark)').addEventListener('change',applyTheme);
 restoreVisualPreferences();restoreSidebarPreference();hydrateIcons();refresh();setInterval(()=>{if(!busy&&!refreshInFlight&&!document.hidden&&page!=='web-scan')refresh(page!=='settings');},2000);

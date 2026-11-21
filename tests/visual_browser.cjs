@@ -39,11 +39,42 @@ const work={cases:[{key:'synthetic-overdue',title:'Synthetic overdue review',hos
  await page.goto('http://127.0.0.1:8362/#overview');await page.getByRole('button',{name:'New scan',exact:true}).first().click();await page.locator('[data-action=scan-step-next]').click();assert.equal(await page.locator('#scan-form').getAttribute('data-step'),'0');await page.locator('#scan-name').fill('Synthetic reviewed scan');await page.locator('#scan-targets').fill('192.0.2.10');await page.locator('[data-action=scan-step-next]').click();assert.equal(await page.locator('#scan-form').getAttribute('data-step'),'1');await page.locator('[data-action=scan-step-next]').click();await page.locator('[data-action=scan-step-next]').click();assert.equal(await page.locator('#scan-form').getAttribute('data-step'),'3');assert((await page.locator('#scan-review').textContent()).includes('192.0.2.10'));await page.locator('[data-action=scan-step-back]').click();await page.locator('[data-action=scan-step][data-step="0"]').click();assert.equal(await page.locator('#scan-targets').inputValue(),'192.0.2.10');await page.keyboard.press('Escape');
  await page.goto('http://127.0.0.1:8362/#analysis');await page.locator('.analysis-extra-filters summary').click();await page.locator('#analysis-port').selectOption('23');assert.equal(await page.locator('.analysis-metrics>div').nth(1).locator('strong').textContent(),'1');await page.locator('[data-action=analysis-clear][data-key=port]').click();assert.equal(await page.locator('.analysis-metrics>div').nth(1).locator('strong').textContent(),'3');
  await page.locator('.analysis-extra-filters summary').click();await page.screenshot({path:path.join(output,'analysis-1440.png'),fullPage:true});
- for(const width of [1440,1024,768,700,390]){await page.setViewportSize({width,height:1000});await page.goto('http://127.0.0.1:8362/#overview');await page.getByRole('heading',{name:'Operation overview',exact:true}).waitFor();assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),`overview overflow ${width}`);await page.screenshot({path:path.join(output,`overview-${width}.png`),fullPage:true});}
+ for(const width of [1440,1024,768,700,320,390]){await page.setViewportSize({width,height:1000});await page.goto('http://127.0.0.1:8362/#overview');await page.getByRole('heading',{name:'Operation overview',exact:true}).waitFor();assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),`overview overflow ${width}`);if(width<=760){assert(await page.locator('#breadcrumb').evaluate(el=>el.clientWidth>0),`breadcrumb must remain visible at ${width}px`);assert(await page.locator('.topbar .avatar').evaluate(el=>el.getBoundingClientRect().right>innerWidth-50),`workspace settings must align to the right at ${width}px`);}await page.screenshot({path:path.join(output,`overview-${width}.png`),fullPage:true});}
  await page.goto('http://127.0.0.1:8362/#analysis');await page.locator('#content .mobile-section-picker select').selectOption({label:'Attack surface'});assert.equal(await page.locator('#analysis-tab-surface').getAttribute('aria-selected'),'true');await page.locator('.analysis-matrix-hit').first().click();assert.deepEqual(await page.locator('dialog').evaluate(e=>({width:e.getBoundingClientRect().width,top:e.getBoundingClientRect().top,height:e.getBoundingClientRect().height})),{width:390,top:0,height:1000});await page.locator('dialog .mobile-section-picker select').selectOption({label:'Vendor & technologies'});assert.equal(await page.locator('dialog [aria-selected=true]').textContent(),'Vendor & technologies');await page.screenshot({path:path.join(output,'inspection-390.png'),fullPage:false});await page.keyboard.press('Escape');
  // The accessible name is state-dependent (Expand/Collapse navigation on desktop), so locate
 // the control by its stable data-action and assert the exposed state (AUD-0017 follow-up).
- await page.locator('[data-action=menu]').click();assert.equal(await page.locator('[data-action=menu]').getAttribute('aria-expanded'),'true');await page.locator('.nav-group[data-group=reference] summary').click();await page.getByRole('link',{name:'NVD catalog',exact:true}).waitFor();await page.keyboard.press('Escape');
+ const mobileMenu=page.locator('[data-action=menu]'),sidebar=page.locator('#sidebar');
+ await mobileMenu.focus();await page.keyboard.press('Shift+Tab');
+ assert.equal(await page.evaluate(()=>document.activeElement.className),'skip','Closed navigation must be skipped by the keyboard');
+ await mobileMenu.press('Enter');
+ assert.equal(await mobileMenu.getAttribute('aria-expanded'),'true');
+ assert.equal(await page.evaluate(()=>document.activeElement.className),'brand');
+ await page.keyboard.press('Tab');
+ assert.equal(await page.evaluate(()=>document.activeElement.id),'workspace-switcher','Workspace selector must be in the navigation tab order');
+ await page.keyboard.press('Shift+Tab');await page.keyboard.press('Shift+Tab');
+ assert.equal(await page.evaluate(()=>document.activeElement.getAttribute('href')),'#about','Reverse tab wraps within the navigation');
+ await page.keyboard.press('Tab');
+ assert.equal(await page.evaluate(()=>document.activeElement.className),'brand','Forward tab wraps within the navigation');
+ await page.locator('.nav-group[data-group=reference] summary').click();
+ await page.getByRole('link',{name:'NVD catalog',exact:true}).focus();
+ await page.evaluate(()=>render());
+ assert.equal(await page.evaluate(()=>document.activeElement.getAttribute('href')),'#nvd','Refreshing the workspace preserves navigation focus');
+ await page.keyboard.press('Escape');
+ assert.equal(await mobileMenu.getAttribute('aria-expanded'),'false');
+ assert(await sidebar.evaluate(el=>el.inert));
+ assert.equal(await page.evaluate(()=>document.activeElement.dataset.action),'menu');
+ await mobileMenu.press('Enter');
+ await sidebar.locator('a[href="#analysis"]').click();
+ assert.equal(await mobileMenu.getAttribute('aria-expanded'),'false','Selecting the current page closes the navigation');
+ await page.setViewportSize({width:1440,height:1000});
+ await page.getByRole('button',{name:'Focus mode',exact:true}).click();
+ assert.equal(await sidebar.isVisible(),false);
+ await page.setViewportSize({width:390,height:1000});
+ await mobileMenu.click();
+ assert(await sidebar.isVisible(),'A desktop focus preference must not block mobile navigation');
+ await page.keyboard.press('Escape');
+ await page.setViewportSize({width:1440,height:1000});
+ await page.getByRole('button',{name:'Focus mode',exact:true}).click();
  await page.setViewportSize({width:1440,height:1000});await page.goto('http://127.0.0.1:8362/#tasks');const menu=page.locator('.row-menu').first();if(await menu.count()){await menu.locator('summary').click();assert(await menu.locator('button').first().isVisible());await menu.locator('button').first().focus();await page.keyboard.press('Escape');assert.equal(await menu.getAttribute('open'),null);}
  Object.assign(state.settings,{theme:'dark',language:'tr'});await page.goto('http://127.0.0.1:8362/#overview');await page.reload();await page.getByRole('heading',{name:'Operasyon özeti',exact:true}).waitFor();await page.screenshot({path:path.join(output,'overview-dark-tr.png'),fullPage:true});
  assert.deepEqual(mutations,[]);assert.deepEqual(errors,[]);console.log('Visual browser passed: grouped navigation, real overdue work, persistent density, map expansion, shared inspection/drafts/back/keyboard, preserved filters, removable filters, mobile sections, responsive and TR/dark. No mutations or scans.');console.log('Screenshots: '+output);

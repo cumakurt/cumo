@@ -1,6 +1,12 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 //! Authenticated, local workspace recovery with explicit preview and rollback.
-use crate::{model::Workspace, store::Store};
+use crate::{
+    model::Workspace,
+    store::{
+        MAX_SCREENSHOT_BYTES, Store, existing_screenshot_dir, read_screenshot_file,
+        remove_file_if_exists,
+    },
+};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
@@ -81,8 +87,7 @@ fn read_limited(path: &Path, max: usize) -> Result<Vec<u8>, String> {
     }
     Ok(v)
 }
-fn atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
-    let temp = path.with_extension("tmp");
+fn write_new_file(path: &Path, bytes: &[u8]) -> Result<(), String> {
     let mut options = fs::OpenOptions::new();
     options.write(true).create_new(true);
     #[cfg(unix)]
@@ -90,16 +95,20 @@ fn atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
         use std::os::unix::fs::OpenOptionsExt;
         options.mode(0o600);
     }
-    let mut file = options.open(&temp).map_err(|e| e.to_string())?;
+    let mut file = options.open(path).map_err(|e| e.to_string())?;
+    file.write_all(bytes)
+        .and_then(|_| file.sync_all())
+        .map_err(|e| e.to_string())
+}
+fn atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    let temp = path.with_extension("tmp");
+    // Recovery can retry after an interrupted write left this reserved path behind.
+    remove_file_if_exists(&temp).map_err(|e| format!("Reset backup snapshot: {e}"))?;
     let result = (|| {
-        file.write_all(bytes)
-            .and_then(|_| file.sync_all())
-            .map_err(|e| e.to_string())?;
+        write_new_file(&temp, bytes)?;
         fs::rename(&temp, path).map_err(|e| e.to_string())?;
         if let Some(parent) = path.parent() {
-            File::open(parent)
-                .and_then(|f| f.sync_all())
-                .map_err(|e| e.to_string())?;
+            sync_directory(parent)?;
         }
         Ok(())
     })();
@@ -131,11 +140,7 @@ pub fn list(db: &Store) -> Result<Vec<Entry>, String> {
             Entry {
                 id: name,
                 bytes: m.len(),
-                modified: m
-                    .modified()
-                    .ok()
-                    .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-                    .map_or(0, |t| t.as_secs()),
+                modified: modified.as_secs(),
             },
         ));
     }
@@ -157,18 +162,14 @@ pub fn create(db: &Store, pass: &str) -> Result<String, String> {
         task.audit.passwords.clear();
     }
     let mut screenshots = BTreeMap::new();
-    let names = workspace
-        .tasks
-        .iter()
-        .flat_map(|t| &t.assets)
-        .flat_map(|a| &a.services)
-        .flat_map(|service| service.screenshot_names())
+    let names = db
+        .screenshot_names()
         .collect::<std::collections::BTreeSet<_>>();
     let mut total = serde_json::to_vec(&workspace)
         .map_err(|e| e.to_string())?
         .len();
     for name in names {
-        let bytes = db.read_screenshot(name)?;
+        let bytes = read_screenshot_file(db.directory(), name)?;
         total = total.saturating_add(bytes.len() * 4 / 3 + 4);
         if total > crate::backup_crypto::MAX_BYTES {
             return Err(
@@ -226,7 +227,7 @@ fn decode(db: &Store, id: &str, pass: &str) -> Result<(Snapshot, Vec<u8>), Strin
             return Err("Invalid backup screenshot filename".into());
         }
         let bytes = crate::digest::base64_decode(text).ok_or("Invalid screenshot encoding")?;
-        if bytes.len() > 5 * 1024 * 1024 || !bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+        if bytes.len() > MAX_SCREENSHOT_BYTES || !bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
             return Err("Invalid backup PNG".into());
         }
     }
@@ -285,6 +286,8 @@ struct RestoreJournal {
     workspace: Workspace,
 }
 const JOURNAL: &str = ".cumo-restore.json";
+// The recovery record adds directory names and metadata to a backup-sized workspace.
+const MAX_JOURNAL_BYTES: usize = crate::backup_crypto::MAX_BYTES + 1024;
 fn sync_directory(path: &Path) -> Result<(), String> {
     File::open(path)
         .and_then(|f| f.sync_all())
@@ -293,11 +296,13 @@ fn sync_directory(path: &Path) -> Result<(), String> {
 /// Roll back an interrupted restore before the persisted workspace is opened.
 pub fn recover_interrupted(directory: &Path) -> Result<(), String> {
     let journal = directory.join(JOURNAL);
-    if !journal.exists() {
-        return Ok(());
+    match fs::symlink_metadata(&journal) {
+        Ok(_) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(format!("Inspect restore recovery journal: {error}")),
     }
     let record: RestoreJournal =
-        serde_json::from_slice(&read_limited(&journal, crate::backup_crypto::MAX_BYTES)?)
+        serde_json::from_slice(&read_limited(&journal, MAX_JOURNAL_BYTES)?)
             .map_err(|e| format!("Invalid restore recovery journal; preserve workspace: {e}"))?;
     for (name, prefix) in [
         (&record.stage, "restore-stage-"),
@@ -309,15 +314,24 @@ pub fn recover_interrupted(directory: &Path) -> Result<(), String> {
             return Err("Invalid restore recovery directory; preserve workspace".into());
         }
     }
-    let current = directory.join("screenshots");
+    let current = existing_screenshot_dir(directory)?;
     let previous = directory.join(&record.previous);
-    if previous.exists() {
-        if current.exists() {
-            fs::remove_dir_all(&current).map_err(|e| e.to_string())?;
+    match fs::symlink_metadata(&previous) {
+        Ok(metadata) if metadata.is_dir() => {
+            if let Some(current) = current {
+                fs::remove_dir_all(current).map_err(|e| e.to_string())?;
+            }
+            fs::rename(&previous, directory.join("screenshots")).map_err(|e| e.to_string())?;
         }
-        fs::rename(&previous, &current).map_err(|e| e.to_string())?;
-    } else if !record.had_previous && current.exists() {
-        fs::remove_dir_all(&current).map_err(|e| e.to_string())?;
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            if !record.had_previous
+                && let Some(current) = current
+            {
+                fs::remove_dir_all(current).map_err(|e| e.to_string())?;
+            }
+        }
+        Err(error) => return Err(format!("Inspect previous screenshot directory: {error}")),
+        Ok(_) => return Err("Previous screenshot directory must be a real directory".into()),
     }
     atomic(
         &directory.join("workspace.json"),
@@ -352,23 +366,31 @@ pub fn restore(db: &mut Store, id: &str, pass: &str, expected: &str) -> Result<V
     if crate::operations::hash(&bytes) != expected {
         return Err("Backup changed; preview it again before restoring".into());
     }
+    let journal_path = db.directory().join(JOURNAL);
+    match fs::symlink_metadata(&journal_path) {
+        Ok(_) => return Err("Reopen the workspace to recover an interrupted restore first".into()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(format!("Inspect restore recovery journal: {error}")),
+    }
+    let had_previous = existing_screenshot_dir(db.directory())?.is_some();
     let recovery = create(db, pass)?;
     let stage = db.directory().join(crate::operations::id("restore-stage"));
-    fs::create_dir(&stage).map_err(|e| e.to_string())?;
+    let mut stage_directory = fs::DirBuilder::new();
     #[cfg(unix)]
     {
-        use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(&stage, fs::Permissions::from_mode(0o700))
-            .map_err(|e| e.to_string())?;
+        use std::os::unix::fs::DirBuilderExt;
+        stage_directory.mode(0o700);
     }
+    stage_directory.create(&stage).map_err(|e| e.to_string())?;
     let prepared = (|| {
         for (name, text) in &snapshot.screenshots {
-            atomic(
+            write_new_file(
                 &stage.join(name),
                 &crate::digest::base64_decode(text).ok_or("Invalid PNG")?,
             )?;
         }
-        Ok::<_, String>(())
+        // Stage files are unreachable until the swap. Flush the directory once for the batch.
+        sync_directory(&stage)
     })();
     if let Err(e) = prepared {
         let _ = fs::remove_dir_all(&stage);
@@ -435,7 +457,6 @@ pub fn restore(db: &mut Store, id: &str, pass: &str, expected: &str) -> Result<V
         db.directory()
             .join(crate::operations::id("restore-previous")),
     );
-    let had_previous = screenshots.exists();
     let mut original = db.workspace.clone();
     for task in &mut original.tasks {
         task.audit.passwords.clear();
@@ -448,43 +469,125 @@ pub fn restore(db: &mut Store, id: &str, pass: &str, expected: &str) -> Result<V
         had_previous,
         workspace: original,
     };
-    atomic(
-        &db.directory().join(JOURNAL),
-        &serde_json::to_vec(&journal).map_err(|e| e.to_string())?,
-    )?;
-    let old = db.workspace.clone();
+    let write_journal = serde_json::to_vec(&journal)
+        .map_err(|error| error.to_string())
+        .and_then(|record| {
+            if record.len() > MAX_JOURNAL_BYTES {
+                return Err("Workspace exceeds the restore recovery limit".into());
+            }
+            atomic(&journal_path, &record)
+        });
+    if let Err(error) = write_journal {
+        let _ = fs::remove_dir_all(&stage);
+        // A failed directory flush can leave the journal visible after rename.
+        // No workspace files have moved yet, so cancel it before the caller can continue.
+        remove_file_if_exists(&journal_path)
+            .map_err(|error| error.to_string())
+            .and_then(|()| sync_directory(db.directory()))
+            .map_err(|cleanup| {
+                format!("Prepare restore: {error}; cancel recovery journal: {cleanup}")
+            })?;
+        return Err(error);
+    }
+    let mut old = None;
     let replacement = (|| {
         if had_previous {
             fs::rename(&screenshots, &previous).map_err(|e| e.to_string())?;
         }
         fs::rename(&stage, &screenshots).map_err(|e| e.to_string())?;
         sync_directory(db.directory())?;
-        db.web_sessions.revoke_all();
-        db.workspace = snapshot.workspace;
+        old = Some(std::mem::replace(&mut db.workspace, snapshot.workspace));
         crate::operations::bootstrap(&mut db.workspace);
         db.event("Workspace restored from an authenticated encrypted backup; automatic operations disabled".into());
         db.save()?;
         // Removing the journal commits the replacement; old screenshots survive until sync.
-        fs::remove_file(db.directory().join(JOURNAL)).map_err(|e| e.to_string())?;
+        fs::remove_file(&journal_path).map_err(|e| e.to_string())?;
         Ok::<_, String>(())
     })();
     if let Err(error) = replacement {
-        db.workspace = old;
+        if let Some(old) = old {
+            db.workspace = old;
+            db.activity.refresh(&db.workspace);
+        }
         recover_interrupted(db.directory())
             .map_err(|recovery| format!("Restore failed: {error}; recovery: {recovery}"))?;
         return Err(error);
     }
-    sync_directory(db.directory())?;
-    if had_previous {
-        fs::remove_dir_all(previous).map_err(|e| {
-            format!("Restored successfully; previous screenshot cleanup failed: {e}")
-        })?;
+    db.web_sessions.revoke_all();
+    let mut result = json!({"ok":true,"recovery_checkpoint":recovery});
+    let cleanup = sync_directory(db.directory())
+        .map_err(|error| format!("Restore committed but durability is unconfirmed: {error}"))
+        .and_then(|()| {
+            if had_previous {
+                fs::remove_dir_all(previous)
+                    .map_err(|error| format!("Previous screenshot cleanup failed: {error}"))?;
+            }
+            Ok(())
+        });
+    if let Err(warning) = cleanup {
+        eprintln!("{warning}");
+        result["warning"] = json!(warning);
     }
-    Ok(json!({"ok":true,"recovery_checkpoint":recovery}))
+    Ok(result)
 }
 pub fn retain(db: &Store, keep: usize) -> Result<(), String> {
     for entry in list(db)?.into_iter().skip(keep) {
         fs::remove_file(directory(db)?.join(entry.id)).map_err(|e| e.to_string())?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn interrupted_restore_recovers_even_after_a_partial_rollback_write() {
+        let directory = std::env::temp_dir().join(crate::operations::id("backup-recovery"));
+        let current = directory.join("screenshots");
+        let previous = directory.join("restore-previous-fixture");
+        let stage = directory.join("restore-stage-fixture");
+        for path in [&current, &previous, &stage] {
+            fs::create_dir_all(path).unwrap();
+        }
+        fs::write(current.join("fixture.png"), b"replacement").unwrap();
+        fs::write(previous.join("fixture.png"), b"original").unwrap();
+        fs::write(directory.join("workspace.tmp"), b"partial workspace").unwrap();
+        let journal = RestoreJournal {
+            stage: "restore-stage-fixture".into(),
+            previous: "restore-previous-fixture".into(),
+            had_previous: true,
+            workspace: Workspace {
+                version: 1,
+                events: vec![crate::model::Event {
+                    message: "Original workspace event".into(),
+                    timestamp: 0,
+                }],
+                ..Default::default()
+            },
+        };
+        fs::write(
+            directory.join(JOURNAL),
+            serde_json::to_vec(&journal).unwrap(),
+        )
+        .unwrap();
+
+        let store = Store::open(&directory).unwrap();
+        assert_eq!(
+            store.workspace.events[0].message,
+            "Original workspace event"
+        );
+        assert_eq!(fs::read(current.join("fixture.png")).unwrap(), b"original");
+        for removed in [
+            stage,
+            previous,
+            directory.join(JOURNAL),
+            directory.join("workspace.tmp"),
+        ] {
+            assert!(!removed.exists());
+        }
+        drop(store);
+        assert_eq!(Store::open(&directory).unwrap().workspace.events.len(), 1);
+        fs::remove_dir_all(directory).unwrap();
+    }
 }

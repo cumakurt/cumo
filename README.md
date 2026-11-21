@@ -140,6 +140,8 @@ Sessions negotiate SMB 2.0.2, 2.1 or 3.1.1 with mandatory signature validation, 
 
 ## Reports and exports
 
+The task filter on Reports & exports sets the scope of HTML/PDF assessments, report packs, inventory and remediation CSVs, and task records in the JSON export. The KML map uses the coordinates you enter.
+
 HTML and PDF use a shared report model and professional penetration-test layout: confidential cover, linked contents, executive summary, scope/coverage, severity-ranked findings, remediation and retest guidance. Technical, Executive, Remediation and Web templates serve different audiences. The Web report links findings to a deduplicated HTTP request/response appendix and reports missing historical evidence. The Executive template omits the technical appendix.
 
 PDF is generated from the same HTML through Chromium with A4 print styling. Reports can use organization/title/summary branding and a PNG logo. Examples: [HTML](tasks/design-review/web-assessment.html) and [PDF](tasks/design-review/web-assessment.pdf).

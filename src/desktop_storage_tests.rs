@@ -208,6 +208,29 @@ fn desktop_image_symlinks_are_not_read_and_cleanup_does_not_follow_them() {
     assert_eq!(fs::read(target).unwrap(), png());
 }
 
+#[cfg(unix)]
+#[test]
+fn screenshot_directory_symlink_cannot_read_or_remove_other_workspace_images() {
+    use std::os::unix::fs::symlink;
+
+    let source = Fixture::new();
+    source.record(IMAGE);
+    let other = Fixture::new();
+    other.record(IMAGE);
+    let directory = source.directory.join("screenshots");
+    fs::rename(&directory, source.directory.join("old-screenshots")).unwrap();
+    symlink(other.directory.join("screenshots"), &directory).unwrap();
+
+    let mut db = source.db();
+    assert!(db.read_screenshot(IMAGE).is_err());
+    assert!(db.screenshot_dir().is_err());
+    db.workspace.tasks[0].assets[0].services[0]
+        .desktop_captures
+        .clear();
+    db.remove_unreferenced_screenshots(&[IMAGE.into()]);
+    assert_eq!(other.db().read_screenshot(IMAGE).unwrap(), png());
+}
+
 #[test]
 fn encrypted_backup_restores_desktop_png_kind_time_and_dimensions() {
     let fixture = Fixture::new();

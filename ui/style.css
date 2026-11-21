@@ -914,11 +914,6 @@ th,td {
 }
 }
 @media(max-width:440px){
-.topbar .top-actions {
-  width:100%;
-  border-top:1px solid var(--line);
-  padding-top:10px
-}
 .search-wrap {
   flex:1
 }
@@ -1198,7 +1193,7 @@ html[data-theme=dark] .attention-item.overdue>span{color:var(--critical)}
   .inspection-dialog .port-analysis{padding:16px}.inspection-dialog .port-heading .actions{width:100%;flex-wrap:wrap}.inspection-dialog .port-heading .button{font-size:12px}
   .inspection-dialog .mobile-section-picker{margin:12px 0}.inspection-dialog .dialog-header h2{font-size:20px}
 }
-@media(max-width:460px){.topbar{gap:8px}.top-actions{width:100%;gap:8px}.top-actions .search-wrap{flex:1;width:auto;min-width:0}.search-wrap input{width:100%}.density-control{flex-shrink:0}.density-control span{display:none}.topology-group>summary{flex-wrap:wrap}.attention-item{grid-template-columns:1fr}.attention-item small{grid-column:1}.inspection-nav .button{font-size:11px;padding:6px}.inspection-nav>div:first-child .button{max-width:120px}.page-heading p{font-size:14px}}
+@media(max-width:460px){.topbar{gap:8px}.top-actions{gap:8px}.top-actions .search-wrap{flex:1;width:auto;min-width:0}.search-wrap input{width:100%}.density-control{flex-shrink:0}.density-control span{display:none}.topology-group>summary{flex-wrap:wrap}.attention-item{grid-template-columns:1fr}.attention-item small{grid-column:1}.inspection-nav .button{font-size:11px;padding:6px}.inspection-nav>div:first-child .button{max-width:120px}.page-heading p{font-size:14px}}
 
 /* Asset identity keeps current ownership separate from source evidence. */
 .asset-identity{padding:16px 22px;border-bottom:1px solid var(--line);background:var(--bg)}

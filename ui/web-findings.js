@@ -19,9 +19,9 @@ function webSecurityScope(){
   (severityFilter==='all'||finding.severity===severityFilter)&&(statusFilter==='all'||finding.status===statusFilter)&&(confidenceFilter==='all'||findingConfidenceBucket(finding)===confidenceFilter)&&
   (webSecurityFilters.category==='all'||finding.webCategory===webSecurityFilters.category));
 }
-function webSecurityRows(){
+function webSecurityRows(scope=webSecurityScope()){
  const ranks={critical:0,high:1,medium:2,low:3,info:4};
- return webSecurityScope().filter(finding=>webSecurityFilters.source==='all'||finding.webSource===webSecurityFilters.source).sort((left,right)=>
+ return scope.filter(finding=>webSecurityFilters.source==='all'||finding.webSource===webSecurityFilters.source).sort((left,right)=>
   Number(!['open','reviewed'].includes(left.status))-Number(!['open','reviewed'].includes(right.status))||(ranks[left.severity]??5)-(ranks[right.severity]??5)||right.observedAt-left.observedAt||String(left.id).localeCompare(String(right.id)));
 }
 function webSecurityConfidence(finding){
@@ -32,12 +32,10 @@ function webSecurityView(){
  if(webSecurityFilters.workspace!==currentWorkspaceId()){resetWebSecurityView();webSecurityFilters.workspace=currentWorkspaceId();}
  const scope=JSON.stringify([currentWorkspaceId(),query,taskFilter,severityFilter,statusFilter,confidenceFilter,webSecurityFilters.source,webSecurityFilters.category]);
  if(webSecurityFilters.scope!==scope){webSecurityFilters.scope=scope;webSecurityFilters.page=0;}
- const rows=webSecurityRows(),sourceRows=webSecurityScope(),pages=Math.max(1,Math.ceil(rows.length/50));
+ const sourceRows=webSecurityScope(),rows=webSecurityRows(sourceRows),pages=Math.max(1,Math.ceil(rows.length/50));
  webSecurityFilters.page=Math.min(webSecurityFilters.page,pages-1);
  const visible=rows.slice(webSecurityFilters.page*50,webSecurityFilters.page*50+50);
- // Headline counters describe the whole recorded scope; only "Findings in view"
- // follows the filters. Counting the filtered rows made the totals shrink whenever
- // a filter was applied, which reads as if findings had disappeared.
+ // Keep counts across both engines when switching the source filter.
  const open=sourceRows.filter(finding=>finding.status==='open');
  const counters=[['Open web findings',open.length],['High / critical',open.filter(finding=>['high','critical'].includes(finding.severity)).length],['Affected endpoints',new Set(sourceRows.map(finding=>JSON.stringify([finding.host,finding.port]))).size],['Findings in view',rows.length]];
  const sourceLabel=source=>source==='nuclei'?'Nuclei':'Cumo';
