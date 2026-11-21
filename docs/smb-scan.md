@@ -29,10 +29,57 @@ protection existed keep `encrypted: false` and are served unchanged.
 | Guest | Connects as `guest` with an empty password. Interactive logons disabled, guest allowed or anonymous shares are usually required. |
 | Password | NTLMv2 with the supplied username, password and domain (default `WORKGROUP`). |
 | NT hash | NTLMv2 pass-the-hash using a 32-character hexadecimal NT hash. An `LMHASH:NTHASH` pair is accepted; only the NT half is used. |
+| Kerberos | Uses the ticket-granting ticket already present in the credential cache named by `KRB5CCNAME` (FILE caches only). No password is handled: run `kinit` as the scan account first. |
 
 Credentials stay in process memory for the duration of one scan. The scan
 record stores only the authentication mode, username and domain; passwords and
 hashes are never serialized, logged or included in exports.
+
+### Kerberos authentication
+
+Kerberos is the path for environments where NTLM is disabled. The client does
+not fall back to NTLM on that mode: if the server refuses the Kerberos
+mechanism the session fails, rather than authenticating with a weaker one.
+
+Preconditions:
+
+1. A ticket-granting ticket exists for the scan account in `KRB5CCNAME`
+   (for example `KRB5CCNAME=FILE:/tmp/krb5cc_1000 kinit analyst@EXAMPLE.TEST`).
+2. `krb5.conf` (`KRB5_CONFIG`, default `/etc/krb5.conf`) names a KDC for the
+   realm in an explicit `[realms]` entry. DNS SRV discovery is not used, and
+   `DIR:`/`KEYRING:`/`KCM:`/`API:` caches are refused with a clear error.
+
+What the client does:
+
+1. Reads the cache, requires an in-window TGT and accepts only
+   aes128-cts-hmac-sha1-96 or aes256-cts-hmac-sha1-96. Older enctypes are
+   refused; re-run `kinit` with a supported one.
+2. If the cache already holds a valid `cifs/<host>` service ticket it is used;
+   otherwise a TGS-REQ is sent to the KDC over TCP with a PA-TGS-REQ
+   authenticator and the RFC 4120 body checksum (key usage 6).
+3. Sends a SPNEGO NegTokenInit containing a single mechanism, Kerberos 5, with
+   the AP-REQ (mutual-required) in SMB2 SESSION_SETUP.
+4. Validates the server's AP-REP: it must decrypt with the service session key
+   and echo the authenticator's time and microseconds, which authenticates the
+   server and detects replay.
+5. Signs every following SMB2 message with the GSS session key: the acceptor
+   subkey from the AP-REP when present, otherwise the ticket session key. A
+   32-byte aes256 key is used as-is.
+
+The principal and realm shown in the report are read from the ticket, not from
+the form. A resume re-reads the cache and refuses to continue when the ticket
+no longer belongs to the account recorded in the scan, so a report cannot mix
+two identities.
+
+Verified against Samba 4.25.1 with a private MIT KDC (`kinit` TGT only, so the
+client performs its own TGS exchange): the server accepted the AP-REQ, the
+AP-REP subkey validated, and signed `TREE_CONNECT` and `QUERY_DIRECTORY`
+requests succeeded. The AP-REQ encoding is additionally checked against a token
+produced by MIT `gss_init_sec_context` in the test suite.
+
+Known limits: no PKINIT, no anonymous or delegated authentication, no
+cross-realm referrals, and only FILE credential caches. Ticket renewal is left
+to `kinit`/the system's credential renewal.
 
 Connections use SMB 2.0.2 / 2.1 over TCP/445 with mandatory response signature
 validation, bounded framing and a 30-second per-host budget. The negotiated
@@ -285,7 +332,8 @@ continue without redoing finished work:
 - `retry_recorded: true` clears the recorded hosts and re-scans everything, for
   example after a network or account fix.
 - Passwords and NT hashes are never stored, so they must be supplied again.
-  A guest scan needs no secret.
+  A guest scan needs no secret, and a Kerberos scan re-reads the ticket cache
+  and refuses to continue if it belongs to a different account.
 - `resumed_at` records each resume attempt, and the original `started_at` is
   kept so elapsed time stays honest.
 

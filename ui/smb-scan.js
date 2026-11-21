@@ -255,8 +255,8 @@ function smbScanView() {
   return heading(
     'SMB scan',
     smbScanText(
-      'Analyse SMB shares with guest, password or NT hash authentication and retain selected evidence locally.',
-      'SMB paylaşımlarını guest, parola veya NT hash kimlik doğrulamasıyla analiz edin ve seçilen kanıtları yerel olarak saklayın.'
+      'Analyse SMB shares with guest, password, NT hash or Kerberos authentication and retain selected evidence locally.',
+      'SMB paylaşımlarını guest, parola, NT hash veya Kerberos kimlik doğrulamasıyla analiz edin ve seçilen kanıtları yerel olarak saklayın.'
     ),
     button('smb-scan-refresh', smbScanText('Refresh', 'Yenile'), 'refresh')
   ) + smbScanForm() + smbScanRuns() + smbScanResults();
@@ -266,8 +266,8 @@ function smbScanForm() {
   return `<section class="panel space-top"><div class="panel-header"><h2>${smbScanText('New SMB scan', 'Yeni SMB taraması')}</h2><span class="badge outline">${smbScanText('445/tcp', '445/tcp')}</span></div>
   <form id="smb-scan-form" class="panel-body">
    <p>${smbScanText(
-     'Targets are IP addresses, CIDR ranges or ranges. Guest mode uses the guest account with an empty password. Supplied credentials stay in memory for this scan only; neither passwords nor hashes are written to the report.',
-     'Hedefler IP adresi, CIDR veya aralık olabilir. Guest modu boş parolayla guest hesabını kullanır. Girilen kimlik bilgileri yalnızca bu tarama boyunca bellekte kalır; parola veya hash rapora yazılmaz.'
+     'Targets are IP addresses, CIDR ranges or ranges. Guest mode uses the guest account with an empty password. Kerberos uses the kinit ticket in KRB5CCNAME, so no password is entered here. Supplied credentials stay in memory for this scan only; neither passwords nor hashes are written to the report.',
+     'Hedefler IP adresi, CIDR veya aralık olabilir. Guest modu boş parolayla guest hesabını kullanır. Kerberos, KRB5CCNAME içindeki kinit biletini kullanır; burada parola girilmez. Girilen kimlik bilgileri yalnızca bu tarama boyunca bellekte kalır; parola veya hash rapora yazılmaz.'
    )}</p>
    <div class="field"><label for="smb-scan-name">${smbScanText('Scan name', 'Tarama adı')}</label><input id="smb-scan-name" name="name" maxlength="120" placeholder="${attr(smbScanText('File server review', 'Dosya sunucusu incelemesi'))}"></div>
    <div class="field"><label for="smb-scan-targets">${smbScanText('Targets', 'Hedefler')}</label><textarea id="smb-scan-targets" name="targets" required rows="3" spellcheck="false" placeholder="192.168.1.10&#10;192.168.1.0/24"></textarea><small>${smbScanText('Up to 4,096 addresses per scan. Port 445 must be reachable.', 'Tarama başına en fazla 4.096 adres. 445 portuna erişilebilir olmalıdır.')}</small></div>
@@ -276,14 +276,16 @@ function smbScanForm() {
      <option value="guest">${smbScanText('Guest (empty password)', 'Guest (boş parola)')}</option>
      <option value="password">${smbScanText('Username and password', 'Kullanıcı adı ve parola')}</option>
      <option value="hash">${smbScanText('Pass the hash (NT hash)', 'Pass the hash (NT hash)')}</option>
+     <option value="kerberos">${smbScanText('Kerberos (kinit ticket)', 'Kerberos (kinit bileti)')}</option>
     </select></div>
     <div class="field" data-smb-auth="password hash"><label for="smb-scan-user">${smbScanText('Username', 'Kullanıcı adı')}</label><input id="smb-scan-user" name="username" autocomplete="off" maxlength="256" spellcheck="false"></div>
    </div>
    <div class="field-row">
     <div class="field" data-smb-auth="password"><label for="smb-scan-password">${smbScanText('Password', 'Parola')}</label><input id="smb-scan-password" name="password" type="password" autocomplete="new-password" maxlength="4096"></div>
     <div class="field" data-smb-auth="hash"><label for="smb-scan-hash">${smbScanText('NT hash', 'NT hash')}</label><input id="smb-scan-hash" name="nt_hash" autocomplete="off" maxlength="65" spellcheck="false" placeholder="NTHASH or LMHASH:NTHASH"><small>${smbScanText('Use only with written authorization for this account.', 'Yalnızca bu hesap için yazılı yetkiniz varsa kullanın.')}</small></div>
-    <div class="field"><label for="smb-scan-domain">${smbScanText('Domain', 'Domain')}</label><input id="smb-scan-domain" name="domain" maxlength="256" spellcheck="false" placeholder="WORKGROUP"></div>
+    <div class="field" data-smb-auth="password hash"><label for="smb-scan-domain">${smbScanText('Domain', 'Domain')}</label><input id="smb-scan-domain" name="domain" maxlength="256" spellcheck="false" placeholder="WORKGROUP"></div>
    </div>
+   <div class="field" data-smb-auth="kerberos"><small>${smbScanText('Uses the ticket cache named by KRB5CCNAME of the Cumo service (run kinit as that account first). The principal and realm are read from the ticket; no NTLM fallback is offered.', 'Cumo servisinin KRB5CCNAME ile belirtilen bilet önbelleğini kullanır (önce o hesapla kinit çalıştırın). Asıl ve alan adı bilete göre okunur; NTLM geri dönüşü sunulmaz.')}</small></div>
    <details data-view-key="smb-scan-options" class="space-top" open><summary>${smbScanText('Collection settings', 'Toplama ayarları')}</summary>
     <div class="field-row">
      <div class="field"><label for="smb-scan-depth">${smbScanText('Maximum directory depth', 'En fazla dizin derinliği')}</label><input id="smb-scan-depth" name="max_depth" type="number" min="0" max="8" value="3"></div>
@@ -622,7 +624,9 @@ function smbScanResumeDialog(id) {
       ? `<div class="field"><label for="smb-resume-password">${smbScanText('Password', 'Parola')}</label><input id="smb-resume-password" name="password" type="password" autocomplete="new-password" maxlength="4096" required></div>`
       : scan.auth === 'hash'
         ? `<div class="field"><label for="smb-resume-hash">${smbScanText('NT hash', 'NT hash')}</label><input id="smb-resume-hash" name="nt_hash" autocomplete="off" maxlength="65" spellcheck="false" placeholder="NTHASH or LMHASH:NTHASH" required></div>`
-        : '';
+        : scan.auth === 'kerberos'
+          ? `<p class="muted">${smbScanText('The Kerberos ticket cache is read again; it must still belong to the stored account.', 'Kerberos bilet önbelleği yeniden okunur; kayıtlı hesaba ait olmalıdır.')}</p>`
+          : '';
   showDialog(
     dialogHeader(
       smbScanText('Resume SMB scan', 'SMB taramasını sürdür'),

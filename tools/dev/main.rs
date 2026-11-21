@@ -10,6 +10,7 @@ mod nuclei_smoke;
 mod ordered;
 mod process;
 mod session_smoke;
+mod smb_kdc;
 mod smb_peer;
 mod smoke;
 mod tds_peer;

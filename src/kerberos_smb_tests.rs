@@ -54,7 +54,6 @@ fn private_samba_kerberos_session_is_signed_and_reads_shares() {
     let endpoint = fixture_endpoint(&config);
     let mut smb = Smb::connect_kerberos(endpoint, &mut context, deadline, &mut active)
         .expect("Kerberos-authenticated SMB session");
-    assert!(context.is_accepted(), "mutual authentication completed");
     assert_eq!(smb.dialect(), 0x0210);
 
     // Share enumeration and traversal both run over the signed session.

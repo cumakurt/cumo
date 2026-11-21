@@ -200,6 +200,9 @@ struct StartRequest {
 enum Secret {
     Password(String),
     NtHash([u8; 16]),
+    /// Kerberos uses the credential cache selected by `KRB5CCNAME`; there is no
+    /// per-scan secret to carry, so the variant has no payload.
+    Kerberos,
 }
 
 struct Plan {
@@ -667,6 +670,41 @@ fn parse_custom_terms(
     Ok(terms)
 }
 
+/// Principal and realm of the `kinit` credential cache named by `KRB5CCNAME`.
+/// Called at plan time so a missing, expired or unsupported ticket fails before
+/// any target is contacted and before the scan record is written.
+fn kerberos_identity() -> Result<(String, String), String> {
+    let path = crate::kerberos_ccache::default_path()
+        .map_err(|error| format!("Kerberos authentication unavailable: {error}"))?;
+    kerberos_identity_from(&path, crate::kerberos::now_utc())
+}
+
+fn kerberos_identity_from(path: &std::path::Path, now: u32) -> Result<(String, String), String> {
+    let cache = crate::kerberos_ccache::load(path)
+        .map_err(|error| format!("Kerberos authentication unavailable: {error}"))?;
+    let tgt = cache
+        .tgt()
+        .ok_or("Kerberos authentication unavailable: the cache holds no TGT; run kinit first")?;
+    if !tgt.is_valid_at(now) {
+        return Err(
+            "Kerberos authentication unavailable: the cached TGT is expired; run kinit again"
+                .into(),
+        );
+    }
+    if !matches!(tgt.key_type, 17 | 18) {
+        return Err(format!(
+            "Kerberos authentication unavailable: enctype {} is not supported; run kinit with aes128 or aes256",
+            tgt.key_type
+        ));
+    }
+    let principal = cache.principal.components.join("/");
+    let realm = cache.principal.realm.clone();
+    if principal.is_empty() || realm.is_empty() {
+        return Err("Kerberos authentication unavailable: the cache has no principal".into());
+    }
+    Ok((principal, realm))
+}
+
 fn plan(request: StartRequest) -> Result<Plan, String> {
     if !request.authorized {
         return Err("Confirm that you are authorized to scan these SMB targets".into());
@@ -679,42 +717,60 @@ fn plan(request: StartRequest) -> Result<Plan, String> {
         return Err(format!("Maximum directory depth is {MAX_DEPTH}"));
     }
     let auth = request.auth.trim().to_ascii_lowercase();
-    let (username, secret) = match auth.as_str() {
-        "guest" => {
-            let username = if request.username.trim().is_empty() {
-                "guest".to_string()
-            } else {
-                request.username.trim().to_string()
-            };
-            (username, Secret::Password(String::new()))
+    let (username, secret, domain) = if auth == "kerberos" {
+        // The identity is fixed by the ticket, so the account fields come from
+        // the credential cache instead of the request. Anything that cannot
+        // apply is rejected rather than silently ignored.
+        if !request.password.is_empty() || !request.nt_hash.trim().is_empty() {
+            return Err(
+                "Kerberos uses the ticket cache; do not supply a password or NT hash".into(),
+            );
         }
-        "password" => {
-            if request.username.trim().is_empty() {
-                return Err("Username is required for password authentication".into());
+        let (principal, realm) = kerberos_identity()?;
+        let supplied = request.username.trim();
+        if !supplied.is_empty() && !supplied.eq_ignore_ascii_case(&principal) {
+            return Err(format!(
+                "The Kerberos cache belongs to {principal}@{realm}, not {supplied}"
+            ));
+        }
+        (principal, Secret::Kerberos, realm)
+    } else {
+        let (username, secret) = match auth.as_str() {
+            "guest" => {
+                let username = if request.username.trim().is_empty() {
+                    "guest".to_string()
+                } else {
+                    request.username.trim().to_string()
+                };
+                (username, Secret::Password(String::new()))
             }
-            (
-                request.username.trim().to_string(),
-                Secret::Password(request.password),
-            )
-        }
-        "hash" => {
-            if request.username.trim().is_empty() {
-                return Err("Username is required for NT hash authentication".into());
+            "password" => {
+                if request.username.trim().is_empty() {
+                    return Err("Username is required for password authentication".into());
+                }
+                (
+                    request.username.trim().to_string(),
+                    Secret::Password(request.password),
+                )
             }
-            (
-                request.username.trim().to_string(),
-                Secret::NtHash(parse_nt_hash(&request.nt_hash)?),
-            )
-        }
-        _ => return Err("Authentication must be guest, password or hash".into()),
-    };
-    let domain = {
+            "hash" => {
+                if request.username.trim().is_empty() {
+                    return Err("Username is required for NT hash authentication".into());
+                }
+                (
+                    request.username.trim().to_string(),
+                    Secret::NtHash(parse_nt_hash(&request.nt_hash)?),
+                )
+            }
+            _ => return Err("Authentication must be guest, password, hash or kerberos".into()),
+        };
         let domain = request.domain.trim().to_string();
-        if domain.is_empty() {
+        let domain = if domain.is_empty() {
             "WORKGROUP".to_string()
         } else {
             domain
-        }
+        };
+        (username, secret, domain)
     };
     if username.len() > 256 || domain.len() > 256 {
         return Err("Username or domain exceeds 256 bytes".into());
@@ -1001,6 +1057,17 @@ fn evidence_key(root: &Path) -> Result<[u8; EVIDENCE_KEY_BYTES], String> {
 /// resume cannot silently change scope, filters or limits. Only the secret is
 /// new, because it is deliberately not persisted.
 fn plan_from_scan(scan: &Scan, secret: Secret) -> Result<Plan, String> {
+    if matches!(secret, Secret::Kerberos) {
+        // The ticket can be replaced between runs, so the resumed session must
+        // still be the account the report claims.
+        let (principal, realm) = kerberos_identity()?;
+        if principal != scan.username || realm != scan.domain {
+            return Err(format!(
+                "The Kerberos cache belongs to {principal}@{realm}, not {}@{}; start a new scan instead",
+                scan.username, scan.domain
+            ));
+        }
+    }
     let mut targets = Vec::with_capacity(scan.targets.len());
     for value in &scan.targets {
         targets.push(
@@ -1069,6 +1136,9 @@ fn resume_secret(scan: &Scan, body: &ResumeRequest) -> Result<Secret, String> {
             Ok(Secret::Password(body.password.clone()))
         }
         "hash" => Ok(Secret::NtHash(parse_nt_hash(&body.nt_hash)?)),
+        // Kerberos needs no secret in the request: the credential cache is
+        // resolved again and checked against the stored identity.
+        "kerberos" => Ok(Secret::Kerberos),
         _ => Err("Stored SMB scan has an unknown authentication mode".into()),
     }
 }
@@ -1376,6 +1446,51 @@ fn run_worker(directory: PathBuf, plan: Plan, id: String, resumed: bool) {
     }
 }
 
+/// Open one authenticated SMB session for the plan's authentication mode.
+/// Kerberos rejects the server's identity through the AP-REP; NTLM modes rely
+/// on the session key returned by the challenge.
+fn open_session<'a>(
+    endpoint: Endpoint<'_>,
+    plan: &Plan,
+    deadline: Instant,
+    active: &'a mut dyn FnMut() -> bool,
+) -> Result<Smb<'a>, String> {
+    match &plan.secret {
+        Secret::Kerberos => {
+            let path = crate::kerberos_ccache::default_path()?;
+            let mut context =
+                crate::kerberos::Context::prepare(endpoint.host, &path, deadline, active)
+                    .map_err(|error| format!("Kerberos authentication failed: {error}"))?;
+            Smb::connect_kerberos(endpoint, &mut context, deadline, active).map_err(|error| {
+                // Include the identity: on this path a failure is usually a
+                // server-side Kerberos policy rather than a credential typo.
+                format!(
+                    "Kerberos session for {} against {} failed: {}",
+                    context.client_principal(),
+                    endpoint.host,
+                    wire_reason(error)
+                )
+            })
+        }
+        Secret::Password(password) => {
+            let credentials = SmbCredentials {
+                username: &plan.username,
+                domain: &plan.domain,
+                secret: SmbSecret::Password(password),
+            };
+            Smb::connect_with(endpoint, &credentials, deadline, active).map_err(wire_reason)
+        }
+        Secret::NtHash(hash) => {
+            let credentials = SmbCredentials {
+                username: &plan.username,
+                domain: &plan.domain,
+                secret: SmbSecret::NtHash(*hash),
+            };
+            Smb::connect_with(endpoint, &credentials, deadline, active).map_err(wire_reason)
+        }
+    }
+}
+
 fn scan_host(
     host: &str,
     address: IpAddr,
@@ -1392,15 +1507,6 @@ fn scan_host(
         host,
         interface: "",
         tls: false,
-    };
-    let secret = match &plan.secret {
-        Secret::Password(password) => SmbSecret::Password(password),
-        Secret::NtHash(hash) => SmbSecret::NtHash(*hash),
-    };
-    let credentials = SmbCredentials {
-        username: &plan.username,
-        domain: &plan.domain,
-        secret,
     };
     let mut host_result = HostResult {
         host: host.into(),
@@ -1428,8 +1534,7 @@ fn scan_host(
     // TREE_CONNECT replies are validated against the active tree id, and a denied
     // IPC$ advertisement must not make the traversal session unusable.
     let advertised = {
-        let mut enumeration = Smb::connect_with(endpoint, &credentials, deadline, &mut active)
-            .map_err(wire_reason)?;
+        let mut enumeration = open_session(endpoint, plan, deadline, &mut active)?;
         let result = crate::native_smb_inventory::shares(&mut enumeration, host);
         enumeration.logout();
         result
@@ -1439,8 +1544,7 @@ fn scan_host(
         Err(_) if !plan.shares.is_empty() => plan.shares.clone(),
         Err(error) => return Err(wire_reason(error)),
     };
-    let mut smb =
-        Smb::connect_with(endpoint, &credentials, deadline, &mut active).map_err(wire_reason)?;
+    let mut smb = open_session(endpoint, plan, deadline, &mut active)?;
     host_result.dialect = dialect_label(smb.dialect());
     if !plan.shares.is_empty() {
         let selected: BTreeSet<_> = plan
@@ -1538,7 +1642,8 @@ fn scan_share(
 ) -> Result<(), WireError> {
     let tree = smb.tree_connect_info(host, share)?;
     let rights = crate::smb_share_access::AccessRights::decode(tree.maximal_access);
-    let guest_session = plan.username.eq_ignore_ascii_case("guest") || plan.auth == "guest";
+    let guest_session = plan.auth != "kerberos"
+        && (plan.username.eq_ignore_ascii_case("guest") || plan.auth == "guest");
     let mut access_findings = crate::smb_share_access::session_findings(&rights, guest_session);
     // A share DACL is the only way to see grants for principals other than the
     // session's own account. Denial is reported as unassessed, never as clean.
@@ -3189,6 +3294,49 @@ mod tests {
         // Guest sessions need no secret.
         let guest_scan = stored_scan(&build(guest_request("192.0.2.0/30")).unwrap());
         assert!(resume_secret(&guest_scan, &ResumeRequest::default()).is_ok());
+
+        // Kerberos needs no secret either; the cache is re-resolved and its
+        // identity is checked against the stored record.
+        let mut kerberos_scan = stored_scan(&build(guest_request("192.0.2.0/30")).unwrap());
+        kerberos_scan.auth = "kerberos".into();
+        kerberos_scan.username = "analyst".into();
+        kerberos_scan.domain = "CUMO.TEST".into();
+        assert!(matches!(
+            resume_secret(&kerberos_scan, &ResumeRequest::default()),
+            Ok(Secret::Kerberos)
+        ));
+    }
+
+    #[test]
+    fn kerberos_identity_comes_from_a_real_credential_cache() {
+        let path =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("resources/kerberos/test.ccache");
+        let cache = crate::kerberos_ccache::load(&path).expect("fixture cache");
+        let tgt = cache.tgt().expect("fixture TGT");
+        let (principal, realm) =
+            kerberos_identity_from(&path, tgt.starttime).expect("identity inside validity");
+        assert_eq!(principal, "analyst");
+        assert_eq!(realm, "CUMO.TEST");
+        // Outside the ticket window the scan is refused before any connection.
+        assert!(kerberos_identity_from(&path, tgt.endtime).is_err());
+        assert!(kerberos_identity_from(&path, 0).is_err());
+        // A missing or non-cache file is refused with a clear reason.
+        let error = kerberos_identity_from(std::path::Path::new("/nonexistent"), 1).unwrap_err();
+        assert!(
+            error.contains("Kerberos authentication unavailable"),
+            "{error}"
+        );
+        let error = kerberos_identity_from(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("Cargo.toml")
+                .as_path(),
+            1,
+        )
+        .unwrap_err();
+        assert!(
+            error.contains("Kerberos authentication unavailable"),
+            "{error}"
+        );
     }
 
     #[test]

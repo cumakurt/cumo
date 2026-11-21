@@ -50,11 +50,7 @@ pub struct Credential {
     pub authtime: u32,
     pub starttime: u32,
     pub endtime: u32,
-    pub renew_till: u32,
-    pub is_skey: bool,
-    pub ticket_flags: u32,
     pub ticket: Vec<u8>,
-    pub second_ticket: Vec<u8>,
 }
 
 impl Drop for Credential {
@@ -133,15 +129,15 @@ pub fn path_from_ccname(value: &str) -> Result<PathBuf, String> {
         }
         return Ok(PathBuf::from(path));
     }
-    if let Some(kind) = trimmed.split(':').next() {
-        if matches!(
+    if let Some(kind) = trimmed.split(':').next()
+        && matches!(
             kind,
             "DIR" | "KEYRING" | "KCM" | "API" | "MEMORY" | "MSLSA" | "RKEY"
-        ) {
-            return Err(format!(
-                "Unsupported credential cache type {kind}: only FILE caches are read"
-            ));
-        }
+        )
+    {
+        return Err(format!(
+            "Unsupported credential cache type {kind}: only FILE caches are read"
+        ));
     }
     if trimmed.is_empty() {
         return Err("KRB5CCNAME is empty".into());
@@ -193,9 +189,9 @@ pub fn parse(bytes: &[u8]) -> Result<CcFile, String> {
         let authtime = reader.u32()?;
         let starttime = reader.u32()?;
         let endtime = reader.u32()?;
-        let renew_till = reader.u32()?;
-        let is_skey = reader.u8()? != 0;
-        let ticket_flags = reader.u32()?;
+        let _renew_till = reader.u32()?;
+        let _is_skey = reader.u8()?;
+        let _ticket_flags = reader.u32()?;
         let address_count = reader.u32()? as usize;
         if address_count > MAX_ADDRESSES {
             return Err("Credential cache holds too many addresses".into());
@@ -229,7 +225,7 @@ pub fn parse(bytes: &[u8]) -> Result<CcFile, String> {
         if second_length > MAX_TICKET_BYTES {
             return Err("Credential cache holds an invalid second ticket length".into());
         }
-        let second_ticket = reader.take(second_length)?.to_vec();
+        reader.skip(second_length)?;
         // MIT stores cache configuration (for example "fast_avail") as
         // credentials in the reserved X-CACHECONF: realm with no key or
         // ticket. They are metadata, not usable tickets, so they are skipped.
@@ -247,11 +243,7 @@ pub fn parse(bytes: &[u8]) -> Result<CcFile, String> {
             authtime,
             starttime,
             endtime,
-            renew_till,
-            is_skey,
-            ticket_flags,
             ticket,
-            second_ticket,
         });
     }
     if credentials.is_empty() {

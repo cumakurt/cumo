@@ -112,13 +112,6 @@ impl<'a> Tlv<'a> {
         Ok(out)
     }
 
-    fn child(&self, tag: u8) -> Option<Tlv<'a>> {
-        self.children()
-            .ok()?
-            .into_iter()
-            .find(|child| child.tag == tag)
-    }
-
     fn integer(&self) -> Result<u64, String> {
         if self.tag != 0x02 || self.content.is_empty() || self.content.len() > 8 {
             return Err("Invalid Kerberos integer".into());
@@ -178,7 +171,7 @@ fn application_sequence(tlv: Tlv<'_>, application: u8) -> Result<Tlv<'_>, String
 }
 
 fn read_tlv<'a>(rest: &mut &'a [u8]) -> Result<Tlv<'a>, String> {
-    let mut header = *rest;
+    let header = *rest;
     if header.len() < 2 {
         return Err("Truncated Kerberos DER".into());
     }
@@ -360,12 +353,13 @@ pub fn parse_config(text: &str, wanted_realm: &str) -> Result<RealmConfig, Strin
             continue;
         }
         if section == "libdefaults" {
-            if let Some((key, value)) = line.split_once('=') {
-                if key.trim().eq_ignore_ascii_case("default_realm") && realm.is_none() {
-                    let value = value.trim().trim_matches('"');
-                    if !value.is_empty() {
-                        realm = Some(value.to_string());
-                    }
+            if let Some((key, value)) = line.split_once('=')
+                && key.trim().eq_ignore_ascii_case("default_realm")
+                && realm.is_none()
+            {
+                let value = value.trim().trim_matches('"');
+                if !value.is_empty() {
+                    realm = Some(value.to_string());
                 }
             }
             continue;
@@ -389,10 +383,11 @@ pub fn parse_config(text: &str, wanted_realm: &str) -> Result<RealmConfig, Strin
             in_wanted = false;
             continue;
         }
-        if in_wanted && key.eq_ignore_ascii_case("kdc") {
-            if let Some((host, port)) = parse_kdc(value) {
-                kdcs.push((host, port));
-            }
+        if in_wanted
+            && key.eq_ignore_ascii_case("kdc")
+            && let Some((host, port)) = parse_kdc(value)
+        {
+            kdcs.push((host, port));
         }
     }
     Ok(RealmConfig {
@@ -488,13 +483,6 @@ fn principal_name(components: &[&str]) -> Vec<u8> {
     der_sequence(&[
         der_explicit(0, &der_integer(1)), // KRB5_NT_PRINCIPAL
         der_explicit(1, &der_sequence(&strings)),
-    ])
-}
-
-fn encryption_key(key: &SessionKey) -> Vec<u8> {
-    der_sequence(&[
-        der_explicit(0, &der_integer(u64::from(key.enctype))),
-        der_explicit(1, &der_octet_string(&key.bytes)),
     ])
 }
 
@@ -650,7 +638,6 @@ fn parse_tgs_reply(
     }
     let mut key = None;
     let mut reply_nonce = None;
-    let mut realm = None;
     let mut sname = None;
     let mut endtime = None;
     for child in inner.children()? {
@@ -658,7 +645,6 @@ fn parse_tgs_reply(
             0xa0 => key = Some(parse_encryption_key(&child)?),
             0xa2 => reply_nonce = Some(child.explicit_integer()? as u32),
             0xa7 => endtime = Some(child.explicit_text()?.to_string()),
-            0xa9 => realm = Some(child.explicit_text()?.to_string()),
             0xaa => sname = Some(parse_principal(&child)?),
             _ => {}
         }
@@ -675,13 +661,10 @@ fn parse_tgs_reply(
     {
         return Err("TGS reply is for a different service principal".into());
     }
-    let realm = realm.ok_or("TGS reply has no service realm")?;
-    if let Some(crealm) = crealm {
-        if let Some(cname) = cname {
-            if cname.is_empty() || crealm.is_empty() {
-                return Err("TGS reply identity is malformed".into());
-            }
-        }
+    if let (Some(crealm), Some(cname)) = (crealm, cname)
+        && (cname.is_empty() || crealm.is_empty())
+    {
+        return Err("TGS reply identity is malformed".into());
     }
     let endtime = endtime
         .as_deref()
@@ -691,7 +674,6 @@ fn parse_tgs_reply(
         return Err("The KDC issued an already expired service ticket".into());
     }
     let key = key.ok_or("TGS reply has no session key")?;
-    let _ = realm;
     Ok(TgsReply { ticket, key })
 }
 
@@ -891,10 +873,9 @@ fn parse_spnego_response(token: &[u8]) -> Result<SpnegoResponse, String> {
             if mech.tag != 0x06 || mech.content != SPNEGO_OID {
                 return Err("SPNEGO wrapper negotiates an unsupported mechanism".into());
             }
-            children
+            *children
                 .get(1)
                 .ok_or("SPNEGO wrapper has no negotiation token")?
-                .clone()
         }
         _ => outer,
     };
@@ -955,7 +936,6 @@ pub struct Context {
     tgs_key: SessionKey,
     signing_key: SessionKey,
     authenticator: Authenticator,
-    accepted: bool,
 }
 
 impl Context {
@@ -1063,7 +1043,6 @@ impl Context {
             tgs_key: service_key,
             signing_key,
             authenticator: context,
-            accepted: false,
         })
     }
 
@@ -1147,12 +1126,7 @@ impl Context {
         if let Some(subkey) = subkey {
             self.signing_key = subkey;
         }
-        self.accepted = true;
         Ok(())
-    }
-
-    pub fn is_accepted(&self) -> bool {
-        self.accepted
     }
 
     /// Key SMB2 packet signing with. The acceptor subkey is used when the
@@ -1173,10 +1147,6 @@ fn owned_components(cache: &CcFile) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn hex(bytes: &[u8]) -> String {
-        bytes.iter().map(|byte| format!("{byte:02x}")).collect()
-    }
 
     #[test]
     fn generalized_time_uses_the_kerberos_profile() {
@@ -1350,7 +1320,7 @@ mod tests {
         let mut rest = token.as_slice();
         let outer = read_tlv(&mut rest).unwrap();
         assert_eq!(outer.tag, 0xa1);
-        let sequence = outer.children().unwrap()[0].clone();
+        let sequence = outer.children().unwrap()[0];
         assert_eq!(sequence.tag, 0x30);
         let fields = sequence.children().unwrap();
         assert_eq!(fields[0].tag, 0xa0);

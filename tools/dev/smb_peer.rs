@@ -2,6 +2,7 @@
 //! Private Samba fixture; never touches host accounts, passdb or service state.
 use crate::{
     process::{INTERRUPTED, OwnedChild},
+    smb_kdc,
     util::Temporary,
 };
 use std::{
@@ -29,6 +30,13 @@ pub fn run(args: &[String]) -> Result<(), String> {
     let directory = Temporary::new("cumo-private-smb")?;
     let root = &directory.0;
     fs::create_dir(root.join("share")).map_err(|e| e.to_string())?;
+    // `--kdc` additionally starts a private MIT KDC and a keytab for Samba, so
+    // the Kerberos SMB path can be exercised end to end.
+    let kdc = if args.iter().any(|v| v == "--kdc") {
+        Some(smb_kdc::start(root, "localhost")?)
+    } else {
+        None
+    };
     fs::write(
         root.join("share/metadata-only.txt"),
         "Fixture content must never be read by inventory.\n",
@@ -50,7 +58,16 @@ pub fn run(args: &[String]) -> Result<(), String> {
     } else {
         "SMB2_10"
     };
-    fs::write(&config,format!("[global]\nworkgroup = LAB\nserver role = standalone server\ninterfaces = 127.0.0.1\nbind interfaces only = yes\nsmb ports = {port}\nserver min protocol = SMB2_02\nserver max protocol = {max_protocol}\nserver signing = mandatory\nmap to guest = Never\nguest account = root\npid directory = {dir}\nlock directory = {dir}\nstate directory = {dir}\ncache directory = {dir}\nprivate dir = {dir}\nncalrpc dir = {dir}/ncalrpc\nlog file = {dir}/log.%m\npassdb backend = tdbsam:{dir}/passdb.tdb\n[Selected]\npath = {dir}/share\nread only = yes\n")).map_err(|e|e.to_string())?;
+    let kerberos = match &kdc {
+        Some(kdc) => format!(
+            "realm = {realm}\nworkgroup = {realm_up}\nkerberos method = dedicated keytab\ndedicated keytab file = {keytab}\n",
+            realm = kdc.realm,
+            realm_up = kdc.realm.split('.').next().unwrap_or(kdc.realm),
+            keytab = kdc.keytab.display()
+        ),
+        None => "workgroup = LAB\n".to_string(),
+    };
+    fs::write(&config,format!("[global]\n{kerberos}server role = standalone server\ninterfaces = 127.0.0.1\nbind interfaces only = yes\nsmb ports = {port}\nserver min protocol = SMB2_02\nserver max protocol = {max_protocol}\nserver signing = mandatory\nmap to guest = Never\nguest account = root\npid directory = {dir}\nlock directory = {dir}\nstate directory = {dir}\ncache directory = {dir}\nprivate dir = {dir}\nncalrpc dir = {dir}/ncalrpc\nlog file = {dir}/log.%m\npassdb backend = tdbsam:{dir}/passdb.tdb\n[Selected]\npath = {dir}/share\nread only = yes\n")).map_err(|e|e.to_string())?;
     let password = crate::util::nonce()?;
     let mut setup = command("smbpasswd");
     setup
@@ -107,16 +124,37 @@ pub fn run(args: &[String]) -> Result<(), String> {
         options.mode(0o600);
     }
     let mut file = options.open(&credentials).map_err(|e| e.to_string())?;
+    let description = match &kdc {
+        Some(kdc) => serde_json::json!({
+            "port": port,
+            "username": "root",
+            "password": kdc.password,
+            "domain": "LAB",
+            "host": "localhost",
+            "realm": kdc.realm,
+            "kdc_port": kdc.port,
+            "krb5_conf": kdc.krb5_conf,
+            "ccache": kdc.ccache,
+            "keytab": kdc.keytab,
+        }),
+        None => serde_json::json!({
+            "port": port,
+            "username": "root",
+            "password": password,
+            "domain": "LAB",
+        }),
+    };
     file.write_all(
-        serde_json::to_string(
-            &serde_json::json!({"port":port,"username":"root","password":password,"domain":"LAB"}),
-        )
-        .map_err(|e| e.to_string())?
-        .as_bytes(),
+        serde_json::to_string(&description)
+            .map_err(|e| e.to_string())?
+            .as_bytes(),
     )
     .map_err(|e| e.to_string())?;
     let log = fs::File::create(root.join("daemon.out")).map_err(|e| e.to_string())?;
     let mut daemon = command("smbd");
+    if let Some(kdc) = &kdc {
+        daemon.env("KRB5_CONFIG", &kdc.krb5_conf);
+    }
     daemon
         .args([
             "--foreground",
@@ -180,18 +218,23 @@ pub fn run(args: &[String]) -> Result<(), String> {
         }
     } else {
         let mut tests = Command::new("cargo");
+        let (filter, variable) = if kdc.is_some() {
+            ("private_samba_kerberos_", "CUMO_KRB_FIXTURE_CONFIG")
+        } else {
+            ("private_signed_samba_", "CUMO_SMB_FIXTURE_CONFIG")
+        };
         tests
             .args([
                 "test",
                 "--offline",
                 "--bin",
                 "cumo",
-                "private_signed_samba_",
+                filter,
                 "--",
                 "--ignored",
                 "--nocapture",
             ])
-            .env("CUMO_SMB_FIXTURE_CONFIG", credentials)
+            .env(variable, credentials)
             .current_dir(env!("CARGO_MANIFEST_DIR"));
         if !OwnedChild::spawn(&mut tests)
             .map_err(|e| e.to_string())?

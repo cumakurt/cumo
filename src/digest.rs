@@ -493,8 +493,11 @@ impl Aes {
         for (index, value) in AES_SBOX.iter().enumerate() {
             inverse_sbox[*value as usize] = index as u8;
         }
-        for byte in 0..16 {
-            block[byte] ^= self.round_keys[self.rounds * 16 + byte];
+        for (byte, key_byte) in block
+            .iter_mut()
+            .zip(self.round_keys[self.rounds * 16..].iter())
+        {
+            *byte ^= key_byte;
         }
         for round in (0..self.rounds).rev() {
             let mut shifted = [0u8; 16];
@@ -766,6 +769,10 @@ pub fn kerberos_dk(key: &[u8], constant: &[u8]) -> Option<Vec<u8>> {
 }
 
 /// RFC 3962 string-to-key: PBKDF2-HMAC-SHA1 followed by DK(., "kerberos").
+///
+/// Kept for the password-derived Kerberos path; the SMB scan authenticates from
+/// an existing credential cache, so nothing calls it yet.
+#[allow(dead_code)]
 pub fn kerberos_string_to_key(
     password: &[u8],
     salt: &[u8],
@@ -883,7 +890,9 @@ pub fn kerberos_checksum(
 }
 
 /// Active Directory DRS salt for a user principal: the realm in upper case
-/// immediately followed by the account name.
+/// immediately followed by the account name. Used to derive a long-term key
+/// from a password; vector-tested but not yet wired to a password flow.
+#[allow(dead_code)]
 pub fn ad_drs_salt(realm: &str, username: &str) -> String {
     format!("{}{username}", realm.to_uppercase())
 }
