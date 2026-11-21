@@ -41,6 +41,7 @@ mod identification;
 mod import_migrate;
 mod integrations;
 mod inventory;
+mod kerberos;
 mod kerberos_ccache;
 mod model;
 mod native_acarsd;

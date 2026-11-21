@@ -797,6 +797,7 @@ pub fn kerberos_string_to_key(
 }
 
 /// Kerberos key usage constants (RFC 4120 section 7.5.1) that this client uses.
+pub const KEY_USAGE_TGS_REQ_AUTH_CKSUM: u32 = 6;
 pub const KEY_USAGE_TGS_REQ_AUTH: u32 = 7;
 pub const KEY_USAGE_TGS_REP_ENCPART: u32 = 8;
 pub const KEY_USAGE_AP_REQ_AUTH: u32 = 11;
@@ -860,6 +861,25 @@ pub fn kerberos_decrypt(etype: u16, key: &[u8], usage: u32, ciphertext: &[u8]) -
         return None;
     }
     Some(plain[16..].to_vec())
+}
+
+/// Keyed checksum used by the TGS-REQ authenticator (RFC 3961 simplified
+/// profile). Returns the checksum type and the 96-bit value.
+pub fn kerberos_checksum(
+    etype: u16,
+    key: &[u8],
+    usage: u32,
+    data: &[u8],
+) -> Option<(u16, [u8; 12])> {
+    let checksum_type = match etype {
+        17 => 15,
+        18 => 16,
+        _ => return None,
+    };
+    let mut kc_constant = usage.to_be_bytes().to_vec();
+    kc_constant.push(0x99);
+    let kc = kerberos_dk(key, &kc_constant)?;
+    Some((checksum_type, hmac_sha1_96(&kc, data)))
 }
 
 /// Active Directory DRS salt for a user principal: the realm in upper case
@@ -1353,6 +1373,23 @@ mod tests {
         );
         // Unsupported enctypes are refused rather than silently downgraded.
         assert!(kerberos_encrypt(23, &key, 11, &confounder, plaintext).is_none());
+    }
+
+    #[test]
+    fn kerberos_checksum_matches_reference_implementation() {
+        let key: [u8; 16] = std::array::from_fn(|i| i as u8 + 1);
+        let (checksum_type, value) =
+            kerberos_checksum(17, &key, 6, b"KDC-REQ-BODY with usage six").unwrap();
+        assert_eq!(checksum_type, 15, "hmac-sha1-96-aes128");
+        // Cross-checked with impacket's checksum profile.
+        assert_eq!(hex(&value), "cee5244255f7068405ccba9b");
+        let key256: [u8; 32] = std::array::from_fn(|i| i as u8 + 1);
+        assert_eq!(
+            kerberos_checksum(18, &key256, 6, b"x").unwrap().0,
+            16,
+            "hmac-sha1-96-aes256"
+        );
+        assert!(kerberos_checksum(23, &key, 6, b"x").is_none());
     }
 
     #[test]

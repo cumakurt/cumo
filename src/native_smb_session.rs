@@ -18,16 +18,20 @@ pub struct Smb<'a> {
 }
 /// SMB 2.x signs with HMAC-SHA256 over the session key; SMB 3.x signs with
 /// AES-128-CMAC over a key derived from it. Both produce a 16-byte signature.
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 #[allow(dead_code)] // AesCmac is the SMB 3.1.1 signing algorithm; see connect.
 pub enum SigningKey {
-    HmacSha256([u8; 16]),
+    /// SMB 2.x HMAC-SHA256 session key. Kerberos sessions use the GSS session
+    /// key as-is, which may be 16 or 32 bytes depending on the negotiated
+    /// enctype, so the key is not truncated to one block.
+    HmacSha256(Vec<u8>),
     AesCmac([u8; 16]),
 }
 impl SigningKey {
     fn zeroize(&mut self) {
         match self {
-            Self::HmacSha256(key) | Self::AesCmac(key) => key.fill(0),
+            Self::HmacSha256(key) => key.fill(0),
+            Self::AesCmac(key) => key.fill(0),
         }
     }
     fn compute(self, packet: &[u8]) -> [u8; 16] {
@@ -249,6 +253,146 @@ impl<'a> Smb<'a> {
         deadline: Instant,
         active: &'a mut dyn FnMut() -> bool,
     ) -> Result<Self, Error> {
+        if credentials.username.is_empty()
+            || credentials.username.len() > 256
+            || credentials.domain.len() > 256
+            || matches!(credentials.secret, SmbSecret::Password(password) if password.len() > 4096)
+        {
+            return Err(Error::InvalidResponse);
+        }
+        let mut smb = Self::session_start(endpoint, deadline, active)?;
+        let type1 = crate::auth_attempt::ntlm_type1();
+        let challenge = smb.exchange(1, &setup(&type1))?;
+        if u32at(&challenge, 8)? != 0xc0000016 || u16at(&challenge, 64)? != 9 {
+            return Err(Error::InvalidResponse);
+        }
+        smb.session = u64at(&challenge, 40)?;
+        if smb.session == 0 {
+            return Err(Error::InvalidResponse);
+        }
+        let offset = u16at(&challenge, 68)? as usize;
+        let count = u16at(&challenge, 70)? as usize;
+        if offset < 72 || count > 8192 {
+            return Err(Error::InvalidResponse);
+        }
+        let token = challenge
+            .get(offset..offset + count)
+            .ok_or(Error::InvalidResponse)?;
+        let (type3, key) = match &credentials.secret {
+            SmbSecret::Password(password) => crate::auth_attempt::smb_ntlm_authenticate(
+                credentials.username,
+                password,
+                credentials.domain,
+                &type1,
+                token,
+            )?,
+            SmbSecret::NtHash(hash) => crate::auth_attempt::smb_ntlm_authenticate_with_hash(
+                credentials.username,
+                hash,
+                credentials.domain,
+                &type1,
+                token,
+            )?,
+        };
+        let signing = SigningKey::HmacSha256(key.to_vec());
+        // The successful setup response is the first message protected by the
+        // signing key; SESSION_SETUP requests themselves are never signed.
+        let response = smb.exchange(1, &setup(&type3))?;
+        validate(
+            &response,
+            1,
+            2,
+            Some(smb.session),
+            None,
+            Some(signing.clone()),
+        )?;
+        if u32at(&response, 8)? != 0 || u16at(&response, 64)? != 9 || u16at(&response, 66)? & 7 != 0
+        {
+            return Err(Error::InvalidResponse);
+        }
+        smb.signing = Some(signing);
+        Ok(smb)
+    }
+
+    /// Authenticate an SMB2 session with Kerberos through SPNEGO.
+    ///
+    /// The context owns the AP-REQ, so it is consumed per connection: a scan
+    /// that opens an enumeration and a traversal session builds one context
+    /// for each. No NTLM token is ever offered, so a server that refuses
+    /// Kerberos fails the session instead of falling back.
+    pub fn connect_kerberos(
+        endpoint: Endpoint<'_>,
+        context: &mut crate::kerberos::Context,
+        deadline: Instant,
+        active: &'a mut dyn FnMut() -> bool,
+    ) -> Result<Self, Error> {
+        let mut smb = Self::session_start(endpoint, deadline, active)?;
+        let initial = context.initial_token();
+        let setup_id = smb.next;
+        let response = smb.exchange(1, &setup(&initial))?;
+        let status = u32at(&response, 8)?;
+        if !matches!(status, 0 | 0xc0000016) {
+            return Err(Error::InvalidResponse);
+        }
+        smb.session = u64at(&response, 40)?;
+        if smb.session == 0 {
+            return Err(Error::InvalidResponse);
+        }
+        let offset = u16at(&response, 68)? as usize;
+        let count = u16at(&response, 70)? as usize;
+        if offset < 72 || count > 8192 {
+            return Err(Error::InvalidResponse);
+        }
+        let token = response
+            .get(offset..offset + count)
+            .ok_or(Error::InvalidResponse)?
+            .to_vec();
+        // Kerberos always answers with an AP-REP: it is the only proof that the
+        // peer holds the service key. Without it the session is not usable.
+        if token.is_empty() {
+            return Err(Error::InvalidResponse);
+        }
+        context.accept(&token).map_err(|_| Error::InvalidResponse)?;
+        let signing = SigningKey::HmacSha256(context.signing_key().to_vec());
+        let (response_id, response) = if status == 0xc0000016 {
+            let response_id = smb.next;
+            let response = smb.exchange(1, &setup(&context.completion_token()))?;
+            if u32at(&response, 8)? != 0 {
+                return Err(Error::InvalidResponse);
+            }
+            (response_id, response)
+        } else {
+            (setup_id, response)
+        };
+        // A response that completes authentication is authenticated by the
+        // AP-REP this client just verified, so it need not carry a packet
+        // signature: MS-SMB2 only signs replies once the session key exists on
+        // both sides. A signed response is still verified, and every later
+        // reply is required to be signed.
+        if response[16] & 8 != 0 {
+            validate(
+                &response,
+                1,
+                response_id,
+                Some(smb.session),
+                None,
+                Some(signing.clone()),
+            )?;
+        }
+        if u16at(&response, 64)? != 9 || u16at(&response, 66)? & 7 != 0 {
+            return Err(Error::InvalidResponse);
+        }
+        smb.signing = Some(signing);
+        Ok(smb)
+    }
+
+    /// Connection setup shared by both authentication mechanisms: endpoint
+    /// validation, transport handshake and dialect negotiation.
+    fn session_start(
+        endpoint: Endpoint<'_>,
+        deadline: Instant,
+        active: &'a mut dyn FnMut() -> bool,
+    ) -> Result<Self, Error> {
         if endpoint.host.is_empty()
             || endpoint.host.len() > 253
             || endpoint
@@ -257,10 +401,6 @@ impl<'a> Smb<'a> {
                 .any(|c| c.is_control() || matches!(c, '\\' | '/'))
             || endpoint.tls
             || !endpoint.is_unicast()
-            || credentials.username.is_empty()
-            || credentials.username.len() > 256
-            || credentials.domain.len() > 256
-            || matches!(credentials.secret, SmbSecret::Password(password) if password.len() > 4096)
         {
             return Err(Error::InvalidResponse);
         }
@@ -319,51 +459,9 @@ impl<'a> Smb<'a> {
             return Err(Error::InvalidResponse);
         }
         smb.dialect = dialect;
-        let type1 = crate::auth_attempt::ntlm_type1();
-        let challenge = smb.exchange(1, &setup(&type1))?;
-        if u32at(&challenge, 8)? != 0xc0000016 || u16at(&challenge, 64)? != 9 {
-            return Err(Error::InvalidResponse);
-        }
-        smb.session = u64at(&challenge, 40)?;
-        if smb.session == 0 {
-            return Err(Error::InvalidResponse);
-        }
-        let offset = u16at(&challenge, 68)? as usize;
-        let count = u16at(&challenge, 70)? as usize;
-        if offset < 72 || count > 8192 {
-            return Err(Error::InvalidResponse);
-        }
-        let token = challenge
-            .get(offset..offset + count)
-            .ok_or(Error::InvalidResponse)?;
-        let (type3, key) = match &credentials.secret {
-            SmbSecret::Password(password) => crate::auth_attempt::smb_ntlm_authenticate(
-                credentials.username,
-                password,
-                credentials.domain,
-                &type1,
-                token,
-            )?,
-            SmbSecret::NtHash(hash) => crate::auth_attempt::smb_ntlm_authenticate_with_hash(
-                credentials.username,
-                hash,
-                credentials.domain,
-                &type1,
-                token,
-            )?,
-        };
-        let signing = SigningKey::HmacSha256(key);
-        // The successful setup response is the first message protected by the
-        // signing key; SESSION_SETUP requests themselves are never signed.
-        let response = smb.exchange(1, &setup(&type3))?;
-        validate(&response, 1, 2, Some(smb.session), None, Some(signing))?;
-        if u32at(&response, 8)? != 0 || u16at(&response, 64)? != 9 || u16at(&response, 66)? & 7 != 0
-        {
-            return Err(Error::InvalidResponse);
-        }
-        smb.signing = Some(signing);
         Ok(smb)
     }
+
     pub fn exchange(&mut self, command: u16, body: &[u8]) -> Result<Vec<u8>, Error> {
         if !self.healthy {
             return Err(Error::InvalidResponse);
@@ -379,7 +477,7 @@ impl<'a> Smb<'a> {
         packet[36..40].copy_from_slice(&self.tree.to_le_bytes());
         packet[40..48].copy_from_slice(&self.session.to_le_bytes());
         packet.extend(body);
-        if let Some(key) = self.signing {
+        if let Some(key) = self.signing.clone() {
             sign(&mut packet, key)
         }
         let result = (|| {
@@ -391,7 +489,7 @@ impl<'a> Smb<'a> {
                 if ![8, 11].contains(&command) || self.signing.is_none() {
                     return Err(Error::InvalidResponse);
                 }
-                let value = pending(&response, command, id, self.session, self.signing)?;
+                let value = pending(&response, command, id, self.session, self.signing.clone())?;
                 response = self.receive()?;
                 Some(value)
             } else {
@@ -404,7 +502,7 @@ impl<'a> Smb<'a> {
                 id,
                 (self.session != 0).then_some(self.session),
                 (self.tree != 0).then_some(self.tree),
-                self.signing,
+                self.signing.clone(),
             )?;
             Ok(response)
         })();
@@ -811,6 +909,10 @@ pub fn decode_utf16(bytes: &[u8]) -> Result<String, Error> {
     Ok(value)
 }
 #[cfg(test)]
+#[path = "kerberos_smb_tests.rs"]
+mod kerberos_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     #[test]
@@ -866,7 +968,7 @@ mod tests {
         packet[16] = 1;
         let smb2 = {
             let mut copy = packet.clone();
-            sign(&mut copy, SigningKey::HmacSha256(session_key));
+            sign(&mut copy, SigningKey::HmacSha256(session_key.to_vec()));
             copy
         };
         let smb3 = {
@@ -891,7 +993,7 @@ mod tests {
                 0,
                 None,
                 None,
-                Some(SigningKey::HmacSha256(session_key))
+                Some(SigningKey::HmacSha256(session_key.to_vec()))
             )
             .is_err(),
             "a 2.x verifier must reject a 3.x signature"
@@ -919,11 +1021,38 @@ mod tests {
             0x7d, 0x04,
         ]);
         assert_eq!(
-            validate(&p, 14, 5, Some(7), None, Some(SigningKey::HmacSha256(key))),
+            validate(
+                &p,
+                14,
+                5,
+                Some(7),
+                None,
+                Some(SigningKey::HmacSha256(key.to_vec()))
+            ),
             Ok(0)
         );
-        assert!(validate(&p, 14, 6, Some(7), None, Some(SigningKey::HmacSha256(key))).is_err());
-        assert!(validate(&p, 14, 5, Some(8), None, Some(SigningKey::HmacSha256(key))).is_err());
+        assert!(
+            validate(
+                &p,
+                14,
+                6,
+                Some(7),
+                None,
+                Some(SigningKey::HmacSha256(key.to_vec()))
+            )
+            .is_err()
+        );
+        assert!(
+            validate(
+                &p,
+                14,
+                5,
+                Some(8),
+                None,
+                Some(SigningKey::HmacSha256(key.to_vec()))
+            )
+            .is_err()
+        );
         assert!(
             validate(
                 &p,
@@ -931,13 +1060,13 @@ mod tests {
                 5,
                 Some(7),
                 Some(2),
-                Some(SigningKey::HmacSha256(key))
+                Some(SigningKey::HmacSha256(key.to_vec()))
             )
             .is_err()
         );
         let mut denied = p.clone();
         denied[8..12].copy_from_slice(&0xc0000022u32.to_le_bytes());
-        sign(&mut denied, SigningKey::HmacSha256(key));
+        sign(&mut denied, SigningKey::HmacSha256(key.to_vec()));
         assert_eq!(
             validate(
                 &denied,
@@ -945,13 +1074,20 @@ mod tests {
                 5,
                 Some(7),
                 None,
-                Some(SigningKey::HmacSha256(key))
+                Some(SigningKey::HmacSha256(key.to_vec()))
             ),
             Ok(0xc0000022)
         );
         p[8] = 1;
         assert_eq!(
-            validate(&p, 14, 5, Some(7), None, Some(SigningKey::HmacSha256(key))),
+            validate(
+                &p,
+                14,
+                5,
+                Some(7),
+                None,
+                Some(SigningKey::HmacSha256(key.to_vec()))
+            ),
             Err(Error::Crypto)
         );
     }
@@ -970,12 +1106,36 @@ mod tests {
         packet[64] = 9;
         // Samba retains request signature bytes with the interim SIGNED flag clear.
         assert_eq!(
-            pending(&packet, 11, 5, 7, Some(SigningKey::HmacSha256([0x23; 16]))),
+            pending(
+                &packet,
+                11,
+                5,
+                7,
+                Some(SigningKey::HmacSha256(vec![0x23; 16]))
+            ),
             Ok(99)
         );
         assert!(completion_id(&packet, Some(99)).is_err());
-        assert!(pending(&packet, 11, 6, 7, Some(SigningKey::HmacSha256([0x23; 16]))).is_err());
-        assert!(pending(&packet, 11, 5, 8, Some(SigningKey::HmacSha256([0x23; 16]))).is_err());
+        assert!(
+            pending(
+                &packet,
+                11,
+                6,
+                7,
+                Some(SigningKey::HmacSha256(vec![0x23; 16]))
+            )
+            .is_err()
+        );
+        assert!(
+            pending(
+                &packet,
+                11,
+                5,
+                8,
+                Some(SigningKey::HmacSha256(vec![0x23; 16]))
+            )
+            .is_err()
+        );
         packet[8..12].fill(0);
         assert!(completion_id(&packet, None).is_err());
         assert!(completion_id(&packet, Some(98)).is_err());
@@ -987,11 +1147,11 @@ mod tests {
                 5,
                 Some(7),
                 Some(1),
-                Some(SigningKey::HmacSha256([0x23; 16]))
+                Some(SigningKey::HmacSha256(vec![0x23; 16]))
             ),
             Err(Error::Crypto)
         );
-        sign(&mut packet, SigningKey::HmacSha256([0x23; 16]));
+        sign(&mut packet, SigningKey::HmacSha256(vec![0x23; 16]));
         assert_eq!(
             validate(
                 &packet,
@@ -999,7 +1159,7 @@ mod tests {
                 5,
                 Some(7),
                 Some(1),
-                Some(SigningKey::HmacSha256([0x23; 16]))
+                Some(SigningKey::HmacSha256(vec![0x23; 16]))
             ),
             Ok(0)
         );
