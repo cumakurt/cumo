@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 //! Minimal OOXML document with three fixed records in an uncompressed ZIP package.
 use super::{
-    Language, Report, coverage_description, escape, finding_fields, limitation, no_findings,
-    policy_lines, priorities, severity_label, status_label, title, within_limit,
+    Language, Report, coverage_description, escape, finding_fields, inventory_lines, limitation,
+    no_findings, policy_lines, priorities, severity_label, status_label, title, within_limit,
 };
 use std::fmt::Write;
 
@@ -67,6 +67,9 @@ pub(super) fn render(
                 field(&mut xml, name, &coverage_description(coverage, language));
             }
             for (label, value) in policy_lines(dc, language) {
+                field(&mut xml, label, &value);
+            }
+            for (label, value) in inventory_lines(dc, language) {
                 field(&mut xml, label, &value);
             }
             for (name, values) in &dc.root_dse {

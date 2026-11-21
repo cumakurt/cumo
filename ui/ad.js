@@ -47,7 +47,7 @@ function adScanView(){
     <div class="field"><label for="ad-scope">${adText('DC IP/network allowlist (required for domain discovery)','DC IP/ağ izin listesi (domain keşfinde zorunlu)')}</label><textarea id="ad-scope" name="scope" rows="2" placeholder="192.0.2.0/24"></textarea></div>
     <div class="field"><label for="ad-dns">${adText('Authorized DNS resolver IP','Yetkili DNS çözümleyici IP adresi')}</label><input id="ad-dns" name="dns" maxlength="45" placeholder="192.0.2.53"></div>
    </details>
-   <label class="checkbox-label"><input name="directory_inventory" type="checkbox">${adText('Count visible users, computers, groups, and group policies','Görünür kullanıcı, bilgisayar, grup ve grup ilkelerini say')}</label>
+   <label class="checkbox-label"><input name="directory_inventory" type="checkbox">${adText('Collect directory inventory and posture metrics','Dizin envanterini ve yapılandırma ölçümlerini topla')}</label>
    <label class="checkbox-label"><input name="authorized" type="checkbox" required>${adText('I am authorized to assess these targets.','Bu hedefleri denetlemeye yetkiliyim.')}</label>
    <button class="button primary space-top" type="submit" ${adBusy?'disabled':''}>${adText('Run read-only assessment','Salt okunur denetimi çalıştır')}</button>
   </form></section>${adSubnetPanel(workspace)}
@@ -142,12 +142,23 @@ function adControllerHtml(dc,reportId,index,policy=''){
 }
 function adInventoryHtml(dc){
  const categories=[['VisibleUsers','Users','Kullanıcılar'],['VisibleComputers','Computers','Bilgisayarlar'],
-  ['VisibleGroups','Groups','Gruplar'],['VisibleGroupPolicies','Group policies','Grup ilkeleri']];
+  ['VisibleGroups','Groups','Gruplar'],['VisibleGroupPolicies','Group policies','Grup ilkeleri'],
+  ['VisibleOrganizationalUnits','Organizational units','Kuruluş birimleri']];
+ const metrics=[['disabled_users','Disabled users','Devre dışı kullanıcılar'],['inactive_enabled_users_180d','Enabled users with last logon at least 180 days ago','Son oturumu en az 180 gün önce olan etkin kullanıcılar'],
+  ['enabled_users_password_age_365d','Enabled users with password age of at least 365 days','Parola yaşı en az 365 gün olan etkin kullanıcılar'],
+  ['disabled_computers','Disabled computers','Devre dışı bilgisayarlar'],['inactive_computers_90d','Computers with last logon at least 90 days ago','Son oturumu en az 90 gün önce olan bilgisayarlar'],
+  ['inactive_computers_180d','Computers with last logon at least 180 days ago','Son oturumu en az 180 gün önce olan bilgisayarlar'],
+  ['security_groups','Security groups','Güvenlik grupları'],['disabled_group_policies','Group policies with both sections disabled','İki bölümü de devre dışı grup ilkeleri']];
  if(!categories.some(([key])=>Object.hasOwn(dc.checks||{},key)))return '';
- return `<h3>${adText('Visible directory objects','Görünür dizin nesneleri')}</h3><dl class="ad-finding-context">${categories.map(([key,en,tr])=>{
+ return `<h3>${adText('Visible directory objects','Görünür dizin nesneleri')}</h3><dl class="ad-finding-context">${categories.filter(([key])=>Object.hasOwn(dc.checks,key)).map(([key,en,tr])=>{
   const result=dc.coverage?.[key],status=dc.checks?.[key];
   const count=result?`${Number(result.entries)||0} · ${status==='search_completed'?adText('Completed search','Sorgu tamamlandı'):adText('Partial count','Kısmi sayı')}`:adText('Not assessed','Denetlenemedi');
   return `<div><dt>${adText(en,tr)}</dt><dd>${count}</dd></div>`;
+ }).join('')}${metrics.flatMap(([key,en,tr])=>{
+  const metric=dc.inventory_metrics?.[key];
+  if(!metric)return [];
+  const value=metric.readable?`${Number(metric.matched)} / ${Number(metric.readable)} ${adText('readable','okunabilir')}`:adText('No readable values','Okunabilir değer yok');
+  return [`<div><dt>${adText(en,tr)}</dt><dd>${value}</dd></div>`];
  }).join('')}</dl>`;
 }
 document.addEventListener('click',event=>{
@@ -201,6 +212,10 @@ function adPolicyFields(){
   ['maximum_age_seconds',adText('Maximum password age (seconds)','Azami parola yaşı (saniye)')],
   ['lockout_duration_seconds',adText('Account lockout duration (seconds)','Hesap kilidi süresi (saniye)')],
   ['machine_account_quota',adText('Machine account quota','Makine hesabı kotası')],
+  ['minimum_age_seconds',adText('Minimum password age (seconds)','Asgari parola yaşı (saniye)')],
+  ['lockout_window_seconds',adText('Lockout observation window (seconds)','Kilitlenme gözlem aralığı (saniye)')],
+  ['complexity_enabled',adText('Password complexity','Parola karmaşıklığı')],
+  ['reversible_encryption_enabled',adText('Reversible password encryption','Tersine çevrilebilir parola şifrelemesi')],
  ];
 }
 function adPolicyHtml(dc,report,reports){
@@ -214,7 +229,8 @@ function adPolicyHtml(dc,report,reports){
  return `<h3>${adText('Recorded domain password policy','Kayıtlı domain parola ilkesi')}</h3>
   <dl class="ad-finding-context">${adPolicyFields().filter(([key])=>dc.password_policy[key]!=null).map(([key,label])=>{
     const current=dc.password_policy[key],before=previous?.dc.password_policy[key];
-    return `<div><dt>${esc(label)}</dt><dd>${esc(current)}${before!=null&&before!==current?` <small>${adText('Previous value','Önceki değer')} ${esc(before)} · ${date(previous.other.created_at)}</small>`:''}</dd></div>`;
+    const display=value=>typeof value==='boolean'?(value?adText('Enabled','Etkin'):adText('Disabled','Devre dışı')):value;
+    return `<div><dt>${esc(label)}</dt><dd>${esc(display(current))}${before!=null&&before!==current?` <small>${adText('Previous value','Önceki değer')} ${esc(display(before))} · ${date(previous.other.created_at)}</small>`:''}</dd></div>`;
   }).join('')}</dl>`;
 }
 function adReportsPanel(){

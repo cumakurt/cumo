@@ -387,6 +387,20 @@ fn policy_lines(dc: &DcReport, language: Language) -> Vec<(&'static str, String)
             language.text("Machine account quota", "Makine hesabı kotası"),
             policy.machine_account_quota.map(u64::from),
         ),
+        (
+            language.text(
+                "Minimum password age (seconds)",
+                "Asgari parola yaşı (saniye)",
+            ),
+            policy.minimum_age_seconds,
+        ),
+        (
+            language.text(
+                "Lockout observation window (seconds)",
+                "Kilitlenme gözlem aralığı (saniye)",
+            ),
+            policy.lockout_window_seconds,
+        ),
     ]
     .into_iter()
     .map(|(key, value)| {
@@ -398,7 +412,104 @@ fn policy_lines(dc: &DcReport, language: Language) -> Vec<(&'static str, String)
             ),
         )
     })
+    .chain(
+        [
+            (
+                language.text("Password complexity", "Parola karmaşıklığı"),
+                policy.complexity_enabled,
+            ),
+            (
+                language.text(
+                    "Reversible password encryption",
+                    "Tersine çevrilebilir parola şifrelemesi",
+                ),
+                policy.reversible_encryption_enabled,
+            ),
+        ]
+        .into_iter()
+        .map(|(label, value)| {
+            (
+                label,
+                match value {
+                    Some(true) => language.text("Enabled", "Etkin"),
+                    Some(false) => language.text("Disabled", "Devre dışı"),
+                    None => language.text("Not recorded", "Kaydedilmedi"),
+                }
+                .to_owned(),
+            )
+        }),
+    )
     .collect()
+}
+
+fn inventory_lines(
+    dc: &DcReport,
+    language: Language,
+) -> impl Iterator<Item = (&'static str, String)> {
+    let t = |en, tr| language.text(en, tr);
+    [
+        (
+            "disabled_users",
+            t("Disabled users", "Devre dışı kullanıcılar"),
+        ),
+        (
+            "inactive_enabled_users_180d",
+            t(
+                "Enabled users with last logon at least 180 days ago",
+                "Son oturumu en az 180 gün önce olan etkin kullanıcılar",
+            ),
+        ),
+        (
+            "enabled_users_password_age_365d",
+            t(
+                "Enabled users with password age of at least 365 days",
+                "Parola yaşı en az 365 gün olan etkin kullanıcılar",
+            ),
+        ),
+        (
+            "disabled_computers",
+            t("Disabled computers", "Devre dışı bilgisayarlar"),
+        ),
+        (
+            "inactive_computers_90d",
+            t(
+                "Computers with last logon at least 90 days ago",
+                "Son oturumu en az 90 gün önce olan bilgisayarlar",
+            ),
+        ),
+        (
+            "inactive_computers_180d",
+            t(
+                "Computers with last logon at least 180 days ago",
+                "Son oturumu en az 180 gün önce olan bilgisayarlar",
+            ),
+        ),
+        ("security_groups", t("Security groups", "Güvenlik grupları")),
+        (
+            "disabled_group_policies",
+            t(
+                "Group policies with both sections disabled",
+                "İki bölümü de devre dışı grup ilkeleri",
+            ),
+        ),
+    ]
+    .into_iter()
+    .filter_map(move |(key, label)| {
+        let metric = dc.inventory_metrics.get(key)?;
+        let value = if metric.readable == 0 {
+            language
+                .text("No readable values", "Okunabilir değer yok")
+                .to_owned()
+        } else {
+            format!(
+                "{} / {} {}",
+                metric.matched,
+                metric.readable,
+                language.text("readable", "okunabilir")
+            )
+        };
+        Some((label, value))
+    })
 }
 
 fn no_findings(language: Language) -> &'static str {
@@ -542,6 +653,18 @@ fn html_controller(output: &mut String, dc: &DcReport, language: Language) {
         )
         .unwrap();
         for (label, value) in policy_lines(dc, language) {
+            html_pair(output, label, &value);
+        }
+        output.push_str("</dl>");
+    }
+    if !dc.inventory_metrics.is_empty() {
+        write!(
+            output,
+            "<h4>{}</h4><dl>",
+            t("Directory posture metrics", "Dizin yapılandırma ölçümleri")
+        )
+        .unwrap();
+        for (label, value) in inventory_lines(dc, language) {
             html_pair(output, label, &value);
         }
         output.push_str("</dl>");
@@ -811,6 +934,8 @@ fn xml(report: &Report) -> Result<String, String> {
                 ("lockout-threshold", policy.lockout_threshold.map(u64::from)),
                 ("maximum-age-seconds", policy.maximum_age_seconds),
                 ("lockout-duration-seconds", policy.lockout_duration_seconds),
+                ("minimum-age-seconds", policy.minimum_age_seconds),
+                ("lockout-window-seconds", policy.lockout_window_seconds),
                 (
                     "machine-account-quota",
                     policy.machine_account_quota.map(u64::from),
@@ -821,7 +946,28 @@ fn xml(report: &Report) -> Result<String, String> {
                     write!(output, "<{name}>{value}</{name}>").unwrap();
                 }
             }
+            for (name, value) in [
+                ("complexity-enabled", policy.complexity_enabled),
+                (
+                    "reversible-encryption-enabled",
+                    policy.reversible_encryption_enabled,
+                ),
+            ] {
+                if let Some(value) = value {
+                    write!(output, "<{name}>{value}</{name}>").unwrap();
+                }
+            }
             output.push_str("</password-policy>");
+        }
+        for (name, metric) in &controller.inventory_metrics {
+            write!(
+                output,
+                "<inventory-metric name=\"{}\" matched=\"{}\" readable=\"{}\"/>",
+                escape(name),
+                metric.matched,
+                metric.readable
+            )
+            .unwrap();
         }
         for (name, status) in &controller.checks {
             write!(

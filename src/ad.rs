@@ -60,7 +60,19 @@ pub struct DcReport {
     pub coverage: BTreeMap<String, Coverage>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub password_policy: Option<PasswordPolicy>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub inventory_metrics: BTreeMap<String, InventoryMetric>,
 }
+
+/// Aggregate metadata from the objects returned by one directory search.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct InventoryMetric {
+    pub matched: usize,
+    pub readable: usize,
+}
+
+const FILETIME_UNIX_EPOCH: u64 = 116_444_736_000_000_000;
+const FILETIME_TICKS_PER_SECOND: u64 = 10_000_000;
 /// Readable domain defaults from the authenticated LDAP policy query.
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(default)]
@@ -71,6 +83,15 @@ pub struct PasswordPolicy {
     pub maximum_age_seconds: Option<u64>,
     pub lockout_duration_seconds: Option<u64>,
     pub machine_account_quota: Option<u32>,
+    pub minimum_age_seconds: Option<u64>,
+    pub lockout_window_seconds: Option<u64>,
+    pub complexity_enabled: Option<bool>,
+    pub reversible_encryption_enabled: Option<bool>,
+}
+
+fn interval_seconds(entry: &Entry, attr: &str) -> Option<u64> {
+    let ticks: i64 = entry.text(attr)?.parse().ok()?;
+    (i64::MIN < ticks && ticks <= 0).then(|| ticks.unsigned_abs() / FILETIME_TICKS_PER_SECOND)
 }
 
 impl PasswordPolicy {
@@ -82,18 +103,18 @@ impl PasswordPolicy {
         }
         let entry = &search.entries[0];
         let unsigned = |attr| entry.number(attr).and_then(|n| u32::try_from(n).ok());
-        let interval = |attr| {
-            entry.text(attr)?.parse::<i64>().ok().and_then(|ticks| {
-                (i64::MIN < ticks && ticks <= 0).then(|| ticks.unsigned_abs() / 10_000_000)
-            })
-        };
+        let properties = unsigned("pwdProperties");
         let policy = Self {
             minimum_length: unsigned("minPwdLength"),
             history_length: unsigned("pwdHistoryLength"),
             lockout_threshold: unsigned("lockoutThreshold"),
-            maximum_age_seconds: interval("maxPwdAge"),
-            lockout_duration_seconds: interval("lockoutDuration"),
+            maximum_age_seconds: interval_seconds(entry, "maxPwdAge"),
+            lockout_duration_seconds: interval_seconds(entry, "lockoutDuration"),
             machine_account_quota: unsigned("ms-DS-MachineAccountQuota"),
+            minimum_age_seconds: interval_seconds(entry, "minPwdAge"),
+            lockout_window_seconds: interval_seconds(entry, "lockOutObservationWindow"),
+            complexity_enabled: properties.map(|flags| flags & 1 != 0),
+            reversible_encryption_enabled: properties.map(|flags| flags & 16 != 0),
         };
         (policy != Self::default()).then_some(policy)
     }
@@ -166,6 +187,7 @@ pub enum Query {
     VisibleComputers,
     VisibleGroups,
     VisibleGroupPolicies,
+    VisibleOrganizationalUnits,
 }
 pub const QUERIES: [Query; 7] = [
     Query::Policy,
@@ -176,15 +198,91 @@ pub const QUERIES: [Query; 7] = [
     Query::PrivilegedGroups,
     Query::FineGrainedPolicy,
 ];
-const INVENTORY_QUERIES: [Query; 4] = [
+const INVENTORY_QUERIES: [Query; 5] = [
     Query::VisibleUsers,
     Query::VisibleComputers,
     Query::VisibleGroups,
     Query::VisibleGroupPolicies,
+    Query::VisibleOrganizationalUnits,
 ];
 impl Query {
     fn is_inventory(self) -> bool {
         INVENTORY_QUERIES.contains(&self)
+    }
+}
+
+fn collect_inventory_metrics(dc: &mut DcReport, query: Query, search: &Search, now: u64) {
+    fn count(search: &Search, read: impl Fn(&Entry) -> Option<bool>) -> InventoryMetric {
+        let mut metric = InventoryMetric::default();
+        for value in search.entries.iter().filter_map(read) {
+            metric.readable += 1;
+            metric.matched += usize::from(value);
+        }
+        metric
+    }
+    let disabled = |entry: &Entry| {
+        entry
+            .number("userAccountControl")
+            .map(|flags| flags & 2 != 0)
+    };
+    let older_than = |entry: &Entry, attribute: &str, days: u64| {
+        let ticks: u64 = entry.text(attribute)?.parse().ok()?;
+        let seconds = ticks.checked_sub(FILETIME_UNIX_EPOCH)? / FILETIME_TICKS_PER_SECOND;
+        now.checked_sub(seconds).map(|age| age >= days * 86_400)
+    };
+    let mut add = |key: &str, metric| {
+        dc.inventory_metrics.insert(key.into(), metric);
+    };
+    match query {
+        Query::VisibleUsers => {
+            add("disabled_users", count(search, disabled));
+            add(
+                "inactive_enabled_users_180d",
+                count(search, |entry| {
+                    if disabled(entry)? {
+                        return None;
+                    }
+                    older_than(entry, "lastLogonTimestamp", 180)
+                }),
+            );
+            add(
+                "enabled_users_password_age_365d",
+                count(search, |entry| {
+                    if disabled(entry)? {
+                        return None;
+                    }
+                    older_than(entry, "pwdLastSet", 365)
+                }),
+            );
+        }
+        Query::VisibleComputers => {
+            add("disabled_computers", count(search, disabled));
+            for (key, days) in [
+                ("inactive_computers_90d", 90),
+                ("inactive_computers_180d", 180),
+            ] {
+                add(
+                    key,
+                    count(search, |entry| {
+                        older_than(entry, "lastLogonTimestamp", days)
+                    }),
+                );
+            }
+        }
+        Query::VisibleGroups => add(
+            "security_groups",
+            count(search, |entry| {
+                let flags: i32 = entry.text("groupType")?.parse().ok()?;
+                Some(flags < 0)
+            }),
+        ),
+        Query::VisibleGroupPolicies => add(
+            "disabled_group_policies",
+            count(search, |entry| {
+                entry.number("flags").map(|flags| flags & 3 == 3)
+            }),
+        ),
+        _ => {}
     }
 }
 pub trait Transport {
@@ -345,6 +443,13 @@ fn finding(
             "The domain password policy contains weak or disabled baseline settings.",
             "Weak passwords or missing lockout controls can increase account compromise risk.",
             "Review domain and fine-grained policies; set organization-approved length, history and lockout controls.",
+        ),
+        "password_complexity"
+        | "reversible_password_encryption"
+        | "fine_grained_policy_weak_settings" => (
+            "A readable password policy setting requires review.",
+            "Password policy exceptions can weaken account protection for the identities in scope.",
+            "Review the domain defaults and password settings objects with the directory administrator. Disable reversible encryption and apply the approved password policy.",
         ),
         "machine_quota" => (
             "The domain permits nonzero default machine-account creation quota.",
@@ -515,6 +620,22 @@ fn evaluate(report: &mut Report, dc: &DcReport, q: Query, s: &Search) {
                         object.clone(),
                     );
                 }
+                if let Some(properties) = e.number("pwdProperties") {
+                    if properties & 1 == 0 {
+                        finding(report, dc, "password_complexity", "Domain password complexity disabled", ("risk_indicator", "medium"), "Domain pwdProperties complexity flag is unset. Fine-grained policies may override the default.".into(), object.clone());
+                    }
+                    if properties & 16 != 0 {
+                        finding(
+                            report,
+                            dc,
+                            "reversible_password_encryption",
+                            "Domain reversible password encryption enabled",
+                            ("confirmed_misconfiguration", "high"),
+                            "Domain pwdProperties reversible-encryption flag is set.".into(),
+                            object.clone(),
+                        );
+                    }
+                }
                 if let Some(quota) = e.number("ms-DS-MachineAccountQuota") {
                     if quota > 0 {
                         finding(
@@ -679,18 +800,51 @@ fn evaluate(report: &mut Report, dc: &DcReport, q: Query, s: &Search) {
                     );
                 }
             }
-            Query::FineGrainedPolicy => incomplete(
-                report,
-                dc,
-                "fine_grained_policy",
-                "Fine-grained password policy objects are present; resultant per-user policy requires additional administrator review",
-            ),
+            Query::FineGrainedPolicy => {
+                let length = e.number("msDS-MinimumPasswordLength");
+                let history = e.number("msDS-PasswordHistoryLength");
+                let lockout = e.number("msDS-LockoutThreshold");
+                let boolean = |attr| match e.text(attr) {
+                    Some(value) if value.eq_ignore_ascii_case("true") => Some(true),
+                    Some(value) if value.eq_ignore_ascii_case("false") => Some(false),
+                    _ => None,
+                };
+                let complexity = boolean("msDS-PasswordComplexityEnabled");
+                let reversible = boolean("msDS-PasswordReversibleEncryptionEnabled");
+                if length.is_some_and(|length| length < 14)
+                    || history == Some(0)
+                    || lockout == Some(0)
+                    || complexity == Some(false)
+                    || reversible == Some(true)
+                {
+                    finding(
+                        report,
+                        dc,
+                        "fine_grained_policy_weak_settings",
+                        "Fine-grained password settings need review",
+                        ("risk_indicator", "medium"),
+                        format!(
+                            "Minimum length={length:?}; history={history:?}; lockout threshold={lockout:?}; complexity={complexity:?}; reversible encryption={reversible:?}. Resultant account policy was not evaluated."
+                        ),
+                        object,
+                    );
+                }
+            }
             Query::RootDse
             | Query::VisibleUsers
             | Query::VisibleComputers
             | Query::VisibleGroups
-            | Query::VisibleGroupPolicies => {}
+            | Query::VisibleGroupPolicies
+            | Query::VisibleOrganizationalUnits => {}
         }
+    }
+    if q == Query::FineGrainedPolicy {
+        incomplete(
+            report,
+            dc,
+            "fine_grained_policy",
+            "Password settings objects were read; resultant per-account policy requires administrator review",
+        );
     }
 }
 pub fn assess(r: Request, t: &mut impl Transport) -> Result<Report, String> {
@@ -1098,6 +1252,9 @@ fn assess_with_budget(
                     if matches!(query, Query::Policy) {
                         result.password_policy = PasswordPolicy::from_search(&search);
                     }
+                    if query.is_inventory() && (search.code == 0 || !search.entries.is_empty()) {
+                        collect_inventory_metrics(&mut result, query, &search, report.created_at);
+                    }
                     result
                         .coverage
                         .insert(check.clone(), search.coverage.clone());
@@ -1248,10 +1405,40 @@ mod tests {
                         ("lockoutThreshold", "0"),
                         ("maxPwdAge", "-864000000000"),
                         ("lockoutDuration", "0"),
+                        ("minPwdAge", "-864000000000"),
+                        ("lockOutObservationWindow", "-9000000000"),
+                        ("pwdProperties", "16"),
                     ],
                 )],
+                Query::FineGrainedPolicy => vec![entry(
+                    "CN=private-policy,DC=example,DC=test",
+                    &[("msDS-PasswordComplexityEnabled", "FALSE")],
+                )],
                 Query::VisibleComputers => {
-                    vec![entry("CN=private-computer,DC=example,DC=test", &[])]
+                    vec![
+                        entry(
+                            "CN=private-computer,DC=example,DC=test",
+                            &[
+                                ("userAccountControl", "2"),
+                                ("lastLogonTimestamp", "125000000000000000"),
+                            ],
+                        ),
+                        entry(
+                            "CN=unreadable-computer,DC=example,DC=test",
+                            &[("lastLogonTimestamp", "0")],
+                        ),
+                    ]
+                }
+                Query::VisibleGroups => vec![entry(
+                    "CN=private-group,DC=example,DC=test",
+                    &[("groupType", "-2147483646")],
+                )],
+                Query::VisibleGroupPolicies => vec![entry(
+                    "CN=private-gpo,DC=example,DC=test",
+                    &[("flags", "3")],
+                )],
+                Query::VisibleOrganizationalUnits => {
+                    vec![entry("OU=private-unit,DC=example,DC=test", &[])]
                 }
                 _ => vec![],
             };
@@ -1412,7 +1599,7 @@ mod tests {
         assert!(report.findings.iter().all(|f| f.status == "not_assessed"));
     }
     #[test]
-    fn optional_inventory_records_only_visible_counts() {
+    fn optional_inventory_records_aggregate_counts_and_attribute_visibility() {
         let default = assess(request(), &mut Mock::default()).unwrap();
         assert!(
             !default.controllers[0]
@@ -1423,7 +1610,8 @@ mod tests {
         request.directory_inventory = true;
         let report = assess(request, &mut Mock::default()).unwrap();
         let dc = &report.controllers[0];
-        assert_eq!(dc.coverage["VisibleComputers"].entries, 1);
+        assert_eq!(dc.coverage["VisibleComputers"].entries, 2);
+        assert_eq!(dc.coverage["VisibleOrganizationalUnits"].entries, 1);
         assert_eq!(dc.coverage["VisibleUsers"].entries, 0);
         assert_eq!(dc.checks["VisibleUsers"], "search_completed");
         assert!(
@@ -1432,10 +1620,113 @@ mod tests {
                 .iter()
                 .any(|f| f.check_id.starts_with("Visible"))
         );
-        assert!(
-            !serde_json::to_string(&report)
-                .unwrap()
-                .contains("private-computer")
+        for key in [
+            "disabled_computers",
+            "inactive_computers_90d",
+            "inactive_computers_180d",
+            "security_groups",
+            "disabled_group_policies",
+        ] {
+            let metric = &dc.inventory_metrics[key];
+            assert_eq!((metric.matched, metric.readable), (1, 1), "{key}");
+        }
+        assert_eq!(dc.inventory_metrics["disabled_users"].readable, 0);
+        let output = serde_json::to_string(&report).unwrap();
+        for marker in [
+            "private-computer",
+            "private-group",
+            "private-gpo",
+            "private-unit",
+            "private-policy",
+        ] {
+            assert!(!output.contains(marker));
+        }
+    }
+
+    #[test]
+    fn lifecycle_metrics_use_thresholds_and_readable_enabled_accounts() {
+        let now = 1_700_000_000_u64;
+        let filetime = |days: u64| {
+            (FILETIME_UNIX_EPOCH + (now - days * 86_400) * FILETIME_TICKS_PER_SECOND).to_string()
+        };
+        let old_logon = filetime(180);
+        let recent_logon = filetime(179);
+        let old_password = filetime(365);
+        let sample = [
+            entry(
+                "",
+                &[
+                    ("userAccountControl", "0"),
+                    ("lastLogonTimestamp", &old_logon),
+                    ("pwdLastSet", &old_password),
+                ],
+            ),
+            entry(
+                "",
+                &[
+                    ("userAccountControl", "0"),
+                    ("lastLogonTimestamp", &recent_logon),
+                    ("pwdLastSet", "0"),
+                ],
+            ),
+            entry(
+                "",
+                &[
+                    ("userAccountControl", "2"),
+                    ("lastLogonTimestamp", &old_logon),
+                    ("pwdLastSet", &old_password),
+                ],
+            ),
+            entry(
+                "",
+                &[
+                    ("lastLogonTimestamp", &old_logon),
+                    ("pwdLastSet", &old_password),
+                ],
+            ),
+        ];
+        let mut dc = DcReport::default();
+        collect_inventory_metrics(
+            &mut dc,
+            Query::VisibleUsers,
+            &Search {
+                entries: sample.into(),
+                ..Default::default()
+            },
+            now,
+        );
+        let inactive = &dc.inventory_metrics["inactive_enabled_users_180d"];
+        assert_eq!((inactive.matched, inactive.readable), (1, 2));
+        let password = &dc.inventory_metrics["enabled_users_password_age_365d"];
+        assert_eq!((password.matched, password.readable), (1, 1));
+    }
+
+    #[test]
+    fn recorded_password_settings_and_findings_use_explicit_values() {
+        let report = assess(request(), &mut Mock::default()).unwrap();
+        let policy = report.controllers[0].password_policy.as_ref().unwrap();
+        assert_eq!(policy.minimum_age_seconds, Some(86_400));
+        assert_eq!(policy.lockout_window_seconds, Some(900));
+        assert_eq!(policy.complexity_enabled, Some(false));
+        assert_eq!(policy.reversible_encryption_enabled, Some(true));
+        for check in [
+            "password_complexity",
+            "reversible_password_encryption",
+            "fine_grained_policy_weak_settings",
+        ] {
+            assert!(
+                report
+                    .findings
+                    .iter()
+                    .any(|finding| finding.check_id == check && finding.status != "not_assessed")
+            );
+        }
+        assert_eq!(
+            interval_seconds(
+                &entry("", &[("duration", "-9223372036854775808")]),
+                "duration"
+            ),
+            None
         );
     }
     #[test]

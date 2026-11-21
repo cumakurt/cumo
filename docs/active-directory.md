@@ -12,9 +12,9 @@ Leave both credential fields blank for service and RootDSE discovery. Use **Doma
 
 ## Evidence and coverage
 
-Controller evidence includes the services checked, verification source and directory search coverage. Authenticated AD DS assessment retains readable domain password policy values. The previous values shown for a controller come from a completed policy search in an earlier report with the same scope, IP and domain. A missing current value stays unassessed.
+Controller evidence includes the services checked, verification source and directory search coverage. Authenticated AD DS assessment retains readable domain password policy values, including minimum age, lockout observation window, complexity and reversible encryption settings. Fine-grained password settings are checked for observed weak settings. Resultant per-account policy requires administrator review. The previous values shown for a controller come from a completed policy search in an earlier report with the same scope, IP and domain. A missing current value stays unassessed.
 
-Optional directory inventory counts visible users, computers, groups and group policy objects within the domain naming context. LDAP search attributes are suppressed for this inventory. Reports keep counts and coverage, without exporting object names from the inventory. A complete search covers objects visible to the supplied account. A partial count can result from time, paging or response limits and should not be treated as a directory total.
+Optional **Collect directory inventory and posture metrics** counts visible users, computers, groups, group policy objects and organizational units within the domain naming context. Metrics include disabled users and computers, security groups, and group policy objects with both sections disabled. The lifecycle metrics follow AtilKurt’s 180-day inactivity and 365-day password age thresholds for enabled users and its 90- and 180-day inactivity thresholds for computers. Calculations use readable replicated last-logon and password-set timestamps. Each metric gives the matching count and the number of eligible objects with readable values. The inventory keeps aggregate counts and coverage. A complete search covers objects visible to the supplied account, and limits on time, paging or response size can yield partial counts.
 
 ## Export reports
 
@@ -28,7 +28,7 @@ Select a saved report under **AD reports**, choose a format and download the rep
 
 ### API
 
-- `POST /api/ad/assess` runs the existing scoped assessment. Set `directory_inventory` to `true` to request the aggregate inventory with an authenticated read account.
+- `POST /api/ad/assess` runs the scoped assessment. Set `directory_inventory` to `true` to request the aggregate inventory and posture metrics with an authenticated read account. Technical reports and JSON, JSON Lines and XML include the recorded controller metrics.
 - `POST /api/ad/discover` queues IP/subnet discovery with explicit authorization.
 - `GET /api/ad` lists the workspace's reports and discovery jobs. `GET /api/ad/reports/{id}` returns one recorded JSON snapshot.
 - `GET /api/ad/reports/{id}/export/{format}?language=en|tr` produces `technical-html`, `executive-html`, `technical-pdf`, `executive-pdf`, `technical-docx`, `executive-docx`, `csv`, `jsonl`, `cef` or `xml`. The HTTP server sends PDF and DOCX as attachments. The other export routes return `filename`, `mime` and `document`.

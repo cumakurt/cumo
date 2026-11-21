@@ -681,6 +681,9 @@ fn search_request(id: u32, query: Query, base: &str) -> Result<Vec<u8>, String> 
                 "lockoutDuration",
                 "ms-DS-MachineAccountQuota",
                 "objectSid",
+                "pwdProperties",
+                "minPwdAge",
+                "lockOutObservationWindow",
             ],
         ),
         Query::NoPreauth => {
@@ -727,20 +730,37 @@ fn search_request(id: u32, query: Query, base: &str) -> Result<Vec<u8>, String> 
         Query::FineGrainedPolicy => (
             2,
             equal("objectClass", b"msDS-PasswordSettings"),
-            vec!["msDS-MinimumPasswordLength", "msDS-LockoutThreshold"],
+            vec![
+                "msDS-MinimumPasswordLength",
+                "msDS-PasswordHistoryLength",
+                "msDS-LockoutThreshold",
+                "msDS-PasswordComplexityEnabled",
+                "msDS-PasswordReversibleEncryptionEnabled",
+            ],
         ),
         Query::VisibleUsers => {
             let mut filter = equal("objectCategory", b"person");
             filter.extend(equal("objectClass", b"user"));
-            (2, tlv(0xa0, &filter), vec!["1.1"])
+            (
+                2,
+                tlv(0xa0, &filter),
+                vec!["userAccountControl", "lastLogonTimestamp", "pwdLastSet"],
+            )
         }
-        Query::VisibleComputers => (2, equal("objectCategory", b"computer"), vec!["1.1"]),
-        Query::VisibleGroups => (2, equal("objectClass", b"group"), vec!["1.1"]),
+        Query::VisibleComputers => (
+            2,
+            equal("objectCategory", b"computer"),
+            vec!["userAccountControl", "lastLogonTimestamp"],
+        ),
+        Query::VisibleGroups => (2, equal("objectClass", b"group"), vec!["groupType"]),
         Query::VisibleGroupPolicies => (
             2,
             equal("objectClass", b"groupPolicyContainer"),
-            vec!["1.1"],
+            vec!["flags"],
         ),
+        Query::VisibleOrganizationalUnits => {
+            (2, equal("objectClass", b"organizationalUnit"), vec!["1.1"])
+        }
     };
     let mut body = tlv(4, base.as_bytes());
     body.extend(integer(0x0a, scope));

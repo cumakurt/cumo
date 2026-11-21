@@ -22,4 +22,15 @@ assert.equal(run('buildAdAnalysis([]).rows.length'),0);
 assert.equal(run('buildAdAnalysis(reports).rows.find(r=>r.reportId==="new").omitted'),2);
 assert.equal(run('buildAdAnalysis(reports).controllers[0].report'),undefined,'filtered export must not embed unfiltered reports');
 assert.equal(JSON.stringify(context.reports),before);
+context.state={settings:{language:'en'}};
+context.inventory={
+ checks:{VisibleUsers:'search_completed',VisibleOrganizationalUnits:'search_incomplete'},
+ coverage:{VisibleUsers:{entries:12},VisibleOrganizationalUnits:{entries:1}},
+ inventory_metrics:{disabled_users:{matched:2,readable:10},inactive_enabled_users_180d:{matched:0,readable:0}}
+};
+const inventory=run('adInventoryHtml(inventory)');
+assert.match(inventory,/Organizational units<\/dt><dd>1 · Partial count/);
+assert.match(inventory,/Disabled users<\/dt><dd>2 \/ 10 readable/);
+assert.match(inventory,/No readable values/);
+assert.equal(run('adInventoryHtml({checks:{}})'), '');
 console.log('AD analysis contracts passed: latest/history, orphan errors, filters, source provenance, limits and immutable input.');

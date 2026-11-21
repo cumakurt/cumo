@@ -33,8 +33,17 @@ fn fixture() -> Report {
             password_policy: Some(PasswordPolicy {
                 minimum_length: Some(14),
                 lockout_threshold: Some(0),
+                complexity_enabled: Some(false),
                 ..Default::default()
             }),
+            inventory_metrics: [(
+                "disabled_users".into(),
+                crate::ad::InventoryMetric {
+                    matched: 2,
+                    readable: 10,
+                },
+            )]
+            .into(),
             coverage: [(
                 "VisibleUsers".into(),
                 Coverage {
@@ -61,6 +70,8 @@ fn published_views_preserve_assessment_provenance_without_active_content() {
     assert!(technical.contains("ad-export-fixture"));
     assert!(technical.contains("En kısa parola uzunluğu</dt><dd>14"));
     assert!(technical.contains("Hesap kilitleme eşiği</dt><dd>0"));
+    assert!(technical.contains("Parola karmaşıklığı</dt><dd>Devre dışı"));
+    assert!(technical.contains("Devre dışı kullanıcılar</dt><dd>2 / 10 okunabilir"));
     assert!(technical.contains("Kısmi Limit &amp; visibility"));
     assert!(technical.contains("Incomplete observation"));
     assert!(technical.contains("&lt;script&gt;alert(1)&lt;/script&gt;"));
@@ -79,6 +90,7 @@ fn published_views_preserve_assessment_provenance_without_active_content() {
     assert!(contents.contains("word/document.xml"));
     assert!(contents.contains("Kısmi Limit &amp; visibility"));
     assert!(contents.contains("En kısa parola uzunluğu"));
+    assert!(contents.contains("2 / 10 okunabilir"));
     assert!(contents.contains("&lt;script&gt;alert(1)&lt;/script&gt;"));
 }
 
@@ -92,6 +104,10 @@ fn integration_exports_use_structured_metadata_and_safe_escaping() {
     let xml = xml(&report).unwrap();
     assert!(xml.contains("truncated=\"true\" omitted-findings=\"2\""));
     assert!(xml.contains("<minimum-length>14</minimum-length>"));
+    assert!(xml.contains("<complexity-enabled>false</complexity-enabled>"));
+    assert!(
+        xml.contains("<inventory-metric name=\"disabled_users\" matched=\"2\" readable=\"10\"/>")
+    );
     assert!(xml.contains("complete=\"false\"><reason>Limit &amp; visibility</reason>"));
     assert!(xml.contains("Case &lt;review&gt;"));
     assert!(!xml.contains("<script>"));
@@ -108,6 +124,10 @@ fn integration_exports_use_structured_metadata_and_safe_escaping() {
         14
     );
     assert_eq!(items[3]["finding"]["status"], "not_assessed");
+    assert_eq!(
+        items[1]["controller"]["inventory_metrics"]["disabled_users"]["readable"],
+        10
+    );
     let cef = cef(&report).unwrap();
     assert_eq!(cef.lines().count(), 2);
     assert!(cef.contains("domain\\|policy|Case <review>|8|rt=1700000000000"));
