@@ -178,7 +178,7 @@ pub fn parse(bytes: &[u8]) -> Result<CcFile, String> {
         if credentials.len() >= MAX_CREDENTIALS {
             return Err("Credential cache holds too many credentials".into());
         }
-        let _client = reader.principal()?;
+        let client = reader.principal()?;
         let server = reader.principal()?;
         let key_type = reader.u16()?;
         let key_length = reader.u32()? as usize;
@@ -235,8 +235,13 @@ pub fn parse(bytes: &[u8]) -> Result<CcFile, String> {
         if key.is_empty() || ticket.is_empty() {
             return Err("Credential cache holds a credential without key material".into());
         }
+        // A FILE cache belongs to one client; a credential for another
+        // identity would otherwise be attributed to the wrong account.
+        if client != principal {
+            return Err("Credential cache mixes credentials for multiple clients".into());
+        }
         credentials.push(Credential {
-            client: principal.clone(),
+            client,
             server,
             key_type,
             key,

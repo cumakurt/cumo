@@ -404,6 +404,9 @@ fn aes_xtime(value: u8) -> u8 {
 struct Aes {
     round_keys: [u8; 240],
     rounds: usize,
+    /// Derived from AES_SBOX once per key so decryption does not rebuild it for
+    /// every block.
+    inverse_sbox: [u8; 256],
 }
 
 impl Aes {
@@ -446,7 +449,15 @@ impl Aes {
                 round_keys[word * 4 + byte] = round_keys[(word - words) * 4 + byte] ^ temp[byte];
             }
         }
-        Some(Self { round_keys, rounds })
+        let mut inverse_sbox = [0u8; 256];
+        for (index, value) in AES_SBOX.iter().enumerate() {
+            inverse_sbox[*value as usize] = index as u8;
+        }
+        Some(Self {
+            round_keys,
+            rounds,
+            inverse_sbox,
+        })
     }
 
     fn encrypt_block(&self, block: &mut [u8; 16]) {
@@ -489,10 +500,6 @@ impl Aes {
     /// of the last block. The inverse S-box is derived from the forward one at
     /// call time so there is a single table to keep correct.
     fn decrypt_block(&self, block: &mut [u8; 16]) {
-        let mut inverse_sbox = [0u8; 256];
-        for (index, value) in AES_SBOX.iter().enumerate() {
-            inverse_sbox[*value as usize] = index as u8;
-        }
         for (byte, key_byte) in block
             .iter_mut()
             .zip(self.round_keys[self.rounds * 16..].iter())
@@ -508,7 +515,7 @@ impl Aes {
             }
             for byte in 0..16 {
                 block[byte] =
-                    inverse_sbox[shifted[byte] as usize] ^ self.round_keys[round * 16 + byte];
+                    self.inverse_sbox[shifted[byte] as usize] ^ self.round_keys[round * 16 + byte];
             }
             if round != 0 {
                 for column in 0..4 {
