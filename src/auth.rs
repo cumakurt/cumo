@@ -174,20 +174,42 @@ pub struct CredentialMatch {
 pub fn validate_report(report: &AuditReport) -> Result<(), String> {
     for matched in &report.matches {
         if let Some(id) = &matched.factory_profile {
-            let profile = crate::factory_credentials::profile(id)
-                .ok_or("Unknown factory credential profile")?;
-            if matched.dictionary_profile.is_some()
-                || !profile.protocols.contains(&matched.protocol.as_str())
-                || profile
-                    .pairs
-                    .get(matched.password_index)
-                    .is_none_or(|(user, _)| *user != matched.username)
-            {
-                return Err("Invalid factory credential match provenance".into());
+            if let Some(profile) = crate::factory_credentials::profile(id) {
+                if matched.dictionary_profile.is_some()
+                    || !profile.protocols.contains(&matched.protocol.as_str())
+                    || profile
+                        .pairs
+                        .get(matched.password_index)
+                        .is_none_or(|(user, _)| *user != matched.username)
+                {
+                    return Err("Invalid factory credential match provenance".into());
+                }
+            } else if let Some(record) = crate::manufacturer_defaults::record(id) {
+                if matched.dictionary_profile.is_some()
+                    || matched.password_index != 0
+                    || !record.supports(&matched.protocol)
+                    || !dataset_username_matches(record, &matched.protocol, &matched.username)
+                {
+                    return Err("Invalid manufacturer default credential provenance".into());
+                }
+            } else {
+                return Err("Unknown factory credential profile".into());
             }
         }
     }
     Ok(())
+}
+
+fn dataset_username_matches(
+    record: &crate::manufacturer_defaults::Credential,
+    protocol: &str,
+    username: &str,
+) -> bool {
+    username == record.username
+        || (protocol == "rdp"
+            && username
+                .rsplit_once('\\')
+                .is_some_and(|(_, user)| user == record.username))
 }
 
 pub fn dictionary_catalog(overrides: &BTreeMap<String, String>) -> serde_json::Value {
@@ -267,15 +289,25 @@ pub fn matched_password(
     overrides: &BTreeMap<String, String>,
 ) -> Option<String> {
     if let Some(id) = &matched.factory_profile {
-        let profile = crate::factory_credentials::profile(id)?;
-        let (username, password) = profile.pairs.get(matched.password_index)?;
+        if let Some(profile) = crate::factory_credentials::profile(id) {
+            let (username, password) = profile.pairs.get(matched.password_index)?;
+            if !config.factory_defaults
+                || !profile.protocols.contains(&matched.protocol.as_str())
+                || *username != matched.username
+            {
+                return None;
+            }
+            return Some((*password).into());
+        }
+        let record = crate::manufacturer_defaults::record(id)?;
         if !config.factory_defaults
-            || !profile.protocols.contains(&matched.protocol.as_str())
-            || *username != matched.username
+            || matched.password_index != 0
+            || !record.supports(&matched.protocol)
+            || !dataset_username_matches(record, &matched.protocol, &matched.username)
         {
             return None;
         }
-        return Some((*password).into());
+        return Some(record.password.into());
     }
     if let Some(profile) = &matched.dictionary_profile {
         if !uses_bundled_dictionary(config) {
@@ -642,16 +674,20 @@ fn http_factory_finding(report: &AuditReport) -> Option<crate::protocol_checks::
         if !matches!(matched.protocol.as_str(), "http-basic" | "https-basic") {
             continue;
         }
-        let Some(profile) = matched
-            .factory_profile
-            .as_deref()
-            .and_then(crate::factory_credentials::profile)
+        let Some(id) = matched.factory_profile.as_deref() else {
+            continue;
+        };
+        let Some((product, profile_id)) = crate::factory_credentials::profile(id)
+            .map(|profile| (profile.product, profile.id))
+            .or_else(|| {
+                crate::manufacturer_defaults::record(id).map(|record| (record.product, record.id))
+            })
         else {
             continue;
         };
         profiles.insert(format!(
-            "{}; profile {}; {}",
-            profile.product, profile.id, matched.protocol
+            "{product}; profile {profile_id}; {}",
+            matched.protocol
         ));
     }
     if profiles.is_empty() {
@@ -691,6 +727,11 @@ fn audit_service_with(
     } else {
         Vec::new()
     };
+    let dataset_records = if config.factory_defaults {
+        crate::manufacturer_defaults::matching_any(service)
+    } else {
+        Vec::new()
+    };
     let mut protocols = detected_protocols(service);
     if !config.protocols.is_empty() {
         protocols.retain(|p| {
@@ -701,6 +742,11 @@ fn audit_service_with(
         });
     }
     for protocol in protocols {
+        let dataset_matches = dataset_records
+            .iter()
+            .copied()
+            .filter(|record| record.supports(protocol))
+            .collect::<Vec<_>>();
         let bundled_profile = if uses_bundled_dictionary(config) {
             match dictionary::profile(protocol, service) {
                 Some(profile) => Some(profile),
@@ -708,6 +754,7 @@ fn audit_service_with(
                     if !factory_profiles
                         .iter()
                         .any(|p| p.protocols.contains(&protocol))
+                        && dataset_matches.is_empty()
                     {
                         report.errors.push(format!("{protocol}: no bundled dictionary was shipped for this protocol; supply a custom credential list."));
                         continue;
@@ -752,6 +799,16 @@ fn audit_service_with(
                     })
             })
             .collect::<Vec<_>>();
+        candidates.extend(dataset_matches.into_iter().map(|record| {
+            (
+                record.username,
+                record.password,
+                0,
+                Some(record.id),
+                None,
+                config.http_path.as_str(),
+            )
+        }));
         candidates.extend(credentials.into_iter().map(|(user, password, index)| {
             (
                 user,
@@ -896,7 +953,6 @@ mod tests {
     }
     #[test]
     fn factory_candidates_are_deduplicated_and_share_the_existing_budget() {
-        use std::cell::Cell;
         let mut service = fixture_service("SSH", 22);
         service.fingerprint.product = Some("FortiGate".into());
         let config = AuditConfig {
@@ -909,7 +965,7 @@ mod tests {
             delay_ms: 250,
             ..Default::default()
         };
-        let calls = Cell::new(0);
+        let calls = std::cell::RefCell::new(Vec::new());
         let report = audit_service_with(
             "127.0.0.1",
             &service,
@@ -917,13 +973,25 @@ mod tests {
             &BTreeMap::new(),
             &|| true,
             &|_, _| {},
-            &|_, _| {
-                calls.set(calls.get() + 1);
+            &|request, _| {
+                calls.borrow_mut().push((
+                    request["username"].as_str().unwrap().to_owned(),
+                    request["password"].as_str().unwrap().to_owned(),
+                ));
                 Ok(false)
             },
         );
-        assert_eq!(calls.get(), 1);
-        assert_eq!(report.attempts, 1);
+        // The curated profile and the imported catalog both document admin with
+        // a blank password, so the shared path deduplicates that pair and the
+        // second budget slot goes to the next catalog candidate.
+        assert_eq!(
+            calls.borrow().as_slice(),
+            &[
+                ("admin".into(), String::new()),
+                ("maintainer".into(), "admin".into())
+            ]
+        );
+        assert_eq!(report.attempts, 2);
         let mut config = config;
         config.factory_defaults = false;
         let report = audit_service_with(
@@ -936,6 +1004,47 @@ mod tests {
             &|_, _| Ok(true),
         );
         assert!(report.matches[0].factory_profile.is_none());
+    }
+
+    #[test]
+    fn imported_manufacturer_defaults_keep_provenance_and_require_the_opt_in() {
+        let mut service = fixture_service("HTTPS", 443);
+        service.fingerprint.product = Some("iDRAC".into());
+        service.fingerprint.vendor = Some("Dell".into());
+        let config = AuditConfig {
+            enabled: true,
+            safety_profile: "custom".into(),
+            max_attempts: 1,
+            delay_ms: 250,
+            ..Default::default()
+        };
+        let report = audit_service_with(
+            "127.0.0.1",
+            &service,
+            &config,
+            &BTreeMap::new(),
+            &|| true,
+            &|_, _| {},
+            &|request, _| {
+                assert_eq!(request["username"], "root");
+                assert_eq!(request["password"], "calvin");
+                Ok(true)
+            },
+        );
+        assert_eq!(report.attempts, 1);
+        assert_eq!(report.matches.len(), 1);
+        let profile = report.matches[0].factory_profile.as_deref().unwrap();
+        assert!(profile.starts_with("default:"), "{profile}");
+        assert!(validate_report(&report).is_ok());
+        assert_eq!(
+            matched_password(&config, &report.matches[0], &BTreeMap::new()).as_deref(),
+            Some("calvin")
+        );
+        let disabled = AuditConfig {
+            factory_defaults: false,
+            ..config
+        };
+        assert!(matched_password(&disabled, &report.matches[0], &BTreeMap::new()).is_none());
     }
 
     #[test]

@@ -169,10 +169,18 @@ pub fn host_hints(services: &[Service]) -> Vec<Technology> {
             }
         }
     }
+    for hint in crate::manufacturer_defaults::host_hints(services) {
+        if !hints
+            .iter()
+            .any(|existing: &Technology| existing.name == hint.name)
+        {
+            hints.push(hint);
+        }
+    }
     hints
 }
 pub fn catalog() -> Value {
-    json!({"profiles":PROFILES.iter().map(|p|json!({"id":p.id,"product":p.product,"aliases":p.aliases,"protocols":p.protocols,"path":p.path,"reference":p.source,"condition":p.condition,"candidate_count":p.pairs.len()})).collect::<Vec<_>>(),"passwords_included":false})
+    json!({"profiles":PROFILES.iter().map(|p|json!({"id":p.id,"product":p.product,"aliases":p.aliases,"protocols":p.protocols,"path":p.path,"reference":p.source,"condition":p.condition,"candidate_count":p.pairs.len()})).collect::<Vec<_>>(),"manufacturer_defaults":crate::manufacturer_defaults::catalog(),"passwords_included":false})
 }
 #[cfg(test)]
 mod tests {

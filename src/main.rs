@@ -43,6 +43,7 @@ mod integrations;
 mod inventory;
 mod kerberos;
 mod kerberos_ccache;
+mod manufacturer_defaults;
 mod model;
 mod native_acarsd;
 mod native_address;
