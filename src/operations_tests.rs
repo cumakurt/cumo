@@ -684,3 +684,57 @@ fn backup_preview_rejects_safe_task_with_a_missing_profile_index() {
             .contains("profile index")
     );
 }
+
+#[test]
+fn legacy_case_records_load_as_workspace_scan_cases() {
+    let legacy = json!({
+        "key": "a".repeat(64),
+        "task_id": "task-1",
+        "finding_id": "finding-1",
+        "host": "192.0.2.10",
+        "port": 23,
+        "title": "Telnet exposed",
+        "severity": "medium",
+        "evidence_class": "exposure_observation",
+        "confidence": "observed",
+        "state": "open"
+    });
+    let case: Case = serde_json::from_value(legacy).expect("legacy case");
+    assert_eq!(case.source, "task");
+    assert!(case.smb_scan_id.is_none());
+    assert!(case.smb_finding_key.is_none());
+    assert!(!case.smb_source_removed);
+    let encoded = serde_json::to_value(&case).unwrap();
+    assert_eq!(encoded["source"], "task");
+    assert!(encoded.get("smb_scan_id").is_none());
+    assert!(encoded.get("smb_finding_key").is_none());
+    assert!(encoded.get("smb_source_removed").is_none());
+}
+
+#[test]
+fn smb_cases_require_a_known_source_and_stable_finding_identity() {
+    let key = "b".repeat(64);
+    let mut operations = Operations::default();
+    operations.cases.insert(
+        key.clone(),
+        Case {
+            key: key.clone(),
+            source: "smb".into(),
+            host: "192.0.2.10".into(),
+            state: "open".into(),
+            ..Default::default()
+        },
+    );
+    assert!(
+        validate(&operations).is_err(),
+        "an SMB case must keep the identity that survives scan deletion"
+    );
+    operations.cases.get_mut(&key).unwrap().smb_finding_key =
+        Some("smb-file\n192.0.2.10\npublic\nusers\\a\\.aws\\credentials".into());
+    validate(&operations).expect("bounded SMB case");
+    operations.cases.get_mut(&key).unwrap().source = "other".into();
+    assert!(
+        validate(&operations).is_err(),
+        "unknown sources are invalid"
+    );
+}

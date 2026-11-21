@@ -34,6 +34,9 @@ const MAX_DEPTH: u8 = 8;
 const MAX_DIRECTORY_PAGES: usize = 64;
 const MAX_ENTRIES_PER_SHARE: usize = 5000;
 const MAX_FINDINGS_PER_SCAN: usize = 2000;
+const MAX_CASES_REQUEST_BYTES: usize = 1024 * 1024;
+const MAX_SMB_FINDING_KEY_BYTES: usize = 4096;
+const MAX_CASE_TITLE_CHARS: usize = 500;
 const MAX_DOWNLOAD_FILE_BYTES: u64 = 32 * 1024 * 1024;
 const MAX_DOWNLOAD_TOTAL_BYTES: u64 = 512 * 1024 * 1024;
 const CONTENT_PREFIX_BYTES: usize = 64 * 1024;
@@ -2313,6 +2316,9 @@ fn delete(store: &SharedStore, body: &[u8]) -> Result<Value, String> {
         return Err("Invalid SMB scan directory".into());
     }
     fs::remove_dir_all(&directory).map_err(|_| "SMB scan could not be deleted".to_string())?;
+    mark_cases_removed(store, &[id]).map_err(|error| {
+        format!("SMB scan was deleted but work-item references could not be updated: {error}")
+    })?;
     Ok(json!({ "deleted": true }))
 }
 
@@ -2398,6 +2404,12 @@ fn prune(store: &SharedStore, body: &[u8]) -> Result<Value, String> {
             fs::remove_dir_all(&directory)
                 .map_err(|_| "SMB scan could not be removed".to_string())?;
         }
+    }
+    if !request.dry_run {
+        let removed_ids = removed.iter().map(String::as_str).collect::<Vec<_>>();
+        mark_cases_removed(store, &removed_ids).map_err(|error| {
+            format!("SMB scans were deleted but work-item references could not be updated: {error}")
+        })?;
     }
     Ok(json!({
         "removed": removed,
@@ -2668,6 +2680,374 @@ fn categories() -> Value {
     })
 }
 
+/// Selections accepted by `POST /api/smb-scan/cases`. Both lists are optional so
+/// the client can send only the findings the operator selected.
+#[derive(Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+struct CasesRequest {
+    id: String,
+    files: Vec<FileSelection>,
+    access: Vec<AccessSelection>,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+struct FileSelection {
+    host: String,
+    share: String,
+    path: String,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+struct AccessSelection {
+    host: String,
+    share: String,
+    rule: String,
+}
+
+/// One matched finding ready to become a persistent work item.
+struct CaseSeed {
+    key: String,
+    finding_key: String,
+    host: String,
+    title: String,
+    severity: String,
+    evidence_class: String,
+}
+
+fn normalized(value: &str) -> String {
+    value.to_ascii_lowercase()
+}
+
+fn clipped(text: &str) -> String {
+    text.chars().take(MAX_CASE_TITLE_CHARS).collect()
+}
+
+/// Stable identity for a file finding. Internal finding ids and scan ids are
+/// excluded on purpose, so a re-scan or a differently named scan resolves to
+/// the same work item. Components are lower-cased because SMB paths are
+/// case-insensitive, matching the report comparison rules.
+fn file_case_identity(host: &str, share: &str, path: &str) -> String {
+    format!(
+        "smb-file\n{}\n{}\n{}",
+        normalized(host),
+        normalized(share),
+        normalized(path)
+    )
+}
+
+fn access_case_identity(host: &str, share: &str, rule: &str) -> String {
+    format!(
+        "smb-access\n{}\n{}\n{}",
+        normalized(host),
+        normalized(share),
+        normalized(rule)
+    )
+}
+
+impl CaseSeed {
+    fn from_file(host: &str, share: &str, finding: &Finding) -> Option<Self> {
+        let identity = file_case_identity(host, share, &finding.path);
+        if identity.len() > MAX_SMB_FINDING_KEY_BYTES {
+            return None;
+        }
+        Some(Self {
+            key: crate::operations::hash(identity.as_bytes()),
+            finding_key: identity,
+            host: host.to_string(),
+            title: clipped(&format!(
+                "SMB sensitive file · {host}\\{share}\\{}",
+                finding.path
+            )),
+            severity: finding.severity.clone(),
+            evidence_class: format!("smb_file:{}", finding.category),
+        })
+    }
+
+    fn from_access(
+        host: &str,
+        share: &str,
+        finding: &crate::smb_share_access::AccessFinding,
+    ) -> Option<Self> {
+        let identity = access_case_identity(host, share, &finding.id);
+        if identity.len() > MAX_SMB_FINDING_KEY_BYTES {
+            return None;
+        }
+        Some(Self {
+            key: crate::operations::hash(identity.as_bytes()),
+            finding_key: identity,
+            host: host.to_string(),
+            title: clipped(&format!(
+                "SMB share access · {host}\\{share} · {}",
+                finding.title
+            )),
+            severity: finding.severity.clone(),
+            evidence_class: format!("smb_access:{}", finding.id),
+        })
+    }
+}
+
+fn find_file<'a>(
+    scan: &'a Scan,
+    selection: &FileSelection,
+) -> Option<(&'a str, &'a str, &'a Finding)> {
+    for host in &scan.hosts {
+        if !host.host.eq_ignore_ascii_case(&selection.host) {
+            continue;
+        }
+        for share in &host.shares {
+            if !share.name.eq_ignore_ascii_case(&selection.share) {
+                continue;
+            }
+            for finding in &share.findings {
+                if finding.path.eq_ignore_ascii_case(&selection.path) {
+                    return Some((&host.host, &share.name, finding));
+                }
+            }
+        }
+    }
+    None
+}
+
+fn find_access<'a>(
+    scan: &'a Scan,
+    selection: &AccessSelection,
+) -> Option<(&'a str, &'a str, &'a crate::smb_share_access::AccessFinding)> {
+    for host in &scan.hosts {
+        if !host.host.eq_ignore_ascii_case(&selection.host) {
+            continue;
+        }
+        for share in &host.shares {
+            if !share.name.eq_ignore_ascii_case(&selection.share) {
+                continue;
+            }
+            for finding in &share.access_findings {
+                if finding.id == selection.rule {
+                    return Some((&host.host, &share.name, finding));
+                }
+            }
+        }
+    }
+    None
+}
+
+/// Open or refresh work items for selected findings of one stored scan. The SMB
+/// record stays standalone: only case records are created, never tasks, assets
+/// or findings. Re-opening the same finding is idempotent because the key is
+/// derived from host/share/path or host/share/rule, not from scan or finding
+/// ids.
+fn open_cases(store: &SharedStore, body: &[u8]) -> Result<Value, String> {
+    if body.len() > MAX_CASES_REQUEST_BYTES {
+        return Err("SMB case request exceeds 1 MiB".into());
+    }
+    let request = decode::<CasesRequest>(body)?;
+    if !valid_identifier(&request.id) {
+        return Err("Invalid SMB scan identifier".into());
+    }
+    if request.files.len() > MAX_FINDINGS_PER_SCAN || request.access.len() > MAX_FINDINGS_PER_SCAN {
+        return Err("Too many selected SMB findings".into());
+    }
+    if request.files.is_empty() && request.access.is_empty() {
+        return Err("Select at least one SMB finding".into());
+    }
+    let root = scan_root(store)?;
+    let scan = load(&root, &request.id)?;
+    let observation = scan.finished_at.unwrap_or(scan.created_at);
+    let mut seeds = BTreeMap::<String, CaseSeed>::new();
+    let mut skipped = 0usize;
+    for selection in &request.files {
+        match find_file(&scan, selection)
+            .and_then(|(host, share, finding)| CaseSeed::from_file(host, share, finding))
+        {
+            Some(seed) => {
+                seeds.entry(seed.key.clone()).or_insert(seed);
+            }
+            None => skipped += 1,
+        }
+    }
+    for selection in &request.access {
+        match find_access(&scan, selection)
+            .and_then(|(host, share, finding)| CaseSeed::from_access(host, share, finding))
+        {
+            Some(seed) => {
+                seeds.entry(seed.key.clone()).or_insert(seed);
+            }
+            None => skipped += 1,
+        }
+    }
+    if seeds.is_empty() {
+        return Err(format!(
+            "None of the selected findings belongs to SMB scan {}",
+            scan.id
+        ));
+    }
+    let scan_id = scan.id.clone();
+    let mut db = store.lock().map_err(|_| "Workspace lock failed")?;
+    let (created, updated) = db.change(|db| {
+        let time = now();
+        let mut created = 0usize;
+        let mut updated = 0usize;
+        for seed in seeds.values() {
+            if let Some(case) = db.workspace.operations.cases.get_mut(&seed.key) {
+                let relinked = case.smb_scan_id.as_deref() != Some(scan_id.as_str());
+                case.source = "smb".into();
+                case.host = seed.host.clone();
+                case.port = SMB_PORT;
+                case.title = seed.title.clone();
+                case.severity = seed.severity.clone();
+                case.evidence_class = seed.evidence_class.clone();
+                case.confidence = "observed".into();
+                case.last_seen = case.last_seen.max(observation);
+                case.smb_scan_id = Some(scan_id.clone());
+                case.smb_finding_key = Some(seed.finding_key.clone());
+                case.smb_source_removed = false;
+                if relinked {
+                    crate::operations::event(
+                        &mut case.history,
+                        "source_updated",
+                        &format!("Linked to SMB scan {scan_id}"),
+                        time,
+                    );
+                }
+                updated += 1;
+            } else {
+                if db.workspace.operations.cases.len() >= 30000 {
+                    return Err("Work queue limit (30000) reached; additional SMB findings remain available in the scan report".into());
+                }
+                let mut case = crate::operations::Case {
+                    key: seed.key.clone(),
+                    source: "smb".into(),
+                    smb_scan_id: Some(scan_id.clone()),
+                    smb_finding_key: Some(seed.finding_key.clone()),
+                    host: seed.host.clone(),
+                    port: SMB_PORT,
+                    title: seed.title.clone(),
+                    severity: seed.severity.clone(),
+                    evidence_class: seed.evidence_class.clone(),
+                    confidence: "observed".into(),
+                    first_seen: observation,
+                    last_seen: observation,
+                    state: "open".into(),
+                    ..Default::default()
+                };
+                crate::operations::event(
+                    &mut case.history,
+                    "observed",
+                    &format!("Opened from SMB scan {scan_id}"),
+                    time,
+                );
+                db.workspace.operations.cases.insert(seed.key.clone(), case);
+                created += 1;
+            }
+        }
+        crate::operations::validate(&db.workspace.operations)?;
+        Ok((created, updated))
+    })?;
+    Ok(json!({
+        "scan_id": scan_id,
+        "created": created,
+        "updated": updated,
+        "skipped": skipped,
+        "cases": seeds.keys().cloned().collect::<Vec<_>>(),
+    }))
+}
+
+fn optional_query_identifier(path: &str) -> Result<Option<String>, String> {
+    let Some((_, query)) = path.split_once('?') else {
+        return Ok(None);
+    };
+    let Some(value) = query.split('&').find_map(|part| {
+        let (key, value) = part.split_once('=')?;
+        (key == "id").then(|| value.to_string())
+    }) else {
+        return Ok(None);
+    };
+    if value.is_empty() {
+        return Ok(None);
+    }
+    if !valid_identifier(&value) {
+        return Err("Invalid SMB scan identifier".into());
+    }
+    Ok(Some(value))
+}
+
+/// Status of the work items opened from SMB scans. `id` narrows the result to
+/// one scan, including cases whose scan was deleted: the reference stays and is
+/// flagged as removed.
+fn cases_index(store: &SharedStore, path: &str) -> Result<Value, String> {
+    let requested = optional_query_identifier(path)?;
+    let db = store.lock().map_err(|_| "Workspace lock failed")?;
+    let time = now();
+    let scan_exists = |id: &str| {
+        db.data_directory()
+            .join("smb-scans")
+            .join(id)
+            .join("scan.json")
+            .is_file()
+    };
+    let mut rows = db
+        .workspace
+        .operations
+        .cases
+        .values()
+        .filter(|case| case.source == "smb")
+        .filter(|case| {
+            requested
+                .as_deref()
+                .is_none_or(|id| case.smb_scan_id.as_deref() == Some(id))
+        })
+        .map(|case| {
+            let removed = case.smb_source_removed
+                || case
+                    .smb_scan_id
+                    .as_deref()
+                    .is_some_and(|id| !scan_exists(id));
+            let mut value = crate::operations::case_view(&db.workspace, case, time);
+            value["smb_source_removed"] = json!(removed);
+            value
+        })
+        .collect::<Vec<_>>();
+    rows.sort_by(|a, b| {
+        b["priority"]["active"]
+            .as_bool()
+            .cmp(&a["priority"]["active"].as_bool())
+            .then_with(|| {
+                b["priority"]["score"]
+                    .as_u64()
+                    .cmp(&a["priority"]["score"].as_u64())
+            })
+    });
+    Ok(json!({"scan_id": requested, "cases": rows, "now": time}))
+}
+
+/// Flag the cases of deleted scans without removing them. Failure is reported
+/// because the record is already gone; the operator must know the references
+/// may still point at a missing scan.
+fn mark_cases_removed(store: &SharedStore, scan_ids: &[&str]) -> Result<(), String> {
+    if scan_ids.is_empty() {
+        return Ok(());
+    }
+    let mut db = store.lock().map_err(|_| "Workspace lock failed")?;
+    let referenced = scan_ids.iter().any(|scan_id| {
+        db.workspace.operations.cases.values().any(|case| {
+            case.source == "smb"
+                && case.smb_scan_id.as_deref() == Some(*scan_id)
+                && !case.smb_source_removed
+        })
+    });
+    if !referenced {
+        return Ok(());
+    }
+    db.change(|db| {
+        let time = now();
+        for scan_id in scan_ids {
+            crate::operations::smb_source_removed(&mut db.workspace.operations, scan_id, time);
+        }
+        Ok(())
+    })
+}
+
 pub(crate) fn dispatch(
     store: &SharedStore,
     method: &str,
@@ -2677,9 +3057,15 @@ pub(crate) fn dispatch(
     match (method, path) {
         ("GET", "/api/smb-scan/scans") => list_scans(store),
         ("GET", "/api/smb-scan/categories") => Ok(categories()),
+        ("GET", value)
+            if value == "/api/smb-scan/cases" || value.starts_with("/api/smb-scan/cases?") =>
+        {
+            cases_index(store, value)
+        }
         ("GET", value) if value.starts_with("/api/smb-scan/scan?") => scan_value(store, value),
         ("POST", "/api/smb-scan/start") => start(store, body),
         ("POST", "/api/smb-scan/query") => query(store, body),
+        ("POST", "/api/smb-scan/cases") => open_cases(store, body),
         ("POST", "/api/smb-scan/cancel") => cancel(body),
         ("POST", "/api/smb-scan/delete") => delete(store, body),
         ("POST", "/api/smb-scan/prune") => prune(store, body),
@@ -3746,5 +4132,259 @@ aws_secret_access_key = fixture
         assert!(!encoded.contains(config["password"].as_str().unwrap()));
         std::fs::remove_dir_all(&directory).ok();
         drop(running);
+    }
+
+    fn case_plan(name: &str) -> Plan {
+        Plan {
+            name: name.into(),
+            targets: Vec::new(),
+            auth: "guest".into(),
+            username: "guest".into(),
+            domain: "WORKGROUP".into(),
+            secret: Secret::Password(String::new()),
+            download: false,
+            max_depth: 2,
+            include_admin_shares: false,
+            shares: Vec::new(),
+            max_file_bytes: DEFAULT_MAX_FILE_BYTES,
+            max_total_bytes: DEFAULT_MAX_TOTAL_BYTES,
+            categories: known_categories()
+                .iter()
+                .map(|v| (*v).to_string())
+                .collect(),
+            custom_keywords: Vec::new(),
+            custom_extensions: Vec::new(),
+            custom_content: false,
+            review_acl: true,
+            exclude_keywords: Vec::new(),
+            exclude_extensions: Vec::new(),
+            min_severity: 0,
+            download_policy: "none",
+        }
+    }
+
+    fn case_store(label: &str) -> (SharedStore, PathBuf) {
+        let root = std::env::temp_dir().join(format!("cumo-smb-cases-{label}-{}", sequence()));
+        ensure_directory(&root).unwrap();
+        let store: SharedStore = Arc::new(Mutex::new(
+            crate::store::Store::open(&root).expect("standalone store"),
+        ));
+        (store, root)
+    }
+
+    fn save_case_scan(store: &SharedStore, id: &str, host: &str, path: &str) {
+        let root = scan_root(store).unwrap();
+        let directory = root.join(id);
+        ensure_directory(&directory).unwrap();
+        let mut scan = Scan::new(id, &case_plan("workflow"));
+        scan.status = "completed".into();
+        scan.created_at = 1_700_000_000;
+        scan.finished_at = Some(1_700_000_100);
+        scan.hosts.push(HostResult {
+            host: host.into(),
+            status: "completed".into(),
+            error: None,
+            dialect: "2.1".into(),
+            shares: vec![ShareResult {
+                name: "Public".into(),
+                status: "completed".into(),
+                error: None,
+                share_type: "disk".into(),
+                share_flags: 0,
+                capabilities: 0,
+                maximal_access: 0,
+                readable: true,
+                writable: true,
+                rights: vec!["read".into()],
+                acl_status: "observed".into(),
+                aces: Vec::new(),
+                access_findings: vec![crate::smb_share_access::AccessFinding {
+                    id: "smb-acl-world-writable".into(),
+                    severity: "critical".into(),
+                    title: "Share grants write access to Everyone".into(),
+                    evidence: "DACL allows Everyone mask 0x00000002 (write).".into(),
+                }],
+                directories: 1,
+                files: 1,
+                truncated: false,
+                findings: vec![Finding {
+                    id: 7,
+                    host: host.into(),
+                    share: "Public".into(),
+                    path: path.into(),
+                    name: "credentials".into(),
+                    size: 12,
+                    modified: None,
+                    severity: "critical".into(),
+                    category: "cloud_credentials".into(),
+                    markers: Vec::new(),
+                    download: None,
+                }],
+            }],
+        });
+        scan.recompute();
+        save(&directory, &scan).unwrap();
+    }
+
+    #[test]
+    fn selected_smb_findings_map_to_one_case_across_scan_ids() {
+        let (store, root) = case_store("idempotent");
+        let first_scan = "smb-first";
+        save_case_scan(
+            &store,
+            first_scan,
+            "192.0.2.10",
+            "Users\\A\\.aws\\credentials",
+        );
+        let first = open_cases(
+            &store,
+            br#"{
+                "id":"smb-first",
+                "files":[{"host":"192.0.2.10","share":"Public","path":"Users\\A\\.aws\\credentials"}],
+                "access":[{"host":"192.0.2.10","share":"Public","rule":"smb-acl-world-writable"}]
+            }"#,
+        )
+        .unwrap();
+        assert_eq!(
+            (first["created"].as_u64(), first["updated"].as_u64()),
+            (Some(2), Some(0))
+        );
+        assert_eq!(first["skipped"], 0);
+        {
+            let db = store.lock().unwrap();
+            let cases = &db.workspace.operations.cases;
+            assert_eq!(cases.len(), 2);
+            for case in cases.values() {
+                assert_eq!(case.source, "smb");
+                assert_eq!(case.port, SMB_PORT);
+                assert_eq!(case.state, "open");
+                assert_eq!(case.smb_scan_id.as_deref(), Some(first_scan));
+                assert!(case.smb_finding_key.is_some());
+                assert!(!case.smb_source_removed);
+                assert!(case.history.iter().any(|event| event.action == "observed"));
+            }
+            assert!(
+                db.workspace.tasks.is_empty(),
+                "the bridge must not create tasks"
+            );
+            assert!(
+                db.workspace.operations.assets.is_empty(),
+                "the bridge must not create assets"
+            );
+        }
+
+        // A different scan id and different letter case must resolve to the same
+        // two cases instead of producing duplicates.
+        save_case_scan(
+            &store,
+            "smb-second",
+            "192.0.2.10",
+            "users\\a\\.AWS\\credentials",
+        );
+        let again = open_cases(
+            &store,
+            br#"{
+                "id":"smb-second",
+                "files":[{"host":"192.0.2.10","share":"public","path":"users\\a\\.AWS\\credentials"}],
+                "access":[{"host":"192.0.2.10","share":"PUBLIC","rule":"smb-acl-world-writable"}]
+            }"#,
+        )
+        .unwrap();
+        assert_eq!(
+            (again["created"].as_u64(), again["updated"].as_u64()),
+            (Some(0), Some(2))
+        );
+        let db = store.lock().unwrap();
+        assert_eq!(db.workspace.operations.cases.len(), 2);
+        assert!(
+            db.workspace
+                .operations
+                .cases
+                .values()
+                .all(|case| case.smb_scan_id.as_deref() == Some("smb-second"))
+        );
+        drop(db);
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn deleting_a_scan_keeps_cases_and_marks_the_source_removed() {
+        let (store, root) = case_store("removed");
+        save_case_scan(
+            &store,
+            "smb-remove",
+            "192.0.2.10",
+            "Users\\A\\.aws\\credentials",
+        );
+        let opened = open_cases(
+            &store,
+            br#"{
+                "id":"smb-remove",
+                "files":[{"host":"192.0.2.10","share":"Public","path":"Users\\A\\.aws\\credentials"}]
+            }"#,
+        )
+        .unwrap();
+        assert_eq!(opened["created"], 1);
+
+        delete(&store, br#"{"id":"smb-remove"}"#).unwrap();
+        let db = store.lock().unwrap();
+        assert_eq!(db.workspace.operations.cases.len(), 1);
+        let case = db.workspace.operations.cases.values().next().unwrap();
+        assert!(case.smb_source_removed);
+        assert_eq!(case.smb_scan_id.as_deref(), Some("smb-remove"));
+        assert!(case.smb_finding_key.is_some());
+        assert!(
+            case.history
+                .iter()
+                .any(|event| event.action == "source_removed")
+        );
+        drop(db);
+
+        let status = dispatch(&store, "GET", "/api/smb-scan/cases?id=smb-remove", b"").unwrap();
+        assert_eq!(status["cases"].as_array().unwrap().len(), 1);
+        assert_eq!(status["cases"][0]["smb_source_removed"], true);
+        assert_eq!(status["cases"][0]["source"], "smb");
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn case_selection_rejects_unknown_scans_and_skips_unknown_findings() {
+        let (store, root) = case_store("selection");
+        save_case_scan(
+            &store,
+            "smb-select",
+            "192.0.2.10",
+            "Users\\A\\.aws\\credentials",
+        );
+        let partial = open_cases(
+            &store,
+            br#"{
+                "id":"smb-select",
+                "files":[
+                    {"host":"192.0.2.10","share":"Public","path":"Users\\A\\.aws\\credentials"},
+                    {"host":"192.0.2.10","share":"Public","path":"missing.txt"}
+                ]
+            }"#,
+        )
+        .unwrap();
+        assert_eq!(partial["created"], 1);
+        assert_eq!(partial["skipped"], 1);
+        assert!(
+            open_cases(
+                &store,
+                br#"{"id":"smb-select","files":[{"host":"192.0.2.10","share":"Public","path":"missing.txt"}]}"#,
+            )
+            .is_err(),
+            "a request that matches nothing must fail instead of silently doing nothing"
+        );
+        assert!(
+        open_cases(
+            &store,
+            br#"{"id":"smb-missing","files":[{"host":"192.0.2.10","share":"Public","path":"x"}]}"#,
+        )
+        .is_err(),
+        "an unknown scan is rejected"
+    );
+        std::fs::remove_dir_all(&root).ok();
     }
 }

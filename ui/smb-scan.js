@@ -20,6 +20,10 @@ let smbScanFilters = { text: '', host: '', share: '', severity: '', category: ''
 let smbScanCategories = null;
 let smbScanCategorySelection = null;
 let smbScanCategoryError = '';
+// Findings the operator checked for the Operations work queue. Keyed by the
+// stable identity the bridge uses, so polling or paging never loses a choice.
+let smbScanCaseSelection = new Map();
+let smbScanCaseScanId = '';
 
 function smbScanText(en, tr) {
   return state.settings.language === 'tr' ? tr : en;
@@ -148,6 +152,78 @@ function smbScanBytes(value) {
 
 function smbScanActive(list) {
   return (list || []).some(scan => ['queued', 'running', 'cancelling'].includes(scan.status));
+}
+
+/// One key per stable finding identity. The backend lower-cases the same
+/// components, so the checkbox state survives a host, share or path typed with
+/// different letter case in a later scan.
+function smbScanCaseKey(record) {
+  return [record.kind, record.host, record.share, record.path || record.rule]
+    .map(value => String(value || '').toLowerCase())
+    .join('\n');
+}
+
+function smbScanCaseBox(record, label) {
+  const selected = smbScanCaseSelection.has(smbScanCaseKey(record));
+  return `<input type="checkbox" data-smb-case="${attr(JSON.stringify(record))}" ${selected ? 'checked' : ''} aria-label="${attr(label)}">`;
+}
+
+function smbScanCaseBar() {
+  const count = smbScanCaseSelection.size;
+  return `<div class="actions space-top">${button(
+    'smb-scan-cases',
+    smbScanText('Send selected findings to workflow', 'Seçili bulguları iş akışına aktar'),
+    'tasks',
+    false,
+    count ? '' : 'disabled'
+  )}<span class="muted" id="smb-case-count" role="status">${esc(count)} ${smbScanText('selected', 'seçili')}</span></div>`;
+}
+
+function smbScanSyncCaseSelection(input) {
+  let record = null;
+  try {
+    record = JSON.parse(input.dataset.smbCase || 'null');
+  } catch {
+    return;
+  }
+  if (!record) return;
+  const key = smbScanCaseKey(record);
+  if (input.checked) smbScanCaseSelection.set(key, record);
+  else smbScanCaseSelection.delete(key);
+  const count = document.getElementById('smb-case-count');
+  if (count) count.textContent = `${smbScanCaseSelection.size} ${smbScanText('selected', 'seçili')}`;
+  const action = document.querySelector('[data-action="smb-scan-cases"]');
+  if (action) action.disabled = !smbScanCaseSelection.size;
+}
+
+/// Open or refresh Operations cases for the checked findings. The SMB record
+/// stays standalone; the bridge creates no task, asset or finding.
+async function smbScanOpenCases(element) {
+  if (!smbScanSelected || !smbScanCaseSelection.size) return;
+  const records = Array.from(smbScanCaseSelection.values());
+  const workspace = currentWorkspaceId();
+  element.disabled = true;
+  try {
+    const result = await api('/api/smb-scan/cases', {
+      id: smbScanSelected,
+      files: records.filter(record => record.kind === 'file').map(record => ({ host: record.host, share: record.share, path: record.path })),
+      access: records.filter(record => record.kind === 'access').map(record => ({ host: record.host, share: record.share, rule: record.rule })),
+    });
+    if (workspace !== currentWorkspaceId()) return;
+    smbScanCaseSelection.clear();
+    toast(
+      smbScanText(
+        `Workflow: ${result.created} new case(s), ${result.updated} already existed${result.skipped ? `, ${result.skipped} skipped` : ''}`,
+        `İş akışı: ${result.created} yeni vaka, ${result.updated} zaten vardı${result.skipped ? `, ${result.skipped} atlandı` : ''}`
+      )
+    );
+    await smbScanRefresh(true);
+    smbScanRender(true);
+  } catch (error) {
+    toast(error.message);
+  } finally {
+    if (element.isConnected) element.disabled = !smbScanCaseSelection.size;
+  }
 }
 
 function smbScanSchedule() {
@@ -415,6 +491,10 @@ function smbScanRuns() {
 }
 
 function smbScanResults() {
+  if (smbScanCaseScanId !== smbScanSelected) {
+    smbScanCaseSelection.clear();
+    smbScanCaseScanId = smbScanSelected;
+  }
   if (!smbScanSelected) return '';
   const scan = smbScanDetail && smbScanDetail.id === smbScanSelected ? smbScanDetail : null;
   const query = smbScanQuery && smbScanQuery.scan && smbScanQuery.scan.id === smbScanSelected ? smbScanQuery : null;
@@ -448,6 +528,7 @@ function smbScanResults() {
     <p class="muted">${smbScanText('Download policy', 'İndirme politikası')}: ${esc(scan.download_policy || 'all')}${scan.min_severity ? ' · ' + smbScanText('minimum severity', 'en düşük önem') + ': ' + esc(scan.min_severity) : ''}${(scan.exclude_keywords || []).length || (scan.exclude_extensions || []).length ? ' · ' + smbScanText('excluded', 'hariç') + ': ' + esc([...(scan.exclude_keywords || []), ...(scan.exclude_extensions || []).map(value => '*.' + value)].join(', ')) : ''}</p>
     ${totals.truncated ? `<p class="notice"><span>${smbScanText('One or more shares exceeded the entry or finding limit. The report is bounded and may be incomplete.', 'Bir veya daha fazla paylaşım giriş veya bulgu sınırını aştı. Rapor sınırlıdır ve eksik olabilir.')}</span></p>` : ''}
     <div class="stats">${stats}</div>
+    ${smbScanCaseBar()}
     ${smbScanFilterForm()}
     ${query ? smbScanFindings(query) : ''}
     ${smbScanHosts(scan)}
@@ -483,6 +564,7 @@ function smbScanFindings(query) {
     return `<div class="space-top"><p>${summary}</p><p class="muted">${smbScanText('No findings match these filters.', 'Bu filtrelerle eşleşen bulgu yok.')}</p></div>`;
   }
   const rows = findings.map(finding => `<tr>
+   <td>${smbScanCaseBox({ kind: 'file', host: finding.host, share: finding.share, path: finding.path }, smbScanText('Select finding', 'Bulguyu seç') + ' · ' + finding.path)}</td>
    <td>${badge(finding.severity)}</td>
    <td class="mono">${esc(finding.host)}<br><span class="muted">${esc(finding.share)}</span></td>
    <td class="mono">${esc(finding.path)}</td>
@@ -503,6 +585,7 @@ function smbScanFindings(query) {
   }).join('');
   return `<div class="space-top"><div class="actions">${summary}<span class="muted">${esc(total)} ${smbScanText('matching findings', 'eşleşen bulgu')}</span></div>${groups}
    ${table([
+     smbScanText('Select', 'Seç'),
      smbScanText('Severity', 'Önem'),
      smbScanText('Host / share', 'Sunucu / paylaşım'),
      smbScanText('Path', 'Yol'),
@@ -523,8 +606,8 @@ function smbScanHosts(scan) {
     ${host.error ? `<p class="muted">${esc(host.error)}</p>` : ''}
     ${(host.shares || []).map(share => `<details class="space-top" data-view-key="${attr(JSON.stringify(['smb-share', scan.id, host.host, share.name]))}"><summary class="mono">${esc(share.name)} · ${esc(share.files)} ${smbScanText('files', 'dosya')} · ${esc(share.findings.length)} ${smbScanText('findings', 'bulgu')}${(share.access_findings || []).length ? ' · ' + esc(share.access_findings.length) + ' ' + smbScanText('access', 'erişim') : ''}${share.truncated ? ' · ' + smbScanText('limited', 'sınırlı') : ''}</summary>
      <p class="muted">${esc(smbScanStatus(share.status))}${share.share_type ? ' · ' + esc(share.share_type) : ''}${share.status === 'completed' ? ' · ' + (share.readable ? smbScanText('read access', 'okuma erişimi') : smbScanText('no read access advertised', 'okuma erişimi bildirilmedi')) + (share.writable ? ' · ' + smbScanText('write access advertised', 'yazma erişimi bildirildi') : '') : ''}${share.error ? ' · ' + esc(share.error) : ''}</p>
-     ${smbScanShareAccess(share)}
-     ${share.findings.slice(0, 100).map(finding => `<div class="status-line"><span class="badge ${attr(finding.severity)}">${esc(finding.severity)}</span> <span class="mono">${esc(finding.path)}</span> · ${esc(smbScanBytes(finding.size))} · ${esc(smbScanCategoryLabel(finding.category))}</div>`).join('')}
+     ${smbScanShareAccess(share, host.host)}
+     ${share.findings.slice(0, 100).map(finding => `<div class="status-line">${smbScanCaseBox({ kind: 'file', host: finding.host, share: finding.share, path: finding.path }, smbScanText('Select finding', 'Bulguyu seç') + ' · ' + finding.path)}<span class="badge ${attr(finding.severity)}">${esc(finding.severity)}</span> <span class="mono">${esc(finding.path)}</span> · ${esc(smbScanBytes(finding.size))} · ${esc(smbScanCategoryLabel(finding.category))}</div>`).join('')}
      ${share.findings.length > 100 ? `<p class="muted">${smbScanText('Further findings are available through the filters above.', 'Diğer bulgulara yukarıdaki filtrelerden ulaşabilirsiniz.')}</p>` : ''}
     </details>`).join('')}
    </section>`).join('')}
@@ -554,13 +637,13 @@ function smbScanComparisonHtml(result) {
    ${smbScanComparisonTable(smbScanText('Resolved access findings', 'Giderilen erişim bulguları'), result.removed_access)}`;
 }
 
-function smbScanShareAccess(share) {
+function smbScanShareAccess(share, host = '') {
   const findings = share.access_findings || [];
   const rights = (share.rights || []).map(esc).join(', ') || '—';
   const aces = share.aces || [];
   return `<div class="space-top">
    <p class="muted">${smbScanText('Session rights', 'Oturum hakları')}: <span class="mono">${rights}</span> · ${esc(smbScanAclStatus(share.acl_status))}${share.maximal_access ? ' · <span class="mono">0x' + Number(share.maximal_access).toString(16) + '</span>' : ''}</p>
-   ${findings.length ? findings.map(finding => `<div class="status-line"><span class="badge ${attr(finding.severity)}">${esc(finding.severity)}</span> <strong>${esc(finding.title)}</strong> <span class="mono muted">${esc(finding.id)}</span><br><span class="muted">${esc(finding.evidence)}</span></div>`).join('') : `<p class="muted">${smbScanText('No share-permission finding for this account or DACL.', 'Bu hesap veya DACL için paylaşım izni bulgusu yok.')}</p>`}
+   ${findings.length ? findings.map(finding => `<div class="status-line">${host ? smbScanCaseBox({ kind: 'access', host, share: share.name, rule: finding.id }, smbScanText('Select finding', 'Bulguyu seç') + ' · ' + finding.title) : ''}<span class="badge ${attr(finding.severity)}">${esc(finding.severity)}</span> <strong>${esc(finding.title)}</strong> <span class="mono muted">${esc(finding.id)}</span><br><span class="muted">${esc(finding.evidence)}</span></div>`).join('') : `<p class="muted">${smbScanText('No share-permission finding for this account or DACL.', 'Bu hesap veya DACL için paylaşım izni bulgusu yok.')}</p>`}
    ${aces.length ? `<details class="space-top" data-view-key="${attr(JSON.stringify(['smb-aces', share.name]))}"><summary>${smbScanText('DACL entries', 'DACL kayıtları')} · ${aces.length}</summary>
     ${table([
       smbScanText('Principal', 'Asıl'),
@@ -882,6 +965,10 @@ function smbScanAction(element) {
     smbScanDownload(element.dataset.id, element.dataset.name);
     return true;
   }
+  if (action === 'smb-scan-cases') {
+    smbScanOpenCases(element);
+    return true;
+  }
   if (action === 'smb-scan-json') {
     const scan = smbScanDetail;
     if (scan) download('cumo-smb-scan-' + scan.id + '.json', 'application/json', JSON.stringify(scan, null, 2));
@@ -933,6 +1020,10 @@ function smbScanSyncCategories() {
 }
 
 document.addEventListener('change', event => {
+  if (event.target?.dataset?.smbCase) {
+    smbScanSyncCaseSelection(event.target);
+    return;
+  }
   if (event.target?.id === 'smb-scan-auth') {
     const form = event.target.closest('#smb-scan-form');
     if (form) smbScanToggleAuth(form);

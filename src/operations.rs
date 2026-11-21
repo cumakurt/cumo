@@ -49,6 +49,21 @@ pub struct Case {
     pub key: String,
     pub task_id: String,
     pub finding_id: String,
+    /// Where the case came from: `task` for a workspace scan finding, `smb`
+    /// for a finding bridged from the standalone SMB scanner.
+    #[serde(default = "default_case_source")]
+    pub source: String,
+    /// SMB scan record that produced the finding. Retained after a scan is
+    /// deleted so the reference can be shown as removed.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub smb_scan_id: Option<String>,
+    /// Stable SMB finding identity (`smb-file` or `smb-access` plus host,
+    /// share and path or rule). Survives scan deletion and new scan ids.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub smb_finding_key: Option<String>,
+    /// True once the referenced SMB scan record no longer exists.
+    #[serde(skip_serializing_if = "is_false")]
+    pub smb_source_removed: bool,
     pub host: String,
     pub port: u16,
     pub title: String,
@@ -84,6 +99,14 @@ pub struct CaseEvent {
 
 fn is_zero(value: &u64) -> bool {
     *value == 0
+}
+
+fn is_false(value: &bool) -> bool {
+    !*value
+}
+
+fn default_case_source() -> String {
+    "task".into()
 }
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(default)]
@@ -216,7 +239,7 @@ pub fn severity_rank(s: &str) -> u8 {
 fn bounded(text: &str, max: usize) -> bool {
     text.len() <= max && !text.contains('\0')
 }
-fn event(history: &mut Vec<CaseEvent>, action: &str, note: &str, time: u64) {
+pub(crate) fn event(history: &mut Vec<CaseEvent>, action: &str, note: &str, time: u64) {
     history.push(CaseEvent {
         timestamp: time,
         action: action.into(),
@@ -275,9 +298,15 @@ pub fn validate(o: &Operations) -> Result<(), String> {
     for (key, c) in &o.cases {
         if key != &c.key
             || key.len() != 64
+            || !["task", "smb"].contains(&c.source.as_str())
             || !bounded(&c.assignee, 200)
             || !bounded(&c.rationale, 4000)
             || !bounded(&c.ticket, 1000)
+            || c.smb_scan_id.as_deref().is_some_and(|id| !bounded(id, 128))
+            || c.smb_finding_key
+                .as_deref()
+                .is_some_and(|identity| !bounded(identity, 4096))
+            || (c.source == "smb" && c.smb_finding_key.is_none())
             || !remediation::valid_change(&c.remediation_change)
             || c.history.len() > 128
             || ![
@@ -356,6 +385,31 @@ pub fn profile_for<'a>(o: &'a Operations, host: &str) -> Option<&'a AssetProfile
     o.assets
         .iter()
         .find(|a| a.aliases.iter().any(|v| v == host))
+}
+
+/// Shared case projection for the operations snapshot and the SMB scan view.
+pub(crate) fn case_view(w: &Workspace, c: &Case, time: u64) -> Value {
+    let mut v = json!(c);
+    v["priority"] = priority(&w.operations, c);
+    v["sla"] = crate::assurance::sla_case(w, c, time);
+    v
+}
+
+/// Mark the cases opened from a deleted SMB scan. The case, its decision and
+/// its stable finding identity are preserved; only the source reference is
+/// flagged as removed.
+pub(crate) fn smb_source_removed(o: &mut Operations, scan_id: &str, time: u64) {
+    for c in o.cases.values_mut().filter(|c| {
+        c.source == "smb" && c.smb_scan_id.as_deref() == Some(scan_id) && !c.smb_source_removed
+    }) {
+        c.smb_source_removed = true;
+        event(
+            &mut c.history,
+            "source_removed",
+            "SMB scan record was deleted; the case and its finding identity are retained",
+            time,
+        );
+    }
 }
 pub fn priority(o: &Operations, c: &Case) -> Value {
     let p = profile_for(o, &c.host);
@@ -489,6 +543,7 @@ pub fn ingest(w: &mut Workspace, task: &Task, notify: bool) {
             .entry(key.clone())
             .or_insert_with(|| Case {
                 key: key.clone(),
+                source: "task".into(),
                 state: f.status.clone(),
                 first_seen: timestamp,
                 ..Default::default()
@@ -881,12 +936,7 @@ pub fn snapshot(db: &Store) -> Value {
         .operations
         .cases
         .values()
-        .map(|c| {
-            let mut v = json!(c);
-            v["priority"] = priority(&db.workspace.operations, c);
-            v["sla"] = crate::assurance::sla_case(&db.workspace, c, time);
-            v
-        })
+        .map(|c| case_view(&db.workspace, c, time))
         .collect::<Vec<_>>();
     cases.sort_by(|a, b| {
         b["priority"]["active"]

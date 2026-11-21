@@ -349,6 +349,31 @@ empty request (`0` days and `keep 0`) is rejected, so pruning can never mean
 "delete everything" by accident. Prune previews the removal list first and
 never touches a running scan.
 
+### Operations work queue
+
+Selected findings can be opened as persistent Operations cases without
+turning them into scan tasks, assets or workspace findings. Select file
+findings and/or share-permission findings in the scan view and use
+"Send selected findings to workflow".
+
+- A case identity is host + share + path for a file finding and host + share +
+  rule id for an access finding. Scan ids and internal finding ids are not part
+  of it, so a later scan that observes the same finding updates the same case
+  instead of creating a duplicate. Host, share and path are compared
+  case-insensitively, matching the report comparison rules.
+- A new case records the severity, host, port 445, evidence class, the scan id
+  and the stable finding key. Owner, due date, decision, rationale, ticket and
+  the shared change label are then managed in Operations; SLA deadlines follow
+  the severity policy.
+- Re-opening a finding from another scan refreshes the evidence fields and the
+  scan reference while keeping the operator's decision and history.
+- Deleting or pruning a scan keeps its cases. Operations marks the reference as
+  removed ("SMB source removed") and retains the stable finding key.
+- The bridge creates no task, asset or finding in the workspace assessment
+  model, and never copies file content, credentials or downloaded evidence into
+  a case. Share-permission findings with the same rule on the same share
+  resolve to one case even when several principals trigger them.
+
 ## API
 
 | Method | Path | Purpose |
@@ -365,6 +390,8 @@ never touches a running scan.
 | GET | `/api/smb-scan/report.html?id=<id>` | standalone HTML report document |
 | GET | `/api/smb-scan/report.sarif?id=<id>` | SARIF 2.1.0 document |
 | POST | `/api/smb-scan/compare` | diff two finished scans |
+| POST | `/api/smb-scan/cases` | Open selected findings as Operations cases (`id`, `files`, `access`) |
+| GET | `/api/smb-scan/cases?id=<id>` | Work items opened from one scan, with priority, SLA and source state (omit `id` for all SMB cases) |
 | GET | `/smb-files/<scan-id>/<finding-id>` | Download stored evidence |
 
 `POST` requests require the local session token and `Content-Type:
