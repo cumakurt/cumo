@@ -21,9 +21,9 @@ pub struct Smb<'a> {
 #[derive(Clone)]
 #[allow(dead_code)] // AesCmac is the SMB 3.1.1 signing algorithm; see connect.
 pub enum SigningKey {
-    /// SMB 2.x HMAC-SHA256 session key. Kerberos sessions use the GSS session
-    /// key as-is, which may be 16 or 32 bytes depending on the negotiated
-    /// enctype, so the key is not truncated to one block.
+    /// SMB 2.x HMAC-SHA256 session key. Kerberos sessions can negotiate a
+    /// 32-byte aes256 GSS key; MS-SMB2 pads or truncates every HMAC-SHA256 and
+    /// AES-128-CMAC signing key to 16 bytes, so the signer does the same.
     HmacSha256(Vec<u8>),
     AesCmac([u8; 16]),
 }
@@ -37,7 +37,11 @@ impl SigningKey {
     fn compute(self, packet: &[u8]) -> [u8; 16] {
         match self {
             Self::HmacSha256(key) => {
-                let signature = crate::digest::hmac_sha256(&key, packet);
+                let mut signing = [0u8; 16];
+                let take = key.len().min(signing.len());
+                signing[..take].copy_from_slice(&key[..take]);
+                let signature = crate::digest::hmac_sha256(&signing, packet);
+                signing.fill(0);
                 signature[..16].try_into().unwrap()
             }
             Self::AesCmac(key) => crate::digest::aes_128_cmac(&key, packet),
@@ -950,6 +954,42 @@ mod tests {
             Ok(0)
         );
         assert!(validate(&signed, 3, 0, None, None, Some(SigningKey::AesCmac(key_b))).is_err());
+    }
+
+    #[test]
+    fn signing_keys_are_truncated_or_padded_to_sixteen_bytes() {
+        let mut packet = vec![0u8; 64];
+        packet[..4].copy_from_slice(b"\xfeSMB");
+        packet[4..6].copy_from_slice(&64u16.to_le_bytes());
+        packet[12..14].copy_from_slice(&3u16.to_le_bytes());
+        packet[16] = 1;
+        // MS-SMB2 pads or truncates every HMAC-SHA256 signing key to 16 bytes,
+        // so an aes256 Kerberos subkey must behave like its first half.
+        let long: Vec<u8> = (0..32).map(|value| value as u8).collect();
+        let short = long[..16].to_vec();
+        let mut from_long = packet.clone();
+        sign(&mut from_long, SigningKey::HmacSha256(long.clone()));
+        let mut from_short = packet.clone();
+        sign(&mut from_short, SigningKey::HmacSha256(short));
+        assert_eq!(from_long[48..64], from_short[48..64]);
+        // Signing with the full 32 bytes would produce a different signature,
+        // which a Windows or Samba peer would reject.
+        let mut zeroed = packet.clone();
+        zeroed[16] |= 8;
+        zeroed[48..64].fill(0);
+        assert_ne!(
+            from_long[48..64],
+            crate::digest::hmac_sha256(&long, &zeroed)[..16]
+        );
+        // A key shorter than 16 bytes is zero-padded, never rejected.
+        let mut padded = packet.clone();
+        sign(&mut padded, SigningKey::HmacSha256(vec![0x11; 8]));
+        let mut expected_key = [0u8; 16];
+        expected_key[..8].fill(0x11);
+        assert_eq!(
+            padded[48..64],
+            crate::digest::hmac_sha256(&expected_key, &zeroed)[..16]
+        );
     }
 
     #[test]
