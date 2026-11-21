@@ -195,9 +195,15 @@ pub(crate) fn rows_from_services(
     )]
 }
 
-pub fn discover(scope: &mut Scope<'_>) -> Vec<ResultRow> {
+/// Runs the meta-query through an injectable reply collector. Production uses
+/// [`native_broadcast_scope::collect_ipv4`]; tests supply a collector that never
+/// touches the network so the outcome does not depend on local mDNS responders.
+fn discover_with_collector<F>(scope: &mut Scope<'_>, collect: F) -> Vec<ResultRow>
+where
+    F: FnOnce(&mut Scope<'_>, SocketAddr, &[u8]) -> Result<Vec<(SocketAddr, Vec<u8>)>, String>,
+{
     let destination = SocketAddr::new(IpAddr::V4(MDNS), PORT);
-    match native_broadcast_scope::collect_ipv4(scope, destination, &meta_query()) {
+    match collect(scope, destination, &meta_query()) {
         Err(reason) => vec![native_broadcast_scope::unassessed(
             ID,
             TITLE,
@@ -234,6 +240,10 @@ pub fn discover(scope: &mut Scope<'_>) -> Vec<ResultRow> {
             }
         }
     }
+}
+
+pub fn discover(scope: &mut Scope<'_>) -> Vec<ResultRow> {
+    discover_with_collector(scope, native_broadcast_scope::collect_ipv4)
 }
 
 #[cfg(test)]

@@ -54,7 +54,14 @@ fn discover_without_peers_is_unassessed() {
         window: std::time::Duration::from_millis(10),
         active: &mut active,
     };
-    let rows = discover(&mut scope);
+    // The injected collector never opens a socket, so a local mDNS responder
+    // (for example avahi on UDP/5353) cannot turn this "no peers" case into an
+    // observed row.
+    let rows = discover_with_collector(&mut scope, |_, destination, packet| {
+        assert_eq!(destination, SocketAddr::new(IpAddr::V4(MDNS), PORT));
+        assert_eq!(packet, meta_query().as_slice());
+        Ok(Vec::new())
+    });
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0].id, ID);
     assert_eq!(rows[0].status, "not_assessed");
