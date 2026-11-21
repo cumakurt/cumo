@@ -15,12 +15,20 @@ impl Fixture {
         Self::start_with_role(false)
     }
     pub fn start_with_role(server_admin: bool) -> (Self, serde_json::Value) {
+        Self::start_with_options(server_admin, false)
+    }
+    /// `smb311` raises the fixture ceiling to SMB 3.1.1 so the negotiate
+    /// contexts, pre-authorization transcript and CMAC signing are exercised.
+    pub fn start_with_options(server_admin: bool, smb311: bool) -> (Self, serde_json::Value) {
         let mut child = None;
         let path = if let Ok(path) = std::env::var("CUMO_SMB_FIXTURE_CONFIG") {
             path
         } else {
             let mut command = crate::test_peer::command("smb");
             command.arg("--serve");
+            if smb311 {
+                command.arg("--smb311");
+            }
             if server_admin {
                 command.arg("--server-admin");
             }

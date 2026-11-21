@@ -13,13 +13,16 @@ pub struct Smb<'a> {
     tree: u32,
     /// Negotiated dialect; selects the packet-signing algorithm.
     dialect: u16,
+    /// Signing algorithm agreed in the 3.1.1 SIGNING_CAPABILITIES context.
+    signing_algorithm: Option<SigningAlgorithm>,
+    /// SHA-512 pre-authorization transcript, only for SMB 3.1.1.
+    preauth: Option<Preauth>,
     signing: Option<SigningKey>,
     healthy: bool,
 }
 /// SMB 2.x signs with HMAC-SHA256 over the session key; SMB 3.x signs with
 /// AES-128-CMAC over a key derived from it. Both produce a 16-byte signature.
 #[derive(Clone)]
-#[allow(dead_code)] // AesCmac is the SMB 3.1.1 signing algorithm; see connect.
 pub enum SigningKey {
     /// SMB 2.x HMAC-SHA256 session key. Kerberos sessions can negotiate a
     /// 32-byte aes256 GSS key; MS-SMB2 pads or truncates every HMAC-SHA256 and
@@ -103,22 +106,93 @@ fn u64at(p: &[u8], n: usize) -> Result<u64, Error> {
 pub fn utf16(value: &str) -> Vec<u8> {
     value.encode_utf16().flat_map(u16::to_le_bytes).collect()
 }
-/// Build a NEGOTIATE request with the classic fixed layout.
+/// Build a NEGOTIATE request.
 ///
 /// The fixed part is 36 bytes for every dialect: MS-SMB2 2.2.3 reinterprets the
 /// 8-byte `ClientStartTime` field as the 3.1.1 negotiate-context fields, so the
 /// dialect array always starts at offset 36. Keeping this in one place is what
 /// prevents a later 3.1.1 addition from silently shifting the dialect list.
-fn negotiate_request(dialects: &[u16]) -> Result<Vec<u8>, Error> {
+///
+/// When `salt` is present the request also carries the two 3.1.1 negotiate
+/// contexts: SHA-512 pre-authorization integrity with that salt, and
+/// AES-128-CMAC as the only offered signing algorithm.
+fn negotiate_request(dialects: &[u16], salt: Option<&[u8; 32]>) -> Result<Vec<u8>, Error> {
     let mut body = vec![0u8; 36];
     body[..2].copy_from_slice(&36u16.to_le_bytes());
     body[2..4].copy_from_slice(&(dialects.len() as u16).to_le_bytes());
     body[4..6].copy_from_slice(&3u16.to_le_bytes());
     body[12..28].copy_from_slice(&crate::auth_attempt::smb_client_guid()?);
+    // MS-SMB2 2.2.3: NegotiateContextOffset/Count/Reserved2 live in the fixed
+    // part, at the position pre-3.1.1 dialects call ClientStartTime.
+    let context_offset = if salt.is_some() {
+        // NegotiateContextOffset is absolute from the SMB2 header start and
+        // 8-byte aligned after the dialect list (64 + 36 + 2 * dialects).
+        let mut offset = 64 + 36 + 2 * dialects.len();
+        while !offset.is_multiple_of(8) {
+            offset += 1;
+        }
+        body[28..32].copy_from_slice(&(offset as u32).to_le_bytes());
+        body[32..34].copy_from_slice(&2u16.to_le_bytes());
+        offset
+    } else {
+        64
+    };
     for dialect in dialects {
         body.extend(dialect.to_le_bytes());
     }
+    if let Some(salt) = salt {
+        body.resize(context_offset - 64, 0);
+        // PREAUTH_INTEGRITY_CAPABILITIES: one hash algorithm, SHA-512, 32-byte salt.
+        body.extend_from_slice(&1u16.to_le_bytes());
+        body.extend_from_slice(&38u16.to_le_bytes());
+        body.extend_from_slice(&0u32.to_le_bytes());
+        body.extend_from_slice(&1u16.to_le_bytes());
+        body.extend_from_slice(&32u16.to_le_bytes());
+        body.extend_from_slice(&1u16.to_le_bytes());
+        body.extend_from_slice(salt);
+        while !body.len().is_multiple_of(8) {
+            body.push(0);
+        }
+        // SIGNING_CAPABILITIES (0x0008): one algorithm, AES-128-CMAC (0x0001).
+        body.extend_from_slice(&8u16.to_le_bytes());
+        body.extend_from_slice(&4u16.to_le_bytes());
+        body.extend_from_slice(&0u32.to_le_bytes());
+        body.extend_from_slice(&1u16.to_le_bytes());
+        body.extend_from_slice(&1u16.to_le_bytes());
+    }
     Ok(body)
+}
+
+/// Pre-authorization integrity transcript (MS-SMB2 3.2.5.3.1, as implemented by
+/// Samba's `smb2cli_session_update_preauth`): a SHA-512 chain that starts at 64
+/// zero bytes and absorbs `SHA512(previous_hash || message)`.
+///
+/// The message is the SMB2 header plus body exactly as it appears on the wire,
+/// without the NetBIOS session-service length prefix. The final SESSION_SETUP
+/// response is *not* absorbed: Samba only updates the chain for a response while
+/// it is still `STATUS_MORE_PROCESSING_REQUIRED`.
+struct Preauth {
+    hash: [u8; 64],
+    /// Cleared once the final SESSION_SETUP response arrives, so later traffic
+    /// cannot accidentally extend a finished transcript.
+    open: bool,
+}
+impl Preauth {
+    fn new() -> Self {
+        Self {
+            hash: [0; 64],
+            open: true,
+        }
+    }
+    fn update(&mut self, message: &[u8]) {
+        if !self.open {
+            return;
+        }
+        let mut chain = Vec::with_capacity(64 + message.len());
+        chain.extend_from_slice(&self.hash);
+        chain.extend_from_slice(message);
+        self.hash = crate::digest::sha512(&chain);
+    }
 }
 
 fn sign(packet: &mut [u8], key: SigningKey) {
@@ -219,10 +293,130 @@ fn setup(token: &[u8]) -> Vec<u8> {
     b.extend(token);
     b
 }
+/// Packet-signing algorithm chosen by the server in a 3.1.1 negotiation.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SigningAlgorithm {
+    AesCmac,
+    HmacSha256,
+}
+impl SigningAlgorithm {
+    /// Validate the negotiate contexts and return the agreed signing algorithm.
+    ///
+    /// SHA-512 pre-authorization integrity is mandatory: without it the session
+    /// key derivation has no agreed input. A missing SIGNING_CAPABILITIES
+    /// context means HMAC-SHA256, the protocol default (MS-SMB2 3.2.5.3.1).
+    fn from_negotiate(packet: &[u8]) -> Result<Self, Error> {
+        if u16at(packet, 64)? != 65 || u16at(packet, 68)? != 0x0311 {
+            return Err(Error::InvalidResponse);
+        }
+        let security_end = {
+            let offset = usize::from(u16at(packet, 120)?);
+            let size = usize::from(u16at(packet, 122)?);
+            if size == 0 { 128 } else { offset + size }
+        };
+        let count = usize::from(u16at(packet, 70)?);
+        let mut at = u32at(packet, 124)? as usize;
+        let first = security_end.max(128);
+        if !(1..=8).contains(&count) || at < first || !at.is_multiple_of(8) {
+            return Err(Error::InvalidResponse);
+        }
+        if packet
+            .get(first..at)
+            .ok_or(Error::InvalidResponse)?
+            .iter()
+            .any(|b| *b != 0)
+        {
+            return Err(Error::InvalidResponse);
+        }
+        let mut preauth = false;
+        let mut signing = None;
+        for index in 0..count {
+            let kind = u16at(packet, at)?;
+            let size = usize::from(u16at(packet, at + 2)?);
+            if u32at(packet, at + 4)? != 0 {
+                return Err(Error::InvalidResponse);
+            }
+            at += 8;
+            let data = packet.get(at..at + size).ok_or(Error::InvalidResponse)?;
+            match kind {
+                1 => {
+                    if preauth {
+                        return Err(Error::InvalidResponse);
+                    }
+                    let hashes = usize::from(u16at(data, 0)?);
+                    let salt = usize::from(u16at(data, 2)?);
+                    if hashes != 1 || data.len() != 6 + salt || u16at(data, 4)? != 1 {
+                        return Err(Error::InvalidResponse);
+                    }
+                    preauth = true;
+                }
+                8 => {
+                    if signing.is_some() || u16at(data, 0)? != 1 || data.len() != 4 {
+                        return Err(Error::InvalidResponse);
+                    }
+                    signing = Some(match u16at(data, 2)? {
+                        1 => SigningAlgorithm::AesCmac,
+                        0 => SigningAlgorithm::HmacSha256,
+                        _ => return Err(Error::InvalidResponse),
+                    });
+                }
+                _ => return Err(Error::InvalidResponse),
+            }
+            at += size;
+            if index + 1 < count {
+                let aligned = (at + 7) & !7;
+                if packet
+                    .get(at..aligned)
+                    .ok_or(Error::InvalidResponse)?
+                    .iter()
+                    .any(|b| *b != 0)
+                {
+                    return Err(Error::InvalidResponse);
+                }
+                at = aligned;
+            }
+        }
+        if !preauth || at > packet.len() || packet.len() - at >= 8 {
+            return Err(Error::InvalidResponse);
+        }
+        // The last context may be padded, but only with zero bytes.
+        if packet[at..].iter().any(|b| *b != 0) {
+            return Err(Error::InvalidResponse);
+        }
+        Ok(signing.unwrap_or(SigningAlgorithm::HmacSha256))
+    }
+}
+
 impl Smb<'_> {
     /// Negotiated SMB dialect, recorded with the scan result.
     pub fn dialect(&self) -> u16 {
         self.dialect
+    }
+
+    /// Derive the signing key once authentication has produced a session key.
+    ///
+    /// SMB 3.1.1 derives it from the session key and the pre-authorization
+    /// transcript: `KDF(SessionKey, "SMBSigningKey\0", PreAuthHash, 128)` with
+    /// SP800-108 counter mode over HMAC-SHA256, as Samba does in
+    /// `smb2cli_session_set_session_key` /
+    /// `samba_gnutls_sp800_108_derive_key(..., GNUTLS_MAC_SHA256, ...)`.
+    /// Older dialects sign with the session key directly.
+    fn signing_key(&self, session_key: &[u8]) -> Result<SigningKey, Error> {
+        if self.dialect != 0x0311 {
+            return Ok(SigningKey::HmacSha256(session_key.to_vec()));
+        }
+        let preauth = self.preauth.as_ref().ok_or(Error::InvalidResponse)?;
+        let derived = crate::digest::sp800_108_hmac_sha256(
+            session_key,
+            b"SMBSigningKey\0",
+            &preauth.hash,
+            16,
+        );
+        let key: [u8; 16] = derived.as_slice().try_into().map_err(|_| Error::Crypto)?;
+        Ok(match self.signing_algorithm {
+            Some(SigningAlgorithm::HmacSha256) => SigningKey::HmacSha256(key.to_vec()),
+            _ => SigningKey::AesCmac(key),
+        })
     }
 }
 impl<'a> Smb<'a> {
@@ -298,10 +492,12 @@ impl<'a> Smb<'a> {
                 token,
             )?,
         };
-        let signing = SigningKey::HmacSha256(key.to_vec());
         // The successful setup response is the first message protected by the
         // signing key; SESSION_SETUP requests themselves are never signed.
+        // Derive the key only after the final request has entered the
+        // pre-authorization transcript.
         let response = smb.exchange(1, &setup(&type3))?;
+        let signing = smb.signing_key(&key)?;
         validate(
             &response,
             1,
@@ -357,7 +553,6 @@ impl<'a> Smb<'a> {
             return Err(Error::InvalidResponse);
         }
         context.accept(&token).map_err(|_| Error::InvalidResponse)?;
-        let signing = SigningKey::HmacSha256(context.signing_key().to_vec());
         let (response_id, response) = if status == 0xc0000016 {
             let response_id = smb.next;
             let response = smb.exchange(1, &setup(&context.completion_token()))?;
@@ -368,12 +563,13 @@ impl<'a> Smb<'a> {
         } else {
             (setup_id, response)
         };
+        let signing = smb.signing_key(context.signing_key())?;
         // A response that completes authentication is authenticated by the
-        // AP-REP this client just verified, so it need not carry a packet
-        // signature: MS-SMB2 only signs replies once the session key exists on
-        // both sides. A signed response is still verified, and every later
-        // reply is required to be signed.
-        if response[16] & 8 != 0 {
+        // AP-REP this client just verified. SMB 3.1.1 additionally requires the
+        // reply to be signed with the derived key, so a TLS-less session cannot
+        // be authenticated by an unauthenticated packet; older dialects may
+        // answer unsigned because the session key is not yet in use.
+        if response[16] & 8 != 0 || smb.dialect == 0x0311 {
             validate(
                 &response,
                 1,
@@ -413,12 +609,9 @@ impl<'a> Smb<'a> {
         // (Windows verifies AES-128-CMAC, Samba 4.25 signs the session-setup
         // reply with CMAC and then verifies later messages with HMAC-SHA256).
         //
-        // SMB 3.1.1 has an explicit agreement but is not enabled yet: its
-        // pre-authorization transcript must match the server byte for byte, and
-        // the derivation currently disagrees with Samba 4.25 even though the
-        // server accepts the negotiate (contexts validated: SHA-512 + CMAC) and
-        // the session. See docs/smb-scan.md; the primitives are ready and
-        // tested, the remaining work is transcript parity.
+        // SMB 3.1.1 is offered because the signing algorithm and the
+        // pre-authorization integrity algorithm are negotiated explicitly. The
+        // dialect list is ordered highest-first, as Windows does.
         let wire = Session::connect(endpoint, deadline, active)?;
         let mut smb = Self {
             wire,
@@ -426,6 +619,8 @@ impl<'a> Smb<'a> {
             session: 0,
             tree: 0,
             dialect: 0,
+            signing_algorithm: None,
+            preauth: None,
             signing: None,
             healthy: true,
         };
@@ -447,8 +642,18 @@ impl<'a> Smb<'a> {
                 return Err(Error::InvalidResponse);
             }
         }
-        const DIALECTS: [u16; 2] = [0x0202, 0x0210];
-        let body = negotiate_request(&DIALECTS)?;
+        const DIALECTS: [u16; 3] = [0x0311, 0x0210, 0x0202];
+        // A 3.1.1 client must attach the negotiate contexts; a server that picks
+        // an older dialect simply ignores them.
+        let mut salt = [0u8; 32];
+        std::fs::File::open("/dev/urandom")
+            .and_then(|mut file| std::io::Read::read_exact(&mut file, &mut salt))
+            .map_err(|_| Error::Crypto)?;
+        let body = negotiate_request(&DIALECTS, Some(&salt))?;
+        // The transcript must absorb the NEGOTIATE request and response before
+        // the server's chosen dialect is known, so start the chain optimistically
+        // and drop it if the server answers with a pre-3.1.1 dialect.
+        smb.preauth = Some(Preauth::new());
         let response = smb.exchange(0, &body)?;
         // A 3.1.1 server answers with the 8-byte NegotiateContext fields where
         // 2.x has Reserved, so only the fields shared by both are read here.
@@ -461,6 +666,11 @@ impl<'a> Smb<'a> {
             || u32at(&response, 92)? < 8192
         {
             return Err(Error::InvalidResponse);
+        }
+        if dialect == 0x0311 {
+            smb.signing_algorithm = Some(SigningAlgorithm::from_negotiate(&response)?);
+        } else {
+            smb.preauth = None;
         }
         smb.dialect = dialect;
         Ok(smb)
@@ -484,11 +694,24 @@ impl<'a> Smb<'a> {
         if let Some(key) = self.signing.clone() {
             sign(&mut packet, key)
         }
+        // The pre-authorization transcript absorbs the request exactly as sent.
+        if let Some(preauth) = &mut self.preauth {
+            preauth.update(&packet);
+        }
         let result = (|| {
             let mut frame = (packet.len() as u32).to_be_bytes().to_vec();
             frame.extend(packet);
             self.wire.send(&frame)?;
             let mut response = self.receive()?;
+            if let Some(preauth) = &mut self.preauth {
+                // Samba only extends the chain with a SESSION_SETUP response that
+                // is still MORE_PROCESSING_REQUIRED; the final reply is excluded.
+                if command == 0 || (command == 1 && u32at(&response, 8)? == 0xc0000016) {
+                    preauth.update(&response);
+                } else if command == 1 {
+                    preauth.open = false;
+                }
+            }
             let asynchronous = if u32at(&response, 8)? == 0x103 {
                 if ![8, 11].contains(&command) || self.signing.is_none() {
                     return Err(Error::InvalidResponse);
@@ -921,13 +1144,30 @@ mod tests {
     use super::*;
     #[test]
     fn smb311_signing_key_binds_the_preauth_hash() {
-        // MS-SMB2 3.2.5.3.1: SigningKey = KDF(SessionKey, "SMBSigningKey", PreAuthHash)
+        // MS-SMB2 3.2.5.3.1 / Samba `smb2cli_session_set_session_key`:
+        // SigningKey = KDF(SessionKey, "SMBSigningKey\0", PreAuthHash, 128) with
+        // SP800-108 counter mode over HMAC-SHA256, not CMAC.
         let session_key = [0x5au8; 16];
         let first = [0u8; 64];
         let mut second = [0u8; 64];
         second[0] = 1;
-        let key_a = crate::digest::sp800_108_cmac_bytes(&session_key, "SMBSigningKey", &first);
-        let key_b = crate::digest::sp800_108_cmac_bytes(&session_key, "SMBSigningKey", &second);
+        let kdf = |context: &[u8]| {
+            crate::digest::sp800_108_hmac_sha256(&session_key, b"SMBSigningKey\0", context, 16)
+        };
+        let key_a: [u8; 16] = kdf(&first).as_slice().try_into().unwrap();
+        let key_b: [u8; 16] = kdf(&second).as_slice().try_into().unwrap();
+        // Independently computed with Python hmac/hashlib from the Samba
+        // derivation: HMAC-SHA256(SessionKey, 1 || "SMBSigningKey\0" || 0x00 ||
+        // PreAuthHash || 128) for SessionKey = 0x5a*16 and PreAuthHash = 0..63.
+        assert_eq!(
+            crate::digest::sp800_108_hmac_sha256(
+                &session_key,
+                b"SMBSigningKey\0",
+                &(0..64).collect::<Vec<u8>>(),
+                16
+            ),
+            hex_bytes("c892734faa099bad7746a1fc86184d30")
+        );
         assert_ne!(
             key_a, key_b,
             "a different pre-authorization hash must yield a different signing key"
@@ -937,11 +1177,9 @@ mod tests {
             "the raw session key is never the signing key"
         );
         // Same inputs stay deterministic.
-        assert_eq!(
-            key_a,
-            crate::digest::sp800_108_cmac_bytes(&session_key, "SMBSigningKey", &first)
-        );
-        // The 3.1.1 signature is CMAC with that key, not HMAC over the session key.
+        assert_eq!(kdf(&first), kdf(&first));
+        // The 3.1.1 signature is CMAC with that key, not HMAC over the raw
+        // session key, and a different transcript must not validate.
         let mut packet = vec![0u8; 64];
         packet[..4].copy_from_slice(b"\xfeSMB");
         packet[4..6].copy_from_slice(&64u16.to_le_bytes());
@@ -954,6 +1192,54 @@ mod tests {
             Ok(0)
         );
         assert!(validate(&signed, 3, 0, None, None, Some(SigningKey::AesCmac(key_b))).is_err());
+        assert!(
+            validate(
+                &signed,
+                3,
+                0,
+                None,
+                None,
+                Some(SigningKey::HmacSha256(session_key.to_vec()))
+            )
+            .is_err(),
+            "the raw session key must not verify a 3.1.1 signature"
+        );
+    }
+
+    #[test]
+    fn preauth_transcript_absorbs_messages_until_it_is_closed() {
+        use super::Preauth;
+        let mut transcript = Preauth::new();
+        assert_eq!(transcript.hash, [0u8; 64]);
+        transcript.update(&[1, 2, 3]);
+        let after_request = transcript.hash;
+        let mut expected = Vec::from([0u8; 64]);
+        expected.extend_from_slice(&[1, 2, 3]);
+        assert_eq!(after_request, crate::digest::sha512(&expected));
+
+        transcript.update(&[4, 5]);
+        let mut expected = Vec::from(after_request);
+        expected.extend_from_slice(&[4, 5]);
+        assert_eq!(transcript.hash, crate::digest::sha512(&expected));
+
+        // The final SESSION_SETUP reply closes the chain: later traffic, signed
+        // or not, must never extend the transcript the signing key came from.
+        transcript.open = false;
+        let sealed = transcript.hash;
+        transcript.update(&[9, 9, 9]);
+        assert_eq!(transcript.hash, sealed);
+    }
+
+    /// Decode a lowercase hex string without a hex dependency.
+    fn hex_bytes(value: &str) -> Vec<u8> {
+        value
+            .as_bytes()
+            .chunks_exact(2)
+            .map(|pair| {
+                let text = std::str::from_utf8(pair).unwrap();
+                u8::from_str_radix(text, 16).unwrap()
+            })
+            .collect()
     }
 
     #[test]
@@ -995,7 +1281,15 @@ mod tests {
     #[test]
     fn smb3_signing_uses_cmac_over_a_derived_key() {
         let session_key = [0x42u8; 16];
-        let derived = crate::digest::sp800_108_cmac(&session_key, "SMB2AESCMAC", "SmbSign");
+        // SMB 3.x derives the signing key with the same SP800-108/HMAC-SHA256
+        // KDF as 3.1.1; only the label and context differ. SMB 3.0/3.0.2 are
+        // still not offered on the wire (see docs/smb-scan.md), so this locks
+        // the signature primitive rather than a negotiated path.
+        let derived: [u8; 16] =
+            crate::digest::sp800_108_hmac_sha256(&session_key, b"SMB2AESCMAC\0", b"SmbSign\0", 16)
+                .as_slice()
+                .try_into()
+                .unwrap();
         assert_ne!(
             derived, session_key,
             "SMB3 must not sign with the raw session key"
@@ -1212,5 +1506,56 @@ mod tests {
         p[64] = 0;
         p[65] = 0xd8;
         assert!(directory_entries(&p).is_err());
+    }
+
+    /// SMB 3.1.1 end to end against a real Samba server: the negotiate context
+    /// agreement, the SHA-512 pre-authorization transcript and the derived
+    /// AES-CMAC signing key must all match the server, because every reply after
+    /// authentication is rejected unless its signature validates.
+    #[test]
+    #[ignore = "requires Linux Samba and root or unshare subordinate uid/gid mappings"]
+    fn private_signed_samba_smb311_session_signs_and_reads_shares() {
+        let (_fixture, config) =
+            crate::native_smb_fixture::Fixture::start_with_options(false, true);
+        let port = config["port"].as_u64().expect("fixture port") as u16;
+        let endpoint = Endpoint {
+            address: std::net::SocketAddr::from(([127, 0, 0, 1], port)),
+            host: "127.0.0.1",
+            interface: "",
+            tls: false,
+        };
+        let credentials = SmbCredentials {
+            username: config["username"].as_str().expect("fixture username"),
+            domain: config["domain"].as_str().expect("fixture domain"),
+            secret: SmbSecret::Password(config["password"].as_str().expect("fixture password")),
+        };
+        let deadline = Instant::now() + std::time::Duration::from_secs(10);
+        let mut active = || true;
+        let mut smb = Smb::connect_with(endpoint, &credentials, deadline, &mut active)
+            .expect("SMB 3.1.1 session with a verified CMAC signature");
+        assert_eq!(smb.dialect(), 0x0311);
+        assert!(matches!(smb.signing, Some(SigningKey::AesCmac(_))));
+        assert!(smb.preauth.as_ref().is_some_and(|p| !p.open));
+
+        let info = smb
+            .tree_connect_info("127.0.0.1", "Selected")
+            .expect("tree connect over signed SMB 3.1.1");
+        assert_eq!(info.type_label(), "disk");
+        let directory = smb.open("", true).expect("open share root");
+        let entries = smb.list(directory).expect("list share root");
+        assert!(
+            entries
+                .iter()
+                .any(|entry| entry.contains("metadata-only.txt")),
+            "fixture content must be visible: {entries:?}"
+        );
+        smb.close(directory);
+
+        // The share security descriptor is requested on a second signed handle.
+        let file = smb.open_for_security("").expect("open share root for DACL");
+        let descriptor = smb.query_security(file).expect("read share DACL");
+        assert!(descriptor.len() > 20, "a security descriptor was returned");
+        smb.close(file);
+        smb.logout();
     }
 }

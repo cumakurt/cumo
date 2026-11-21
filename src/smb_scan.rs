@@ -4100,8 +4100,11 @@ mod tests {
                 let _ = self.0.wait();
             }
         }
+        // Exercise the scan pipeline over SMB 3.1.1: every step after
+        // authentication depends on the derived CMAC signature validating.
         let child = crate::test_peer::command("smb")
             .arg("--serve")
+            .arg("--smb311")
             .process_group(0)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -4185,6 +4188,7 @@ aws_secret_access_key = fixture
         )
         .expect("scan host");
         assert_eq!(host.status, "completed", "{:?}", host.error);
+        assert_eq!(host.dialect, "3.1.1");
         let share = host
             .shares
             .iter()

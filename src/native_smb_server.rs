@@ -366,7 +366,19 @@ mod service_fixture {
     #[ignore = "requires Linux Samba and root or unshare subordinate uid/gid mappings"]
     fn private_signed_samba_server_inventory() {
         let mut running = None;
-        let path = if let Ok(path) = std::env::var("CUMO_SMB_FIXTURE_CONFIG") {
+        // This test needs the builtin Administrators -> root mapping, so a
+        // fixture shared through CUMO_SMB_FIXTURE_CONFIG is only reused when it
+        // was started with --server-admin.
+        let shared = std::env::var("CUMO_SMB_FIXTURE_CONFIG")
+            .ok()
+            .filter(|path| {
+                std::fs::read(path)
+                    .ok()
+                    .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
+                    .and_then(|config| config["server_admin"].as_bool())
+                    .unwrap_or(false)
+            });
+        let path = if let Some(path) = shared {
             path
         } else {
             let child = crate::test_peer::command("smb")

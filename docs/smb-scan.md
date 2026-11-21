@@ -66,8 +66,11 @@ What the client does:
    and echo the authenticator's time and microseconds, which authenticates the
    server and detects replay.
 5. Signs every following SMB2 message with the GSS session key: the acceptor
-   subkey from the AP-REP when present, otherwise the ticket session key. A
-   32-byte aes256 key is used as-is.
+   subkey from the AP-REP when present, otherwise the ticket session key. Over
+   2.x a 32-byte aes256 key is used as-is (truncated to 16 bytes, as MS-SMB2
+   requires); over 3.1.1 the same GSS key is the session key that the
+   pre-authorization KDF uses, so Kerberos and NTLM sessions share one signing
+   derivation and one signature check.
 
 The principal and realm shown in the report are read from the ticket, not from
 the form. A resume re-reads the cache and refuses to continue when the ticket
@@ -77,19 +80,74 @@ two identities.
 Verified against Samba 4.25.1 with a private MIT KDC (`kinit` TGT only, so the
 client performs its own TGS exchange): the server accepted the AP-REQ, the
 AP-REP subkey validated, and signed `TREE_CONNECT` and `QUERY_DIRECTORY`
-requests succeeded. The AP-REQ encoding is additionally checked against a token
+requests succeeded. That run negotiated SMB 2.1; the 3.1.1 signing derivation is
+dialect-driven and is verified with NTLM against the same server, but the
+Kerberos-over-3.1.1 combination could not be re-run on the machine used for this
+change (no `kinit`/`krb5kdc` and no root to install them). The AP-REQ encoding is additionally checked against a token
 produced by MIT `gss_init_sec_context` in the test suite.
 
 Known limits: no PKINIT, no anonymous or delegated authentication, no
 cross-realm referrals, and only FILE credential caches. Ticket renewal is left
 to `kinit`/the system's credential renewal.
 
-Connections use SMB 2.0.2 / 2.1 over TCP/445 with mandatory response signature
-validation, bounded framing and a 30-second per-host budget. The negotiated
+Connections use SMB 2.0.2, 2.1 or 3.1.1 over TCP/445 with mandatory response
+signature validation, bounded framing and a 30-second per-host budget. The
+dialects are offered highest first (`3.1.1`, `2.1`, `2.0.2`); the negotiated
 dialect is recorded per host and shown in the report. SMB1-only servers are
 rejected rather than silently downgraded.
 
-### Why SMB 3.0/3.0.2 is not offered yet
+### SMB 3.1.1
+
+SMB 3.1.1 removes the 3.0.x signing ambiguity because both the pre-authorization
+integrity algorithm and the packet-signing algorithm are negotiated explicitly.
+The client offers `PREAUTH_INTEGRITY_CAPABILITIES` (SHA-512 with a fresh 32-byte
+salt) and `SIGNING_CAPABILITIES` (AES-128-CMAC) and accepts only a server answer
+that confirms SHA-512 and one of the algorithms it offered. The context type for
+`SIGNING_CAPABILITIES` is `0x0008`; reading it as `0x0002`
+(`ENCRYPTION_CAPABILITIES`) is what made an earlier implementation fall back to
+HMAC-SHA256 while the server was signing with CMAC.
+
+The signing key is derived exactly as Samba and Windows do:
+
+```
+SigningKey = KDF(SessionKey, "SMBSigningKey\0", PreAuthHash, 128)
+```
+
+The PRF is **HMAC-SHA256 in SP800-108 counter mode**, the label includes its NUL
+terminator (and the KDF adds its own separator byte), and the context is the
+64-byte pre-authorization hash. Deriving with CMAC as the PRF, or trimming the
+label, produces a key the server rejects after authentication.
+
+The pre-authorization transcript is a SHA-512 chain that starts at 64 zero bytes
+and, for every message, becomes `SHA512(previous_hash || message)` where the
+message is the SMB2 header plus body exactly as it appears on the wire (no
+NetBIOS session-service length prefix):
+
+| Step | Hashed |
+| --- | --- |
+| NEGOTIATE request | yes |
+| NEGOTIATE response | yes |
+| SESSION_SETUP request (each) | yes |
+| SESSION_SETUP response while `MORE_PROCESSING_REQUIRED` | yes |
+| Final `SESSION_SETUP` response (`STATUS_OK`) | **no** |
+
+This matches Samba 4.25 `smb2cli_session_update_preauth` and the server's
+`smbd_smb2_request_done_ex`, where the chain is only extended with a response
+while authentication is still pending. The final response is the first message
+protected by the derived key, so validating its signature both authenticates the
+server and proves the transcript is byte-exact. The check is not optional: an
+unsigned final reply over 3.1.1 is rejected, and after authentication every reply
+must verify.
+
+Verified end to end against Samba 4.25.1 with `server max protocol = SMB3_11`
+and `server signing = mandatory`: the 3.1.1 negotiate is accepted with the
+SHA-512 and AES-CMAC contexts, NTLM authentication completes, the final
+`SESSION_SETUP` response signature validates with the derived key, and signed
+`TREE_CONNECT`, `QUERY_DIRECTORY` and `QUERY_INFO` (share DACL) requests succeed.
+The same fixture session is exercised by a dedicated regression test, and the
+NTLM matrix tests that a server advertising SMB3 remains fully usable over 2.1.
+
+### Why SMB 3.0/3.0.2 is not offered
 
 SMB 3.0 and 3.0.2 have no field to negotiate the packet-signing algorithm, and
 real servers disagree about which one they use. Measured against Samba 4.25.1
@@ -103,50 +161,8 @@ with `server max protocol = SMB3_02`:
 
 Windows instead verifies AES-128-CMAC for the whole 3.0.x session. Offering
 3.0.x therefore means guessing, and a wrong guess fails after authentication
-with a permission error that looks like a credential problem.
-
-SMB 3.1.1 removes the ambiguity in principle: the signature algorithm is
-negotiated with `SIGNING_CAPABILITIES` and pre-authorization integrity with
-`PREAUTH_INTEGRITY_CAPABILITIES`. Most of it is implemented and tested:
-
-| Piece | State |
-| --- | --- |
-| SHA-512 (FIPS 180-4) | implemented, vector-tested |
-| AES-128-CMAC (RFC 4493) | implemented, vector-tested |
-| `KDF(SessionKey, "SMBSigningKey", PreAuthHash)` | implemented, cross-checked against an independent CMAC implementation |
-| NEGOTIATE fixed layout (36 bytes, dialects at offset 36) | implemented; the 3.1.1 contexts reuse the 8-byte `ClientStartTime` field |
-| 3.1.1 negotiate contexts (SHA-512 + CMAC) | implemented and validated against a real response |
-| Pre-authorization transcript parity | **not achieved** |
-
-Verified against a reference (tshark SMB2 dissection plus Samba 4.25.1 with
-`server max protocol = SMB3_11`):
-
-- The 3.1.1 NEGOTIATE is accepted. The server confirms SHA-512
-  `PREAUTH_INTEGRITY_CAPABILITIES` and returns
-  `SIGNING_CAPABILITIES { count: 1, algorithm: AES-CMAC (0x0001) }`, so the
-  negotiated signing algorithm is **not** ambiguous here.
-- Authentication completes (`STATUS_OK`), so the NTLM session key is correct.
-- The SESSION_SETUP response signature does not validate, so the derived signing
-  key differs from the server's.
-- The dissection also shows the pre-authorization chain does **not** include the
-  final SESSION_SETUP response: its `Preauth Hash` equals the value from the
-  preceding request. That part is now settled and implemented in the design.
-
-What remains is the transcript's byte-level definition: the values the
-dissector prints are not `SHA512(message)` over the captured SMB2 bytes, so an
-implementation detail (a normalized header, a different first value, or server
-side canonicalisation) still differs. Candidate derivations tested against the
-server's real signature, all rejected: chain ending after the negotiate
-response, after the first setup response and after the final request; the chain
-with the final response included with its signature zeroed (signed flag set and
-cleared) or included as-is; HMAC-SHA256 with the raw session key; the SMB 3.0.x
-`KDF(SessionKey, "SMB2AESCMAC", "SmbSign")` key; and alternate KDF labels.
-
-Because a wrong transcript fails *after* authentication with an error that looks
-like a credential or permission problem, 3.1.1 stays disabled. The next step is a
-byte-exact comparison with a reference implementation's source or a debugger
-breakpoint inside Samba's `smb2_signing_update_preauth_hash`, not further
-guessing.
+with a permission error that looks like a credential problem. They stay
+disabled; SMB 3.1.1 is the negotiated path for modern servers.
 
 A regression test (`smb3_capable_server_still_negotiates_2_1`) proves that a
 server advertising SMB3 remains fully usable over 2.1.

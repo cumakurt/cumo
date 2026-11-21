@@ -1148,6 +1148,30 @@ pub fn sp800_108_cmac_bytes(key: &[u8; 16], label: &str, context: &[u8]) -> [u8;
     aes_128_cmac(key, &input)
 }
 
+/// SP800-108 counter-mode KDF with HMAC-SHA256, the PRF SMB 3.x actually uses
+/// (`samba_gnutls_sp800_108_derive_key(..., GNUTLS_MAC_SHA256, ...)` in Samba).
+///
+/// `label` is used verbatim, including the NUL terminator: SMB derives
+/// `KDF(SessionKey, "SMBSigningKey\0", PreAuthHash, 128)`. The CMAC variant
+/// above is not the SMB PRF and must not be substituted here.
+pub fn sp800_108_hmac_sha256(key: &[u8], label: &[u8], context: &[u8], length: usize) -> Vec<u8> {
+    assert!(length <= 64, "bounded SMB key derivation");
+    let mut out = Vec::with_capacity(length);
+    let mut counter = 1u32;
+    while out.len() < length {
+        let mut input = Vec::with_capacity(4 + label.len() + 1 + context.len() + 4);
+        input.extend_from_slice(&counter.to_be_bytes());
+        input.extend_from_slice(label);
+        input.push(0);
+        input.extend_from_slice(context);
+        input.extend_from_slice(&((length as u32) * 8).to_be_bytes());
+        out.extend_from_slice(&hmac_sha256(key, &input));
+        counter += 1;
+    }
+    out.truncate(length);
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -136,12 +136,14 @@ pub fn run(args: &[String]) -> Result<(), String> {
             "krb5_conf": kdc.krb5_conf,
             "ccache": kdc.ccache,
             "keytab": kdc.keytab,
+            "server_admin": args.iter().any(|v| v == "--server-admin"),
         }),
         None => serde_json::json!({
             "port": port,
             "username": "root",
             "password": password,
             "domain": "LAB",
+            "server_admin": args.iter().any(|v| v == "--server-admin"),
         }),
     };
     file.write_all(

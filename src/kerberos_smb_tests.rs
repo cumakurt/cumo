@@ -54,7 +54,9 @@ fn private_samba_kerberos_session_is_signed_and_reads_shares() {
     let endpoint = fixture_endpoint(&config);
     let mut smb = Smb::connect_kerberos(endpoint, &mut context, deadline, &mut active)
         .expect("Kerberos-authenticated SMB session");
-    assert_eq!(smb.dialect(), 0x0210);
+    // The fixture raises `server max protocol` to SMB3_11 and the client now
+    // offers 3.1.1 first, so Kerberos also runs over the derived-CMAC session.
+    assert_eq!(smb.dialect(), 0x0311);
 
     // Share enumeration and traversal both run over the signed session.
     let info = smb
