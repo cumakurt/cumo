@@ -131,7 +131,7 @@ pub(super) fn render(
     }
     xml.push_str("</w:body></w:document>");
     within_limit(xml.len())?;
-    Ok(stored_zip([
+    Ok(stored_zip(&[
         ("[Content_Types].xml", TYPES.as_bytes()),
         ("_rels/.rels", RELS.as_bytes()),
         ("word/document.xml", xml.as_bytes()),
@@ -180,10 +180,10 @@ fn push32(output: &mut Vec<u8>, values: &[u32]) {
     }
 }
 
-fn stored_zip(records: [(&str, &[u8]); 3]) -> Vec<u8> {
+pub(super) fn stored_zip(records: &[(&str, &[u8])]) -> Vec<u8> {
     let mut output = Vec::new();
     let mut directory = Vec::new();
-    for (name, contents) in records {
+    for &(name, contents) in records {
         // Fixed ASCII filenames, no compression, extras, comments or attributes.
         let offset = output.len() as u32;
         let namesize = name.len() as u16;
@@ -222,7 +222,7 @@ mod tests {
 
     #[test]
     fn zip_has_compatible_layout_and_integrity_fields() {
-        let zip = stored_zip([("a", b"123456789"), ("b", b"other"), ("c", b"")]);
+        let zip = stored_zip(&[("a", b"123456789"), ("b", b"other"), ("c", b"")]);
         assert_eq!(&zip[..4], b"PK\x03\x04");
         assert_eq!(&zip[14..18], &0xcbf4_3926_u32.to_le_bytes());
         assert_eq!(&zip[30..40], b"a123456789");

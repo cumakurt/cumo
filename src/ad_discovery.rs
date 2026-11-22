@@ -263,6 +263,7 @@ pub fn pending(store: &SharedStore) -> Result<(), String> {
         ca_certificate: String::new(),
         directory_inventory: false,
         allow_ntlm_fallback: false,
+        named_inventory: false,
     };
     let result =
         crate::ad::assess_tracked(request, &mut crate::ad_transport::Native::new(), |_, _| {
@@ -477,6 +478,7 @@ mod tests {
                 ca_certificate: String::new(),
                 directory_inventory: false,
                 allow_ntlm_fallback: false,
+                named_inventory: false,
             },
             &mut crate::ad_transport::Native::new(),
         )

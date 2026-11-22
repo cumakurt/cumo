@@ -43,4 +43,24 @@ fields.set('dc_ip','');
 assert.throws(()=>run('adAssessmentRequest(fields)'),/allowlist/);
 assert.match(run('adAssessmentMessage({controllers:[{services:{directory_access:"tls_required"}}]})'),/trusted certificate/);
 assert.match(run('adAssessmentMessage({controllers:[{services:{directory_access:"queries_partial"}}]})'),/partial/);
-console.log('AD analysis contracts passed: latest/history, orphan errors, filters, source provenance, limits and immutable input.');
+fields.set('dc_ip','192.0.2.22');fields.set('username','fixture-reader');fields.set('password','fixture-value');fields.set('named_inventory','on');
+assert.equal(run('adAssessmentRequest(fields).named_inventory'),true);
+fields.delete('named_inventory');
+assert.equal(run('adAssessmentRequest(fields).named_inventory'),false);
+
+let downloaded;
+let fetched;
+Object.assign(context,{
+ state:{settings:{language:'tr'}},currentWorkspaceId:()=> 'fixture-workspace',
+ token:'fixture-token',AbortSignal,URL:{createObjectURL:()=> 'blob:fixture',revokeObjectURL(){}},setTimeout:()=>{},
+ fetch:async (route,options)=>{fetched={route,headers:options.headers};return {ok:true,blob:async()=>({})};},
+});
+context.document.createElement=()=>({click(){downloaded=this.download;}});
+assert.equal(run('adExportFormats.some(([id])=>id==="xlsx")'),true);
+(async()=>{
+ await run('downloadAdReport("fixture","xlsx")');
+ assert.equal(fetched.route,'/api/ad/reports/fixture/export/xlsx?language=tr');
+ assert.equal(fetched.headers['X-Cumo-Workspace'],'fixture-workspace');
+ assert.equal(downloaded,'cumo-ad-fixture.xlsx');
+ console.log('AD analysis contracts passed, including Excel download.');
+})().catch(error=>{console.error(error);process.exitCode=1;});

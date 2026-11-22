@@ -852,13 +852,22 @@ fn search_request(id: u32, query: Query, base: &str) -> Result<Vec<u8>, String> 
                 "msDS-PasswordReversibleEncryptionEnabled",
             ],
         ),
-        Query::VisibleUsers => {
+        Query::VisibleUsers | Query::NamedUsers => {
             let mut filter = equal("objectCategory", b"person");
             filter.extend(equal("objectClass", b"user"));
+            let mut attrs = vec!["userAccountControl", "lastLogonTimestamp", "pwdLastSet"];
+            if query == Query::NamedUsers {
+                attrs.extend(["sAMAccountName", "displayName", "userPrincipalName"]);
+            }
+            (2, tlv(0xa0, &filter), attrs)
+        }
+        Query::DomainAdmins(sid) | Query::EnterpriseAdmins(sid) => {
+            let mut filter = equal("objectClass", b"group");
+            filter.extend(equal("objectSid", &sid));
             (
                 2,
                 tlv(0xa0, &filter),
-                vec!["userAccountControl", "lastLogonTimestamp", "pwdLastSet"],
+                vec!["objectSid", "member;range=0-499", "uSNChanged"],
             )
         }
         Query::VisibleComputers => (
@@ -866,13 +875,32 @@ fn search_request(id: u32, query: Query, base: &str) -> Result<Vec<u8>, String> 
             equal("objectCategory", b"computer"),
             vec!["userAccountControl", "lastLogonTimestamp"],
         ),
+        Query::NamedComputers => (
+            2,
+            equal("objectCategory", b"computer"),
+            vec![
+                "name",
+                "operatingSystem",
+                "userAccountControl",
+                "lastLogonTimestamp",
+            ],
+        ),
         Query::VisibleGroups => (2, equal("objectClass", b"group"), vec!["groupType"]),
+        Query::NamedGroups => (2, equal("objectClass", b"group"), vec!["name", "groupType"]),
         Query::VisibleGroupPolicies => (
             2,
             equal("objectClass", b"groupPolicyContainer"),
             vec!["flags"],
         ),
+        Query::NamedGroupPolicies => (
+            2,
+            equal("objectClass", b"groupPolicyContainer"),
+            vec!["name", "displayName", "flags"],
+        ),
         Query::VisibleOrganizationalUnits => {
+            (2, equal("objectClass", b"organizationalUnit"), vec!["1.1"])
+        }
+        Query::NamedOrganizationalUnits => {
             (2, equal("objectClass", b"organizationalUnit"), vec!["1.1"])
         }
     };
@@ -1105,7 +1133,11 @@ fn directory_search(
         }
         std::thread::sleep(Duration::from_millis(250));
     }
-    if matches!(query, Query::PrivilegedGroups) && result.complete {
+    if matches!(
+        query,
+        Query::PrivilegedGroups | Query::DomainAdmins(_) | Query::EnterpriseAdmins(_)
+    ) && result.complete
+    {
         for entry in &mut result.entries {
             if !expand_members(session, entry, base, deadline, &mut result.coverage)? {
                 result.complete = false;

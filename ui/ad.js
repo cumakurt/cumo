@@ -52,6 +52,8 @@ function adScanView(){
    <label class="checkbox-label"><input name="allow_ntlm_fallback" type="checkbox" ${adRerunDraft?.allow_ntlm_fallback===false?'':'checked'}>${adText('Try LDAP/NTLM if TLS is unavailable','TLS kullanılamazsa LDAP/NTLM dene')}</label>
    <p class="muted">${adText('LDAP/NTLM keeps the password out of the LDAP bind message. Directory traffic on this connection is unencrypted.','LDAP/NTLM parolayı LDAP bind mesajında göndermez. Bu bağlantıda dizin trafiği şifrelenmez.')}</p>
    <label class="checkbox-label"><input name="directory_inventory" type="checkbox" ${adRerunDraft?.directory_inventory===false?'':'checked'}>${adText('Include directory inventory when signed in','Dizin hesabıyla envanteri de topla')}</label>
+   <label class="checkbox-label"><input name="named_inventory" type="checkbox" ${adRerunDraft?.named_inventory?'checked':''}>${adText('Save named directory inventory and admin group memberships','Adlı dizin envanterini ve yönetici grubu üyeliklerini kaydet')}</label>
+   <p class="muted">${adText('The saved report will include account names and group members.','Kayıtlı raporda hesap adları ve grup üyeleri yer alır.')}</p>
    <label class="checkbox-label"><input name="authorized" type="checkbox" required>${adText('I am authorized to assess these targets.','Bu hedefleri denetlemeye yetkiliyim.')}</label>
    <div class="actions space-top"><button class="button" type="submit" name="operation" value="test" ${adBusy?'disabled':''}>${adText('Test connection','Bağlantıyı test et')}</button><button class="button primary" type="submit" name="operation" value="run" ${adBusy?'disabled':''}>${adText('Run read-only assessment','Salt okunur denetimi çalıştır')}</button>${adRerunDraft?button('ad-task-new',adText('New AD assessment','Yeni AD denetimi'),'plus'):''}</div>
   </form></section>${adSubnetPanel(workspace)}
@@ -90,6 +92,7 @@ function adAssessmentRequest(fields){
   allowed_networks:scope||controllers.map(dc=>dc.address).join('\n'),dns_server:dns||null,
   username:fields.get('username'),password:fields.get('password'),ca_certificate:fields.get('ca_certificate'),
   allow_ntlm_fallback:fields.has('allow_ntlm_fallback'),
+  named_inventory:fields.has('named_inventory')&&Boolean(fields.get('username')&&fields.get('password')),
   directory_inventory:fields.has('directory_inventory')&&Boolean(fields.get('username')&&fields.get('password'))};
 }
 function adDirectoryAccess(status){
@@ -212,6 +215,29 @@ function adInventoryHtml(dc){
   return [`<div><dt>${adText(en,tr)}</dt><dd>${value}</dd></div>`];
  }).join('')}</dl>`;
 }
+function adNamedInventoryHtml(dc){
+ const roster=dc.named_inventory;
+ if(!roster)return '';
+ const users=roster.users||[];
+ const stateLabel=value=>value===true?adText('Enabled','Etkin'):value===false?adText('Disabled','Devre dışı'):adText('Not recorded','Kaydedilmedi');
+ const pages=(rows,render)=>Array.from({length:Math.ceil(rows.length/50)},(_,index)=>{
+  const start=index*50;
+  return `<details><summary>${start+1}–${Math.min(start+50,rows.length)}</summary>${render(rows.slice(start,start+50))}</details>`;
+ }).join('');
+ const membership=(title,members,unavailable=adText('Group membership was not assessed.','Grup üyeliği değerlendirilemedi.'))=>`<h3>${title}</h3>
+${members?`<p class="muted">${esc(members.group_dn)} · ${(members.direct_members||[]).length} · ${members.complete?adText('Complete for direct members','Doğrudan üyeler için tamamlandı'):adText('Partial or unreadable membership','Kısmi veya okunamayan üyelik')}</p>${pages(members.direct_members||[],rows=>`<ul>${rows.map(value=>`<li class="mono">${esc(value)}</li>`).join('')}</ul>`)}`:`<p class="muted">${unavailable}</p>`}`;
+ return `<section class="space-top"><h3>${adText('Directory users','Dizin kullanıcıları')} · ${users.length}</h3>
+  ${dc.checks?.VisibleUsers!=='search_completed'||roster.omitted_users?`<p class="muted">${adText('Partial coverage or unreadable names','Kısmi kapsam veya okunamayan adlar')} · ${Number(roster.omitted_users)||0} ${adText('omitted','atlanmış')}</p>`:''}
+  ${pages(users,rows=>table([adText('Account','Hesap'),adText('Display name','Görünen ad'),'UPN',adText('Status','Durum')],rows.map(user=>`<tr><td>${esc(user.account)}</td><td>${esc(user.display_name||'—')}</td><td>${esc(user.principal_name||'—')}</td><td>${esc(stateLabel(user.enabled))}</td></tr>`)))}
+  ${membership(adText('Direct Domain Admins membership','Doğrudan Domain Admins üyeliği'),roster.domain_admins)}
+  ${membership(adText('Direct Enterprise Admins membership','Doğrudan Enterprise Admins üyeliği'),roster.enterprise_admins,dc.forest&&dc.domain?.toLowerCase()!==dc.forest.toLowerCase()?adText('Assess a controller in the forest root domain to read this group.','Bu grubu okumak için orman kökündeki etki alanının denetleyicisini tarayın.'):undefined)}
+  ${[['VisibleComputers','Computers','Bilgisayarlar'],['VisibleGroups','Groups','Gruplar'],['VisibleGroupPolicies','Group policies','Grup ilkeleri'],['VisibleOrganizationalUnits','Organizational units','Kuruluş birimleri']].map(([key,en,tr])=>{
+   const list=roster.objects?.[key];if(!list)return '';
+   const rows=list.entries||[];
+   return `<h3>${adText(en,tr)} · ${rows.length}</h3>${dc.checks?.[key]!=='search_completed'||list.omitted?`<p class="muted">${adText('Partial coverage or unreadable names','Kısmi kapsam veya okunamayan adlar')} · ${Number(list.omitted)||0} ${adText('omitted','atlanmış')}</p>`:''}${pages(rows,current=>`<ul>${current.map(entry=>`<li>${esc(entry.name)}${entry.detail?' · '+esc(entry.detail):''}</li>`).join('')}</ul>`)}`;
+  }).join('')}
+  </section>`;
+}
 document.addEventListener('click',event=>{
  const button=event.target.closest('[data-ad-controller]');if(!button)return;
  const report=currentAdReports().find(r=>r.id===button.dataset.adReport);
@@ -253,7 +279,7 @@ const adExportFormats=[
  ['technical-html','Technical HTML','Teknik HTML'],['executive-html','Executive HTML','Yönetici özeti HTML'],
  ['technical-pdf','Technical PDF','Teknik PDF'],['executive-pdf','Executive PDF','Yönetici özeti PDF'],
  ['technical-docx','Technical DOCX','Teknik DOCX'],['executive-docx','Executive DOCX','Yönetici özeti DOCX'],
- ['json','JSON','JSON'],['csv','CSV','CSV'],['jsonl','JSONL','JSONL'],['cef','CEF','CEF'],['xml','XML','XML'],
+ ['xlsx','Excel (.xlsx)','Excel (.xlsx)'],['json','JSON','JSON'],['csv','CSV','CSV'],['jsonl','JSONL','JSONL'],['cef','CEF','CEF'],['xml','XML','XML'],
 ];
 function adPolicyFields(){
  return [
@@ -316,7 +342,7 @@ function adReportsPanel(){
    <p>${adText('Report scope','Rapor kapsamı')} <span class="mono">${esc(report.scope||'—')}</span> · ${controllers.length} DC · ${findings.length} ${adText('control results','kontrol sonucu')}</p>
    ${controllers.some(dc=>dc.services?.directory_access)?`<p><strong>${esc(adAssessmentMessage(report))}</strong></p>`:''}
    ${report.truncated?`<p role="note">${adText('This report reached a collection limit.','Bu raporda veri toplama sınırına ulaşıldı.')} ${Number(report.omitted_findings)||0} ${adText('omitted control results','atlanmış kontrol sonucu')}</p>`:''}
-   ${controllers.slice(adHistoryPage*25,(adHistoryPage+1)*25).map((dc,index)=>adControllerHtml(dc,report.id,adHistoryPage*25+index,adPolicyHtml(dc,report,reports)+adInventoryHtml(dc))).join('')}
+   ${controllers.slice(adHistoryPage*25,(adHistoryPage+1)*25).map((dc,index)=>adControllerHtml(dc,report.id,adHistoryPage*25+index,adPolicyHtml(dc,report,reports)+adInventoryHtml(dc)+adNamedInventoryHtml(dc))).join('')}
    ${pageCount>1?`<div class="panel-footer"><span>${adHistoryPage+1} / ${pageCount}</span><div class="actions">
      <button type="button" class="button" data-ad-history-page="-1" ${adHistoryPage===0?'disabled':''}>${adText('Previous','Önceki')}</button>
      <button type="button" class="button" data-ad-history-page="1" ${adHistoryPage+1===pageCount?'disabled':''}>${adText('Next','Sonraki')}</button>
@@ -345,7 +371,7 @@ async function downloadAdReport(id,format){
   return;
  }
  const exportRoute=route+'/export/'+format+'?language='+language;
- if(format.endsWith('-pdf')||format.endsWith('-docx')){
+ if(format==='xlsx'||format.endsWith('-pdf')||format.endsWith('-docx')){
   const headers={'X-Cumo-Token':token};
   if(workspace)headers['X-Cumo-Workspace']=workspace;
   const response=await fetch(exportRoute,{headers,signal:AbortSignal.timeout(120000)});
@@ -353,7 +379,7 @@ async function downloadAdReport(id,format){
   const blob=await response.blob();
   if(workspace!==currentWorkspaceId())return;
   const url=URL.createObjectURL(blob),link=document.createElement('a');
-  link.href=url;link.download='cumo-ad-'+id+'-'+format.replace(/-(pdf|docx)$/,'.$1');
+  link.href=url;link.download='cumo-ad-'+id+(format==='xlsx'?'.xlsx':'-'+format.replace(/-(pdf|docx)$/,'.$1'));
   link.click();setTimeout(()=>URL.revokeObjectURL(url),1000);
   return;
  }

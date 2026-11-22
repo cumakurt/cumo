@@ -2,7 +2,7 @@
 //! Scoped, read-only Active Directory assessment independent of the interface.
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::{BTreeMap, BTreeSet, VecDeque},
     net::IpAddr,
     time::{Duration, Instant},
 };
@@ -28,6 +28,8 @@ pub struct Request {
     pub directory_inventory: bool,
     #[serde(default)]
     pub allow_ntlm_fallback: bool,
+    #[serde(default)]
+    pub named_inventory: bool,
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -68,6 +70,49 @@ pub struct DcReport {
     pub password_policy: Option<PasswordPolicy>,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub inventory_metrics: BTreeMap<String, InventoryMetric>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub named_inventory: Option<NamedInventory>,
+}
+
+const MAX_NAMED_USERS: usize = 1000;
+const MAX_ADMIN_MEMBERS: usize = 500;
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct NamedInventory {
+    pub users: Vec<DirectoryUser>,
+    pub omitted_users: usize,
+    pub objects: BTreeMap<String, DirectoryObjectList>,
+    pub domain_admins: Option<DomainAdminMembership>,
+    pub enterprise_admins: Option<DomainAdminMembership>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct DirectoryObjectList {
+    pub entries: Vec<DirectoryObject>,
+    pub omitted: usize,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct DirectoryObject {
+    pub name: String,
+    pub detail: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct DirectoryUser {
+    pub account: String,
+    pub display_name: Option<String>,
+    pub principal_name: Option<String>,
+    pub enabled: Option<bool>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct DomainAdminMembership {
+    pub group_dn: String,
+    pub direct_members: Vec<String>,
+    pub omitted_members: usize,
+    pub complete: bool,
 }
 
 /// Aggregate metadata from the objects returned by one directory search.
@@ -194,6 +239,13 @@ pub enum Query {
     VisibleGroups,
     VisibleGroupPolicies,
     VisibleOrganizationalUnits,
+    NamedUsers,
+    NamedComputers,
+    NamedGroups,
+    NamedGroupPolicies,
+    NamedOrganizationalUnits,
+    DomainAdmins([u8; 28]),
+    EnterpriseAdmins([u8; 28]),
 }
 pub const QUERIES: [Query; 7] = [
     Query::Policy,
@@ -214,6 +266,172 @@ const INVENTORY_QUERIES: [Query; 5] = [
 impl Query {
     fn is_inventory(self) -> bool {
         INVENTORY_QUERIES.contains(&self)
+            || matches!(
+                self,
+                Self::NamedUsers
+                    | Self::NamedComputers
+                    | Self::NamedGroups
+                    | Self::NamedGroupPolicies
+                    | Self::NamedOrganizationalUnits
+                    | Self::DomainAdmins(_)
+                    | Self::EnterpriseAdmins(_)
+            )
+    }
+    fn named_variant(self) -> Self {
+        match self {
+            Self::VisibleUsers => Self::NamedUsers,
+            Self::VisibleComputers => Self::NamedComputers,
+            Self::VisibleGroups => Self::NamedGroups,
+            Self::VisibleGroupPolicies => Self::NamedGroupPolicies,
+            Self::VisibleOrganizationalUnits => Self::NamedOrganizationalUnits,
+            other => other,
+        }
+    }
+
+    fn coverage_key(self) -> String {
+        match self {
+            Self::NamedUsers => "VisibleUsers".into(),
+            Self::NamedComputers => "VisibleComputers".into(),
+            Self::NamedGroups => "VisibleGroups".into(),
+            Self::NamedGroupPolicies => "VisibleGroupPolicies".into(),
+            Self::NamedOrganizationalUnits => "VisibleOrganizationalUnits".into(),
+            Self::DomainAdmins(_) => "DomainAdmins".into(),
+            Self::EnterpriseAdmins(_) => "EnterpriseAdmins".into(),
+            _ => format!("{self:?}"),
+        }
+    }
+}
+
+fn admin_group_sid(search: &Search, rid: u32) -> Option<[u8; 28]> {
+    if search.code != 0 || !search.complete || search.entries.len() != 1 {
+        return None;
+    }
+    let sid = search.entries[0].attrs.get("objectsid")?.first()?;
+    // S-1-5-21 plus three domain subauthorities. Accounts and foreign groups
+    // cannot match a RID by itself.
+    if sid.len() != 24 || !sid.starts_with(&[1, 4, 0, 0, 0, 0, 0, 5, 21, 0, 0, 0]) {
+        return None;
+    }
+    let mut group = [0u8; 28];
+    group[..24].copy_from_slice(sid);
+    group[1] = 5;
+    group[24..].copy_from_slice(&rid.to_le_bytes());
+    Some(group)
+}
+
+fn roster_text(value: &str, limit: usize) -> Option<String> {
+    let value = value.trim();
+    if value.is_empty() || value.len() > limit || value.chars().any(char::is_control) {
+        return None;
+    }
+    Some(value.into())
+}
+
+fn record_named_inventory(inventory: &mut NamedInventory, query: Query, search: &Search) {
+    match query {
+        Query::NamedUsers => {
+            inventory.users = search
+                .entries
+                .iter()
+                .filter_map(|entry| {
+                    Some(DirectoryUser {
+                        account: roster_text(entry.text("sAMAccountName")?, 256)?,
+                        display_name: entry
+                            .text("displayName")
+                            .and_then(|value| roster_text(value, 256)),
+                        principal_name: entry
+                            .text("userPrincipalName")
+                            .and_then(|value| roster_text(value, 256)),
+                        enabled: entry
+                            .number("userAccountControl")
+                            .map(|flags| flags & 2 == 0),
+                    })
+                })
+                .take(MAX_NAMED_USERS)
+                .collect();
+            inventory.omitted_users = search.entries.len().saturating_sub(inventory.users.len());
+        }
+        Query::DomainAdmins(expected) | Query::EnterpriseAdmins(expected) => {
+            let [entry] = search.entries.as_slice() else {
+                return;
+            };
+            if entry
+                .attrs
+                .get("objectsid")
+                .and_then(|values| values.first())
+                .map(Vec::as_slice)
+                != Some(expected.as_slice())
+            {
+                return;
+            }
+            let Some(group_dn) = roster_text(&entry.dn, 2048) else {
+                return;
+            };
+            let values = entry.attrs.get("member").or_else(|| {
+                entry.attrs.iter().find_map(|(name, values)| {
+                    name.starts_with("member;range=0-").then_some(values)
+                })
+            });
+            let direct_members: Vec<_> = values
+                .into_iter()
+                .flatten()
+                .filter_map(|value| roster_text(std::str::from_utf8(value).ok()?, 2048))
+                .take(MAX_ADMIN_MEMBERS)
+                .collect();
+            let omitted_members = values
+                .map_or(0, Vec::len)
+                .saturating_sub(direct_members.len());
+            let group = if matches!(query, Query::DomainAdmins(_)) {
+                &mut inventory.domain_admins
+            } else {
+                &mut inventory.enterprise_admins
+            };
+            *group = Some(DomainAdminMembership {
+                group_dn,
+                direct_members,
+                omitted_members,
+                complete: search.complete
+                    && search.code == 0
+                    && entry.attrs.contains_key("member")
+                    && omitted_members == 0,
+            });
+        }
+        Query::NamedComputers
+        | Query::NamedGroups
+        | Query::NamedGroupPolicies
+        | Query::NamedOrganizationalUnits => {
+            let entries: Vec<_> = search
+                .entries
+                .iter()
+                .filter_map(|entry| {
+                    let name = if query == Query::NamedOrganizationalUnits {
+                        roster_text(&entry.dn, 2048)
+                    } else {
+                        entry
+                            .text("displayName")
+                            .and_then(|value| roster_text(value, 256))
+                            .or_else(|| {
+                                entry.text("name").and_then(|value| roster_text(value, 256))
+                            })
+                    }?;
+                    let detail = if query == Query::NamedComputers {
+                        entry
+                            .text("operatingSystem")
+                            .and_then(|value| roster_text(value, 256))
+                    } else {
+                        None
+                    };
+                    Some(DirectoryObject { name, detail })
+                })
+                .take(MAX_NAMED_USERS)
+                .collect();
+            let omitted = search.entries.len().saturating_sub(entries.len());
+            inventory.objects.insert(
+                query.coverage_key(),
+                DirectoryObjectList { entries, omitted },
+            );
+        }
+        _ => {}
     }
 }
 
@@ -240,7 +458,7 @@ fn collect_inventory_metrics(dc: &mut DcReport, query: Query, search: &Search, n
         dc.inventory_metrics.insert(key.into(), metric);
     };
     match query {
-        Query::VisibleUsers => {
+        Query::VisibleUsers | Query::NamedUsers => {
             add("disabled_users", count(search, disabled));
             add(
                 "inactive_enabled_users_180d",
@@ -261,7 +479,7 @@ fn collect_inventory_metrics(dc: &mut DcReport, query: Query, search: &Search, n
                 }),
             );
         }
-        Query::VisibleComputers => {
+        Query::VisibleComputers | Query::NamedComputers => {
             add("disabled_computers", count(search, disabled));
             for (key, days) in [
                 ("inactive_computers_90d", 90),
@@ -275,14 +493,14 @@ fn collect_inventory_metrics(dc: &mut DcReport, query: Query, search: &Search, n
                 );
             }
         }
-        Query::VisibleGroups => add(
+        Query::VisibleGroups | Query::NamedGroups => add(
             "security_groups",
             count(search, |entry| {
                 let flags: i32 = entry.text("groupType")?.parse().ok()?;
                 Some(flags < 0)
             }),
         ),
-        Query::VisibleGroupPolicies => add(
+        Query::VisibleGroupPolicies | Query::NamedGroupPolicies => add(
             "disabled_group_policies",
             count(search, |entry| {
                 entry.number("flags").map(|flags| flags & 3 == 3)
@@ -583,7 +801,7 @@ fn dn_domain(dn: &str) -> String {
         .unwrap_or_default()
 }
 fn evaluate(report: &mut Report, dc: &DcReport, q: Query, s: &Search) {
-    let check = format!("{q:?}");
+    let check = q.coverage_key();
     if s.code != 0 || !s.complete {
         incomplete(
             report,
@@ -854,7 +1072,14 @@ fn evaluate(report: &mut Report, dc: &DcReport, q: Query, s: &Search) {
             | Query::VisibleComputers
             | Query::VisibleGroups
             | Query::VisibleGroupPolicies
-            | Query::VisibleOrganizationalUnits => {}
+            | Query::VisibleOrganizationalUnits
+            | Query::NamedUsers
+            | Query::NamedComputers
+            | Query::NamedGroups
+            | Query::NamedGroupPolicies
+            | Query::NamedOrganizationalUnits
+            | Query::DomainAdmins(_)
+            | Query::EnterpriseAdmins(_) => {}
         }
     }
     if q == Query::FineGrainedPolicy {
@@ -1345,27 +1570,47 @@ fn assess_inner(
             report.controllers.push(result);
             continue;
         }
-        let inventory = if r.directory_inventory {
+        let inventory = if r.directory_inventory || r.named_inventory {
             &INVENTORY_QUERIES[..]
         } else {
             &[]
         };
-        for query in QUERIES.into_iter().chain(inventory.iter().copied()) {
+        let mut queries: VecDeque<_> = QUERIES
+            .into_iter()
+            .chain(inventory.iter().copied())
+            .map(|query| {
+                if r.named_inventory {
+                    query.named_variant()
+                } else {
+                    query
+                }
+            })
+            .collect();
+        if r.named_inventory {
+            result.named_inventory = Some(NamedInventory::default());
+            result
+                .checks
+                .insert("DomainAdmins".into(), "not_assessed".into());
+            result
+                .checks
+                .insert("EnterpriseAdmins".into(), "not_assessed".into());
+        }
+        while let Some(query) = queries.pop_front() {
             checkpoint("AD directory queries", report.controllers.len())?;
-            let check = format!("{query:?}");
+            let check = query.coverage_key();
             result.checks.insert(check.clone(), "not_assessed".into());
             if started.elapsed() >= deadline {
                 report.truncated = true;
                 incomplete(
                     &mut report,
                     &result,
-                    &format!("{query:?}"),
+                    &check,
                     "Overall assessment time budget exhausted",
                 );
                 continue;
             }
             if let Some((_, reason)) = unavailable {
-                incomplete(&mut report, &result, &format!("{query:?}"), reason);
+                incomplete(&mut report, &result, &check, reason);
                 continue;
             }
             let search = if legacy {
@@ -1377,16 +1622,58 @@ fn assess_inner(
                 Ok(search) => {
                     if matches!(query, Query::Policy) {
                         result.password_policy = PasswordPolicy::from_search(&search);
+                        if r.named_inventory {
+                            if let Some(sid) = admin_group_sid(&search, 512) {
+                                queries.push_back(Query::DomainAdmins(sid));
+                                if !result.forest.is_empty()
+                                    && result.forest.eq_ignore_ascii_case(&result.domain)
+                                {
+                                    if let Some(enterprise_sid) = admin_group_sid(&search, 519) {
+                                        queries.push_back(Query::EnterpriseAdmins(enterprise_sid));
+                                    }
+                                } else {
+                                    incomplete(
+                                        &mut report,
+                                        &result,
+                                        "EnterpriseAdmins",
+                                        "Assess a controller for the forest root domain to read Enterprise Admins membership",
+                                    );
+                                }
+                            } else {
+                                incomplete(
+                                    &mut report,
+                                    &result,
+                                    "DomainAdmins",
+                                    "The domain object SID was unavailable; the Domain Admins group could not be identified",
+                                );
+                            }
+                        }
                     }
                     if query.is_inventory() && (search.code == 0 || !search.entries.is_empty()) {
                         collect_inventory_metrics(&mut result, query, &search, report.created_at);
                     }
+                    if let Some(inventory) = &mut result.named_inventory {
+                        record_named_inventory(inventory, query, &search);
+                    }
+                    let group_complete = match query {
+                        Query::DomainAdmins(_) => result
+                            .named_inventory
+                            .as_ref()
+                            .and_then(|inventory| inventory.domain_admins.as_ref())
+                            .is_some_and(|group| group.complete),
+                        Query::EnterpriseAdmins(_) => result
+                            .named_inventory
+                            .as_ref()
+                            .and_then(|inventory| inventory.enterprise_admins.as_ref())
+                            .is_some_and(|group| group.complete),
+                        _ => true,
+                    };
                     result
                         .coverage
                         .insert(check.clone(), search.coverage.clone());
                     result.checks.insert(
                         check,
-                        if search.complete && search.code == 0 {
+                        if search.complete && search.code == 0 && group_complete {
                             "search_completed"
                         } else {
                             "search_incomplete"
@@ -1403,7 +1690,7 @@ fn assess_inner(
                     incomplete(
                         &mut report,
                         &result,
-                        &format!("{query:?}"),
+                        &check,
                         "Read-only LDAP query failed or access was denied; no object values are retained",
                     );
                 }
@@ -1457,6 +1744,25 @@ pub fn validate_reports(reports: &[Report]) -> Result<(), String> {
         || reports.iter().any(|r| {
             r.controllers.len() > 4096
                 || r.findings.len() > MAX_FINDINGS
+                || r.controllers
+                    .iter()
+                    .filter_map(|dc| dc.named_inventory.as_ref())
+                    .any(|inventory| {
+                        inventory.users.len() > MAX_NAMED_USERS
+                            || inventory.objects.len() > 4
+                            || inventory
+                                .objects
+                                .values()
+                                .any(|list| list.entries.len() > MAX_NAMED_USERS)
+                            || inventory
+                                .enterprise_admins
+                                .as_ref()
+                                .is_some_and(|group| group.direct_members.len() > MAX_ADMIN_MEMBERS)
+                            || inventory
+                                .domain_admins
+                                .as_ref()
+                                .is_some_and(|group| group.direct_members.len() > MAX_ADMIN_MEMBERS)
+                    })
                 || r.findings.iter().any(|f| {
                     ![
                         "not_assessed",
@@ -1663,7 +1969,98 @@ mod tests {
             ca_certificate: String::new(),
             directory_inventory: false,
             allow_ntlm_fallback: false,
+            named_inventory: false,
         }
+    }
+
+    #[test]
+    fn named_roster_is_bounded_and_rejects_a_foreign_admin_group_sid() {
+        let user = entry(
+            "CN=fixture,DC=example,DC=test",
+            &[("sAMAccountName", "fixture"), ("userAccountControl", "2")],
+        );
+        let mut inventory = NamedInventory::default();
+        record_named_inventory(
+            &mut inventory,
+            Query::NamedUsers,
+            &Search {
+                entries: vec![user; MAX_NAMED_USERS + 1],
+                ..Default::default()
+            },
+        );
+        assert_eq!(inventory.users.len(), MAX_NAMED_USERS);
+        assert_eq!(inventory.omitted_users, 1);
+        assert_eq!(inventory.users[0].enabled, Some(false));
+        let computer = entry(
+            "CN=Fixture PC,DC=example,DC=test",
+            &[("name", "Fixture PC"), ("operatingSystem", "Fixture OS")],
+        );
+        record_named_inventory(
+            &mut inventory,
+            Query::NamedComputers,
+            &Search {
+                entries: vec![computer, Entry::default()],
+                ..Default::default()
+            },
+        );
+        let computers = &inventory.objects["VisibleComputers"];
+        assert_eq!(computers.omitted, 1);
+        assert_eq!(computers.entries[0].detail.as_deref(), Some("Fixture OS"));
+
+        let domain_sid = [
+            1, 4, 0, 0, 0, 0, 0, 5, 21, 0, 0, 0, 1, 0, 0, 0, 2, 0, 0, 0, 3, 0, 0, 0,
+        ];
+        let mut domain = Entry::default();
+        domain
+            .attrs
+            .insert("objectsid".into(), vec![domain_sid.to_vec()]);
+        let group_sid = admin_group_sid(
+            &Search {
+                entries: vec![domain],
+                complete: true,
+                ..Default::default()
+            },
+            512,
+        )
+        .unwrap();
+        assert_eq!(&group_sid[24..], &512u32.to_le_bytes());
+        let mut group = entry(
+            "CN=Reviewed group,DC=example,DC=test",
+            &[("member", "CN=Fixture member,DC=example,DC=test")],
+        );
+        let mut foreign_sid = group_sid;
+        foreign_sid[12] = 4;
+        group
+            .attrs
+            .insert("objectsid".into(), vec![foreign_sid.to_vec()]);
+        record_named_inventory(
+            &mut inventory,
+            Query::DomainAdmins(group_sid),
+            &Search {
+                entries: vec![group.clone()],
+                complete: true,
+                ..Default::default()
+            },
+        );
+        assert!(inventory.domain_admins.is_none());
+        group
+            .attrs
+            .insert("objectsid".into(), vec![group_sid.to_vec()]);
+        record_named_inventory(
+            &mut inventory,
+            Query::DomainAdmins(group_sid),
+            &Search {
+                entries: vec![group],
+                complete: true,
+                ..Default::default()
+            },
+        );
+        let membership = inventory.domain_admins.unwrap();
+        assert!(membership.complete);
+        assert_eq!(
+            membership.direct_members,
+            ["CN=Fixture member,DC=example,DC=test"]
+        );
     }
     #[test]
     fn direct_domain_scope_and_short_username_do_not_require_dns_discovery() {

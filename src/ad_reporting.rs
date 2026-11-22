@@ -9,6 +9,7 @@ use serde_json::{Value, json};
 use std::fmt::Write;
 
 mod docx;
+mod xlsx;
 
 const PREFIX: &str = "/api/ad/reports/";
 const MAX_EXPORT_BYTES: usize = 16 * 1024 * 1024;
@@ -35,6 +36,7 @@ enum Format {
     Pdf { technical: bool },
     Docx { technical: bool },
     Csv,
+    Xlsx,
     JsonLines,
     Cef,
     Xml,
@@ -50,6 +52,7 @@ impl Format {
             "technical-docx" => Self::Docx { technical: true },
             "executive-docx" => Self::Docx { technical: false },
             "csv" => Self::Csv,
+            "xlsx" => Self::Xlsx,
             "jsonl" => Self::JsonLines,
             "cef" => Self::Cef,
             "xml" => Self::Xml,
@@ -58,7 +61,7 @@ impl Format {
     }
 
     fn is_binary(self) -> bool {
-        matches!(self, Self::Pdf { .. } | Self::Docx { .. })
+        matches!(self, Self::Pdf { .. } | Self::Docx { .. } | Self::Xlsx)
     }
 
     fn metadata(self) -> (&'static str, &'static str) {
@@ -73,6 +76,7 @@ impl Format {
             Self::Pdf { technical: false } => ("cumo-ad-executive.pdf", "application/pdf"),
             Self::Docx { technical: true } => ("cumo-ad-technical.docx", docx::MIME),
             Self::Docx { technical: false } => ("cumo-ad-executive.docx", docx::MIME),
+            Self::Xlsx => ("cumo-ad-inventory.xlsx", xlsx::MIME),
             Self::Csv => ("cumo-ad-findings.csv", "text/csv; charset=utf-8"),
             Self::JsonLines => ("cumo-ad-evidence.jsonl", "application/x-ndjson"),
             Self::Cef => ("cumo-ad-evidence.cef", "text/plain; charset=utf-8"),
@@ -179,6 +183,7 @@ fn export(store: &SharedStore, request: ExportRequest<'_>) -> Result<Attachment,
             bytes
         }
         Format::Docx { technical } => docx::render(&report, language, technical)?,
+        Format::Xlsx => xlsx::render(&report, language)?,
         Format::Csv => csv(&report, language)?.into_bytes(),
         Format::JsonLines => json_lines(&report)?.into_bytes(),
         Format::Cef => cef(&report)?.into_bytes(),
@@ -668,6 +673,111 @@ fn html_controller(output: &mut String, dc: &DcReport, language: Language) {
             html_pair(output, label, &value);
         }
         output.push_str("</dl>");
+    }
+    if let Some(inventory) = &dc.named_inventory {
+        write!(
+            output,
+            "<h4>{}</h4><p>{} · {} {}</p><dl>",
+            t("Directory users", "Dizin kullanıcıları"),
+            inventory.users.len(),
+            inventory.omitted_users,
+            t("omitted from the roster", "listede yer almayan kayıt")
+        )
+        .unwrap();
+        for user in &inventory.users {
+            let values = [
+                user.display_name.as_deref(),
+                user.principal_name.as_deref(),
+                user.enabled.map(|enabled| {
+                    if enabled {
+                        t("Enabled", "Etkin")
+                    } else {
+                        t("Disabled", "Devre dışı")
+                    }
+                }),
+            ];
+            html_pair(
+                output,
+                &user.account,
+                &values.into_iter().flatten().collect::<Vec<_>>().join(" · "),
+            );
+        }
+        output.push_str("</dl>");
+        for (key, label) in [
+            ("VisibleComputers", t("Computers", "Bilgisayarlar")),
+            ("VisibleGroups", t("Groups", "Gruplar")),
+            ("VisibleGroupPolicies", t("Group policies", "Grup ilkeleri")),
+            (
+                "VisibleOrganizationalUnits",
+                t("Organizational units", "Kuruluş birimleri"),
+            ),
+        ] {
+            if let Some(list) = inventory.objects.get(key) {
+                write!(
+                    output,
+                    "<h4>{label}</h4><p>{} · {} {}</p><dl>",
+                    list.entries.len(),
+                    list.omitted,
+                    t("omitted from the roster", "listede yer almayan kayıt")
+                )
+                .unwrap();
+                for entry in &list.entries {
+                    html_pair(output, &entry.name, entry.detail.as_deref().unwrap_or("—"));
+                }
+                output.push_str("</dl>");
+            }
+        }
+        for (group, title) in [
+            (
+                &inventory.domain_admins,
+                t(
+                    "Direct Domain Admins membership",
+                    "Doğrudan Domain Admins üyeliği",
+                ),
+            ),
+            (
+                &inventory.enterprise_admins,
+                t(
+                    "Direct Enterprise Admins membership",
+                    "Doğrudan Enterprise Admins üyeliği",
+                ),
+            ),
+        ] {
+            write!(output, "<h4>{title}</h4>").unwrap();
+            if let Some(group) = group {
+                write!(
+                    output,
+                    "<p>{} · {}</p><ul>",
+                    escape(&group.group_dn),
+                    if group.complete {
+                        t(
+                            "Complete for direct members",
+                            "Doğrudan üyeler için tamamlandı",
+                        )
+                    } else {
+                        t(
+                            "Partial or unreadable membership",
+                            "Kısmi veya okunamayan üyelik",
+                        )
+                    }
+                )
+                .unwrap();
+                for dn in &group.direct_members {
+                    write!(output, "<li>{}</li>", escape(dn)).unwrap();
+                }
+                output.push_str("</ul>");
+            } else {
+                write!(
+                    output,
+                    "<p>{}</p>",
+                    t(
+                        "Group membership was not assessed.",
+                        "Grup üyeliği değerlendirilemedi."
+                    )
+                )
+                .unwrap();
+            }
+        }
     }
     if !dc.root_dse.is_empty() {
         output.push_str("<details open><summary>RootDSE</summary><dl>");

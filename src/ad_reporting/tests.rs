@@ -193,3 +193,55 @@ fn resolves_report_exports_inside_active_workspace_without_modifying_records() {
     drop(store);
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn exports_saved_inventory_in_separate_excel_sheets() {
+    use crate::ad::{DirectoryUser, DomainAdminMembership, NamedInventory};
+
+    let dir = std::env::temp_dir().join(crate::operations::id("cumo-ad-xlsx-test"));
+    let mut db = Store::open(&dir).unwrap();
+    let mut report = fixture();
+    report.controllers[0].named_inventory = Some(NamedInventory {
+        users: vec![DirectoryUser {
+            account: "=1+1<&".into(),
+            display_name: None,
+            principal_name: None,
+            enabled: Some(true),
+        }],
+        domain_admins: Some(DomainAdminMembership {
+            group_dn: "CN=Renamed admins,DC=example,DC=test".into(),
+            direct_members: vec!["CN=Example member,DC=example,DC=test".into()],
+            omitted_members: 1,
+            complete: false,
+        }),
+        ..Default::default()
+    });
+    db.workspace.ad_reports.push(report);
+    let store = Arc::new(Mutex::new(db));
+    let path = "/api/ad/reports/ad-export-fixture/export/xlsx?language=tr";
+    assert!(binary_route(path));
+    let attachment = binary_export(&store, path).unwrap();
+    assert_eq!(attachment.filename, "cumo-ad-inventory.xlsx");
+    assert_eq!(attachment.mime, xlsx::MIME);
+    assert!(attachment.bytes.starts_with(b"PK\x03\x04"));
+    let parts = String::from_utf8_lossy(&attachment.bytes);
+    for sheet in [
+        "Users",
+        "Groups",
+        "Domain Admins",
+        "Enterprise Admins",
+        "Coverage",
+    ] {
+        assert!(parts.contains(&format!("name=\"{sheet}\"")), "{sheet}");
+    }
+    assert!(
+        parts
+            .contains(r#"<c t="inlineStr"><is><t xml:space="preserve">=1+1&lt;&amp;</t></is></c>"#)
+    );
+    assert!(!parts.contains("<f>"));
+    assert!(parts.contains("CN=Example member,DC=example,DC=test"));
+    assert!(parts.contains("Kısmi"));
+    assert!(parts.contains("Değerlendirilmedi"));
+    drop(store);
+    std::fs::remove_dir_all(dir).unwrap();
+}
