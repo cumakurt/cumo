@@ -30,6 +30,9 @@ pub struct Request {
     pub allow_ntlm_fallback: bool,
     #[serde(default)]
     pub named_inventory: bool,
+    /// Collect and evaluate the PingCastle-compatible directory healthcheck.
+    #[serde(default)]
+    pub healthcheck: bool,
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -72,6 +75,8 @@ pub struct DcReport {
     pub inventory_metrics: BTreeMap<String, InventoryMetric>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub named_inventory: Option<NamedInventory>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub healthcheck: Option<crate::ad_healthcheck::Summary>,
 }
 
 const MAX_NAMED_USERS: usize = 1000;
@@ -246,6 +251,8 @@ pub enum Query {
     NamedOrganizationalUnits,
     DomainAdmins([u8; 28]),
     EnterpriseAdmins([u8; 28]),
+    /// A bounded healthcheck collection from [`crate::ad_healthcheck::SEARCHES`].
+    Healthcheck(u16),
 }
 pub const QUERIES: [Query; 7] = [
     Query::Policy,
@@ -554,6 +561,23 @@ pub trait Transport {
         password: &str,
     ) -> Result<Search, String>;
     fn smb_signing(&mut self, dc: &Controller) -> Result<bool, String>;
+    /// Run one bounded healthcheck collection with the established directory session.
+    fn healthcheck(
+        &mut self,
+        dc: &Controller,
+        spec: u16,
+        base: &str,
+        username: &str,
+        password: &str,
+        legacy: bool,
+    ) -> Result<Search, String> {
+        let query = Query::Healthcheck(spec);
+        if legacy {
+            self.ntlm_ldap(dc, query, base, username, password)
+        } else {
+            self.secure_ldap(dc, query, base, username, password)
+        }
+    }
     fn root_dse_at(&mut self, dc: &Controller, port: u16) -> Result<Search, String> {
         match port {
             389 | 636 => self.ldap(dc, port == 636, Query::RootDse, "", "", ""),
@@ -1079,7 +1103,8 @@ fn evaluate(report: &mut Report, dc: &DcReport, q: Query, s: &Search) {
             | Query::NamedGroupPolicies
             | Query::NamedOrganizationalUnits
             | Query::DomainAdmins(_)
-            | Query::EnterpriseAdmins(_) => {}
+            | Query::EnterpriseAdmins(_)
+            | Query::Healthcheck(_) => {}
         }
     }
     if q == Query::FineGrainedPolicy {
@@ -1092,7 +1117,8 @@ fn evaluate(report: &mut Report, dc: &DcReport, q: Query, s: &Search) {
     }
 }
 pub fn assess(r: Request, t: &mut impl Transport) -> Result<Report, String> {
-    assess_with_budget(r, t, Duration::from_secs(90))
+    let budget = if r.healthcheck { 300 } else { 90 };
+    assess_with_budget(r, t, Duration::from_secs(budget))
 }
 pub(crate) fn test_connection(r: Request, t: &mut impl Transport) -> Result<Report, String> {
     assess_inner(r, t, Duration::from_secs(30), true, |_, _| Ok(()))
@@ -1102,7 +1128,8 @@ pub(crate) fn assess_tracked(
     t: &mut impl Transport,
     checkpoint: impl FnMut(&str, usize) -> Result<(), String>,
 ) -> Result<Report, String> {
-    assess_inner(r, t, Duration::from_secs(90), false, checkpoint)
+    let budget = if r.healthcheck { 300 } else { 90 };
+    assess_inner(r, t, Duration::from_secs(budget), false, checkpoint)
 }
 fn assess_with_budget(
     r: Request,
@@ -1724,6 +1751,44 @@ fn assess_inner(
                 "TCP port 88 was not reachable; UDP/KDC functionality was not tested",
             );
         }
+        if r.healthcheck {
+            let directory_ready = unavailable.is_none()
+                && result.directory_type == "active_directory"
+                && base.is_some();
+            if !directory_ready {
+                let reason = unavailable
+                    .map(|(_, reason)| reason)
+                    .unwrap_or("An authenticated AD DS directory context is required");
+                for spec in crate::ad_healthcheck::SEARCHES {
+                    result.coverage.entry(spec.key.into()).or_default();
+                    result
+                        .services
+                        .entry(format!("healthcheck_{}", spec.key))
+                        .or_insert_with(|| "not_assessed".into());
+                }
+                result
+                    .services
+                    .insert("healthcheck".into(), "not_assessed".into());
+                incomplete(&mut report, &result, "healthcheck", reason);
+            } else {
+                let evidence = collect_healthcheck(
+                    t,
+                    &dc,
+                    &mut result,
+                    &r,
+                    legacy,
+                    &username,
+                    started,
+                    deadline,
+                    &mut checkpoint,
+                );
+                let summary = crate::ad_healthcheck::evaluate(&evidence, report.created_at as i64);
+                result
+                    .services
+                    .insert("healthcheck".into(), "evaluated".into());
+                result.healthcheck = Some(summary);
+            }
+        }
         report.controllers.push(result);
     }
     if report.controllers.is_empty() {
@@ -1738,12 +1803,122 @@ fn assess_inner(
     Ok(report)
 }
 
+#[allow(clippy::too_many_arguments)]
+fn collect_healthcheck(
+    t: &mut impl Transport,
+    dc: &Controller,
+    result: &mut DcReport,
+    r: &Request,
+    legacy: bool,
+    username: &str,
+    started: Instant,
+    deadline: Duration,
+    checkpoint: &mut impl FnMut(&str, usize) -> Result<(), String>,
+) -> crate::ad_healthcheck::Evidence {
+    use crate::ad_healthcheck::{Evidence, NamingContexts, SEARCHES, SmbSigning};
+    let value = |key: &str| {
+        result
+            .root_dse
+            .get(key)
+            .and_then(|values| values.first())
+            .cloned()
+    };
+    let number = |key: &str| value(key).and_then(|value| value.parse::<u32>().ok());
+    let domain = value("defaultnamingcontext").unwrap_or_default();
+    let forest = value("rootdomainnamingcontext").filter(|value| !value.is_empty());
+    let mut evidence = Evidence::new(
+        dn_domain(&domain),
+        forest
+            .as_deref()
+            .map(dn_domain)
+            .filter(|value| !value.is_empty())
+            .unwrap_or_else(|| dn_domain(&domain)),
+    );
+    evidence.domain_functionality = number("domainfunctionality");
+    evidence.forest_functionality = number("forestfunctionality");
+    let naming = NamingContexts {
+        domain,
+        configuration: value("configurationnamingcontext").unwrap_or_default(),
+        schema: value("schemanamingcontext").unwrap_or_default(),
+        forest_domain: forest,
+    };
+    for (index, spec) in SEARCHES.iter().enumerate() {
+        let Some(base) = spec.base.dn(&naming).filter(|base| !base.is_empty()) else {
+            evidence.coverage.insert(spec.key, "not_applicable");
+            result
+                .services
+                .insert(format!("healthcheck_{}", spec.key), "not_applicable".into());
+            continue;
+        };
+        if started.elapsed() >= deadline {
+            evidence.coverage.insert(spec.key, "budget_exhausted");
+            result
+                .services
+                .insert(format!("healthcheck_{}", spec.key), "not_assessed".into());
+            continue;
+        }
+        if checkpoint("AD healthcheck collection", index).is_err() {
+            evidence.coverage.insert(spec.key, "cancelled");
+            continue;
+        }
+        let Ok(index) = u16::try_from(index) else {
+            break;
+        };
+        match t.healthcheck(dc, index, &base, username, &r.password, legacy) {
+            Ok(search) => {
+                let status = if search.complete && search.code == 0 {
+                    "completed"
+                } else {
+                    "incomplete"
+                };
+                evidence.coverage.insert(spec.key, status);
+                evidence.ingest(spec.key, &search);
+                result
+                    .coverage
+                    .insert(spec.key.to_owned(), search.coverage.clone());
+                result
+                    .services
+                    .insert(format!("healthcheck_{}", spec.key), status.into());
+            }
+            Err(error) => {
+                evidence.coverage.insert(spec.key, "failed");
+                result
+                    .services
+                    .insert(format!("healthcheck_{}", spec.key), "failed".into());
+                result
+                    .services
+                    .entry(format!("healthcheck_{}_error", spec.key))
+                    .or_insert(error);
+            }
+        }
+    }
+    let signing = match result.services.get("smb_signing").map(String::as_str) {
+        Some("required") => SmbSigning::Required,
+        Some("not_required") => SmbSigning::Enabled,
+        _ => SmbSigning::NotAssessed,
+    };
+    evidence.smb_signing.insert("smb".into(), signing);
+    if !evidence.users_truncated && !evidence.computers_truncated {
+        evidence
+            .coverage
+            .entry("principal_limit")
+            .or_insert("within_limit");
+    }
+    evidence
+}
+
 pub const MAX_FINDINGS: usize = 65536;
 pub fn validate_reports(reports: &[Report]) -> Result<(), String> {
     if reports.len() > 10
         || reports.iter().any(|r| {
             r.controllers.len() > 4096
                 || r.findings.len() > MAX_FINDINGS
+                || r.controllers.iter().any(|dc| {
+                    dc.healthcheck.as_ref().is_some_and(|summary| {
+                        summary.rules.len() > 256
+                            || summary.rules.iter().any(|rule| rule.details.len() > 32)
+                    })
+                })
                 || r.controllers
                     .iter()
                     .filter_map(|dc| dc.named_inventory.as_ref())
@@ -1970,6 +2145,7 @@ mod tests {
             directory_inventory: false,
             allow_ntlm_fallback: false,
             named_inventory: false,
+            healthcheck: false,
         }
     }
 
@@ -2438,5 +2614,69 @@ mod tests {
                     .all(|c| c.ends_with("RootDse"))
             );
         }
+    }
+
+    #[test]
+    fn healthcheck_evaluates_directory_rules_and_reports_out_of_scope_sources() {
+        let mut req = request();
+        req.controllers.push(Controller {
+            address: "192.0.2.10".parse().unwrap(),
+            hostname: String::new(),
+        });
+        req.dns_server = None;
+        req.username = "fixture-reader".into();
+        req.healthcheck = true;
+        let mut transport = Mock::default();
+        let report = assess(req, &mut transport).unwrap();
+        let dc = &report.controllers[0];
+        assert_eq!(dc.services["healthcheck"], "evaluated");
+        let summary = dc.healthcheck.as_ref().unwrap();
+        assert!(!summary.rules.is_empty());
+        assert_eq!(summary.rules.len(), crate::ad_healthcheck::RULES.len());
+        assert!(summary.assessed > 0);
+        // Collection sources outside the read-only directory scope are never compliant.
+        assert!(
+            summary
+                .rules
+                .iter()
+                .filter(|rule| rule.source == "gpo")
+                .all(|rule| rule.status == "not_assessed")
+        );
+        assert!(
+            summary
+                .rules
+                .iter()
+                .filter(|rule| rule.source == "acl")
+                .all(|rule| rule.status == "not_assessed")
+        );
+        assert!(
+            summary
+                .rules
+                .iter()
+                .any(|rule| rule.id == "S-JavaSchema" && rule.status == "not_assessed")
+        );
+    }
+
+    #[test]
+    fn healthcheck_without_credentials_is_not_assessed() {
+        let mut req = request();
+        req.controllers.push(Controller {
+            address: "192.0.2.10".parse().unwrap(),
+            hostname: String::new(),
+        });
+        req.dns_server = None;
+        req.username = String::new();
+        req.password = String::new();
+        req.healthcheck = true;
+        let mut transport = Mock::default();
+        let report = assess(req, &mut transport).unwrap();
+        let dc = &report.controllers[0];
+        assert_eq!(dc.services["healthcheck"], "not_assessed");
+        assert!(dc.healthcheck.is_none());
+        assert!(
+            report.findings.iter().any(
+                |finding| finding.check_id == "healthcheck" && finding.status == "not_assessed"
+            )
+        );
     }
 }

@@ -758,6 +758,36 @@ fn bits(mask: &str) -> Vec<u8> {
     content.extend(tlv(0x83, mask.as_bytes()));
     tlv(0xa9, &content)
 }
+fn healthcheck_filter(filter: &crate::ad_healthcheck::Filter) -> Vec<u8> {
+    use crate::ad_healthcheck::Filter;
+    match filter {
+        Filter::And(parts) => {
+            let mut body = Vec::new();
+            for part in *parts {
+                body.extend(healthcheck_filter(part));
+            }
+            tlv(0xa0, &body)
+        }
+        Filter::Or(parts) => {
+            let mut body = Vec::new();
+            for part in *parts {
+                body.extend(healthcheck_filter(part));
+            }
+            tlv(0xa1, &body)
+        }
+        Filter::Present(attribute) => tlv(0x87, attribute.as_bytes()),
+        Filter::Eq(attribute, value) => {
+            let mut body = tlv(4, attribute.as_bytes());
+            body.extend(tlv(4, value.as_bytes()));
+            tlv(0xa3, &body)
+        }
+        Filter::Prefix(attribute, value) => {
+            let mut body = tlv(4, attribute.as_bytes());
+            body.extend(tlv(4, format!("{value}*").as_bytes()));
+            tlv(0xa3, &body)
+        }
+    }
+}
 fn search_request(id: u32, query: Query, base: &str) -> Result<Vec<u8>, String> {
     if base.len() > 2048 || base.chars().any(char::is_control) {
         return Err("Invalid LDAP naming context".into());
@@ -902,6 +932,16 @@ fn search_request(id: u32, query: Query, base: &str) -> Result<Vec<u8>, String> 
         }
         Query::NamedOrganizationalUnits => {
             (2, equal("objectClass", b"organizationalUnit"), vec!["1.1"])
+        }
+        Query::Healthcheck(index) => {
+            let spec = crate::ad_healthcheck::SEARCHES
+                .get(usize::from(index))
+                .ok_or("Unknown healthcheck search")?;
+            (
+                u32::from(spec.scope),
+                healthcheck_filter(&spec.filter),
+                spec.attrs.to_vec(),
+            )
         }
     };
     let mut body = tlv(4, base.as_bytes());
@@ -1401,6 +1441,20 @@ mod tests {
         assert_eq!(result.entries.len(), 3);
         assert_eq!(result.coverage.pages, 3);
     }
+    #[test]
+    fn healthcheck_requests_encode_catalog_filters_and_bounds() {
+        let index = crate::ad_healthcheck::SEARCHES
+            .iter()
+            .position(|spec| spec.key == "users")
+            .unwrap() as u16;
+        let request = search_request(3, Query::Healthcheck(index), "DC=example,DC=test").unwrap();
+        let text = String::from_utf8_lossy(&request);
+        assert!(text.contains("objectCategory"));
+        assert!(text.contains("userPrincipalName"));
+        assert!(text.contains("DC=example,DC=test"));
+        assert!(search_request(3, Query::Healthcheck(u16::MAX), "").is_err());
+    }
+
     #[test]
     fn paging_missing_control_and_no_progress_are_incomplete() {
         let result = directory_search(

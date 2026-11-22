@@ -2,6 +2,7 @@
 mod ad;
 mod ad_api;
 mod ad_discovery;
+mod ad_healthcheck;
 mod ad_reporting;
 mod ad_transport;
 mod advanced;

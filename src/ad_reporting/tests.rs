@@ -230,6 +230,7 @@ fn exports_saved_inventory_in_separate_excel_sheets() {
         "Groups",
         "Domain Admins",
         "Enterprise Admins",
+        "Healthcheck",
         "Coverage",
     ] {
         assert!(parts.contains(&format!("name=\"{sheet}\"")), "{sheet}");
@@ -244,4 +245,64 @@ fn exports_saved_inventory_in_separate_excel_sheets() {
     assert!(parts.contains("Değerlendirilmedi"));
     drop(store);
     std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn exports_healthcheck_rules_with_scores_and_coverage_notes() {
+    use crate::ad_healthcheck::{RuleResult, Summary};
+
+    let mut report = fixture();
+    report.controllers[0].healthcheck = Some(Summary {
+        score: 30,
+        maturity: 2,
+        assessed: 2,
+        risky: 1,
+        not_assessed: 1,
+        categories: [("anomalies".into(), 30)].into(),
+        rules: vec![
+            RuleResult {
+                id: "A-Krbtgt".into(),
+                title: "Rotate the krbtgt password".into(),
+                category: "anomalies".into(),
+                model: "GoldenTicket".into(),
+                status: "risk".into(),
+                points: 30,
+                value: Some(900),
+                threshold: Some(732),
+                maturity: 2,
+                source: "directory".into(),
+                details: vec!["object-aaaaaaaaaaaa".into()],
+                note: "The krbtgt password was last set 900 day(s) before the assessment".into(),
+            },
+            RuleResult {
+                id: "A-LDAPSigningDisabled".into(),
+                title: "LDAP signing".into(),
+                category: "anomalies".into(),
+                model: "NetworkSniffing".into(),
+                status: "not_assessed".into(),
+                maturity: 2,
+                source: "gpo".into(),
+                note: "Requires group policy file parsing from SYSVOL".into(),
+                ..Default::default()
+            },
+        ],
+        ..Default::default()
+    });
+    let html = super::html(&report, Language::En, true).unwrap();
+    assert!(html.contains("PingCastle-compatible healthcheck"));
+    assert!(html.contains("A-Krbtgt"));
+    assert!(html.contains("object-aaaaaaaaaaaa"));
+    assert!(html.contains("Requires group policy file parsing from SYSVOL"));
+    let csv = super::csv(&report, Language::En).unwrap();
+    assert!(csv.contains("A-Krbtgt"));
+    assert!(csv.contains("30 point(s) at maturity level 2"));
+    let xml = super::xml(&report).unwrap();
+    assert!(xml.contains("<healthcheck score=\"30\""));
+    assert!(xml.contains("<rule id=\"A-Krbtgt\""));
+    let jsonl = super::json_lines(&report).unwrap();
+    assert!(jsonl.contains("\"healthcheck\""));
+    let bytes = xlsx::render(&report, Language::En).unwrap();
+    let parts = String::from_utf8_lossy(&bytes);
+    assert!(parts.contains("name=\"Healthcheck\""));
+    assert!(parts.contains("A-Krbtgt"));
 }

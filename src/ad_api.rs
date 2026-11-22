@@ -19,6 +19,8 @@ pub struct SavedAssessment {
     directory_inventory: bool,
     #[serde(default)]
     named_inventory: bool,
+    #[serde(default)]
+    healthcheck: bool,
     allow_ntlm_fallback: bool,
     requires_credentials: bool,
 }
@@ -32,6 +34,7 @@ impl From<&ad::Request> for SavedAssessment {
             ca_certificate: request.ca_certificate.clone(),
             directory_inventory: request.directory_inventory,
             named_inventory: request.named_inventory,
+            healthcheck: request.healthcheck,
             allow_ntlm_fallback: request.allow_ntlm_fallback,
             requires_credentials: !request.username.is_empty(),
         }

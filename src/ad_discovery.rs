@@ -264,6 +264,7 @@ pub fn pending(store: &SharedStore) -> Result<(), String> {
         directory_inventory: false,
         allow_ntlm_fallback: false,
         named_inventory: false,
+        healthcheck: false,
     };
     let result =
         crate::ad::assess_tracked(request, &mut crate::ad_transport::Native::new(), |_, _| {
@@ -479,6 +480,7 @@ mod tests {
                 directory_inventory: false,
                 allow_ntlm_fallback: false,
                 named_inventory: false,
+                healthcheck: false,
             },
             &mut crate::ad_transport::Native::new(),
         )

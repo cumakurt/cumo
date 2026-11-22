@@ -134,6 +134,24 @@ pub(super) fn render(report: &Report, language: Language) -> Result<Vec<u8>, Str
             Sheet::new("OUs", &[dc_header, domain, "DN"]),
         ),
     ];
+    let mut healthcheck = Sheet::new(
+        "Healthcheck",
+        &[
+            dc_header,
+            domain,
+            t("Rule", "Kural"),
+            t("Category", "Kategori"),
+            t("Model", "Model"),
+            status,
+            t("Points", "Puan"),
+            t("Observed value", "Gözlenen değer"),
+            t("Threshold", "Eşik"),
+            t("Maturity", "Olgunluk"),
+            t("Source", "Kaynak"),
+            t("Details", "Ayrıntılar"),
+            t("Note", "Not"),
+        ],
+    );
     let mut coverage = Sheet::new(
         "Coverage",
         &[
@@ -261,10 +279,38 @@ pub(super) fn render(report: &Report, language: Language) -> Result<Vec<u8>, Str
                 details,
             );
         }
+        if let Some(summary) = &dc.healthcheck {
+            let address = dc.address.as_str();
+            for rule in &summary.rules {
+                healthcheck.row(&[
+                    address,
+                    &dc.domain,
+                    &rule.id,
+                    &rule.category,
+                    &rule.model,
+                    &rule.status,
+                    &rule.points.to_string(),
+                    &rule
+                        .value
+                        .map(|value| value.to_string())
+                        .unwrap_or_default(),
+                    &rule
+                        .threshold
+                        .map(|value| value.to_string())
+                        .unwrap_or_default(),
+                    &rule.maturity.to_string(),
+                    &rule.source,
+                    &rule.details.join("; "),
+                    &rule.note,
+                ]);
+                within_limit(healthcheck.entries.len())?;
+            }
+        }
         within_limit(
             users.entries.len()
                 + domain_admins.entries.len()
                 + enterprise_admins.entries.len()
+                + healthcheck.entries.len()
                 + objects
                     .iter()
                     .map(|(_, sheet)| sheet.entries.len())
@@ -282,6 +328,7 @@ pub(super) fn render(report: &Report, language: Language) -> Result<Vec<u8>, Str
         computers,
         gpos,
         ous,
+        healthcheck,
         coverage,
     ])
 }

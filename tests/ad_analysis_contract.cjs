@@ -57,6 +57,20 @@ Object.assign(context,{
 });
 context.document.createElement=()=>({click(){downloaded=this.download;}});
 assert.equal(run('adExportFormats.some(([id])=>id==="xlsx")'),true);
+fields.set('username','fixture-reader');fields.set('password','fixture-value');fields.set('healthcheck','on');
+assert.equal(run('adAssessmentRequest(fields).healthcheck'),true);
+fields.delete('healthcheck');
+assert.equal(run('adAssessmentRequest(fields).healthcheck'),false);
+const healthcheckDc={address:'192.0.2.9',domain:'lab.test',coverage:{},healthcheck:{score:30,maturity:2,assessed:12,risky:2,not_assessed:3,categories:{anomalies:30},rules:[
+ {id:'A-Krbtgt',title:'Krbtgt rotation',category:'anomalies',model:'GoldenTicket',status:'risk',points:30,value:900,threshold:732,maturity:2,source:'directory',details:['object-aaaaaaaaaaaa'],note:'The krbtgt password was last set 900 day(s) before the assessment'},
+ {id:'A-LDAPSigningDisabled',title:'LDAP signing',category:'anomalies',model:'NetworkSniffing',status:'not_assessed',points:0,maturity:2,source:'gpo',details:[],note:'Requires group policy file parsing from SYSVOL'}]}};
+Object.assign(context,{esc:value=>String(value),attr:value=>String(value),table:(headers,rows)=>`<table>${rows.join('')}</table>`});
+const rendered=run('adHealthcheckHtml('+JSON.stringify(healthcheckDc)+')');
+assert.match(rendered,/A-Krbtgt · Krbtgt rotation/);
+assert.match(rendered,/900/);
+assert.match(rendered,/Requires group policy file parsing/);
+assert.match(rendered,/object-aaaaaaaaaaaa/);
+assert.equal(run('adHealthcheckHtml({address:"192.0.2.9"})'),'');
 (async()=>{
  await run('downloadAdReport("fixture","xlsx")');
  assert.equal(fetched.route,'/api/ad/reports/fixture/export/xlsx?language=tr');

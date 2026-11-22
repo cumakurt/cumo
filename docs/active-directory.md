@@ -18,6 +18,23 @@ Controller evidence includes the services checked, verification source and direc
 
 **Include directory inventory when signed in** is selected by default in the assessment form. It counts visible users, computers, groups, group policy objects and organizational units within the domain naming context. Metrics include disabled users and computers, security groups, and group policy objects with both sections disabled. The lifecycle metrics follow AtilKurt’s 180-day inactivity and 365-day password age thresholds for enabled users and its 90- and 180-day inactivity thresholds for computers. Calculations use readable replicated last-logon and password-set timestamps. Each metric gives the matching count and the number of eligible objects with readable values. The inventory keeps aggregate counts and coverage. A complete search covers objects visible to the supplied account, and limits on time, paging or response size can yield partial counts.
 
+## PingCastle-compatible healthcheck
+
+**Run the PingCastle-compatible directory healthcheck** is selected by default for credentialed assessments. It evaluates the rule catalog of the shipped PingCastle 3.5.1.33 assessment against evidence collected with the same bounded, read-only LDAP session. Rule identifiers, risk categories, model categories, computation thresholds, maturity levels, ANSI maturity levels and titles are taken from the shipped rule metadata.
+
+The catalog has 193 rules. Each rule names the evidence source its original implementation consumes:
+
+- **Directory** and **SMB** sources are evaluated here. Directory collection covers domain and schema metadata, the domain object, partitions, `dSHeuristics`, KDS root keys, krbtgt password age, all user and computer accounts, groups with direct members, trusts, and AD-integrated DNS zones. SMB2/3 negotiation supplies the signing requirement.
+- **ACL**, **GPO**, **PKI**, **registry**, **live probe**, **replication metadata**, **control path**, **Unicode normalization**, **backup metadata** and **directory analysis** sources are outside this module. Those rules are reported as `not_assessed` with the specific required source; they are never reported as compliant.
+
+Collection is bounded: each search keeps at most 5,000 entries and 8 MiB of response data, and reports at most 20 observed items per rule. A directory large enough to exceed those budgets records partial coverage, and the dependent rules stay `not_assessed` instead of being inferred.
+
+A rule is only decided when every collection it depends on completed. A partial user, computer, group or trust search, a range-limited membership response, or a failed SMB negotiation marks the dependent rules `not_assessed` instead of inferring compliance. Three rules carry a documented evidence gap because the deciding data is not replicated in the directory: `T-Inactive` needs trust last-authentication timestamps, `S-OS-W10` needs a maintained Windows release lifecycle table, and `P-ProtectedUsers` in the shipped build declares no computation model.
+
+Scoring follows PingCastle: each triggered rule contributes its configured points to its category, category scores are capped at 100, the global score is the highest category score, and the maturity level is the lowest maturity of the triggered rules. A triggered rule with a zero-point model is still listed as a finding because PingCastle records it that way.
+
+Healthcheck results are stored per controller in the saved report and appear in the technical HTML/PDF/DOCX exports, the Excel `Healthcheck` sheet, CSV (with the point-based severity band documented in the evidence column), XML and JSON/JSON Lines. The controller page lists the score, maturity, triggered rules with observed values and masked object identifiers, and the grouped reasons for every rule that still needs evidence.
+
 ## Export reports
 
 Select **Save named directory inventory and admin group memberships** for a credentialed assessment to retain account name, display name, UPN and enabled state when readable. It also stores computer names and operating systems, group and GPO names, and organizational unit DNs. In the saved report, expand the controller and the roster pages. Domain Admins is identified by the assessed domain SID with RID 512. Enterprise Admins is identified by RID 519 on a forest root domain controller. Reports from child domains label Enterprise Admins membership unassessed. The membership list includes direct LDAP `member` values and gives coverage separately. Nested group expansion, primary-group membership and effective privileges require separate review. Each controller report keeps up to 1,000 named objects per inventory category and 500 direct member DNs. Technical HTML/PDF, JSON and JSON Lines can include this roster, so handle named reports as directory data. API clients can request this with `named_inventory: true`.
@@ -32,7 +49,7 @@ Select a saved report under **AD reports**, choose a format and download the rep
 
 ### API
 
-- `POST /api/ad/assess` runs the scoped assessment. Set `directory_inventory` to `true` to request the aggregate inventory and posture metrics with an authenticated read account. Technical reports and JSON, JSON Lines and XML include the recorded controller metrics.
+- `POST /api/ad/assess` runs the scoped assessment. Set `directory_inventory` to `true` to request the aggregate inventory and posture metrics with an authenticated read account. Set `healthcheck` to `true` to evaluate the PingCastle-compatible rule catalog; it requires an authenticated AD DS directory context. Technical reports and JSON, JSON Lines and XML include the recorded controller metrics and healthcheck results.
 - `POST /api/ad/test-connection` tests the same input without persisting a task or report. `POST /api/ad/tasks` starts an asynchronous assessment with a `name` and an optional `task_id` for reruns. `GET /api/ad/tasks/{id}` returns the public settings used to prefill a rerun. API clients can enable LDAP/NTLM with `allow_ntlm_fallback: true`.
 - `POST /api/ad/discover` queues IP/subnet discovery with explicit authorization.
 - `GET /api/ad` lists the workspace's reports and discovery jobs. `GET /api/ad/reports/{id}` returns one recorded JSON snapshot.

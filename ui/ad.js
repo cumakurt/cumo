@@ -54,6 +54,8 @@ function adScanView(){
    <label class="checkbox-label"><input name="directory_inventory" type="checkbox" ${adRerunDraft?.directory_inventory===false?'':'checked'}>${adText('Include directory inventory when signed in','Dizin hesabıyla envanteri de topla')}</label>
    <label class="checkbox-label"><input name="named_inventory" type="checkbox" ${adRerunDraft?.named_inventory?'checked':''}>${adText('Save named directory inventory and admin group memberships','Adlı dizin envanterini ve yönetici grubu üyeliklerini kaydet')}</label>
    <p class="muted">${adText('The saved report will include account names and group members.','Kayıtlı raporda hesap adları ve grup üyeleri yer alır.')}</p>
+   <label class="checkbox-label"><input name="healthcheck" type="checkbox" ${adRerunDraft?.healthcheck===false?'':'checked'}>${adText('Run the PingCastle-compatible directory healthcheck','PingCastle uyumlu dizin sağlık denetimini çalıştır')}</label>
+   <p class="muted">${adText('Evaluates the PingCastle rule catalog against bounded read-only directory evidence and lists every rule that needs evidence outside this scope.','PingCastle kural kataloğunu sınırlı salt okunur dizin kanıtıyla değerlendirir ve bu kapsam dışında kanıt gerektiren her kuralı listeler.')}</p>
    <label class="checkbox-label"><input name="authorized" type="checkbox" required>${adText('I am authorized to assess these targets.','Bu hedefleri denetlemeye yetkiliyim.')}</label>
    <div class="actions space-top"><button class="button" type="submit" name="operation" value="test" ${adBusy?'disabled':''}>${adText('Test connection','Bağlantıyı test et')}</button><button class="button primary" type="submit" name="operation" value="run" ${adBusy?'disabled':''}>${adText('Run read-only assessment','Salt okunur denetimi çalıştır')}</button>${adRerunDraft?button('ad-task-new',adText('New AD assessment','Yeni AD denetimi'),'plus'):''}</div>
   </form></section>${adSubnetPanel(workspace)}
@@ -93,6 +95,7 @@ function adAssessmentRequest(fields){
   username:fields.get('username'),password:fields.get('password'),ca_certificate:fields.get('ca_certificate'),
   allow_ntlm_fallback:fields.has('allow_ntlm_fallback'),
   named_inventory:fields.has('named_inventory')&&Boolean(fields.get('username')&&fields.get('password')),
+  healthcheck:fields.has('healthcheck')&&Boolean(fields.get('username')&&fields.get('password')),
   directory_inventory:fields.has('directory_inventory')&&Boolean(fields.get('username')&&fields.get('password'))};
 }
 function adDirectoryAccess(status){
@@ -193,6 +196,26 @@ function adControllerHtml(dc,reportId,index,policy=''){
  const checks=Object.entries(dc.checks||{});
  const coverage=Object.entries(dc.coverage||{}).map(([name,c])=>`<p>${esc(name)}: ${Number(c.entries)||0} ${adText('entries','kayıt')} · ${Number(c.pages)||0} ${adText('pages','sayfa')} · ${Number(c.range_requests)||0} ${adText('membership continuations','üyelik devam sorgusu')} · ${Number(c.response_bytes)||0} B · ${esc(c.limit_reason||(c.complete?adText('complete','tamamlandı'):adText('partial','kısmi')))}</p>`).join('');
  return `<details class="space-top" data-view-key="${attr(JSON.stringify(['ad-report-dc',reportId,dc.address]))}"><summary><strong>${esc(dc.hostname||dc.address)}</strong> · ${esc(dc.domain)} · ${esc(dc.directory_type||'ldap_unconfirmed')}</summary><p>${adText('Forest','Forest')}: ${esc(dc.forest||'—')} · IP ${esc(dc.address)}</p>${Object.entries(dc.services||{}).map(([name,status])=>`<p>${esc(name)}: ${esc(status)}</p>`).join('')}<p>${adText('Directory searches completed','Tamamlanan dizin sorguları')}: ${checks.filter(([,status])=>status==='search_completed').length}/${checks.length||7}. ${adText('A completed search does not prove every object is visible or every policy is compliant.','Tamamlanan sorgu, tüm nesnelerin görünür olduğunu veya tüm politikaların uygun olduğunu kanıtlamaz.')}</p>${coverage}${checks.map(([name,status])=>`<p>${esc(name)}: ${esc({search_completed:adText('Search completed','Sorgu tamamlandı'),search_incomplete:adText('Partial search','Eksik sorgu'),not_assessed:adText('Not assessed','Denetlenemedi')}[status]||status)}</p>`).join('')}${policy}<button type="button" class="button" data-ad-controller="${index}" data-ad-report="${attr(reportId)}">${adText('Assess this controller','Bu DC için denetim aç')}</button><details><summary>RootDSE</summary><pre>${esc(JSON.stringify(dc.root_dse,null,2))}</pre></details></details>`;
+}
+function adHealthcheckHtml(dc){
+ const summary=dc.healthcheck;
+ if(!summary)return '';
+ const rules=summary.rules||[];
+ const triggered=rules.filter(rule=>rule.status==='risk');
+ const gaps=rules.filter(rule=>rule.status==='not_assessed');
+ const label=rule=>`${esc(rule.id)} · ${esc(rule.title)}`;
+ const detail=rule=>rule.details&&rule.details.length?`<details><summary>${adText('Observed items','Gözlenen kayıtlar')} (${rule.details.length})</summary><ul>${rule.details.map(value=>`<li class="mono">${esc(value)}</li>`).join('')}</ul></details>`:'';
+ const categoryLine=Object.entries(summary.categories||{}).map(([name,score])=>`${esc(name)} ${Number(score)||0}`).join(' · ');
+ const triggeredHtml=triggered.length?`<h4>${adText('Triggered rules','Tetiklenen kurallar')} · ${triggered.length}</h4>${table([adText('Rule','Kural'),adText('Category','Kategori'),adText('Points','Puan'),adText('Observed value','Gözlenen değer')],triggered.map(rule=>`<tr><td>${label(rule)}${detail(rule)}</td><td>${esc(rule.category)}</td><td>${Number(rule.points)||0}</td><td>${esc(rule.value===null||rule.value===undefined?'—':String(rule.value))}</td></tr>`))}`:`<p class="muted">${adText('No rule was triggered by the collected evidence.','Toplanan kanıtla hiçbir kural tetiklenmedi.')}</p>`;
+ const gapsHtml=gaps.length?`<details><summary>${adText('Rules that need evidence outside this assessment','Bu değerlendirme kapsamı dışında kanıt gerektiren kurallar')} (${gaps.length})</summary><ul>${gaps.map(rule=>`<li>${label(rule)} — ${esc(rule.note)}</li>`).join('')}</ul></details>`:'';
+ const coverageHtml=Object.entries(dc.coverage||{}).filter(([name])=>!['VisibleUsers','VisibleComputers','VisibleGroups','VisibleGroupPolicies','VisibleOrganizationalUnits'].includes(name)).map(([name,row])=>`<li>${esc(name)}: ${Number(row.entries)||0} ${adText('entries','kayıt')} · ${row.complete?adText('complete','tamamlandı'):adText('partial','kısmi')}${row.limit_reason?' · '+esc(row.limit_reason):''}</li>`).join('');
+ return `<section class="space-top"><h3>${adText('PingCastle-compatible healthcheck','PingCastle uyumlu sağlık denetimi')}</h3>
+  <dl class="ad-finding-context"><div><dt>${adText('Risk score','Risk puanı')}</dt><dd>${Number(summary.score)||0}</dd></div><div><dt>${adText('Maturity level','Olgunluk düzeyi')}</dt><dd>${Number(summary.maturity)||0}</dd></div><div><dt>${adText('Assessed rules','Değerlendirilen kurallar')}</dt><dd>${Number(summary.assessed)||0} / ${rules.length}</dd></div><div><dt>${adText('Rules without collected evidence','Kanıtı toplanmayan kurallar')}</dt><dd>${gaps.length}</dd></div></dl>
+  ${categoryLine?`<p class="muted">${adText('Category scores','Kategori puanları')}: ${categoryLine}</p>`:''}
+  ${triggeredHtml}${gapsHtml}
+  ${coverageHtml?`<details><summary>${adText('Healthcheck collection coverage','Sağlık denetimi toplama kapsamı')}</summary><ul>${coverageHtml}</ul></details>`:''}
+  <p class="muted">${adText('Rule identifiers, thresholds and maturity levels follow PingCastle 3.5.1.33. Evidence sources outside this read-only module are listed per rule and are never reported as compliant.','Kural kimlikleri, eşikler ve olgunluk düzeyleri PingCastle 3.5.1.33 ile uyumludur. Bu salt okunur modül dışındaki kanıt kaynakları kural bazında listelenir ve hiçbir zaman uygun olarak bildirilmez.')}</p>
+ </section>`;
 }
 function adInventoryHtml(dc){
  const categories=[['VisibleUsers','Users','Kullanıcılar'],['VisibleComputers','Computers','Bilgisayarlar'],
@@ -342,7 +365,7 @@ function adReportsPanel(){
    <p>${adText('Report scope','Rapor kapsamı')} <span class="mono">${esc(report.scope||'—')}</span> · ${controllers.length} DC · ${findings.length} ${adText('control results','kontrol sonucu')}</p>
    ${controllers.some(dc=>dc.services?.directory_access)?`<p><strong>${esc(adAssessmentMessage(report))}</strong></p>`:''}
    ${report.truncated?`<p role="note">${adText('This report reached a collection limit.','Bu raporda veri toplama sınırına ulaşıldı.')} ${Number(report.omitted_findings)||0} ${adText('omitted control results','atlanmış kontrol sonucu')}</p>`:''}
-   ${controllers.slice(adHistoryPage*25,(adHistoryPage+1)*25).map((dc,index)=>adControllerHtml(dc,report.id,adHistoryPage*25+index,adPolicyHtml(dc,report,reports)+adInventoryHtml(dc)+adNamedInventoryHtml(dc))).join('')}
+   ${controllers.slice(adHistoryPage*25,(adHistoryPage+1)*25).map((dc,index)=>adControllerHtml(dc,report.id,adHistoryPage*25+index,adPolicyHtml(dc,report,reports)+adInventoryHtml(dc)+adNamedInventoryHtml(dc)+adHealthcheckHtml(dc))).join('')}
    ${pageCount>1?`<div class="panel-footer"><span>${adHistoryPage+1} / ${pageCount}</span><div class="actions">
      <button type="button" class="button" data-ad-history-page="-1" ${adHistoryPage===0?'disabled':''}>${adText('Previous','Önceki')}</button>
      <button type="button" class="button" data-ad-history-page="1" ${adHistoryPage+1===pageCount?'disabled':''}>${adText('Next','Sonraki')}</button>

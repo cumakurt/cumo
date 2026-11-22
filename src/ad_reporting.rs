@@ -674,6 +674,9 @@ fn html_controller(output: &mut String, dc: &DcReport, language: Language) {
         }
         output.push_str("</dl>");
     }
+    if let Some(healthcheck) = &dc.healthcheck {
+        html_healthcheck(output, healthcheck, language);
+    }
     if let Some(inventory) = &dc.named_inventory {
         write!(
             output,
@@ -787,6 +790,127 @@ fn html_controller(output: &mut String, dc: &DcReport, language: Language) {
         output.push_str("</dl></details>");
     }
     output.push_str("</article>");
+}
+
+fn html_healthcheck(
+    output: &mut String,
+    summary: &crate::ad_healthcheck::Summary,
+    language: Language,
+) {
+    let t = |en, tr| language.text(en, tr);
+    write!(
+        output,
+        "<h4>{}</h4><dl>",
+        t(
+            "PingCastle-compatible healthcheck",
+            "PingCastle uyumlu sağlık denetimi"
+        )
+    )
+    .unwrap();
+    html_pair(
+        output,
+        t("Risk score", "Risk puanı"),
+        &summary.score.to_string(),
+    );
+    html_pair(
+        output,
+        t("Maturity level", "Olgunluk düzeyi"),
+        &summary.maturity.to_string(),
+    );
+    html_pair(
+        output,
+        t("Assessed rules", "Değerlendirilen kurallar"),
+        &summary.assessed.to_string(),
+    );
+    html_pair(
+        output,
+        t("Triggered rules", "Tetiklenen kurallar"),
+        &summary.risky.to_string(),
+    );
+    html_pair(
+        output,
+        t(
+            "Rules without collected evidence",
+            "Kanıtı toplanmayan kurallar",
+        ),
+        &summary.not_assessed.to_string(),
+    );
+    for (category, score) in &summary.categories {
+        html_pair(output, category, &score.to_string());
+    }
+    output.push_str("</dl>");
+    let triggered = summary
+        .rules
+        .iter()
+        .filter(|rule| rule.status == "risk")
+        .collect::<Vec<_>>();
+    if !triggered.is_empty() {
+        write!(
+            output,
+            "<h5>{}</h5><table><thead><tr><th>{}</th><th>{}</th><th>{}</th><th>{}</th></tr></thead><tbody>",
+            t("Triggered rules", "Tetiklenen kurallar"),
+            t("Rule", "Kural"),
+            t("Category", "Kategori"),
+            t("Points", "Puan"),
+            t("Observed value", "Gözlenen değer")
+        )
+        .unwrap();
+        for rule in triggered {
+            write!(
+                output,
+                "<tr><td>{}</td><td>{}</td><td>{}</td><td>{}</td></tr>",
+                escape(&format!("{} · {}", rule.id, rule.title)),
+                escape(&rule.category),
+                rule.points,
+                escape(
+                    &rule
+                        .value
+                        .map(|value| value.to_string())
+                        .unwrap_or_default()
+                )
+            )
+            .unwrap();
+            if !rule.details.is_empty() {
+                write!(
+                    output,
+                    "<tr><td colspan=\"4\"><pre>{}</pre></td></tr>",
+                    escape(&rule.details.join("\n"))
+                )
+                .unwrap();
+            }
+        }
+        output.push_str("</tbody></table>");
+    }
+    let gaps = summary
+        .rules
+        .iter()
+        .filter(|rule| rule.status == "not_assessed")
+        .count();
+    if gaps > 0 {
+        write!(
+            output,
+            "<details><summary>{} ({gaps})</summary><ul>",
+            t(
+                "Rules that need evidence outside this assessment",
+                "Bu değerlendirme kapsamı dışında kanıt gerektiren kurallar"
+            )
+        )
+        .unwrap();
+        for rule in summary
+            .rules
+            .iter()
+            .filter(|rule| rule.status == "not_assessed")
+        {
+            write!(
+                output,
+                "<li>{} · {}</li>",
+                escape(&format!("{} · {}", rule.id, rule.title)),
+                escape(&rule.note)
+            )
+            .unwrap();
+        }
+        output.push_str("</ul></details>");
+    }
 }
 
 fn coverage_description(row: &Coverage, language: Language) -> String {
@@ -934,6 +1058,55 @@ fn csv(report: &Report, language: Language) -> Result<String, String> {
             ],
         );
         within_limit(output.len())?;
+    }
+    // PingCastle-compatible rule results use the same columns as findings. Points map to a
+    // severity band only for ordering; the score itself stays in the evidence column.
+    for controller in &report.controllers {
+        let Some(healthcheck) = &controller.healthcheck else {
+            continue;
+        };
+        for rule in &healthcheck.rules {
+            let value = rule
+                .value
+                .map(|value| value.to_string())
+                .unwrap_or_default();
+            let severity = match rule.points {
+                0 => "info",
+                1..=9 => "low",
+                10..=19 => "medium",
+                20..=29 => "high",
+                _ => "critical",
+            };
+            csv_row(
+                &mut output,
+                &[
+                    &report.id,
+                    &created_at,
+                    if report.truncated { "true" } else { "false" },
+                    &omitted,
+                    &controller.domain,
+                    &controller.address,
+                    &rule.id,
+                    &rule.title,
+                    severity,
+                    &rule.status,
+                    &value,
+                    &format!(
+                        "{} {} rule in the {} category; observed value {}",
+                        rule.model, rule.category, rule.category, value
+                    ),
+                    &format!(
+                        "{} point(s) at maturity level {}",
+                        rule.points, rule.maturity
+                    ),
+                    &rule.details.join("; "),
+                    "Read-only AD healthcheck; bounded LDAP collection",
+                    &rule.note,
+                    &format!("Review the {} rule with a directory administrator", rule.id),
+                ],
+            );
+            within_limit(output.len())?;
+        }
     }
     Ok(output)
 }
@@ -1091,6 +1264,52 @@ fn xml(report: &Report) -> Result<String, String> {
         for (name, row) in &controller.coverage {
             write!(output,"<coverage query=\"{}\" entries=\"{}\" pages=\"{}\" response-bytes=\"{}\" continuations=\"{}\" complete=\"{}\"><reason>{}</reason></coverage>",
                 escape(name),row.entries,row.pages,row.response_bytes,row.range_requests,row.complete,escape(&row.limit_reason)).unwrap();
+        }
+        if let Some(summary) = &controller.healthcheck {
+            write!(
+                output,
+                "<healthcheck score=\"{}\" maturity=\"{}\" assessed=\"{}\" triggered=\"{}\" not-assessed=\"{}\">",
+                summary.score,
+                summary.maturity,
+                summary.assessed,
+                summary.risky,
+                summary.not_assessed
+            )
+            .unwrap();
+            for (category, score) in &summary.categories {
+                write!(
+                    output,
+                    "<category name=\"{}\" score=\"{}\"/>",
+                    escape(category),
+                    score
+                )
+                .unwrap();
+            }
+            for rule in &summary.rules {
+                write!(
+                    output,
+                    "<rule id=\"{}\" category=\"{}\" model=\"{}\" status=\"{}\" points=\"{}\" maturity=\"{}\" source=\"{}\">",
+                    escape(&rule.id),
+                    escape(&rule.category),
+                    escape(&rule.model),
+                    escape(&rule.status),
+                    rule.points,
+                    rule.maturity,
+                    escape(&rule.source)
+                )
+                .unwrap();
+                if let Some(value) = rule.value {
+                    write!(output, "<value>{value}</value>").unwrap();
+                }
+                for detail in &rule.details {
+                    write!(output, "<detail>{}</detail>", escape(detail)).unwrap();
+                }
+                if !rule.note.is_empty() {
+                    write!(output, "<note>{}</note>", escape(&rule.note)).unwrap();
+                }
+                output.push_str("</rule>");
+            }
+            output.push_str("</healthcheck>");
         }
         output.push_str("</controller>");
         within_limit(output.len())?;
