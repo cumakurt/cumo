@@ -50,10 +50,39 @@ const DEFAULT_MAX_TOTAL_BYTES: u64 = 128 * 1024 * 1024;
 const SMB_PORT: u16 = 445;
 const MAX_CUSTOM_TERMS: usize = 32;
 const MAX_CUSTOM_TERM_BYTES: usize = 64;
-const MAX_CUSTOM_CONTENT_READS: usize = 500;
+/// Content reads start from a floor and scale with the scan's own byte budget,
+/// so a plan that allows more evidence also inspects more files. The ceiling
+/// keeps one share tree from turning a wide listing into an unbounded read.
+const MIN_CONTENT_READS: usize = 500;
+const MAX_CONTENT_READS: usize = 5000;
+/// Hard ceiling for the transport budget a single content read may reserve.
+/// The per-scan file and total byte limits bound the real volume; this only
+/// stops a loop from reserving without end.
+const INSPECTION_BUDGET_CEILING: usize = 64 * 1024 * 1024;
+/// Transport allowance reserved before each directory page and share query.
+/// One page carries at most 8 KiB of names, so this covers a full batch plus
+/// its request frames without ever growing with the share size.
+const TRAVERSAL_BUDGET: usize = 512 * 1024;
+const TRAVERSAL_BUDGET_CEILING: usize = 64 * 1024 * 1024;
+
+fn reserve_traversal(smb: &mut Smb<'_>) -> Result<(), WireError> {
+    smb.reserve(TRAVERSAL_BUDGET, TRAVERSAL_BUDGET_CEILING)
+}
 const CUSTOM_CATEGORY: &str = "custom_match";
 const SENSITIVE_DOCUMENT_CATEGORY: &str = "sensitive_document";
 const MAX_EXCLUSIONS: usize = 32;
+/// Categories that a bounded content read can decide. The selection still
+/// limits what is reported.
+const CONTENT_CATEGORIES: &[&str] = &[
+    "credential_store",
+    "cloud_credentials",
+    "container_credentials",
+    "database_credentials",
+    "deployment_credentials",
+    "kubernetes_config",
+    "password_database",
+    "private_key_material",
+];
 /// Categories that hold actual secrets rather than merely sensitive data. The
 /// "secrets" download policy downloads only these.
 const SECRET_CATEGORIES: &[&str] = &[
@@ -1003,6 +1032,14 @@ impl Plan {
         self.custom_content && !self.custom_keywords.is_empty()
     }
 
+    /// Whether a selected category can be decided from file content alone.
+    fn content_enabled(&self) -> bool {
+        self.categories.iter().any(|category| {
+            CONTENT_CATEGORIES.contains(&category.as_str())
+                || category == SENSITIVE_DOCUMENT_CATEGORY
+        })
+    }
+
     /// Built-in category and severity for a path, restricted to the selection.
     fn classify(&self, path: &str) -> Option<(&'static str, &'static str)> {
         classify_path(path).filter(|(category, _)| self.categories.contains(*category))
@@ -1684,6 +1721,10 @@ fn scan_host(
         .map(|download| download.bytes)
         .sum::<u64>();
     let mut content_reads = 0usize;
+    // Bound content inspection by the same byte allowance the plan already has.
+    let content_read_limit = usize::try_from(plan.max_total_bytes / CONTENT_PREFIX_BYTES as u64)
+        .unwrap_or(MAX_CONTENT_READS)
+        .clamp(MIN_CONTENT_READS, MAX_CONTENT_READS);
     // Share advertisement enumeration and share traversal use separate sessions:
     // TREE_CONNECT replies are validated against the active tree id, and a denied
     // IPC$ advertisement must not make the traversal session unusable.
@@ -1693,91 +1734,111 @@ fn scan_host(
         enumeration.logout();
         result
     };
-    let mut share_names = match advertised {
+    let share_names = match advertised {
         Ok(names) => names,
         Err(_) if !plan.shares.is_empty() => plan.shares.clone(),
         Err(error) => return Err(wire_reason(error)),
     };
-    let mut smb = open_session(endpoint, plan, deadline, &mut active)?;
-    host_result.dialect = dialect_label(smb.dialect());
-    if !plan.shares.is_empty() {
-        let selected: BTreeSet<_> = plan
-            .shares
-            .iter()
-            .map(|name| name.to_ascii_lowercase())
-            .collect();
-        share_names.retain(|name| selected.contains(&name.to_ascii_lowercase()));
-    }
-    share_names.sort_unstable();
-    share_names.dedup_by(|left, right| left.eq_ignore_ascii_case(right));
-    for share in share_names {
-        if cancel.load(Ordering::Relaxed) {
+    // A failed file read desynchronizes the SMB session, so each session serves
+    // as many shares as it stays healthy and the rest start on a fresh session.
+    let mut pending = std::collections::VecDeque::from(share_names);
+    let mut session_failure: Option<String> = None;
+    while !pending.is_empty() {
+        let mut smb = match open_session(endpoint, plan, deadline, &mut active) {
+            Ok(session) => session,
+            Err(error) => {
+                session_failure.get_or_insert(error);
+                break;
+            }
+        };
+        if host_result.dialect.is_empty() {
+            host_result.dialect = dialect_label(smb.dialect());
+        }
+        loop {
+            let Some(share) = pending.pop_front() else {
+                break;
+            };
+            if cancel.load(Ordering::Relaxed) {
+                break;
+            }
+            if share.eq_ignore_ascii_case("IPC$") || !valid_share_name(&share) {
+                continue;
+            }
+            if !plan.include_admin_shares && administrative_share(&share) {
+                continue;
+            }
+            if findings_total >= MAX_FINDINGS_PER_SCAN {
+                host_result.shares.push(ShareResult {
+                    name: share,
+                    status: "skipped".into(),
+                    error: Some("Global SMB finding limit reached".into()),
+                    share_type: String::new(),
+                    share_flags: 0,
+                    capabilities: 0,
+                    maximal_access: 0,
+                    readable: false,
+                    writable: false,
+                    rights: Vec::new(),
+                    acl_status: String::new(),
+                    aces: Vec::new(),
+                    access_findings: Vec::new(),
+                    directories: 0,
+                    files: 0,
+                    truncated: true,
+                    findings: Vec::new(),
+                });
+                continue;
+            }
+            let result = scan_share(
+                &mut smb,
+                host,
+                &share,
+                plan,
+                store,
+                cancel,
+                &mut host_result,
+                &mut findings_total,
+                &mut downloaded_total,
+                &mut content_reads,
+                content_read_limit,
+            );
+            smb.disconnect();
+            if let Err(error) = result {
+                host_result.shares.push(ShareResult {
+                    name: share,
+                    status: "failed".into(),
+                    error: Some(wire_reason(error)),
+                    share_type: String::new(),
+                    share_flags: 0,
+                    capabilities: 0,
+                    maximal_access: 0,
+                    readable: false,
+                    writable: false,
+                    rights: Vec::new(),
+                    acl_status: String::new(),
+                    aces: Vec::new(),
+                    access_findings: Vec::new(),
+                    directories: 0,
+                    files: 0,
+                    truncated: false,
+                    findings: Vec::new(),
+                });
+            }
+            if !smb.is_healthy() {
+                // Drop this session and continue with the shares that are left.
+                smb.logout();
+                break;
+            }
+        }
+        if smb.is_healthy() {
+            smb.logout();
             break;
         }
-        if share.eq_ignore_ascii_case("IPC$") || !valid_share_name(&share) {
-            continue;
-        }
-        if !plan.include_admin_shares && administrative_share(&share) {
-            continue;
-        }
-        if findings_total >= MAX_FINDINGS_PER_SCAN {
-            host_result.shares.push(ShareResult {
-                name: share,
-                status: "skipped".into(),
-                error: Some("Global SMB finding limit reached".into()),
-                share_type: String::new(),
-                share_flags: 0,
-                capabilities: 0,
-                maximal_access: 0,
-                readable: false,
-                writable: false,
-                rights: Vec::new(),
-                acl_status: String::new(),
-                aces: Vec::new(),
-                access_findings: Vec::new(),
-                directories: 0,
-                files: 0,
-                truncated: true,
-                findings: Vec::new(),
-            });
-            continue;
-        }
-        let result = scan_share(
-            &mut smb,
-            host,
-            &share,
-            plan,
-            store,
-            cancel,
-            &mut host_result,
-            &mut findings_total,
-            &mut downloaded_total,
-            &mut content_reads,
-        );
-        smb.disconnect();
-        if let Err(error) = result {
-            host_result.shares.push(ShareResult {
-                name: share,
-                status: "failed".into(),
-                error: Some(wire_reason(error)),
-                share_type: String::new(),
-                share_flags: 0,
-                capabilities: 0,
-                maximal_access: 0,
-                readable: false,
-                writable: false,
-                rights: Vec::new(),
-                acl_status: String::new(),
-                aces: Vec::new(),
-                access_findings: Vec::new(),
-                directories: 0,
-                files: 0,
-                truncated: false,
-                findings: Vec::new(),
-            });
-        }
     }
-    smb.logout();
+    if let Some(error) = session_failure {
+        host_result.status = "partial".into();
+        host_result.error.get_or_insert(error);
+    }
     Ok(host_result)
 }
 
@@ -1793,6 +1854,7 @@ fn scan_share(
     findings_total: &mut usize,
     downloaded_total: &mut u64,
     content_reads: &mut usize,
+    content_read_limit: usize,
 ) -> Result<(), WireError> {
     let tree = smb.tree_connect_info(host, share)?;
     let rights = crate::smb_share_access::AccessRights::decode(tree.maximal_access);
@@ -1855,6 +1917,13 @@ fn scan_share(
             result.status = "cancelled".into();
             break;
         }
+        if reserve_traversal(smb).is_err() {
+            result.status = "partial".into();
+            result
+                .error
+                .get_or_insert_with(|| "SMB traversal budget exhausted".into());
+            break;
+        }
         let directory_id = match smb.open(&path, true) {
             Ok(id) => id,
             Err(error) => {
@@ -1871,6 +1940,13 @@ fn scan_share(
         result.directories += 1;
         let mut seen = 0usize;
         for index in 0..MAX_DIRECTORY_PAGES {
+            if reserve_traversal(smb).is_err() {
+                result.status = "partial".into();
+                result
+                    .error
+                    .get_or_insert_with(|| "SMB traversal budget exhausted".into());
+                break;
+            }
             let page = match smb.query_directory(directory_id, index == 0) {
                 Ok(page) => page,
                 Err(error) => {
@@ -1925,18 +2001,157 @@ fn scan_share(
                     result.truncated = true;
                     break;
                 }
+                let extension = extension_of(&entry.name);
+                let office = matches!(extension.as_str(), "docx" | "xlsx" | "docm" | "xlsm");
+                let readable_text = office
+                    || crate::smb_content::is_text_extension(&extension)
+                    || extension.is_empty();
                 let eligible_size = entry.size <= plan.max_file_bytes;
                 let mut download = None;
                 let mut content_matched = false;
                 let mut sensitive_document = false;
-                // Download only when the policy allows this category; detection
-                // still proceeds without reading the file.
-                let wanted_category = builtin.map(|(category, _)| category);
-                if named
-                    && eligible_size
+                let mut secret: Option<crate::smb_content::SecretHit> = None;
+                // Content classification runs before the download decision: a
+                // credential found inside a readable file has to create the
+                // finding on its own, not only for files whose name already
+                // matched a path rule.
+                if plan.custom_content && readable_text && plan.content_enabled() {
+                    if *content_reads >= content_read_limit {
+                        result.truncated = true;
+                    } else if office && entry.size > OFFICE_PACKAGE_BYTES as u64 {
+                        result.status = "partial".into();
+                        result.error.get_or_insert_with(|| {
+                            "At least one Office document exceeded the content classification size limit".into()
+                        });
+                    } else {
+                        *content_reads += 1;
+                        // The transport starts with a small protocol budget; a
+                        // content read tops it up by exactly the bytes this file
+                        // may consume, within the documented scan ceiling.
+                        let inspection_bytes = if office {
+                            OFFICE_PACKAGE_BYTES.min(plan.max_file_bytes as usize)
+                        } else {
+                            CONTENT_PREFIX_BYTES.min(entry.size as usize)
+                        };
+                        if smb
+                            .reserve(
+                                inspection_bytes.saturating_add(4096),
+                                INSPECTION_BUDGET_CEILING,
+                            )
+                            .is_err()
+                        {
+                            result.truncated = true;
+                            continue;
+                        }
+                        let segments = if office {
+                            read_prefix(
+                                smb,
+                                &file_path,
+                                OFFICE_PACKAGE_BYTES.min(plan.max_file_bytes as usize),
+                            )
+                            .map_err(|_| "At least one Office document could not be read")
+                            .and_then(|package| office_text(&extension, &package))
+                            .map(|segments| {
+                                Some(
+                                    segments
+                                        .into_iter()
+                                        .map(String::into_bytes)
+                                        .collect::<Vec<_>>(),
+                                )
+                            })
+                            .map_err(str::to_string)
+                        } else {
+                            read_prefix(smb, &file_path, CONTENT_PREFIX_BYTES)
+                                .map(|prefix| {
+                                    crate::smb_content::text_prefix(&prefix)
+                                        .map(|text| vec![text.as_bytes().to_vec()])
+                                })
+                                .map_err(|_| {
+                                    "At least one file could not be read for content classification"
+                                        .to_string()
+                                })
+                        };
+                        match segments {
+                            Ok(Some(segments)) => {
+                                for text in segments {
+                                    let text = String::from_utf8_lossy(&text);
+                                    if plan.categories.contains(SENSITIVE_DOCUMENT_CATEGORY)
+                                        && let Some(marker) = document_marker(text.as_bytes())
+                                    {
+                                        markers.insert(marker.into());
+                                        sensitive_document = true;
+                                    }
+                                    let code = crate::smb_content::is_code_extension(&extension);
+                                    for hit in crate::smb_content::detect_mode(&text, code) {
+                                        if !plan.categories.contains(hit.category) {
+                                            continue;
+                                        }
+                                        markers.insert(format!("secret:{}", hit.marker));
+                                        if secret.is_none_or(|known| {
+                                            severity_rank(hit.severity)
+                                                > severity_rank(known.severity)
+                                        }) {
+                                            secret = Some(hit);
+                                        }
+                                    }
+                                    if plan.wants_content_search() {
+                                        let lower = text.to_ascii_lowercase();
+                                        for keyword in plan
+                                            .custom_keywords
+                                            .iter()
+                                            .filter(|keyword| !keyword.contains(['*', '?']))
+                                        {
+                                            if lower.contains(keyword) {
+                                                markers.insert(format!("custom_content:{keyword}"));
+                                                content_matched = true;
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            // A binary prefix is not credential text; no read error.
+                            Ok(None) => {}
+                            Err(error) => {
+                                result.status = "partial".into();
+                                result
+                                    .error
+                                    .get_or_insert_with(|| format!("{error}: {file_path}"));
+                            }
+                        }
+                    }
+                }
+                let mut detected = decide_finding(builtin, secret, sensitive_document);
+                if !named && detected.is_none() {
+                    continue;
+                }
+                // Download only when the policy allows the decided category; the
+                // finding itself never depends on the download succeeding.
+                let download_category = detected
+                    .map(|(category, _)| category)
+                    .unwrap_or(CUSTOM_CATEGORY);
+                if eligible_size
                     && *downloaded_total < plan.max_total_bytes
-                    && plan.downloads(wanted_category.unwrap_or(CUSTOM_CATEGORY))
+                    && plan.downloads(download_category)
                 {
+                    // A download streams the whole file, so it needs its own
+                    // transport allowance; otherwise it exhausts the budget the
+                    // following directory pages and reads still need.
+                    let download_allowance = entry
+                        .size
+                        .min(plan.max_file_bytes)
+                        .min(plan.max_total_bytes - *downloaded_total);
+                    if smb
+                        .reserve(
+                            usize::try_from(download_allowance)
+                                .unwrap_or(INSPECTION_BUDGET_CEILING)
+                                .saturating_add(4096),
+                            INSPECTION_BUDGET_CEILING,
+                        )
+                        .is_err()
+                    {
+                        result.truncated = true;
+                        continue;
+                    }
                     match download_file(
                         smb,
                         EvidenceTarget {
@@ -1969,83 +2184,10 @@ fn scan_share(
                         }
                     }
                 }
-                let extension = entry
-                    .name
-                    .rsplit_once('.')
-                    .map(|(_, ext)| ext.to_ascii_lowercase());
-                let office = extension
-                    .as_deref()
-                    .filter(|ext| matches!(*ext, "docx" | "xlsx"));
-                let check_document = plan.custom_content
-                    && plan.categories.contains(SENSITIVE_DOCUMENT_CATEGORY)
-                    && (office.is_some()
-                        || matches!(extension.as_deref(), Some("txt" | "csv" | "tsv" | "md")));
-                let search_content =
-                    (!named || office.is_some()) && (plan.wants_content_search() || check_document);
-                if search_content
-                    && office.is_some()
-                    && (!eligible_size || entry.size > OFFICE_PACKAGE_BYTES as u64)
-                {
-                    result.status = "partial".into();
-                    result.error.get_or_insert_with(|| "At least one Office document exceeded the content classification size limit".into());
-                } else if search_content && eligible_size {
-                    if *content_reads < MAX_CUSTOM_CONTENT_READS {
-                        *content_reads += 1;
-                        let segments = if let Some(kind) = office {
-                            read_prefix(
-                                smb,
-                                &file_path,
-                                OFFICE_PACKAGE_BYTES.min(plan.max_file_bytes as usize),
-                            )
-                            .map_err(|_| "At least one Office document could not be read")
-                            .and_then(|package| office_text(kind, &package))
-                            .map(|segments| segments.into_iter().map(String::into_bytes).collect())
-                        } else {
-                            read_prefix(smb, &file_path, CONTENT_PREFIX_BYTES)
-                                .map(|prefix| vec![prefix])
-                                .map_err(|_| "At least one file could not be read for content classification")
-                        };
-                        match segments {
-                            Ok(segments) => {
-                                for text in segments {
-                                    if check_document && let Some(marker) = document_marker(&text) {
-                                        markers.insert(marker.into());
-                                        sensitive_document = true;
-                                    }
-                                    if plan.wants_content_search() {
-                                        let text =
-                                            String::from_utf8_lossy(&text).to_ascii_lowercase();
-                                        for keyword in plan
-                                            .custom_keywords
-                                            .iter()
-                                            .filter(|keyword| !keyword.contains(['*', '?']))
-                                        {
-                                            if text.contains(keyword) {
-                                                markers.insert(format!("custom_content:{keyword}"));
-                                                content_matched = true;
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                            Err(error) => {
-                                result.status = "partial".into();
-                                result.error.get_or_insert_with(|| error.into());
-                            }
-                        }
-                    } else {
-                        result.truncated = true;
-                    }
+                if content_matched && detected.is_none() {
+                    detected = Some((CUSTOM_CATEGORY, "high"));
                 }
-                if !named && !content_matched && !sensitive_document {
-                    continue;
-                }
-                let (category, severity) = match builtin {
-                    Some(values) => values,
-                    None if content_matched => (CUSTOM_CATEGORY, "high"),
-                    None if sensitive_document => (SENSITIVE_DOCUMENT_CATEGORY, "medium"),
-                    None => (CUSTOM_CATEGORY, "medium"),
-                };
+                let (category, severity) = detected.unwrap_or((CUSTOM_CATEGORY, "medium"));
                 if !plan.reports_severity(severity) {
                     continue;
                 }
@@ -2077,6 +2219,31 @@ fn scan_share(
     smb.disconnect();
     host_result.shares.push(result);
     Ok(())
+}
+
+/// Decide one finding from the path rule and the bounded content evidence.
+///
+/// The path rule names the file type, so it wins on category; content evidence
+/// may only raise the severity. A content-only match has no path rule to name
+/// the category, so the detector supplies it.
+fn decide_finding(
+    builtin: Option<(&'static str, &'static str)>,
+    secret: Option<crate::smb_content::SecretHit>,
+    sensitive_document: bool,
+) -> Option<(&'static str, &'static str)> {
+    match (builtin, secret) {
+        (Some((category, severity)), Some(hit)) => {
+            if severity_rank(severity) >= severity_rank(hit.severity) {
+                Some((category, severity))
+            } else {
+                Some((category, hit.severity))
+            }
+        }
+        (Some(values), None) => Some(values),
+        (None, Some(hit)) => Some((hit.category, hit.severity)),
+        (None, None) if sensitive_document => Some((SENSITIVE_DOCUMENT_CATEGORY, "medium")),
+        (None, None) => None,
+    }
 }
 
 fn join_path(parent: &str, name: &str) -> String {
@@ -2413,6 +2580,17 @@ const PATH_RULES: &[(&str, &str, &str)] = &[
     ("\\web.config", "application_configuration", "high"),
     ("\\wp-config.php", "application_configuration", "high"),
     ("\\config.php", "application_configuration", "medium"),
+    // Turkish spellings and generic credential words are folded to ASCII, so
+    // "şifre" (password), "parola" and "hash" notes are classified too.
+    ("\\sifre", "credential_store", "high"),
+    ("\\parola", "credential_store", "high"),
+    ("\\password", "credential_store", "high"),
+    ("\\passwd", "credential_store", "high"),
+    ("\\credential", "credential_store", "high"),
+    ("\\secret", "credential_store", "high"),
+    ("\\token", "credential_store", "medium"),
+    ("\\hash", "credential_store", "medium"),
+    ("\\keystore", "private_key_material", "high"),
 ];
 
 const NAME_RULES: &[(&str, &str, &str)] = &[
@@ -2427,11 +2605,64 @@ const NAME_RULES: &[(&str, &str, &str)] = &[
     ("shadow", "unix_credentials", "critical"),
     ("passwd", "unix_credentials", "high"),
     ("credentials", "credential_store", "high"),
+    ("credential", "credential_store", "high"),
     ("passwords", "credential_store", "high"),
+    ("password", "credential_store", "high"),
+    ("passwd", "credential_store", "high"),
+    ("parola", "credential_store", "high"),
+    ("parolalar", "credential_store", "high"),
+    ("sifre", "credential_store", "high"),
+    ("sifreler", "credential_store", "high"),
     ("secrets", "credential_store", "high"),
+    ("secret", "credential_store", "medium"),
+    ("hash", "credential_store", "medium"),
+    ("hashes", "credential_store", "medium"),
     ("unattend.xml", "deployment_credentials", "high"),
     ("sysprep.inf", "deployment_credentials", "high"),
 ];
+
+/// Credential words that appear inside a file name rather than as the whole
+/// name. Turkish words carry suffixes ("şifresi", "şifreler"), so they match by
+/// prefix; English words need an exact token so "secretary.docx" stays clean.
+const NAME_FRAGMENT_RULES: &[(&str, &str, &str)] = &[
+    ("password", "credential_store", "high"),
+    ("passwords", "credential_store", "high"),
+    ("passwd", "credential_store", "high"),
+    ("passphrase", "credential_store", "high"),
+    ("credential", "credential_store", "high"),
+    ("credentials", "credential_store", "high"),
+    ("secret", "credential_store", "high"),
+    ("secrets", "credential_store", "high"),
+    ("token", "credential_store", "medium"),
+    ("tokens", "credential_store", "medium"),
+    ("hash", "credential_store", "medium"),
+    ("hashes", "credential_store", "medium"),
+    ("keystore", "private_key_material", "high"),
+    ("apikey", "cloud_credentials", "high"),
+    ("api_key", "cloud_credentials", "high"),
+];
+const TURKISH_CREDENTIAL_PREFIXES: &[&str] = &["sifre", "parola"];
+
+/// File-name keyword match that tolerates Turkish suffixes.
+fn name_keyword(stem: &str) -> Option<(&'static str, &'static str)> {
+    for token in stem.split(|value: char| !value.is_alphanumeric()) {
+        if token.is_empty() {
+            continue;
+        }
+        for (candidate, category, severity) in NAME_FRAGMENT_RULES {
+            if token == *candidate {
+                return Some((category, severity));
+            }
+        }
+        if TURKISH_CREDENTIAL_PREFIXES
+            .iter()
+            .any(|prefix| token.starts_with(prefix))
+        {
+            return Some(("credential_store", "high"));
+        }
+    }
+    None
+}
 
 const EXTENSION_RULES: &[(&str, &str, &str)] = &[
     ("pem", "private_key_material", "critical"),
@@ -2451,7 +2682,10 @@ const EXTENSION_RULES: &[(&str, &str, &str)] = &[
 ];
 
 fn classify_path(path: &str) -> Option<(&'static str, &'static str)> {
-    let lower = format!("\\{}", path.to_ascii_lowercase().replace('/', "\\"));
+    // Fold Turkish letters and lower-case so "Şifre.txt" and "sifre.txt" share
+    // one rule, and so the path fragment table stays ASCII.
+    let folded = crate::smb_content::fold(path).replace('/', "\\");
+    let lower = format!("\\{folded}");
     for (fragment, category, severity) in PATH_RULES {
         if lower.contains(fragment) {
             return Some((category, severity));
@@ -2462,6 +2696,19 @@ fn classify_path(path: &str) -> Option<(&'static str, &'static str)> {
         if name == *candidate {
             return Some((category, severity));
         }
+    }
+    // "credentials.csv" is a credential list even though the rule names no
+    // extension, so the stem is matched too.
+    let stem = name.rsplit_once('.').map(|(stem, _)| stem).unwrap_or(name);
+    if stem != name {
+        for (candidate, category, severity) in NAME_RULES {
+            if stem == *candidate {
+                return Some((category, severity));
+            }
+        }
+    }
+    if let Some(found) = name_keyword(stem) {
+        return Some(found);
     }
     let extension = name.rsplit_once('.').map(|(_, ext)| ext).unwrap_or("");
     for (candidate, category, severity) in EXTENSION_RULES {
@@ -3029,7 +3276,8 @@ fn categories() -> Value {
         "custom": {
             "max_terms": MAX_CUSTOM_TERMS,
             "max_term_bytes": MAX_CUSTOM_TERM_BYTES,
-            "max_content_reads": MAX_CUSTOM_CONTENT_READS,
+            "min_content_reads": MIN_CONTENT_READS,
+            "max_content_reads": MAX_CONTENT_READS,
             "max_exclusions": MAX_EXCLUSIONS,
             "wildcards": true,
         },
@@ -3576,6 +3824,60 @@ mod tests {
             Some(("database_export", "medium"))
         );
         assert_eq!(classify_path("share\\readme.txt"), None);
+    }
+
+    #[test]
+    fn turkish_and_extension_bearing_names_are_classified() {
+        for (path, category) in [
+            ("test\\hotspot şifre.txt", "credential_store"),
+            ("test\\mc şifresi.docx", "credential_store"),
+            ("test\\sonarqube_parola", "credential_store"),
+            ("test\\credentials.csv", "credential_store"),
+            ("test\\teffik_bey_hash", "credential_store"),
+            ("test\\PAROLA.TXT", "credential_store"),
+            ("test\\backup\\Şifreler.xlsx", "credential_store"),
+            ("test\\readme.txt", ""),
+        ] {
+            assert_eq!(
+                classify_path(path).map(|(value, _)| value).unwrap_or(""),
+                category,
+                "{path}"
+            );
+        }
+    }
+
+    #[test]
+    fn content_evidence_decides_findings_without_a_matching_name() {
+        use crate::smb_content::{AWS_ACCESS_KEY_ID, CREDENTIAL_TABLE, LABELED_PASSWORD};
+        // A path rule keeps the category and only raises the severity.
+        assert_eq!(CREDENTIAL_TABLE.severity, "high");
+        assert_eq!(
+            decide_finding(
+                Some(("credential_store", "medium")),
+                Some(AWS_ACCESS_KEY_ID),
+                false
+            ),
+            Some(("credential_store", "critical"))
+        );
+        assert_eq!(
+            decide_finding(
+                Some(("application_configuration", "high")),
+                Some(AWS_ACCESS_KEY_ID),
+                false
+            ),
+            Some(("application_configuration", "critical"))
+        );
+        // Content-only evidence creates the finding; this is the regression that
+        // made a share full of pasted passwords report nothing.
+        assert_eq!(
+            decide_finding(None, Some(LABELED_PASSWORD), false),
+            Some(("credential_store", "high"))
+        );
+        assert_eq!(
+            decide_finding(None, None, true),
+            Some((SENSITIVE_DOCUMENT_CATEGORY, "medium"))
+        );
+        assert_eq!(decide_finding(None, None, false), None);
     }
 
     #[test]

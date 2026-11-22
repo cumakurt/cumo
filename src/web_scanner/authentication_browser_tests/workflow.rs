@@ -29,6 +29,7 @@ fn private_role(request: &Request) -> &str {
 }
 #[test]
 fn explicit_workflow_caps_require_browser_mode_and_preserve_legacy_bounded_serialization() {
+    let _serial = crate::chromium::serial_test_guard();
     let mut config = workflow();
     config.validate().unwrap();
     let serialized = serde_json::to_value(&config).unwrap();
@@ -58,6 +59,7 @@ fn explicit_workflow_caps_require_browser_mode_and_preserve_legacy_bounded_seria
 
 #[test]
 fn unequal_multi_role_workflows_reserve_known_requests_states_and_interactions_without_coercion() {
+    let _serial = crate::chromium::serial_test_guard();
     for short in [false, true] {
         let site = Fixture::with_timeout(Duration::from_secs(45), |request| {
             let role = private_role(request);
@@ -158,6 +160,7 @@ fn unequal_multi_role_workflows_reserve_known_requests_states_and_interactions_w
 
 #[test]
 fn workflow_refresh_replay_keeps_more_than_eight_states_and_profile_evidence_within_one_budget() {
+    let _serial = crate::chromium::serial_test_guard();
     let mut valid = true;
     let mut refreshed = false;
     let site = Fixture::with_timeout(Duration::from_secs(45), move |request| {

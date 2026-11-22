@@ -27,6 +27,20 @@ pub(crate) use discovery::{
 
 const PNG_SIGNATURE: &[u8] = b"\x89PNG\r\n\x1a\n";
 
+/// Serialize Chromium-backed tests within one process.
+///
+/// Each browser peaks above a gigabyte of RSS and the renderer slot tolerates
+/// only one active run, so the default parallel harness makes concurrent tests
+/// fail with "limited"/"unavailable" states on a loaded machine. Acquiring this
+/// guard at the start of a test body keeps the suite deterministic without
+/// changing product concurrency: the guard is test-only and is not used by
+/// `Driver`, so a test that needs two simultaneous runs can still request them.
+#[cfg(test)]
+pub(crate) fn serial_test_guard() -> std::sync::MutexGuard<'static, ()> {
+    static SLOT: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    SLOT.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
 pub struct Browser {
     child: Child,
     reader: std::io::PipeReader,

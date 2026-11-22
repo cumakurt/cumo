@@ -241,6 +241,7 @@ fn run_fixture(mode: Mode, config: &Config) -> Report {
 
 #[test]
 fn config_requires_anonymous_fresh_fixtures_and_sufficient_budgets() {
+    let _serial = crate::chromium::serial_test_guard();
     let valid = config(fixture(false, true));
     valid.validate().unwrap();
     let mut disabled = valid.clone();
@@ -265,6 +266,7 @@ fn config_requires_anonymous_fresh_fixtures_and_sufficient_budgets() {
 
 #[test]
 fn duplicate_fixture_identity_is_rejected() {
+    let _serial = crate::chromium::serial_test_guard();
     let first = fixture(false, true);
     let second = first.clone();
     let mut config = config(first.clone());
@@ -282,6 +284,7 @@ fn duplicate_fixture_identity_is_rejected() {
 
 #[test]
 fn declared_fixture_outside_the_selected_subtree_is_not_probed() {
+    let _serial = crate::chromium::serial_test_guard();
     let server = Server::new(Mode::Stored);
     let report = run(
         server.endpoint(),
@@ -303,6 +306,7 @@ fn declared_fixture_outside_the_selected_subtree_is_not_probed() {
 
 #[test]
 fn disabled_family_adds_no_wire_report_state() {
+    let _serial = crate::chromium::serial_test_guard();
     let report = run_fixture(
         Mode::NotStored,
         &Config {
@@ -359,6 +363,7 @@ fn executed() -> TestObservation {
 
 #[test]
 fn forged_confirmed_section_is_rejected_without_a_browser() {
+    let _serial = crate::chromium::serial_test_guard();
     let row = Row::assess(
         "/comments",
         "/comments",
@@ -391,6 +396,7 @@ fn forged_confirmed_section_is_rejected_without_a_browser() {
 
 #[test]
 fn stored_marker_execution_confirms_with_succeeded_restoration() {
+    let _serial = crate::chromium::serial_test_guard();
     let report = run_fixture(Mode::Stored, &config(fixture(false, true)));
     report.validate().unwrap();
     let section = report.stored_xss.as_ref().unwrap();
@@ -428,6 +434,7 @@ fn stored_marker_execution_confirms_with_succeeded_restoration() {
 
 #[test]
 fn disposable_fixture_confirms_without_restoration() {
+    let _serial = crate::chromium::serial_test_guard();
     let report = run_fixture(Mode::Stored, &config(fixture(true, false)));
     report.validate().unwrap();
     let row = &report.stored_xss.as_ref().unwrap().rows[0];
@@ -437,6 +444,7 @@ fn disposable_fixture_confirms_without_restoration() {
 
 #[test]
 fn failed_restoration_is_never_confirmed() {
+    let _serial = crate::chromium::serial_test_guard();
     let report = run_fixture(Mode::RestorationFail, &config(fixture(false, true)));
     report.validate().unwrap();
     let section = report.stored_xss.as_ref().unwrap();
@@ -449,6 +457,7 @@ fn failed_restoration_is_never_confirmed() {
 
 #[test]
 fn unstored_payload_is_not_confirmed() {
+    let _serial = crate::chromium::serial_test_guard();
     let report = run_fixture(Mode::NotStored, &config(fixture(false, true)));
     report.validate().unwrap();
     let section = report.stored_xss.as_ref().unwrap();
@@ -458,6 +467,7 @@ fn unstored_payload_is_not_confirmed() {
 
 #[test]
 fn one_stored_marker_is_partial_only() {
+    let _serial = crate::chromium::serial_test_guard();
     let report = run_fixture(Mode::OneMarker, &config(fixture(false, true)));
     report.validate().unwrap();
     let section = report.stored_xss.as_ref().unwrap();
@@ -468,6 +478,7 @@ fn one_stored_marker_is_partial_only() {
 
 #[test]
 fn confirmed_row_becomes_a_low_severity_cwe79_web_finding() {
+    let _serial = crate::chromium::serial_test_guard();
     let server = Server::new(Mode::Stored);
     let port = server.address.port();
     let report = run(

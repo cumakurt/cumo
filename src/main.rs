@@ -463,6 +463,7 @@ mod scan_runtime;
 mod scanner;
 mod service_detect;
 mod service_probe;
+mod smb_content;
 mod smb_report;
 mod smb_scan;
 mod smb_share_access;

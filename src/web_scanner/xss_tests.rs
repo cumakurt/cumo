@@ -259,6 +259,7 @@ fn run_fixture(mode: Mode, config: &Config) -> Report {
 
 #[test]
 fn config_requires_anonymous_fresh_discovery_and_a_bounded_limit() {
+    let _serial = crate::chromium::serial_test_guard();
     let valid = config(1, 12);
     valid.validate().unwrap();
     let mut disabled = valid.clone();
@@ -274,6 +275,7 @@ fn config_requires_anonymous_fresh_discovery_and_a_bounded_limit() {
 
 #[test]
 fn disabled_family_adds_no_wire_report_state() {
+    let _serial = crate::chromium::serial_test_guard();
     let report = run_fixture(
         Mode::Stable,
         &Config {
@@ -291,6 +293,7 @@ fn disabled_family_adds_no_wire_report_state() {
 
 #[test]
 fn budget_and_cancellation_omissions_are_representable_and_recomputed() {
+    let _serial = crate::chromium::serial_test_guard();
     let omitted = Xss {
         candidates: 2,
         evaluated: 0,
@@ -350,7 +353,25 @@ fn confirmed_row(path: &str, name: &str) -> Row {
     )
 }
 
-fn report_with(row: Row) -> Report {
+/// The publication stage only releases an actionable finding that retains its
+/// own bounded exchange, so the fixture row carries one exactly as the scanner
+/// would attach it after observing the execution round.
+fn exchange_for(path: &str) -> crate::model::HttpExchange {
+    crate::model::HttpExchange {
+        method: "GET".into(),
+        path: path.into(),
+        request_headers: vec![("user-agent".into(), "Cumo/0.1".into())],
+        status: 200,
+        response_headers: vec![("content-type".into(), "text/html".into())],
+        response_sha256: crate::operations::hash(b"search page"),
+        response_length: 11,
+        truncated: false,
+        ..Default::default()
+    }
+}
+
+fn report_with(mut row: Row) -> Report {
+    row.http_exchange = Some(exchange_for("/search?q=<redacted>"));
     let mut report: Report = serde_json::from_value(serde_json::json!({
         "version": 3,
         "assessed_at": 1,
@@ -378,6 +399,7 @@ fn report_with(row: Row) -> Report {
 
 #[test]
 fn forged_confirmed_rows_are_rejected_by_report_validation() {
+    let _serial = crate::chromium::serial_test_guard();
     let report = report_with(confirmed_row("/search", "q"));
     report.validate().unwrap();
     let mut forged = report.clone();
@@ -393,6 +415,7 @@ fn forged_confirmed_rows_are_rejected_by_report_validation() {
 
 #[test]
 fn confirmed_row_becomes_a_finding_with_stable_identity_and_no_payload_leak() {
+    let _serial = crate::chromium::serial_test_guard();
     let report = report_with(confirmed_row("/search", "q"));
     report.validate().unwrap();
     let mut service: crate::model::Service = serde_json::from_value(serde_json::json!({
@@ -443,6 +466,7 @@ fn confirmed_row_becomes_a_finding_with_stable_identity_and_no_payload_leak() {
 
 #[test]
 fn policy_fingerprint_tracks_xss_execution_independently() {
+    let _serial = crate::chromium::serial_test_guard();
     let base = config(1, 12);
     let other = Config {
         xss_execution_checks: false,
@@ -458,6 +482,7 @@ fn policy_fingerprint_tracks_xss_execution_independently() {
 
 #[test]
 fn reflected_payload_execution_confirms_in_the_isolated_browser() {
+    let _serial = crate::chromium::serial_test_guard();
     let report = run_fixture(Mode::ExecuteData, &config(1, 12));
     report.validate().unwrap();
     let xss = report.xss.as_ref().unwrap();
@@ -496,6 +521,7 @@ fn reflected_payload_execution_confirms_in_the_isolated_browser() {
 
 #[test]
 fn element_context_targeted_round_confirms_only_through_the_oracle() {
+    let _serial = crate::chromium::serial_test_guard();
     let (report, paths) = run_fixture_with_paths(Mode::ExecuteData, &config(2, 12));
     report.validate().unwrap();
     let values = paths
@@ -523,6 +549,7 @@ fn element_context_targeted_round_confirms_only_through_the_oracle() {
 
 #[test]
 fn script_string_reflection_selects_the_targeted_payload_shape() {
+    let _serial = crate::chromium::serial_test_guard();
     // The targeted round needs the two-payload budget, so ask for two checks.
     let (report, paths) = run_fixture_with_paths(Mode::ScriptString, &config(2, 12));
     report.validate().unwrap();
@@ -557,6 +584,7 @@ fn script_string_reflection_selects_the_targeted_payload_shape() {
 
 #[test]
 fn dom_execution_without_server_reflection_confirms() {
+    let _serial = crate::chromium::serial_test_guard();
     let report = run_fixture(Mode::Dom, &config(1, 12));
     report.validate().unwrap();
     let row = &report.xss.as_ref().unwrap().rows[0];
@@ -568,6 +596,7 @@ fn dom_execution_without_server_reflection_confirms() {
 
 #[test]
 fn csp_blocked_execution_is_unconfirmed() {
+    let _serial = crate::chromium::serial_test_guard();
     let report = run_fixture(Mode::Csp, &config(1, 12));
     report.validate().unwrap();
     let xss = report.xss.as_ref().unwrap();
@@ -581,6 +610,7 @@ fn csp_blocked_execution_is_unconfirmed() {
 
 #[test]
 fn attribute_only_reflection_is_unconfirmed() {
+    let _serial = crate::chromium::serial_test_guard();
     let report = run_fixture(Mode::AttributeOnly, &config(1, 12));
     report.validate().unwrap();
     let xss = report.xss.as_ref().unwrap();
@@ -596,6 +626,7 @@ fn attribute_only_reflection_is_unconfirmed() {
 
 #[test]
 fn escaped_reflection_is_unconfirmed() {
+    let _serial = crate::chromium::serial_test_guard();
     let report = run_fixture(Mode::Escaped, &config(1, 12));
     report.validate().unwrap();
     let xss = report.xss.as_ref().unwrap();
@@ -607,6 +638,7 @@ fn escaped_reflection_is_unconfirmed() {
 
 #[test]
 fn one_of_two_markers_never_confirms() {
+    let _serial = crate::chromium::serial_test_guard();
     let report = run_fixture(Mode::OneMarker, &config(1, 12));
     report.validate().unwrap();
     let xss = report.xss.as_ref().unwrap();
@@ -618,6 +650,7 @@ fn one_of_two_markers_never_confirms() {
 
 #[test]
 fn unstable_controls_never_confirm() {
+    let _serial = crate::chromium::serial_test_guard();
     let report = run_fixture(Mode::ReflectAll, &config(1, 12));
     report.validate().unwrap();
     let xss = report.xss.as_ref().unwrap();
@@ -629,6 +662,7 @@ fn unstable_controls_never_confirm() {
 
 #[test]
 fn encoded_body_never_confirms() {
+    let _serial = crate::chromium::serial_test_guard();
     let report = run_fixture(Mode::Encoded, &config(1, 12));
     report.validate().unwrap();
     let xss = report.xss.as_ref().unwrap();

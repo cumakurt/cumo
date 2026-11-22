@@ -133,6 +133,7 @@ fn config() -> Config {
 }
 #[test]
 fn browser_configuration_is_explicit_bounded_and_cannot_resume_a_static_snapshot() {
+    let _serial = crate::chromium::serial_test_guard();
     let mut config = Config::default();
     assert!(!config.browser.enabled);
     config.browser.enabled = true;
@@ -144,6 +145,7 @@ fn browser_configuration_is_explicit_bounded_and_cannot_resume_a_static_snapshot
 }
 #[test]
 fn browser_asset_budget_does_not_broaden_existing_protocol_workflows() {
+    let _serial = crate::chromium::serial_test_guard();
     let body = format!("/*{}*/", "asset".repeat(20000));
     let expected = body.len();
     let site = Site::new(move |_| reply("text/javascript", &body));
@@ -171,6 +173,7 @@ fn browser_asset_budget_does_not_broaden_existing_protocol_workflows() {
 }
 #[test]
 fn browser_graph_reuses_native_collection_redacts_state_and_never_submits_or_leaves_scope() {
+    let _serial = crate::chromium::serial_test_guard();
     let canary = TcpListener::bind("127.0.0.1:0").unwrap();
     canary.set_nonblocking(true).unwrap();
     let outside = canary.local_addr().unwrap();
@@ -248,6 +251,7 @@ fn browser_graph_reuses_native_collection_redacts_state_and_never_submits_or_lea
 }
 #[test]
 fn real_framework_fixtures_expose_client_routes_fetch_xhr_workers_and_service_worker_attempts() {
+    let _serial = crate::chromium::serial_test_guard();
     let fixtures = crate::web_scanner::test_support::framework_fixtures();
     for framework in ["react", "vue", "angular"] {
         let bundle = std::fs::read(fixtures.join(format!("{framework}.js"))).unwrap();
@@ -348,6 +352,7 @@ fn real_framework_fixtures_expose_client_routes_fetch_xhr_workers_and_service_wo
 
 #[test]
 fn browser_robots_and_path_rules_precede_network_collection() {
+    let _serial = crate::chromium::serial_test_guard();
     let site = Site::new(|path| match path {
         "/robots.txt" => reply("text/plain", "User-agent: Cumo\nDisallow: /app/blocked\n"),
         "/app" => reply(
@@ -390,6 +395,7 @@ fn browser_robots_and_path_rules_precede_network_collection() {
 }
 #[test]
 fn browser_event_and_request_budgets_stop_floods_without_unrecorded_http() {
+    let _serial = crate::chromium::serial_test_guard();
     let site = Site::new(|path| {
         if path == "/app" {
             reply(
@@ -415,6 +421,7 @@ fn browser_event_and_request_budgets_stop_floods_without_unrecorded_http() {
 }
 #[test]
 fn browser_honors_csp_and_does_not_execute_encoded_or_ambiguous_bodies() {
+    let _serial = crate::chromium::serial_test_guard();
     for kind in ["csp", "encoded", "ambiguous"] {
         let site = Site::new(move |_| {
             let mut response = reply(
@@ -443,6 +450,7 @@ fn browser_honors_csp_and_does_not_execute_encoded_or_ambiguous_bodies() {
 }
 #[test]
 fn browser_follows_only_independently_scoped_redirects() {
+    let _serial = crate::chromium::serial_test_guard();
     let canary = TcpListener::bind("127.0.0.1:0").unwrap();
     canary.set_nonblocking(true).unwrap();
     let outside = canary.local_addr().unwrap();
@@ -472,6 +480,7 @@ fn browser_follows_only_independently_scoped_redirects() {
 }
 #[test]
 fn browser_cancellation_is_prompt_and_removes_its_private_profile() {
+    let _serial = crate::chromium::serial_test_guard();
     let prefix = format!("cumo-browser-{}-", std::process::id());
     let profiles = || {
         std::fs::read_dir(std::env::temp_dir())
@@ -500,6 +509,7 @@ fn browser_cancellation_is_prompt_and_removes_its_private_profile() {
 }
 #[test]
 fn browser_watchdog_stops_a_busy_renderer_and_enforces_aggregate_memory_threshold() {
+    let _serial = crate::chromium::serial_test_guard();
     let site = Site::new(|_| {
         reply(
             "text/html",
@@ -540,6 +550,7 @@ fn browser_watchdog_stops_a_busy_renderer_and_enforces_aggregate_memory_threshol
 
 #[test]
 fn browser_state_events_and_hash_routes_survive_import_reload_and_html_without_dom_values() {
+    let _serial = crate::chromium::serial_test_guard();
     use std::sync::Mutex;
     let site = Site::new(|_| {
         reply(
@@ -628,6 +639,7 @@ fn browser_state_events_and_hash_routes_survive_import_reload_and_html_without_d
 
 #[test]
 fn browser_transient_retries_share_budgets_and_retain_the_final_response() {
+    let _serial = crate::chromium::serial_test_guard();
     let mut calls = 0;
     let site = Site::new(move |_| {
         calls += 1;
@@ -683,6 +695,7 @@ fn browser_transient_retries_share_budgets_and_retain_the_final_response() {
 
 #[test]
 fn large_api_documents_remain_observed_http_with_explicit_parser_coverage_limits() {
+    let _serial = crate::chromium::serial_test_guard();
     let document=serde_json::json!({"openapi":"3.1.0","description":"x".repeat(40000),"paths":{"/app/users":{"get":{}}}}).to_string();
     let site = Site::new(move |_| reply("application/json", &document));
     let mut config = config();
@@ -704,6 +717,7 @@ fn large_api_documents_remain_observed_http_with_explicit_parser_coverage_limits
 
 #[test]
 fn native_crawl_discovers_links_after_a_large_html_document() {
+    let _serial = crate::chromium::serial_test_guard();
     let html = format!(
         "<main>{}</main><a href='/app/child'>child</a>",
         "x".repeat(164720)
@@ -742,6 +756,7 @@ fn native_crawl_discovers_links_after_a_large_html_document() {
 
 #[test]
 fn whole_site_browser_ignores_legacy_run_quotas_and_renders_the_complete_frontier() {
+    let _serial = crate::chromium::serial_test_guard();
     let site = Site::new(|path| {
         if path == "/app" {
             let links = (b'a'..=b'l')
@@ -823,6 +838,7 @@ fn whole_site_browser_ignores_legacy_run_quotas_and_renders_the_complete_frontie
 
 #[test]
 fn full_site_static_script_browser_handoff_wire_count() {
+    let _serial = crate::chromium::serial_test_guard();
     let site = Site::new(|path| {
         if path == "/app/script.js" {
             let mut response = reply(
@@ -875,6 +891,7 @@ fn full_site_static_script_browser_handoff_wire_count() {
 
 #[test]
 fn full_site_private_scripts_are_recollected_for_the_anonymous_renderer() {
+    let _serial = crate::chromium::serial_test_guard();
     let site = Site::new(|path| {
         if path == "/app/script.js" {
             let mut response = reply(

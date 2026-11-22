@@ -451,7 +451,7 @@ fn forged_violation_import_is_rejected() {
         login_form: false,
         success_marker_present: true,
     };
-    let row = authorization::Row::assess(
+    let mut row = authorization::Row::assess(
         "/app/object",
         "user",
         authorization::Declaration::Denied,
@@ -459,6 +459,19 @@ fn forged_violation_import_is_rejected() {
         Some(&baseline),
         true,
     );
+    // Publication only releases a finding that retained its own bounded
+    // exchange, so the fixture carries the exchange the scanner would attach.
+    row.http_exchange = Some(crate::model::HttpExchange {
+        method: "GET".into(),
+        path: "/app/object".into(),
+        request_headers: vec![("user-agent".into(), "Cumo/0.1".into())],
+        status: 200,
+        response_headers: vec![("content-type".into(), "text/html".into())],
+        response_sha256: crate::operations::hash(b"distinct"),
+        response_length: 8,
+        truncated: false,
+        ..Default::default()
+    });
     assert_eq!(row.outcome, authorization::Outcome::UnexpectedlyAllowed);
     let mut report = Report {
         exchanges: vec![],
@@ -553,7 +566,7 @@ fn finding_identity_and_triage_are_stable() {
         login_form: false,
         success_marker_present: true,
     };
-    let row = authorization::Row::assess(
+    let mut row = authorization::Row::assess(
         "/app/object",
         "user",
         authorization::Declaration::Denied,
@@ -561,6 +574,19 @@ fn finding_identity_and_triage_are_stable() {
         Some(&baseline),
         true,
     );
+    // Publication only releases a finding that retained its own bounded
+    // exchange, so the fixture carries the exchange the scanner would attach.
+    row.http_exchange = Some(crate::model::HttpExchange {
+        method: "GET".into(),
+        path: "/app/object".into(),
+        request_headers: vec![("user-agent".into(), "Cumo/0.1".into())],
+        status: 200,
+        response_headers: vec![("content-type".into(), "text/html".into())],
+        response_sha256: crate::operations::hash(b"distinct"),
+        response_length: 8,
+        truncated: false,
+        ..Default::default()
+    });
     let report = Report {
         exchanges: vec![],
         suggestions: vec![],

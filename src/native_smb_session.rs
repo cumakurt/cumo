@@ -922,6 +922,14 @@ impl<'a> Smb<'a> {
             self.tree = 0;
         }
     }
+    /// Top up the transport budget for a caller-bounded content read.
+    pub fn reserve(&mut self, bytes: usize, ceiling: usize) -> Result<(), Error> {
+        self.wire.reserve(bytes, ceiling)
+    }
+    /// True while no exchange has desynchronized the session.
+    pub fn is_healthy(&self) -> bool {
+        self.healthy
+    }
     pub fn logout(&mut self) {
         self.disconnect();
         if self.signing.is_some() {
@@ -1060,8 +1068,12 @@ pub struct DirEntry {
 }
 /// FILE_DIRECTORY_INFORMATION records from a QUERY_DIRECTORY reply.
 pub fn directory_records(mut bytes: &[u8]) -> Result<Vec<DirEntry>, Error> {
+    // A server may return more records than requested in one bounded response.
+    // The response size already caps the work, so drain what arrived instead of
+    // discarding a valid page; the guard only bounds a pathological layout.
     let mut result = vec![];
-    for _ in 0..64 {
+    let guard = bytes.len() / 64 + 2;
+    for _ in 0..guard {
         if bytes.len() < 64 {
             return Err(Error::InvalidResponse);
         }
@@ -1087,11 +1099,12 @@ pub fn directory_records(mut bytes: &[u8]) -> Result<Vec<DirEntry>, Error> {
         }
         bytes = bytes.get(next..).ok_or(Error::InvalidResponse)?;
     }
-    Err(Error::ByteLimit)
+    Err(Error::InvalidResponse)
 }
 pub fn directory_entries(mut bytes: &[u8]) -> Result<Vec<String>, Error> {
     let mut result = vec![];
-    for _ in 0..64 {
+    let guard = bytes.len() / 64 + 2;
+    for _ in 0..guard {
         if bytes.len() < 64 {
             return Err(Error::InvalidResponse);
         }
@@ -1117,7 +1130,7 @@ pub fn directory_entries(mut bytes: &[u8]) -> Result<Vec<String>, Error> {
         }
         bytes = bytes.get(next..).ok_or(Error::InvalidResponse)?;
     }
-    Err(Error::ByteLimit)
+    Err(Error::InvalidResponse)
 }
 pub fn decode_utf16(bytes: &[u8]) -> Result<String, Error> {
     if !bytes.len().is_multiple_of(2) {
@@ -1557,5 +1570,40 @@ mod tests {
         assert!(descriptor.len() > 20, "a security descriptor was returned");
         smb.close(file);
         smb.logout();
+    }
+    #[test]
+    fn a_directory_page_with_more_than_sixty_four_records_is_drained() {
+        // A real server may return a whole listing in one bounded response. The
+        // parser must keep every record instead of discarding a valid page.
+        fn record(name: &str, next: u32) -> Vec<u8> {
+            let mut bytes = vec![0u8; 64];
+            bytes[..4].copy_from_slice(&next.to_le_bytes());
+            let encoded = name
+                .encode_utf16()
+                .flat_map(u16::to_le_bytes)
+                .collect::<Vec<_>>();
+            bytes[60..64].copy_from_slice(&(encoded.len() as u32).to_le_bytes());
+            bytes.extend(encoded);
+            bytes.resize(bytes.len().div_ceil(8) * 8, 0);
+            bytes
+        }
+        let mut page = Vec::new();
+        let total = 100usize;
+        for index in 0..total {
+            let mut entry = record(&format!("file-{index:03}.txt"), 0);
+            // NextEntryOffset is relative to the start of the current record.
+            let next = if index + 1 == total {
+                0
+            } else {
+                entry.len() as u32
+            };
+            entry[..4].copy_from_slice(&next.to_le_bytes());
+            page.extend(entry);
+        }
+        let records = directory_records(&page).unwrap();
+        assert_eq!(records.len(), total);
+        assert_eq!(records[99].name, "file-099.txt");
+        let names = directory_entries(&page).unwrap();
+        assert_eq!(names.len(), total);
     }
 }

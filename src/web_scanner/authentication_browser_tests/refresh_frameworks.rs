@@ -4,6 +4,7 @@ use super::*;
 
 #[test]
 fn real_framework_refreshes_replace_storage_cookies_and_renderer_before_new_state_evidence() {
+    let _serial = crate::chromium::serial_test_guard();
     let fixtures = crate::web_scanner::test_support::framework_fixtures();
     for framework in ["react", "vue", "angular"] {
         let bundle = std::fs::read_to_string(fixtures.join(format!("{framework}.js"))).unwrap();

@@ -238,7 +238,7 @@ pub(crate) struct Driver<'a> {
     oracle_calls_state: usize,
 }
 impl<'a> Driver<'a> {
-    pub fn run(handler: &'a mut dyn Handler, limits: Limits, deadline: Instant) -> Outcome {
+    pub fn run(handler: &'a mut dyn Handler, limits: Limits, mut deadline: Instant) -> Outcome {
         if Instant::now() >= deadline {
             return Outcome {
                 stop: Stop::Deadline,
@@ -257,6 +257,13 @@ impl<'a> Driver<'a> {
                 cpu_ms: 0,
             };
         }
+        // Only one renderer runs at a time, so a run can be queued behind
+        // another. The queue wait is not spent from this run's own budget; it
+        // is bounded by the same duration again and cancellation is still
+        // honoured while waiting.
+        let queued_at = Instant::now();
+        let queue_budget = deadline.saturating_duration_since(queued_at);
+        let queue_deadline = queued_at + queue_budget + queue_budget;
         let _slot = loop {
             match RENDERER.try_lock() {
                 Ok(guard) => break guard,
@@ -270,7 +277,16 @@ impl<'a> Driver<'a> {
                     };
                 }
                 Err(std::sync::TryLockError::WouldBlock) => {
-                    if !handler.active() || Instant::now() >= deadline {
+                    if !handler.active() {
+                        return Outcome {
+                            stop: Stop::Cancelled,
+                            states: 0,
+                            interactions: 0,
+                            peak_memory_mib: 0,
+                            cpu_ms: 0,
+                        };
+                    }
+                    if Instant::now() >= queue_deadline {
                         return Outcome {
                             stop: Stop::Deadline,
                             states: 0,
@@ -283,6 +299,8 @@ impl<'a> Driver<'a> {
                 }
             }
         };
+        // Restart the run budget now that the renderer slot is ours.
+        deadline = Instant::now() + queue_budget;
         let browser = match Browser::launch_discovery() {
             Ok(browser) => browser,
             Err(_) => {

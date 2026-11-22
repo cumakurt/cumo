@@ -297,7 +297,14 @@ Two optional lists extend a scan without editing the built-in rule tables:
 | --- | --- |
 | Custom keywords | Up to 32 terms of 64 bytes, matched case-insensitively against the full share path. `*` and `?` wildcards keep `contains` semantics, so `payroll` and `payroll*` both match `finance\payroll-2026.xlsx`. |
 | Custom extensions | Up to 32 extensions; a leading dot or `*.` is optional and comparison is case-insensitive. `*.kdbx` and `kdbx` are equivalent. |
-| Content classification | Enabled by default for TXT, CSV, TSV, Markdown, DOCX and XLSX. The scanner checks up to 64 KiB of text for classification labels, personal-data header combinations and custom keywords. Office packages are read in memory, capped at 8 MiB or the configured file limit, and parsed with system Python 3. Unsupported or oversized packages are marked as partial coverage. A scan performs up to 500 content checks per host. Content-only matches record labels and file metadata. |
+| Content classification | Enabled by default. The scanner reads up to 64 KiB of every readable text file and the full text of DOCX/XLSX packages (capped at 8 MiB or the configured file limit, parsed with system Python 3) and decides a finding from the content itself, so a file whose name matches no rule is still reported. Content checks cover labelled passwords in English and Turkish (`password`, `passwd`, `secret`, `token`, `parola`, `şifre` and their suffixed forms such as `şifresi`/`şifreler`), credential tables (CSV/TSV headers pairing identity and secret columns), cloud access keys and tokens, JWT strings, URL-embedded credentials, connection strings, NTLM/`$itunes_backup$`/crypt hashes, private-key blocks with a real key body, and a single pasted secret line in a short note. Source-code files are matched only on quoted literals, so identifier use such as `const token = getToken()` is not reported. Only markers, category and severity are stored; matched values are never retained. Content inspection is bounded per host and shares the session byte budget, and an unreadable or oversized file marks the share as partial coverage rather than clean. |
+
+A content-only match uses the detected category, for example `credential_store`
+at `high` or `cloud_credentials` at `critical`. A path rule keeps the category it
+already proved and content evidence may only raise the severity, so an
+`application_configuration` file that also contains an AWS key is reported as
+`critical` under its existing category. Markers named `secret:<name>` record why
+the content matched.
 
 Path-only custom matches are reported as `custom_match` with `medium` severity;
 a keyword confirmed from file content is reported as `high`. Markers are
@@ -317,10 +324,10 @@ auditable, while the stored content still only carries labels.
 | Findings per scan | 2,000 |
 | Download per file | 32 MiB (default 8 MiB) |
 | Download per scan | 512 MiB (default 128 MiB) |
-| Content prefix inspected | 64 KiB |
+| Content prefix inspected | 64 KiB (whole text for DOCX/XLSX up to 8 MiB) |
 | Custom terms | 32 keywords + 32 extensions |
 | Exclusions | 32 paths + 32 extensions |
-| Custom content reads | 500 files per scan |
+| Content reads | max(500, plan bytes / 64 KiB), ceiling 5,000 files per host |
 | Retention bounds | age 0–3650 days, keep 0–1000 |
 
 Reaching a limit marks the affected share `truncated`; an incomplete report is

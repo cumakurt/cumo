@@ -195,6 +195,22 @@ pub struct Session<'a> {
     _operation: crate::scan_runtime::live::Operation,
 }
 impl<'a> Session<'a> {
+    /// Raise the transport budget to at least `bytes`, up to a hard ceiling.
+    ///
+    /// The default budget protects protocol checks whose traffic is a few
+    /// kilobytes. A file-content review is a deliberate, caller-bounded read,
+    /// so it tops the budget up to exactly what the caller may still read. The
+    /// ceiling stops a loop or a hostile listing from turning that into an
+    /// unbounded read.
+    pub fn reserve(&mut self, bytes: usize, ceiling: usize) -> Result<(), Error> {
+        if bytes > ceiling {
+            return Err(Error::ByteLimit);
+        }
+        if self.remaining < bytes {
+            self.remaining = bytes;
+        }
+        Ok(())
+    }
     pub fn local_address(&self) -> Result<SocketAddr, Error> {
         self.control.local_addr().map_err(|_| Error::Connection)
     }

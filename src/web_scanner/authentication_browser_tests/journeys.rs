@@ -10,6 +10,7 @@ fn plan() -> Value {
 }
 #[test]
 fn private_journey_inputs_reject_unbounded_ambiguous_grammars_and_unbound_values() {
+    let _serial = crate::chromium::serial_test_guard();
     let mut value = input(443, "admin");
     value["browser_journey"] = plan();
     serde_json::from_value::<Create>(value.clone())
@@ -65,6 +66,7 @@ fn private_journey_inputs_reject_unbounded_ambiguous_grammars_and_unbound_values
 }
 #[test]
 fn explicit_shadow_frame_fill_click_navigation_and_public_evidence_survive_import() {
+    let _serial = crate::chromium::serial_test_guard();
     let site = Fixture::with_timeout(Duration::from_secs(45), |request| {
         let (media, body) = match request.path.as_str() {
             "/app/me" => ("application/json", "identity:admin"),
@@ -224,6 +226,7 @@ fn explicit_shadow_frame_fill_click_navigation_and_public_evidence_survive_impor
 
 #[test]
 fn journey_runtime_variable_resolution_and_aggregate_limits_fail_without_public_values() {
+    let _serial = crate::chromium::serial_test_guard();
     let mut program = plan();
     program["steps"][0]["action"] = json!({"type":"fill","element":{"selector":"#query"},"value":{"source":"variable","name":"seed"}});
     program["steps"] = json!(vec![program["steps"][0].clone(); 6]);
@@ -252,6 +255,7 @@ fn journey_runtime_variable_resolution_and_aggregate_limits_fail_without_public_
 
 #[test]
 fn typed_journey_checkpoints_stop_ambiguous_failed_and_over_budget_actions() {
+    let _serial = crate::chromium::serial_test_guard();
     for failure in [
         "ambiguous",
         "marker",
@@ -324,6 +328,7 @@ fn typed_journey_checkpoints_stop_ambiguous_failed_and_over_budget_actions() {
 
 #[test]
 fn refresh_replays_private_journeys_from_the_initial_checkpoint_with_current_variables() {
+    let _serial = crate::chromium::serial_test_guard();
     let mut valid = true;
     let mut refreshed = false;
     let site = Fixture::with_timeout(Duration::from_secs(45), move |request| {
@@ -429,6 +434,7 @@ fn refresh_replays_private_journeys_from_the_initial_checkpoint_with_current_var
 
 #[test]
 fn real_framework_journeys_verify_explicit_clicks_and_client_route_checkpoints() {
+    let _serial = crate::chromium::serial_test_guard();
     let fixtures = crate::web_scanner::test_support::framework_fixtures();
     for framework in ["react", "vue", "angular"] {
         let bundle = std::fs::read_to_string(fixtures.join(format!("{framework}.js"))).unwrap();
