@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 'use strict';
-let adLastRefresh=0,adReportSelection='';
+let adLastRefresh=0,adReportSelection='',adRerunDraft=null;
 let adData=null,adLoading=false,adWorkspace='',adMessage='',adBusy=false,adRequestGeneration=0;
 function currentAdReports(){return adWorkspace===detectionContext()?adData?.reports||[]:[];}
 function adText(en,turkish){return state.settings.language==='tr'?turkish:en;}
@@ -30,26 +30,30 @@ function adScanView(){
   '<button type="button" class="button" data-ad-analysis-action="open">'+adText('Analyze AD findings','AD bulgularını analiz et')+'</button>')+
   `<section class="panel"><div class="panel-header"><h2>${adText('Domain controller assessment','Etki alanı denetleyicisi değerlendirmesi')}</h2></div>
   <form id="ad-form" class="panel-body">
+   <input type="hidden" name="task_id" value="${attr(adRerunDraft?.id||'')}">
+   <div class="field"><label for="ad-task-name">${adText('Scan name','Tarama adı')}</label><input id="ad-task-name" name="name" maxlength="120" value="${attr(adRerunDraft?.name||'')}" placeholder="${attr(adText('AD assessment','AD denetimi'))}"></div>
    <p>${adText('Enter a DC IP and a directory read account. Leave both credentials empty for unauthenticated discovery.','DC IP adresini ve bir dizin okuma hesabını girin. Kimlik doğrulamasız keşif için iki kimlik bilgisi alanını da boş bırakın.')}</p>
-   <div class="field"><label for="ad-dc-ip">${adText('DC IP address','DC IP adresi')}</label><input id="ad-dc-ip" name="dc_ip" placeholder="192.0.2.10" maxlength="45" spellcheck="false"></div>
+   <div class="field"><label for="ad-dc-ip">${adText('DC IP address','DC IP adresi')}</label><input id="ad-dc-ip" name="dc_ip" value="${attr(adRerunDraft?.controllers?.[0]?.address||'')}" placeholder="192.0.2.10" maxlength="45" spellcheck="false"></div>
    <div class="field-row">
-    <div class="field"><label for="ad-user">${adText('Username (LDAP UPN or DN)','Kullanıcı adı (LDAP UPN veya DN)')}</label><input id="ad-user" name="username" autocomplete="off" maxlength="512" spellcheck="false"></div>
+    <div class="field"><label for="ad-user">${adText('Directory username','Dizin kullanıcı adı')}</label><input id="ad-user" name="username" autocomplete="off" maxlength="512" spellcheck="false"><small>${adText('A short username uses the verified DC domain. Enter a full UPN when the account uses a different suffix.','Kısa kullanıcı adı için doğrulanmış DC etki alanı kullanılır. Hesabın UPN son eki farklıysa tam UPN girin.')}</small></div>
     <div class="field"><label for="ad-password">${adText('Password','Parola')}</label><input id="ad-password" name="password" type="password" autocomplete="new-password" maxlength="1024"></div>
    </div>
    <details data-view-key="ad-tls"><summary>${adText('TLS certificate settings','TLS sertifika ayarları')}</summary>
-    <p>${adText('LDAP credentials are sent only over verified TLS. Supply the certificate DNS name when it identifies the DC by hostname, and add the public enterprise CA for a private trust chain.','LDAP kimlik bilgileri yalnızca doğrulanmış TLS üzerinden gönderilir. Sertifika DC’yi DNS adıyla tanımlıyorsa bu adı, özel güven zinciri kullanılıyorsa kurumsal CA’nın açık sertifikasını girin.')}</p>
-    <div class="field"><label for="ad-dc-hostname">${adText('DC certificate DNS name','DC sertifikasının DNS adı')}</label><input id="ad-dc-hostname" name="hostname" placeholder="dc.example.test" maxlength="253" spellcheck="false"></div>
-    <div class="field"><label for="ad-ca">${adText('Enterprise CA certificates (PEM)','Kurumsal CA sertifikaları (PEM)')}</label><textarea id="ad-ca" name="ca_certificate" rows="3" maxlength="65536"></textarea></div>
+    <p>${adText('Supply the certificate DNS name and the enterprise CA when required.','Gerektiğinde sertifikadaki DNS adını ve kurumsal CA’yı girin.')}</p>
+    <div class="field"><label for="ad-dc-hostname">${adText('DC certificate DNS name','DC sertifikasının DNS adı')}</label><input id="ad-dc-hostname" name="hostname" value="${attr(adRerunDraft?.controllers?.[0]?.hostname||'')}" placeholder="dc.example.test" maxlength="253" spellcheck="false"></div>
+    <div class="field"><label for="ad-ca">${adText('Enterprise CA certificates (PEM)','Kurumsal CA sertifikaları (PEM)')}</label><textarea id="ad-ca" name="ca_certificate" rows="3" maxlength="65536">${esc(adRerunDraft?.ca_certificate||'')}</textarea></div>
    </details>
    <details data-view-key="ad-discovery-options"><summary>${adText('Domain discovery and additional controllers','Domain keşfi ve ek denetleyiciler')}</summary>
-    <div class="field"><label for="ad-domains">${adText('Authorized domains, one per line','Yetkili domainler, her satıra bir tane')}</label><textarea id="ad-domains" name="domains" rows="2" placeholder="example.test"></textarea></div>
-    <div class="field"><label for="ad-controllers">${adText('Additional controllers (IP and optional certificate DNS name per line)','Ek denetleyiciler (her satıra IP ve isteğe bağlı sertifika DNS adı)')}</label><textarea id="ad-controllers" name="controllers" rows="2" placeholder="192.0.2.11 dc2.example.test"></textarea></div>
-    <div class="field"><label for="ad-scope">${adText('DC IP/network allowlist (required for domain discovery)','DC IP/ağ izin listesi (domain keşfinde zorunlu)')}</label><textarea id="ad-scope" name="scope" rows="2" placeholder="192.0.2.0/24"></textarea></div>
-    <div class="field"><label for="ad-dns">${adText('Authorized DNS resolver IP','Yetkili DNS çözümleyici IP adresi')}</label><input id="ad-dns" name="dns" maxlength="45" placeholder="192.0.2.53"></div>
+    <div class="field"><label for="ad-domains">${adText('Authorized domains, one per line','Yetkili domainler, her satıra bir tane')}</label><textarea id="ad-domains" name="domains" rows="2" placeholder="example.test">${esc(adRerunDraft?.domains?.join('\n')||'')}</textarea></div>
+    <div class="field"><label for="ad-controllers">${adText('Additional controllers (IP and optional certificate DNS name per line)','Ek denetleyiciler (her satıra IP ve isteğe bağlı sertifika DNS adı)')}</label><textarea id="ad-controllers" name="controllers" rows="2" placeholder="192.0.2.11 dc2.example.test">${esc(adRerunDraft?.controllers?.slice(1).map(dc=>[dc.address,dc.hostname].filter(Boolean).join(' ')).join('\n')||'')}</textarea></div>
+    <div class="field"><label for="ad-scope">${adText('DC IP/network allowlist (required for DNS discovery)','DC IP/ağ izin listesi (DNS keşfinde zorunlu)')}</label><textarea id="ad-scope" name="scope" rows="2" placeholder="192.0.2.0/24">${esc(adRerunDraft?.allowed_networks||'')}</textarea></div>
+    <div class="field"><label for="ad-dns">${adText('Authorized DNS resolver IP','Yetkili DNS çözümleyici IP adresi')}</label><input id="ad-dns" name="dns" value="${attr(adRerunDraft?.dns_server||'')}" maxlength="45" placeholder="192.0.2.53"></div>
    </details>
-   <label class="checkbox-label"><input name="directory_inventory" type="checkbox">${adText('Collect directory inventory and posture metrics','Dizin envanterini ve yapılandırma ölçümlerini topla')}</label>
+   <label class="checkbox-label"><input name="allow_ntlm_fallback" type="checkbox" ${adRerunDraft?.allow_ntlm_fallback===false?'':'checked'}>${adText('Try LDAP/NTLM if TLS is unavailable','TLS kullanılamazsa LDAP/NTLM dene')}</label>
+   <p class="muted">${adText('LDAP/NTLM keeps the password out of the LDAP bind message. Directory traffic on this connection is unencrypted.','LDAP/NTLM parolayı LDAP bind mesajında göndermez. Bu bağlantıda dizin trafiği şifrelenmez.')}</p>
+   <label class="checkbox-label"><input name="directory_inventory" type="checkbox" ${adRerunDraft?.directory_inventory===false?'':'checked'}>${adText('Include directory inventory when signed in','Dizin hesabıyla envanteri de topla')}</label>
    <label class="checkbox-label"><input name="authorized" type="checkbox" required>${adText('I am authorized to assess these targets.','Bu hedefleri denetlemeye yetkiliyim.')}</label>
-   <button class="button primary space-top" type="submit" ${adBusy?'disabled':''}>${adText('Run read-only assessment','Salt okunur denetimi çalıştır')}</button>
+   <div class="actions space-top"><button class="button" type="submit" name="operation" value="test" ${adBusy?'disabled':''}>${adText('Test connection','Bağlantıyı test et')}</button><button class="button primary" type="submit" name="operation" value="run" ${adBusy?'disabled':''}>${adText('Run read-only assessment','Salt okunur denetimi çalıştır')}</button>${adRerunDraft?button('ad-task-new',adText('New AD assessment','Yeni AD denetimi'),'plus'):''}</div>
   </form></section>${adSubnetPanel(workspace)}
   <p role="status" id="ad-status" aria-live="polite">${esc(adMessage||(!adData&&adLoading?adText('Loading AD reports…','AD raporları yükleniyor…'):''))}</p>${adReportsPanel()}`;
 }
@@ -58,6 +62,7 @@ function adSubnetPanel(workspace){
  return `<details class="panel space-top" data-view-key="ad-subnet-discovery" ${discoveries.some(j=>!['completed','failed','blocked_policy'].includes(j.status))?'open':''}>
   <summary class="panel-header">${adText('IP/subnet discovery','IP/subnet keşfi')}</summary><div class="panel-body">
    <form id="ad-subnet-form">
+    <div class="field"><label for="ad-subnet-name">${adText('Discovery name','Keşif adı')}</label><input id="ad-subnet-name" name="name" maxlength="120"></div>
     <div class="field"><label for="ad-subnet">${adText('IP addresses, CIDRs or ranges (up to 4096 targets)','IP, CIDR veya aralık (en fazla 4096 hedef)')}</label><textarea id="ad-subnet" name="targets" required rows="2" placeholder="192.0.2.0/24"></textarea></div>
     <div class="field"><label for="ad-subnet-exclusions">${adText('Excluded IPs/networks','Hariç IP/ağlar')}</label><textarea id="ad-subnet-exclusions" name="exclusions" rows="2"></textarea></div>
     <div class="field"><label for="ad-subnet-ports">${adText('TCP ports (blank uses AD and common service ports)','TCP portları (boşsa AD ve yaygın servis portları)')}</label><input id="ad-subnet-ports" name="ports" placeholder="53,88,389,445,636,3268"></div>
@@ -77,13 +82,54 @@ function adAssessmentRequest(fields){
  const address=fields.get('dc_ip').trim(),hostname=fields.get('hostname').trim();
  if(hostname&&!address)throw new Error(adText('Enter the DC IP for this certificate DNS name.','Bu sertifika DNS adı için DC IP adresini girin.'));
  if(address)controllers.unshift({address,hostname});
- const domains=lines(fields.get('domains')),scope=fields.get('scope').trim();
+ const domains=lines(fields.get('domains')),scope=String(fields.get('scope')||'').trim(),dns=String(fields.get('dns')||'').trim();
  if(!domains.length&&!controllers.length)throw new Error(adText('Enter a DC IP or an authorized domain.','DC IP adresini veya yetkili bir domain girin.'));
- if(domains.length&&!scope)throw new Error(adText('Domain discovery requires a DC IP/network allowlist.','Domain keşfi için DC IP/ağ izin listesi gereklidir.'));
+ if(domains.length&&(!controllers.length||dns)&&!scope)throw new Error(adText('DNS discovery requires a DC IP/network allowlist.','DNS keşfi için DC IP/ağ izin listesi gereklidir.'));
+ if(!controllers.length&&!dns)throw new Error(adText('DNS discovery requires a resolver IP.','DNS keşfi için çözümleyici IP adresi gereklidir.'));
  return {authorized:fields.has('authorized'),domains,controllers,
-  allowed_networks:scope||controllers.map(dc=>dc.address).join('\n'),dns_server:fields.get('dns').trim()||null,
+  allowed_networks:scope||controllers.map(dc=>dc.address).join('\n'),dns_server:dns||null,
   username:fields.get('username'),password:fields.get('password'),ca_certificate:fields.get('ca_certificate'),
-  directory_inventory:fields.has('directory_inventory')};
+  allow_ntlm_fallback:fields.has('allow_ntlm_fallback'),
+  directory_inventory:fields.has('directory_inventory')&&Boolean(fields.get('username')&&fields.get('password'))};
+}
+function adDirectoryAccess(status){
+ return {
+  discovery_only:adText('Discovery only. Supply a directory read account to collect inventory.','Yalnızca keşif yapıldı. Envanter için bir dizin okuma hesabı girin.'),
+  tls_required:adText('Directory queries blocked. The DC must present a trusted certificate on LDAPS or StartTLS.','Dizin sorguları engellendi. DC, LDAPS veya StartTLS üzerinde güvenilir bir sertifika sunmalı.'),
+  directory_unconfirmed:adText('Directory queries blocked. RootDSE did not confirm AD DS.','Dizin sorguları engellendi. RootDSE, AD DS kimliğini doğrulamadı.'),
+  outside_domain_scope:adText('Directory queries blocked. The detected DNS domain is outside the entered scope.','Dizin sorguları engellendi. Algılanan DNS etki alanı girilen kapsamın dışında.'),
+  context_unavailable:adText('Directory queries blocked. The default naming context is unavailable.','Dizin sorguları engellendi. Varsayılan adlandırma bağlamı okunamadı.'),
+  queries_unavailable:adText('Directory queries produced no results. Check the account, permissions and connection.','Dizin sorguları sonuç üretemedi. Hesabı, izinleri ve bağlantıyı kontrol edin.'),
+  queries_partial:adText('Directory collection was partial. Review query coverage.','Dizin verileri kısmen toplandı. Sorgu kapsamını inceleyin.'),
+  queries_completed:adText('Directory queries completed.','Dizin sorguları tamamlandı.'),
+  bind_verified:adText('Connection and account verified.','Bağlantı ve hesap doğrulandı.'),
+  bind_query_incomplete:adText('The account connected, but the test query was incomplete. Review directory permissions.','Hesap bağlandı ancak test sorgusu tamamlanamadı. Dizin izinlerini kontrol edin.'),
+  bind_failed:adText('Account verification failed. Check the username, account domain and password.','Hesap doğrulanamadı. Kullanıcı adını, hesap etki alanını ve parolayı kontrol edin.'),
+ }[status]||'';
+}
+function adAssessmentMessage(report){
+ const statuses=[...new Set((report.controllers||[]).map(dc=>dc.services?.directory_access).filter(Boolean))];
+ if(statuses.length===1)return adDirectoryAccess(statuses[0]);
+ if(statuses.length>1)return adText('Controller results differ. Review directory access and coverage for each DC.','Denetleyici sonuçları farklı. Her DC için dizin erişimini ve kapsamı inceleyin.');
+ return adText('Review the saved report for controller discovery and coverage.','Denetleyici keşfi ve kapsamı için kayıtlı raporu inceleyin.');
+}
+async function openAdTask(id, rerun){
+ const task=state.tasks.find(row=>row.id===id),workspace=detectionContext();
+ if(!task)return;
+ if(rerun){
+  const saved=await api('/api/ad/tasks/'+encodeURIComponent(id));
+  if(workspace!==detectionContext())return;
+  adRerunDraft={...saved,id,name:task.name};
+  adMessage=saved.requires_credentials?adText('Re-enter the directory account and password to run this task again.','Yeniden taramak için dizin hesabını ve parolayı tekrar girin.'):'';
+ }else{
+  await refreshAd(true);
+  if(workspace!==detectionContext())return;
+  const report=currentAdReports().filter(report=>report.task_id===id).sort((a,b)=>b.created_at-a.created_at||String(b.id).localeCompare(String(a.id)))[0];
+  if(!report){toast(adText('No saved AD report for this task.','Bu görev için kayıtlı AD raporu yok.'));return;}
+  adReportSelection=report.id;adHistoryPage=0;
+ }
+ if(dialog.open)dialog.close();
+ if(page==='active-directory')render();else location.hash='active-directory';
 }
 document.addEventListener('submit',async event=>{
  const form=event.target,direct=form.id==='ad-form';
@@ -98,36 +144,41 @@ document.addEventListener('submit',async event=>{
   const status=document.getElementById('ad-status');
   if(status&&page==='active-directory')status.textContent=message;
  };
+ const testing=direct&&event.submitter?.value==='test';
  let body;
- try{body=direct?adAssessmentRequest(fields):{authorized:fields.has('authorized'),targets:fields.get('targets'),exclusions:fields.get('exclusions'),ports:fields.get('ports')};}
+ try{body=direct?adAssessmentRequest(fields):{authorized:fields.has('authorized'),name:fields.get('name'),targets:fields.get('targets'),exclusions:fields.get('exclusions'),ports:fields.get('ports')};
+  if(direct&&!testing){body.name=String(fields.get('name')||'').trim()||`AD · ${body.controllers[0]?.address||body.domains[0]}`;const id=fields.get('task_id');if(id)body.task_id=id;}
+ }
  catch(error){announce(error.message);return;}
  fields.delete('password');fields.delete('username');
  adBusy=true;
- form.querySelector('[type=submit]').disabled=true;
- if(direct){form.elements.password.value='';form.elements.username.value='';}
+ form.querySelectorAll('[type=submit]').forEach(button=>button.disabled=true);
+ if(direct&&!testing){form.elements.password.value='';form.elements.username.value='';}
  announce(direct?adText('Assessment running…','Denetim çalışıyor…'):adText('Queuing discovery…','Keşif kuyruğa alınıyor…'));
  try{
-  const endpoint=direct?'/api/ad/assess':'/api/ad/discover';
+  const endpoint=direct?(testing?'/api/ad/test-connection':'/api/ad/tasks'):'/api/ad/discover';
   const pending=api(endpoint,body,120000);
   if(direct){body.password='';body.username='';}
   const result=await pending;
   if(!current())return;
-  if(direct){
-   adReportSelection=result.id;adHistoryPage=0;
-   adWorkspace=workspace;
-   adData={...adData,reports:[...(adData?.reports||[]).filter(report=>report.id!==result.id),result].slice(-10)};
-   announce(adText('Read-only assessment completed.','Salt okunur denetim tamamlandı.'));
+  if(testing){
+   const diagnostics=(result.controllers||[]).map(dc=>[dc.address,dc.domain,dc.services?.authentication_transport,dc.services?.bind_error,dc.services?.directory_access==='tls_required'?dc.services?.ldaps_error:'',dc.services?.directory_access==='tls_required'?dc.services?.starttls_error:''].filter(Boolean).join(' · '));
+   announce([adAssessmentMessage(result),...diagnostics,...(!diagnostics.length?[(result.findings||[])[0]?.evidence]:[])].filter(Boolean).join(' '));
+  }else if(direct){
+   adRerunDraft=null;
+   announce(adText('AD assessment started. Follow its progress in Scan tasks.','AD taraması başladı. İlerlemeyi Tarama görevleri ekranında izleyin.'));
+   await refresh(true,true);
   }else{
    announce(adText('Discovery queued.','Keşif kuyruğa alındı.'));
    await refresh();
   }
-  await refreshAd(true);
+  if(!testing)await refreshAd(true);
  }catch(error){announce(error.message);}
  finally{
   if(current()){
    adBusy=false;
-   form.querySelector('[type=submit]').disabled=false;
-   if(page==='active-directory'){if(form.contains(document.activeElement))document.activeElement.blur();render();}
+   form.querySelectorAll('[type=submit]').forEach(button=>button.disabled=false);
+   if(!testing&&page==='active-directory'){if(form.contains(document.activeElement))document.activeElement.blur();render();}
   }
  }
 });
@@ -255,7 +306,7 @@ function adReportsPanel(){
       ${badge(f.severity)}<span>${esc(f.title)}<small>${esc(f.controller)} · ${esc(adStatus(f.status))}</small></span>${icon('arrow')}</button>`).join('')}
    </details>`:''}
    <div class="toolbar"><div class="toolbar-left">
-    <label for="ad-report-select">${adText('Saved report','Kayıtlı rapor')}</label><select id="ad-report-select">${reports.map(r=>`<option value="${attr(r.id)}" ${r.id===report.id?'selected':''}>${date(r.created_at)} · ${esc(r.domains?.join(', ')||r.scope)} · ${r.controllers.length} DC</option>`).join('')}</select>
+    <label for="ad-report-select">${adText('Saved report','Kayıtlı rapor')}</label><select id="ad-report-select">${reports.map(r=>`<option value="${attr(r.id)}" ${r.id===report.id?'selected':''}>${r.name?esc(r.name)+' · ':''}${date(r.created_at)} · ${esc(r.domains?.join(', ')||r.scope)} · ${r.controllers.length} DC</option>`).join('')}</select>
     <button type="button" class="button" data-ad-source-analysis="${attr(report.id)}">${adText('Analyze this report','Bu raporu analiz et')}</button>
    </div>
    <form id="ad-report-export" class="actions" data-report="${attr(report.id)}">
@@ -263,6 +314,7 @@ function adReportsPanel(){
     <button class="button" type="submit">${adText('Download report','Raporu indir')}</button>
    </form></div>
    <p>${adText('Report scope','Rapor kapsamı')} <span class="mono">${esc(report.scope||'—')}</span> · ${controllers.length} DC · ${findings.length} ${adText('control results','kontrol sonucu')}</p>
+   ${controllers.some(dc=>dc.services?.directory_access)?`<p><strong>${esc(adAssessmentMessage(report))}</strong></p>`:''}
    ${report.truncated?`<p role="note">${adText('This report reached a collection limit.','Bu raporda veri toplama sınırına ulaşıldı.')} ${Number(report.omitted_findings)||0} ${adText('omitted control results','atlanmış kontrol sonucu')}</p>`:''}
    ${controllers.slice(adHistoryPage*25,(adHistoryPage+1)*25).map((dc,index)=>adControllerHtml(dc,report.id,adHistoryPage*25+index,adPolicyHtml(dc,report,reports)+adInventoryHtml(dc))).join('')}
    ${pageCount>1?`<div class="panel-footer"><span>${adHistoryPage+1} / ${pageCount}</span><div class="actions">

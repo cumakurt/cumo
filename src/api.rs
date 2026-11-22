@@ -2693,6 +2693,10 @@ fn workspace_task_value_page(
     let mut value =
         crate::web_scanner::browser::with_event_preview(preview, || serde_json::to_value(task))
             .map_err(|e| e.to_string())?;
+    if let Some(job) = db.workspace.ad_discoveries.get(&task.id) {
+        value["ad_follow_up"] =
+            json!({"status":job.status,"processed":job.processed,"total":job.controllers.len()});
+    }
     if preview {
         let mut previews = Vec::new();
         for (asset_index, asset) in task.assets.iter().enumerate() {

@@ -24,6 +24,8 @@ fn fixture() -> Report {
     unassessed.title = "Incomplete observation".into();
     Report {
         id: "ad-export-fixture".into(),
+        name: String::new(),
+        task_id: String::new(),
         created_at: 1_700_000_000,
         domains: vec!["example.test".into()],
         scope: "192.0.2.9".into(),

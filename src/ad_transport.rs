@@ -3,13 +3,76 @@
 use crate::ad::*;
 use std::{
     collections::{BTreeMap, BTreeSet},
-    io::{Read, Write},
+    io::{BufRead, BufReader, Read, Write},
     net::{IpAddr, SocketAddr, TcpStream, UdpSocket},
+    process::{Child, ChildStdin, ChildStdout, Command, Stdio},
     time::{Duration, Instant},
 };
 const MAX_LDAP: usize = 256 * 1024;
 trait Connection: Read + Write {}
 impl<T: Read + Write> Connection for T {}
+struct NtlmConnection {
+    child: Child,
+    input: ChildStdin,
+    output: BufReader<ChildStdout>,
+}
+impl Drop for NtlmConnection {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+impl Read for NtlmConnection {
+    fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
+        self.output.read(buffer)
+    }
+}
+impl Write for NtlmConnection {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.input.write(bytes)
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.input.flush()
+    }
+}
+impl NtlmConnection {
+    fn open(address: IpAddr, username: &str, password: &str, seconds: u64) -> Result<Self, String> {
+        let mut child = Command::new("/usr/bin/python3")
+            .args(["-I", "-c", include_str!("ad_ldap_ntlm.py")])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .map_err(|_| "LDAP/NTLM requires system Python 3 with ldap3")?;
+        let mut io = Self {
+            input: child.stdin.take().unwrap(),
+            output: BufReader::new(child.stdout.take().unwrap()),
+            child,
+        };
+        let request = serde_json::json!({"address":address,"username":username,"password":password,"remaining_seconds":seconds});
+        serde_json::to_writer(&mut io.input, &request)
+            .map_err(|_| "LDAP/NTLM helper input failed")?;
+        io.input
+            .write_all(b"\n")
+            .map_err(|_| "LDAP/NTLM helper input failed")?;
+        let mut status = String::new();
+        io.output
+            .read_line(&mut status)
+            .map_err(|_| "LDAP/NTLM helper did not respond")?;
+        match status.trim_end() {
+            "ready" => Ok(io),
+            "missing_dependency" => Err("LDAP/NTLM requires system Python 3 with ldap3".into()),
+            "failed:49" => Err(
+                "LDAP/NTLM login was rejected (LDAP result 49); check the account and domain"
+                    .into(),
+            ),
+            "failed:8" => Err(
+                "The DC requires stronger authentication (LDAP result 8); use verified TLS".into(),
+            ),
+            _ => Err("LDAP/NTLM authentication failed or the connection closed".into()),
+        }
+    }
+}
 struct Session {
     io: Box<dyn Connection>,
     next: u32,
@@ -219,6 +282,54 @@ impl Transport for Native {
         self.ldap_on_port(dc, (port, true), query, base, (username, password))
     }
 
+    fn ntlm_ldap(
+        &mut self,
+        dc: &Controller,
+        query: Query,
+        base: &str,
+        username: &str,
+        password: &str,
+    ) -> Result<Search, String> {
+        self.pace()?;
+        let key = (dc.address, 389, false);
+        let mut session = match self
+            .sessions
+            .remove(&key)
+            .filter(|session| session.authenticated)
+        {
+            Some(session) => session,
+            None => {
+                if self.auth_failed || !self.attempted.insert(dc.address) {
+                    return Err(
+                        "LDAP authentication disabled after a failed or prior attempt".into(),
+                    );
+                }
+                let seconds = (self
+                    .deadline
+                    .saturating_duration_since(Instant::now())
+                    .as_secs())
+                .max(1);
+                let io = NtlmConnection::open(dc.address, username, password, seconds)
+                    .inspect_err(|_| self.auth_failed = true)?;
+                Session {
+                    io: Box::new(io),
+                    next: 100,
+                    authenticated: true,
+                }
+            }
+        };
+        let result = directory_search(
+            &mut session,
+            query,
+            base,
+            self.deadline.min(Instant::now() + Duration::from_secs(15)),
+        )?;
+        if result.coverage.limit_reason != "connection_budget" {
+            self.sessions.insert(key, session);
+        }
+        Ok(result)
+    }
+
     fn srv(&mut self, resolver: IpAddr, name: &str) -> Result<Vec<Srv>, String> {
         Ok(self
             .dns(resolver, name, 33)?
@@ -323,10 +434,13 @@ fn start_tls(stream: &mut dyn Connection, deadline: Instant) -> Result<(), Strin
         .map_err(|_| "StartTLS negotiation write failed")?;
     let response = read_message(stream, deadline)?;
     let (tag, body) = message(&response, 1)?;
-    if tag != 0x78 || result_code(body) != Some(0) {
-        return Err("LDAP server rejected StartTLS; no credentials were sent".into());
+    match (tag, result_code(body)) {
+        (0x78, Some(0)) => Ok(()),
+        (0x78, Some(code)) => Err(format!(
+            "LDAP server rejected StartTLS (LDAP result {code}); no credentials were sent"
+        )),
+        _ => Err("Invalid LDAP StartTLS response; no credentials were sent".into()),
     }
-    Ok(())
 }
 #[derive(Debug)]
 enum DnsRecord {
@@ -785,7 +899,10 @@ fn paging_control(cookie: &[u8]) -> Vec<u8> {
     let mut control = tlv(4, PAGING_OID);
     control.extend(tlv(1, &[0xff]));
     control.extend(tlv(4, &tlv(0x30, &value)));
-    tlv(0xa0, &tlv(0x30, &control))
+    let mut controls = tlv(0x30, &control);
+    // Keep this search inside the DC's selected naming context.
+    controls.extend(tlv(0x30, &tlv(4, b"1.2.840.113556.1.4.1339")));
+    tlv(0xa0, &controls)
 }
 fn page_cookie(packet: &[u8]) -> Result<Option<Vec<u8>>, String> {
     let (_, mut body) = take(&mut &packet[..])?;

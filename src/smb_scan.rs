@@ -50,6 +50,7 @@ const MAX_CUSTOM_TERMS: usize = 32;
 const MAX_CUSTOM_TERM_BYTES: usize = 64;
 const MAX_CUSTOM_CONTENT_READS: usize = 500;
 const CUSTOM_CATEGORY: &str = "custom_match";
+const SENSITIVE_DOCUMENT_CATEGORY: &str = "sensitive_document";
 const MAX_EXCLUSIONS: usize = 32;
 /// Categories that hold actual secrets rather than merely sensitive data. The
 /// "secrets" download policy downloads only these.
@@ -99,7 +100,7 @@ fn category_group(category: &str) -> &'static str {
         | "vpn_profile" => "keys",
         "registry_hive" | "directory_database" | "unix_credentials" | "domain_policy" => "identity",
         "application_configuration" => "configuration",
-        "backup_archive" | "data_dump" | "database_export" => "data",
+        "backup_archive" | "data_dump" | "database_export" | SENSITIVE_DOCUMENT_CATEGORY => "data",
         "custom_match" => "custom",
         _ => "other",
     }
@@ -540,6 +541,7 @@ fn severity_rank(severity: &str) -> u8 {
 /// Every category a built-in rule can produce, with its highest severity.
 fn category_catalog() -> Vec<(&'static str, &'static str)> {
     let mut catalog: BTreeMap<&'static str, &'static str> = BTreeMap::new();
+    catalog.insert(SENSITIVE_DOCUMENT_CATEGORY, "medium");
     for (_, category, severity) in PATH_RULES.iter().chain(NAME_RULES).chain(EXTENSION_RULES) {
         catalog
             .entry(category)
@@ -1239,6 +1241,21 @@ fn resume(store: &SharedStore, body: &[u8]) -> Result<Value, String> {
     Ok(json!({ "id": scan.id, "remaining": remaining, "root": root.to_string_lossy() }))
 }
 
+fn rerun(store: &SharedStore, body: &[u8]) -> Result<Value, String> {
+    if body.len() > 8192 {
+        return Err("SMB rerun request exceeds 8 KiB".into());
+    }
+    let request: ResumeRequest = decode(body)?;
+    let scan = load(&scan_root(store)?, &request.id)?;
+    if matches!(scan.status.as_str(), "queued" | "running" | "cancelling") {
+        return Err("Stop the active SMB scan before running it again".into());
+    }
+    launch(
+        store,
+        plan_from_scan(&scan, resume_secret(&scan, &request)?)?,
+    )
+}
+
 fn ensure_directory(path: &Path) -> Result<(), String> {
     fs::create_dir_all(path).map_err(|error| format!("Create SMB scan directory: {error}"))?;
     #[cfg(unix)]
@@ -1836,15 +1853,39 @@ fn scan_share(
             result.status = "cancelled".into();
             break;
         }
-        let Ok(directory_id) = smb.open(&path, true) else {
-            continue;
+        let directory_id = match smb.open(&path, true) {
+            Ok(id) => id,
+            Err(error) => {
+                result.status = if depth == 0 { "failed" } else { "partial" }.into();
+                result.error.get_or_insert_with(|| {
+                    format!(
+                        "SMB directory could not be opened: {}",
+                        directory_reason(error)
+                    )
+                });
+                continue;
+            }
         };
         result.directories += 1;
         let mut seen = 0usize;
         for index in 0..MAX_DIRECTORY_PAGES {
             let page = match smb.query_directory(directory_id, index == 0) {
                 Ok(page) => page,
-                Err(_) => break,
+                Err(error) => {
+                    result.status = if depth == 0 && index == 0 {
+                        "failed"
+                    } else {
+                        "partial"
+                    }
+                    .into();
+                    result.error.get_or_insert_with(|| {
+                        format!(
+                            "SMB directory listing was incomplete: {}",
+                            directory_reason(error)
+                        )
+                    });
+                    break;
+                }
             };
             if page.is_empty() {
                 break;
@@ -1856,7 +1897,10 @@ fn scan_share(
                         && entry.attributes & 0x400 == 0
                         && result.directories + queue.len() < MAX_ENTRIES_PER_SHARE
                     {
-                        queue.push((join_path(&path, &entry.name), depth + 1));
+                        let child = join_path(&path, &entry.name);
+                        if !plan.excluded(&child, &entry.name) {
+                            queue.push((child, depth + 1));
+                        }
                     }
                     continue;
                 }
@@ -1882,13 +1926,14 @@ fn scan_share(
                 let eligible_size = entry.size <= plan.max_file_bytes;
                 let mut download = None;
                 let mut content_matched = false;
+                let mut sensitive_document = false;
                 // Download only when the policy allows this category; detection
                 // still proceeds without reading the file.
                 let wanted_category = builtin.map(|(category, _)| category);
                 if named
                     && eligible_size
                     && *downloaded_total < plan.max_total_bytes
-                    && wanted_category.is_none_or(|category| plan.downloads(category))
+                    && plan.downloads(wanted_category.unwrap_or(CUSTOM_CATEGORY))
                 {
                     match download_file(
                         smb,
@@ -1922,33 +1967,54 @@ fn scan_share(
                         }
                     }
                 }
-                if !named && plan.wants_content_search() && eligible_size {
+                let check_document = plan.custom_content
+                    && plan.categories.contains(SENSITIVE_DOCUMENT_CATEGORY)
+                    && entry.name.rsplit_once('.').is_some_and(|(_, extension)| {
+                        matches!(
+                            extension.to_ascii_lowercase().as_str(),
+                            "txt" | "csv" | "tsv" | "md"
+                        )
+                    });
+                if !named && (plan.wants_content_search() || check_document) && eligible_size {
                     // Keyword content search reads a bounded prefix of otherwise
                     // unremarkable files; the per-scan read budget keeps that bounded.
                     if *content_reads < MAX_CUSTOM_CONTENT_READS {
                         *content_reads += 1;
                         if let Ok(prefix) = read_prefix(smb, &file_path, CONTENT_PREFIX_BYTES) {
+                            if check_document && let Some(marker) = document_marker(&prefix) {
+                                markers.insert(marker.into());
+                                sensitive_document = true;
+                            }
                             let text = String::from_utf8_lossy(&prefix).to_ascii_lowercase();
                             for keyword in plan.custom_keywords.iter().filter(|keyword| {
-                                // Glob keywords cannot be evaluated against raw text.
-                                !keyword.contains(['*', '?'])
+                                plan.wants_content_search() && {
+                                    // Glob keywords cannot be evaluated against raw text.
+                                    !keyword.contains(['*', '?'])
+                                }
                             }) {
                                 if text.contains(keyword) {
                                     markers.insert(format!("custom_content:{keyword}"));
                                     content_matched = true;
                                 }
                             }
+                        } else {
+                            result.status = "partial".into();
+                            result.error.get_or_insert_with(|| {
+                                "At least one file could not be read for content classification"
+                                    .into()
+                            });
                         }
                     } else {
                         result.truncated = true;
                     }
                 }
-                if !named && !content_matched {
+                if !named && !content_matched && !sensitive_document {
                     continue;
                 }
                 let (category, severity) = match builtin {
                     Some(values) => values,
                     None if content_matched => (CUSTOM_CATEGORY, "high"),
+                    None if sensitive_document => (SENSITIVE_DOCUMENT_CATEGORY, "medium"),
                     None => (CUSTOM_CATEGORY, "medium"),
                 };
                 if !plan.reports_severity(severity) {
@@ -2028,6 +2094,59 @@ fn wire_reason(error: WireError) -> String {
             "SMB peer rejected the session, dialect or supplied credentials".into()
         }
     }
+}
+
+fn directory_reason(error: WireError) -> String {
+    if error == WireError::InvalidResponse {
+        "Directory request refused or unsupported; check the account's list permission".into()
+    } else {
+        wire_reason(error)
+    }
+}
+
+fn document_marker(prefix: &[u8]) -> Option<&'static str> {
+    let text = std::str::from_utf8(prefix.strip_prefix(b"\xef\xbb\xbf").unwrap_or(prefix)).ok()?;
+    for line in text.lines().take(8) {
+        let lower = line.trim().to_lowercase();
+        if [
+            "classification: confidential",
+            "classification: restricted",
+            "sınıflandırma: gizli",
+            "classification: internal use only",
+        ]
+        .contains(&lower.as_str())
+        {
+            return Some("document_classification_label");
+        }
+    }
+    let header = text.lines().next()?.to_ascii_lowercase();
+    let fields = header
+        .split([',', ';', '\t'])
+        .map(|value| value.trim().trim_matches('"'));
+    let (mut identity, mut personal) = (false, false);
+    for field in fields {
+        identity |= ["full_name", "employee_id", "customer_id", "person_id"].contains(&field);
+        personal |= ["date_of_birth", "home_address", "personal_email", "salary"].contains(&field);
+    }
+    (identity && personal).then_some("personal_data_headers")
+}
+
+#[cfg(test)]
+#[test]
+fn document_classification_uses_labels_and_header_pairs() {
+    assert_eq!(
+        document_marker(b"Classification: Confidential\nSynthetic line"),
+        Some("document_classification_label")
+    );
+    assert_eq!(
+        document_marker(b"employee_id,salary\nfixture,0"),
+        Some("personal_data_headers")
+    );
+    assert_eq!(
+        document_marker(b"employee_id,department\nfixture,engineering"),
+        None
+    );
+    assert_eq!(document_marker(b"\x00\xff\xfe\xff"), None);
 }
 
 fn safe_component(value: &str) -> String {
@@ -3318,6 +3437,7 @@ pub(crate) fn dispatch(
         ("POST", "/api/smb-scan/delete") => delete(store, body),
         ("POST", "/api/smb-scan/prune") => prune(store, body),
         ("POST", "/api/smb-scan/resume") => resume(store, body),
+        ("POST", "/api/smb-scan/rerun") => rerun(store, body),
         ("GET", value) if value.starts_with("/api/smb-scan/report.html?") => {
             report_html(store, value)
         }

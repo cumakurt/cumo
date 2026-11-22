@@ -1,8 +1,10 @@
 # Dedicated SMB scan
 
-The SMB scan view is a self-contained share scanner. It does not create scan
-tasks, assets or findings inside the workspace assessment model. Every scan,
-its report and its downloaded evidence live in the shared data directory:
+The SMB scan view is a self-contained share scanner. **Scan tasks** shows its
+runs in a separate SMB section with progress, report access, cancellation,
+resume, rerun and deletion. A rerun starts a fresh record from the saved
+settings and asks for any required credential again. Every scan, its report
+and its downloaded evidence live in the shared data directory:
 
 ```
 <data-dir>/smb-scans/<scan-id>/scan.json
@@ -295,7 +297,7 @@ Two optional lists extend a scan without editing the built-in rule tables:
 | --- | --- |
 | Custom keywords | Up to 32 terms of 64 bytes, matched case-insensitively against the full share path. `*` and `?` wildcards keep `contains` semantics, so `payroll` and `payroll*` both match `finance\payroll-2026.xlsx`. |
 | Custom extensions | Up to 32 extensions; a leading dot or `*.` is optional and comparison is case-insensitive. `*.kdbx` and `kdbx` are equivalent. |
-| Content keyword search | When enabled, the first 64 KiB of otherwise unremarkable files is searched for the custom keywords, bounded to 500 file reads per scan. |
+| Content classification | When enabled, the first 64 KiB is checked for custom keywords and supported plain-text classification labels or personal-data header combinations. This is bounded to 500 reads per scan and content-only matches record labels and file metadata. |
 
 Path-only custom matches are reported as `custom_match` with `medium` severity;
 a keyword confirmed from file content is reported as `high`. Markers are

@@ -70,6 +70,8 @@ pub fn create(store: &SharedStore, body: &[u8]) -> Result<Value, String> {
         authorized: bool,
         targets: String,
         #[serde(default)]
+        name: String,
+        #[serde(default)]
         exclusions: String,
         #[serde(default)]
         ports: String,
@@ -86,7 +88,12 @@ pub fn create(store: &SharedStore, body: &[u8]) -> Result<Value, String> {
     } else {
         r.ports
     };
-    let request = json!({"name":"AD and network discovery","targets":r.targets,"exclusions":r.exclusions,"ports":ports,"nuclei":false,"assessments":true,"ad_discovery":true,"safe_discovery":{},"advanced":{"tcp":true,"host_liveness":false,"icmp_ping":false,"udp":false,"mdns":false,"upnp":false,"llmnr":false,"netbios":false,"extended_checks":false}});
+    let name = if r.name.trim().is_empty() {
+        "AD and network discovery"
+    } else {
+        r.name.trim()
+    };
+    let request = json!({"name":name,"targets":r.targets,"exclusions":r.exclusions,"ports":ports,"nuclei":false,"assessments":true,"ad_discovery":true,"safe_discovery":{},"advanced":{"tcp":true,"host_liveness":false,"icmp_ping":false,"udp":false,"mdns":false,"upnp":false,"llmnr":false,"netbios":false,"extended_checks":false}});
     crate::api::dispatch(
         store,
         "POST",
@@ -158,8 +165,9 @@ pub fn pending(store: &SharedStore) -> Result<(), String> {
             .find(|task| {
                 task.status == "completed"
                     && db.workspace.ad_discoveries.get(&task.id).is_some_and(|j| {
-                        !matches!(j.status.as_str(), "completed" | "failed")
-                            || j.source_finished_at != task.finished_at
+                        j.status != "stopped"
+                            && (!matches!(j.status.as_str(), "completed" | "failed")
+                                || j.source_finished_at != task.finished_at)
                     })
             })
             .cloned();
@@ -231,13 +239,18 @@ pub fn pending(store: &SharedStore) -> Result<(), String> {
     {
         let mut db = store.lock().map_err(|_| "Workspace lock failed")?;
         db.change(|db| {
-            db.workspace
+            let job = db
+                .workspace
                 .ad_discoveries
                 .get_mut(&next.task_id)
-                .ok_or("AD job removed")?
-                .status = "running".into();
+                .ok_or("AD job removed")?;
+            if job.status == "stopped" || job.report_id != next.report_id {
+                return Err("AD follow-up stopped".into());
+            }
+            job.status = "running".into();
             Ok(())
         })?;
+        db.active_tasks.insert(next.task_id.clone());
     }
     let request = Request {
         authorized: true,
@@ -249,9 +262,33 @@ pub fn pending(store: &SharedStore) -> Result<(), String> {
         password: String::new(),
         ca_certificate: String::new(),
         directory_inventory: false,
+        allow_ntlm_fallback: false,
     };
-    let result = crate::ad::assess(request, &mut crate::ad_transport::Native::new());
+    let result =
+        crate::ad::assess_tracked(request, &mut crate::ad_transport::Native::new(), |_, _| {
+            let db = store.lock().map_err(|_| "Workspace lock failed")?;
+            if db
+                .workspace
+                .ad_discoveries
+                .get(&next.task_id)
+                .is_some_and(|job| job.status == "running")
+                && !db.is_shutting_down()
+            {
+                Ok(())
+            } else {
+                Err("AD follow-up stopped".into())
+            }
+        });
     let mut db = store.lock().map_err(|_| "Workspace lock failed")?;
+    db.active_tasks.remove(&next.task_id);
+    if db
+        .workspace
+        .ad_discoveries
+        .get(&next.task_id)
+        .is_none_or(|job| job.status != "running")
+    {
+        return Ok(());
+    }
     db.change(|db| {
         match result {
             Ok(mut report) => {
@@ -265,6 +302,14 @@ pub fn pending(store: &SharedStore) -> Result<(), String> {
                     merge_report(existing, report, crate::ad::MAX_FINDINGS);
                 } else {
                     report.id = next.report_id.clone();
+                    report.task_id = next.task_id.clone();
+                    report.name = db
+                        .workspace
+                        .tasks
+                        .iter()
+                        .find(|task| task.id == next.task_id)
+                        .map(|task| task.name.clone())
+                        .unwrap_or_default();
                     if report.findings.len() > crate::ad::MAX_FINDINGS {
                         report.omitted_findings = report.findings.len() - crate::ad::MAX_FINDINGS;
                         report.findings.truncate(crate::ad::MAX_FINDINGS);
@@ -431,6 +476,7 @@ mod tests {
                 password: String::new(),
                 ca_certificate: String::new(),
                 directory_inventory: false,
+                allow_ntlm_fallback: false,
             },
             &mut crate::ad_transport::Native::new(),
         )

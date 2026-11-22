@@ -18,6 +18,27 @@ use serde_json::{Value, json};
 pub(crate) fn apply(db: &mut Store, id: &str, action: &str) -> Result<Value, String> {
     reject_while_active(db, id, action)?;
     validate_selection(db, id, action)?;
+    if action == "stop"
+        && db
+            .workspace
+            .tasks
+            .iter()
+            .any(|task| task.id == id && task.status == "completed")
+        && db.workspace.ad_discoveries.get(id).is_some_and(|job| {
+            ["waiting_scan", "queued", "running", "blocked_policy"].contains(&job.status.as_str())
+        })
+    {
+        return db.change(|db| {
+            let job = db
+                .workspace
+                .ad_discoveries
+                .get_mut(id)
+                .ok_or("AD job removed")?;
+            job.status = "stopped".into();
+            db.event(format!("Task AD follow-up stopped: {id}"));
+            Ok(json!({"ok":true}))
+        });
+    }
     if ["pause", "resume", "stop"].contains(&action) {
         db.change_task_transition_with_event(id, &format!("Task {action}: {id}"), |task| {
             transition_task(task, action)
@@ -30,6 +51,9 @@ pub(crate) fn apply(db: &mut Store, id: &str, action: &str) -> Result<Value, Str
             }
             if action == "delete" {
                 db.workspace.task_logs.remove(id);
+                db.workspace
+                    .ad_reports
+                    .retain(|report| report.task_id != id);
             }
             db.event(format!("Task {action}: {id}"));
             Ok(())
@@ -56,6 +80,9 @@ fn validate_selection(db: &Store, id: &str, action: &str) -> Result<(), String> 
             .iter()
             .find(|task| task.id == id)
             .ok_or("Task not found")?;
+        if task.discovery_mode == "ad" {
+            return Err("Run the AD assessment again from its AD form and re-enter the directory credentials".into());
+        }
         if crate::desktop_import::is_imported_evidence(task) {
             return Err("Imported remote desktop reports are historical. Create a new scan with an explicit scope".into());
         }

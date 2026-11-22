@@ -52,6 +52,7 @@ function smbScanSeverity(value) {
 }
 
 const smbScanCategoryLabels = {
+  sensitive_document: ['Sensitive documents', 'Hassas belgeler'],
   cloud_credentials: ['Cloud credentials', 'Bulut kimlik bilgileri'],
   kubernetes_config: ['Kubernetes configuration', 'Kubernetes yapılandırması'],
   container_credentials: ['Container credentials', 'Konteyner kimlik bilgileri'],
@@ -242,7 +243,7 @@ async function smbScanRefresh(force = false) {
   smbScanLoading = true;
   let changed = false;
   try {
-    if (!smbScanCategories) {
+    if (page==='smb-scan'&&!smbScanCategories) {
       // The catalog gates the whole "Sensitive file selection" panel, so a first
       // load must re-render on its own: an empty scan list never changes otherwise.
       try {
@@ -270,7 +271,7 @@ async function smbScanRefresh(force = false) {
       smbScanQuery = null;
       changed = true;
     }
-    if (smbScanSelected) {
+    if (page==='smb-scan'&&smbScanSelected) {
       const before = JSON.stringify([smbScanDetail, smbScanQuery]);
       await smbScanLoad();
       changed = changed || before !== JSON.stringify([smbScanDetail, smbScanQuery]);
@@ -284,6 +285,16 @@ async function smbScanRefresh(force = false) {
     smbScanLoading = false;
   }
   if (changed && page === 'smb-scan') smbScanRender();
+  if (changed && page === 'tasks') render();
+}
+
+function smbTasksPanel(){
+  const rows=smbScanList.filter(scan=>matches(scan.name,scan.status,scan.username,scan.domain));
+  if(!rows.length)return '';
+  return `<section class="panel space-top"><div class="panel-header"><h2>${smbScanText('SMB scan tasks','SMB tarama görevleri')}</h2></div>${table(['Task','Status','Progress','Actions'],rows.map(scan=>{
+    const active=['queued','running','cancelling'].includes(scan.status),target=`data-id="${attr(scan.id)}"`;
+    return `<tr><td><strong>${esc(scan.name)}</strong></td><td>${esc(smbScanStatus(scan.status))}</td><td>${Number(scan.totals?.hosts||0)}/${Number(scan.targets||0)} ${smbScanText('targets','hedef')}</td><td><div class="actions">${button('smb-scan-task-open',smbScanText('Results','Sonuçlar'),'reports',false,target)}${active?button('smb-scan-cancel',tr('Stop scan'),'scan-stop',false,target):button('smb-scan-task-rerun',smbScanText('Run again','Yeniden tara'),'refresh',false,target)+(scan.resumable?button('smb-scan-resume',smbScanText('Resume scan','Taramayı sürdür'),'scan-start',false,target):'')+button('smb-scan-delete',smbScanText('Delete scan','Taramayı sil'),'trash',false,target)}</div></td></tr>`;
+  }))}</section>`;
 }
 
 async function smbScanLoad() {
@@ -397,7 +408,7 @@ function smbScanForm() {
      <div class="field"><label for="smb-scan-custom-keywords">${smbScanText('Custom keywords · one per line', 'Özel kelimeler · her satıra bir tane')}</label><textarea id="smb-scan-custom-keywords" name="custom_keywords" rows="2" maxlength="1024" spellcheck="false" placeholder="${attr(smbScanText('payroll, board-minutes, secret-project', 'bordro, yonetim-kurulu, gizli-proje'))}"></textarea><small>${smbScanText('Matched against the full share path, case-insensitively. Up to 32 terms of 64 bytes.', 'Paylaşım yolunun tamamında büyük/küçük harf duyarsız aranır. En fazla 32 terim, her biri 64 bayt.')}</small></div>
      <div class="field"><label for="smb-scan-custom-extensions">${smbScanText('Custom extensions · one per line', 'Özel uzantılar · her satıra bir tane')}</label><textarea id="smb-scan-custom-extensions" name="custom_extensions" rows="2" maxlength="1024" spellcheck="false" placeholder="${attr(smbScanText('kdbx, xlsx, dat', 'kdbx, xlsx, dat'))}"></textarea><small>${smbScanText('The leading dot is optional. Up to 32 extensions.', 'Baştaki nokta isteğe bağlıdır. En fazla 32 uzantı.')}</small></div>
     </div>
-    <label class="checkbox-label"><input type="checkbox" name="custom_content" checked>${smbScanText('Also search the first 64 KiB of otherwise unremarkable files for custom keywords', 'Ayrıca özel kelimeler için diğer dosyaların ilk 64 KiB içeriğini ara')}</label>
+    <label class="checkbox-label"><input type="checkbox" name="custom_content" checked>${smbScanText('Check the first 64 KiB for classification labels, personal-data headers and custom keywords', 'İlk 64 KiB içinde sınıflandırma etiketlerini, kişisel veri başlıklarını ve özel kelimeleri denetle')}</label>
     <div class="field-row space-top">
      <div class="field"><label for="smb-scan-exclude-keywords">${smbScanText('Excluded paths · one per line', 'Hariç tutulan yollar · her satıra bir tane')}</label><textarea id="smb-scan-exclude-keywords" name="exclude_keywords" rows="2" maxlength="1024" spellcheck="false" placeholder="${attr(smbScanText('node_modules, */temp/*, ~$*', 'node_modules, */temp/*, ~$*'))}"></textarea><small>${smbScanText('Wildcards are supported. Excluded paths are never reported, read or downloaded. Up to 32 entries.', 'Joker karakterler desteklenir. Hariç tutulan yollar raporlanmaz, okunmaz, indirilmez. En fazla 32 kayıt.')}</small></div>
      <div class="field"><label for="smb-scan-exclude-extensions">${smbScanText('Excluded extensions · one per line', 'Hariç tutulan uzantılar · her satıra bir tane')}</label><textarea id="smb-scan-exclude-extensions" name="exclude_extensions" rows="2" maxlength="512" spellcheck="false" placeholder="${attr(smbScanText('log, tmp, ~', 'log, tmp, ~'))}"></textarea><small>${smbScanText('Noise control: skipped before classification and content search.', 'Gürültü kontrolü: sınıflandırma ve içerik aramasından önce atlanır.')}</small></div>
@@ -713,7 +724,7 @@ function smbScanPruneDialog() {
 }
 
 /// Resume needs the secret again because it is never stored with the scan.
-function smbScanResumeDialog(id) {
+function smbScanResumeDialog(id, rerun = false) {
   const scan = smbScanList.find(entry => entry.id === id);
   if (!scan) return;
   // The backend reports how many targets have no recorded result; a failed or
@@ -730,8 +741,8 @@ function smbScanResumeDialog(id) {
           : '';
   showDialog(
     dialogHeader(
-      smbScanText('Resume SMB scan', 'SMB taramasını sürdür'),
-      smbScanText(
+      rerun?smbScanText('Run SMB scan again','SMB taramasını yeniden çalıştır'):smbScanText('Resume SMB scan', 'SMB taramasını sürdür'),
+      rerun?smbScanText('Start a new run with the saved settings and enter the account secret again.','Kayıtlı ayarlarla yeni bir tarama başlatmak için hesap parolasını yeniden girin.'):smbScanText(
         'Only targets without a recorded result are visited again. Scope, filters, limits and the account are taken from the stored scan; credentials are never stored, so they must be supplied again.',
         'Yalnızca sonucu kayıtlı olmayan hedefler yeniden ziyaret edilir. Kapsam, filtreler, limitler ve hesap kayıtlı taramadan alınır; kimlik bilgileri saklanmadığı için yeniden girilmelidir.'
       )
@@ -746,7 +757,7 @@ function smbScanResumeDialog(id) {
        <p class="error-inline" id="smb-resume-status" role="alert" aria-live="polite"></p>
       </div><div class="dialog-footer">
         <button class="button" type="button" data-action="close">${smbScanText('Cancel', 'Vazgeç')}</button>
-        <button class="button primary" type="button" data-action="smb-scan-resume-confirm" data-id="${attr(scan.id)}">${icon('scan-start')}${smbScanText('Resume scan', 'Taramayı sürdür')}</button>
+        <button class="button primary" type="button" data-action="smb-scan-resume-confirm" data-rerun="${rerun?'1':'0'}" data-id="${attr(scan.id)}">${icon('scan-start')}${rerun?smbScanText('Run again','Yeniden tara'):smbScanText('Resume scan', 'Taramayı sürdür')}</button>
       </div></form>`
   );
 }
@@ -875,6 +886,11 @@ function smbScanScheduleDialog(scan) {
 
 function smbScanAction(element) {
   const action = element.dataset.action;
+  if(action==='smb-scan-task-rerun'){smbScanResumeDialog(element.dataset.id,true);return true;}
+  if(action==='smb-scan-task-open'){
+    smbScanSelected=element.dataset.id;smbScanDetail=null;smbScanQuery=null;smbScanOffset=0;smbScanLast=0;
+    location.hash='smb-scan';return true;
+  }
   if (action === 'smb-scan-refresh') {
     smbScanRefresh(true);
     return true;
@@ -1033,14 +1049,16 @@ function smbScanAction(element) {
     const request = { id, retry_recorded: false };
     if (form.elements.nt_hash) request.nt_hash = form.elements.nt_hash.value.trim();
     if (form.elements.password) request.password = form.elements.password.value;
-    api('/api/smb-scan/resume', request)
+    const rerun=element.dataset.rerun==='1';
+    api(rerun?'/api/smb-scan/rerun':'/api/smb-scan/resume', request)
       .then(result => {
         dialog.close();
-        smbScanSelected = id;
+        smbScanSelected = result.id||id;
         smbScanOffset = 0;
         smbScanDetail = null;
         smbScanQuery = null;
-        toast(
+        if(rerun)toast(smbScanText('New SMB scan started','Yeni SMB taraması başladı'));
+        else toast(
           smbScanText(
             `Resumed: ${result.remaining} target(s) left`,
             `Sürdürüldü: ${result.remaining} hedef kaldı`

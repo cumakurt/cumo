@@ -673,6 +673,8 @@ pub struct Workspace {
     pub detection: crate::detection::Detection,
     pub ad_reports: Vec<crate::ad::Report>,
     pub ad_discoveries: BTreeMap<String, crate::ad_discovery::Job>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub ad_assessments: BTreeMap<String, crate::ad_api::SavedAssessment>,
     pub safe_scans: BTreeMap<String, crate::safe_scan::Config>,
     pub assurance: crate::assurance::Assurance,
     pub operations: crate::operations::Operations,

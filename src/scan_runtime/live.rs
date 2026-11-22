@@ -693,6 +693,9 @@ pub fn restart(store: &crate::scanner::SharedStore, id: &str) -> Result<serde_js
             .iter()
             .find(|task| task.id == id)
             .ok_or("Task not found")?;
+        if task.discovery_mode == "ad" {
+            return Err("Run the AD assessment again from the AD form".into());
+        }
         crate::scan_policy::task(&db.workspace.assurance.policy, task, None)?;
         let stop = ["queued", "running", "paused"].contains(&task.status.as_str());
         if !db.restart_pending.insert(id.to_string()) {

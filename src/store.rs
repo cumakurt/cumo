@@ -766,6 +766,9 @@ impl Store {
             .ad_discoveries
             .retain(|id, _| self.workspace.tasks.iter().any(|t| &t.id == id));
         self.workspace
+            .ad_assessments
+            .retain(|id, _| self.workspace.tasks.iter().any(|t| &t.id == id));
+        self.workspace
             .safe_scans
             .retain(|id, _| self.workspace.tasks.iter().any(|t| &t.id == id));
         for task in &self.workspace.tasks {
