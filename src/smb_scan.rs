@@ -21,6 +21,7 @@ use std::{
     io::Write,
     net::{IpAddr, Ipv4Addr, SocketAddr},
     path::{Path, PathBuf},
+    process::{Command, Stdio},
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, AtomicU64, Ordering},
@@ -40,6 +41,7 @@ const MAX_CASE_TITLE_CHARS: usize = 500;
 const MAX_DOWNLOAD_FILE_BYTES: u64 = 32 * 1024 * 1024;
 const MAX_DOWNLOAD_TOTAL_BYTES: u64 = 512 * 1024 * 1024;
 const CONTENT_PREFIX_BYTES: usize = 64 * 1024;
+const OFFICE_PACKAGE_BYTES: usize = 8 * 1024 * 1024;
 const HOST_TIMEOUT: Duration = Duration::from_secs(30);
 const READ_CHUNK: u32 = 8192;
 const MAX_ACTIVE_SCANS: usize = 2;
@@ -1967,42 +1969,69 @@ fn scan_share(
                         }
                     }
                 }
+                let extension = entry
+                    .name
+                    .rsplit_once('.')
+                    .map(|(_, ext)| ext.to_ascii_lowercase());
+                let office = extension
+                    .as_deref()
+                    .filter(|ext| matches!(*ext, "docx" | "xlsx"));
                 let check_document = plan.custom_content
                     && plan.categories.contains(SENSITIVE_DOCUMENT_CATEGORY)
-                    && entry.name.rsplit_once('.').is_some_and(|(_, extension)| {
-                        matches!(
-                            extension.to_ascii_lowercase().as_str(),
-                            "txt" | "csv" | "tsv" | "md"
-                        )
-                    });
-                if !named && (plan.wants_content_search() || check_document) && eligible_size {
-                    // Keyword content search reads a bounded prefix of otherwise
-                    // unremarkable files; the per-scan read budget keeps that bounded.
+                    && (office.is_some()
+                        || matches!(extension.as_deref(), Some("txt" | "csv" | "tsv" | "md")));
+                let search_content =
+                    (!named || office.is_some()) && (plan.wants_content_search() || check_document);
+                if search_content
+                    && office.is_some()
+                    && (!eligible_size || entry.size > OFFICE_PACKAGE_BYTES as u64)
+                {
+                    result.status = "partial".into();
+                    result.error.get_or_insert_with(|| "At least one Office document exceeded the content classification size limit".into());
+                } else if search_content && eligible_size {
                     if *content_reads < MAX_CUSTOM_CONTENT_READS {
                         *content_reads += 1;
-                        if let Ok(prefix) = read_prefix(smb, &file_path, CONTENT_PREFIX_BYTES) {
-                            if check_document && let Some(marker) = document_marker(&prefix) {
-                                markers.insert(marker.into());
-                                sensitive_document = true;
-                            }
-                            let text = String::from_utf8_lossy(&prefix).to_ascii_lowercase();
-                            for keyword in plan.custom_keywords.iter().filter(|keyword| {
-                                plan.wants_content_search() && {
-                                    // Glob keywords cannot be evaluated against raw text.
-                                    !keyword.contains(['*', '?'])
-                                }
-                            }) {
-                                if text.contains(keyword) {
-                                    markers.insert(format!("custom_content:{keyword}"));
-                                    content_matched = true;
-                                }
-                            }
+                        let segments = if let Some(kind) = office {
+                            read_prefix(
+                                smb,
+                                &file_path,
+                                OFFICE_PACKAGE_BYTES.min(plan.max_file_bytes as usize),
+                            )
+                            .map_err(|_| "At least one Office document could not be read")
+                            .and_then(|package| office_text(kind, &package))
+                            .map(|segments| segments.into_iter().map(String::into_bytes).collect())
                         } else {
-                            result.status = "partial".into();
-                            result.error.get_or_insert_with(|| {
-                                "At least one file could not be read for content classification"
-                                    .into()
-                            });
+                            read_prefix(smb, &file_path, CONTENT_PREFIX_BYTES)
+                                .map(|prefix| vec![prefix])
+                                .map_err(|_| "At least one file could not be read for content classification")
+                        };
+                        match segments {
+                            Ok(segments) => {
+                                for text in segments {
+                                    if check_document && let Some(marker) = document_marker(&text) {
+                                        markers.insert(marker.into());
+                                        sensitive_document = true;
+                                    }
+                                    if plan.wants_content_search() {
+                                        let text =
+                                            String::from_utf8_lossy(&text).to_ascii_lowercase();
+                                        for keyword in plan
+                                            .custom_keywords
+                                            .iter()
+                                            .filter(|keyword| !keyword.contains(['*', '?']))
+                                        {
+                                            if text.contains(keyword) {
+                                                markers.insert(format!("custom_content:{keyword}"));
+                                                content_matched = true;
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            Err(error) => {
+                                result.status = "partial".into();
+                                result.error.get_or_insert_with(|| error.into());
+                            }
                         }
                     } else {
                         result.truncated = true;
@@ -2129,6 +2158,27 @@ fn document_marker(prefix: &[u8]) -> Option<&'static str> {
         personal |= ["date_of_birth", "home_address", "personal_email", "salary"].contains(&field);
     }
     (identity && personal).then_some("personal_data_headers")
+}
+
+fn office_text(kind: &str, package: &[u8]) -> Result<Vec<String>, &'static str> {
+    let mut child = Command::new("/usr/bin/python3")
+        .args(["-I", "-c", include_str!("smb_ooxml.py"), kind])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|_| "Office content classification requires system Python 3")?;
+    let sent = child.stdin.take().unwrap().write_all(package);
+    let output = child
+        .wait_with_output()
+        .map_err(|_| "Office content classification did not finish")?;
+    if sent.is_err() || !output.status.success() {
+        return Err(
+            "At least one Office document could not be classified within the format or resource limits",
+        );
+    }
+    serde_json::from_slice(&output.stdout)
+        .map_err(|_| "Office content classification returned an invalid result")
 }
 
 #[cfg(test)]

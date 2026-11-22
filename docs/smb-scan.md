@@ -297,7 +297,7 @@ Two optional lists extend a scan without editing the built-in rule tables:
 | --- | --- |
 | Custom keywords | Up to 32 terms of 64 bytes, matched case-insensitively against the full share path. `*` and `?` wildcards keep `contains` semantics, so `payroll` and `payroll*` both match `finance\payroll-2026.xlsx`. |
 | Custom extensions | Up to 32 extensions; a leading dot or `*.` is optional and comparison is case-insensitive. `*.kdbx` and `kdbx` are equivalent. |
-| Content classification | When enabled, the first 64 KiB is checked for custom keywords and supported plain-text classification labels or personal-data header combinations. This is bounded to 500 reads per scan and content-only matches record labels and file metadata. |
+| Content classification | Enabled by default for TXT, CSV, TSV, Markdown, DOCX and XLSX. The scanner checks up to 64 KiB of text for classification labels, personal-data header combinations and custom keywords. Office packages are read in memory, capped at 8 MiB or the configured file limit, and parsed with system Python 3. Unsupported or oversized packages are marked as partial coverage. A scan performs up to 500 content checks per host. Content-only matches record labels and file metadata. |
 
 Path-only custom matches are reported as `custom_match` with `medium` severity;
 a keyword confirmed from file content is reported as `high`. Markers are
