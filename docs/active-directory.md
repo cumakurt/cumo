@@ -50,7 +50,7 @@ Select a saved report under **AD reports**, choose a format and download the rep
 - **Exposure by domain** stacks confirmed misconfigurations, risk indicators and unassessed controls per domain.
 - **Collection completeness** shows completed versus total directory searches per controller.
 
-Every bar is a real button with an accessible label and prints its own number, so nothing depends on colour or width alone. Below the charts the full observation list with evidence text, the complete healthcheck rule table and the per-controller coverage records remain available, and the existing filters, exports and paging apply to them. The tab bar itself keeps one fixed position on every Analysis tab.
+Every bar is a real button with an accessible label and prints its own number, so nothing depends on colour or width alone. Below the charts the full observation list with evidence text, the complete healthcheck rule table and the per-controller coverage records remain available, and the existing filters, exports and paging apply to them. The tab bar itself keeps one fixed position on every Analysis tab, and it wraps instead of scrolling sideways so the menu never moves or overflows. Web security and Web landscape are tabs in this same bar, beside Active Directory; their former `#web-security` and `#web` addresses still open the standalone page.
 
 ## Integration structure
 

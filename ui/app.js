@@ -407,8 +407,8 @@ Object.assign(trText,{
  'Interface captures belong on Screenshots. This view ranks how discovered web applications present themselves.':'Arayüz görüntüleri Ekran Görüntüleri’ndedir. Bu görünüm keşfedilen web uygulamalarının nasıl göründüğünü sıralar.'
 });
 Object.assign(trText,{'SMB scan':'SMB taraması','SMB Scan':'SMB taraması','SMB scans':'SMB taramaları','SMB evidence':'SMB kanıtı','Analyse SMB shares with guest, password or NT hash authentication and retain selected evidence locally.':'SMB paylaşımlarını guest, parola veya NT hash kimlik doğrulamasıyla analiz edin ve seçilen kanıtları yerel olarak saklayın.'});
-const pageNames={'smb-scan':'SMB scan','active-directory':'Active Directory scan',assurance:'Control and assurance',operations:'Operations center',analysis:'Analysis',icons:'Technology icon catalog',about:'About Cumo',overview:'Overview',assets:'Assets',findings:'Findings & exposure','web-security':'Web security','web-scan':'Web scan',nvd:'NVD catalog',accounts:'Accounts',tasks:'Scan tasks',network:'Network map','remote-desktop':'Remote desktop',screenshots:'Screenshots',web:'Web landscape',rules:'Exposure rules',reports:'Reports',activity:'Activity log',capabilities:'Capabilities',services:'Connected services',settings:'Settings'};
-const navigation=[['smb-scan','assets','SMB scan'],['active-directory','shield','Active Directory scan'],['overview','overview','Overview'],['analysis','analysis','Analysis'],['operations','tasks','Operations center'],['assurance','shield','Control and assurance'],['tasks','tasks','Scan tasks'],['network','network','Network map'],['assets','assets','Assets'],['web','globe','Web landscape'],['screenshots','screenshots','Screenshots'],['remote-desktop','screenshots','Remote desktop'],null,['findings','shield','Findings & exposure'],['web-security','globe','Web security'],['web-scan','globe','Web scan'],['accounts','shield','Accounts'],['reports','reports','Reports'],['activity','activity','Activity log'],null,['rules','rules','Exposure rules'],['nvd','download','NVD catalog'],['icons','layers','Technology icon catalog'],['capabilities','layers','Capabilities'],['services','globe','Connected services']];
+const pageNames={'network-scan':'Network scan','smb-scan':'SMB scan','active-directory':'Active Directory scan',assurance:'Control and assurance',operations:'Operations center',analysis:'Analysis',icons:'Technology icon catalog',about:'About Cumo',overview:'Overview',assets:'Assets',findings:'Findings & exposure','web-security':'Web security','web-scan':'Web scan',nvd:'NVD catalog',accounts:'Accounts',tasks:'Scan tasks',network:'Network map','remote-desktop':'Remote desktop',screenshots:'Screenshots',web:'Web landscape',rules:'Exposure rules',reports:'Reports',activity:'Activity log',capabilities:'Capabilities',services:'Connected services',settings:'Settings'};
+const navigation=[['network-scan','tasks','Network scan'],['smb-scan','assets','SMB scan'],['active-directory','shield','Active Directory scan'],['overview','overview','Overview'],['analysis','analysis','Analysis'],['operations','tasks','Operations center'],['assurance','shield','Control and assurance'],['tasks','tasks','Scan tasks'],['network','network','Network map'],['assets','assets','Assets'],['web','globe','Web landscape'],['screenshots','screenshots','Screenshots'],['remote-desktop','screenshots','Remote desktop'],null,['findings','shield','Findings & exposure'],['web-security','globe','Web security'],['web-scan','globe','Web scan'],['accounts','shield','Accounts'],['reports','reports','Reports'],['activity','activity','Activity log'],null,['rules','rules','Exposure rules'],['nvd','download','NVD catalog'],['icons','layers','Technology icon catalog'],['capabilities','layers','Capabilities'],['services','globe','Connected services']];
 // Frequency-ranked port numbers are a frozen snapshot, not a runtime Nmap dependency.
 // See docs/SCAN-PROFILES.md for provenance. UDP discovery is always an explicit opt-in
 // and is never merged into a TCP port profile.
@@ -666,13 +666,22 @@ function applyDensity(){
   control.setAttribute('aria-label',tr('Compact tables'));control.title=tr('Compact tables');
   control.innerHTML=icon('layers')+`<span>${tr(visualDensity==='compact'?'Compact':'Comfortable')}</span>`;
 }
-const NAV_GROUPS=[['workspace','Workspace',['overview','findings','tasks','active-directory','assets']],['investigate','Investigate',['web-scan','web-security','analysis','network','web','remote-desktop','smb-scan','screenshots','accounts']],['operate','Operate',['operations','assurance','reports','activity']],['reference','Reference',['rules','nvd','icons','capabilities','services']]];
+// Every way to start a scan sits in Workspace next to its results, so the four
+// scan types share one place. Analysis owns the assessment views, including Web
+// security and Web landscape, which used to be separate top-level pages.
+const NAV_GROUPS=[['workspace','Workspace',['overview','findings','tasks','network-scan','web-scan','smb-scan','active-directory','assets']],['investigate','Investigate',['analysis','network','remote-desktop','screenshots','accounts']],['operate','Operate',['operations','assurance','reports','activity']],['reference','Reference',['rules','nvd','icons','capabilities','services']]];
+// Pages that only render as an Analysis tab still report Analysis as their section.
+const ANALYSIS_ONLY_PAGES=['web-security','web'];
 // Short navigation labels; the full page name stays in breadcrumbs and headings.
 // Every short label is a substring of the full page name so the accessible
 // name still contains the visible text (WCAG 2.5.3 Label in Name).
 const NAV_LABELS={findings:'Findings',operations:'Operations',assurance:'Assurance','web-security':'Web security',capabilities:'Capabilities',icons:'Icon catalog','smb-scan':'SMB scan'};
 function navLabel(id,fallback){return tr(NAV_LABELS[id]||fallback);}
-function pageSection(){const group=NAV_GROUPS.find(([, ,pages])=>pages.includes(page));return tr(group?group[1]:'Workspace');}
+function pageSection(){
+  if(ANALYSIS_ONLY_PAGES.includes(page))return tr('Analysis');
+  const group=NAV_GROUPS.find(([, ,pages])=>pages.includes(page));
+  return tr(group?group[1]:'Workspace');
+}
 function renderNavigation(){
   const groups=NAV_GROUPS;
   const link=id=>{const item=navigation.find(n=>n?.[0]===id);return `<a class="nav-item ${page===id?'active':''}" href="#${id}" ${page===id?'aria-current="page"':''} title="${attr(tr(item[2]))}" aria-label="${attr(tr(item[2]))}">${icon("cumo-"+id)}<span class="nav-label">${esc(navLabel(id,item[2]))}</span>${id==='tasks'?runningTaskBadge():id==='assets'?`<span class="nav-count">${new Set(state.tasks.flatMap(t=>t.assets.map(a=>a.host))).size}</span>`:id==='findings'?`<span class="nav-count">${state.tasks.reduce((n,t)=>n+t.findings.filter(f=>f.status==='open').length,0)}</span>`:id==='web-security'?`<span class="nav-count">${webSecurityEntries(state.tasks).filter(finding=>finding.status==='open').length}</span>`:''}</a>`;};
@@ -1175,7 +1184,7 @@ function render(){
   document.getElementById('breadcrumb').textContent=tr(pageNames[page]);document.title=`${tr(pageNames[page])} · Cumo · ${tr("Attack Surface Mapping")}`;
   updateNavigationLinks();
   document.querySelectorAll('.sidebar-bottom [data-page]').forEach(link=>{const active=link.dataset.page===page;link.classList.toggle('active',active);if(active)link.setAttribute('aria-current','page');else link.removeAttribute('aria-current');});
-  const views={'smb-scan':smbScanView,'active-directory':adScanView,assurance:assuranceView,operations:operationsView,analysis:analysisView,icons:iconCatalogView,about:aboutView,overview:overviewView,assets:assetsView,findings:findingsView,'web-security':webSecurityView,'web-scan':webScanView,nvd:nvdView,accounts:accountsView,tasks:tasksView,network:networkView,web:webView,'remote-desktop':remoteDesktopView,screenshots:screenshotsView,rules:rulesView,reports:reportsView,activity:activityView,settings:settingsView,capabilities:capabilitiesView,services:connectedServicesView};
+  const views={'smb-scan':smbScanView,'active-directory':adScanView,assurance:assuranceView,operations:operationsView,analysis:analysisView,icons:iconCatalogView,about:aboutView,overview:overviewView,'network-scan':networkScanView,assets:assetsView,findings:findingsView,'web-security':webSecurityView,'web-scan':webScanView,nvd:nvdView,accounts:accountsView,tasks:tasksView,network:networkView,web:webView,'remote-desktop':remoteDesktopView,screenshots:screenshotsView,rules:rulesView,reports:reportsView,activity:activityView,settings:settingsView,capabilities:capabilitiesView,services:connectedServicesView};
   // Keep the settings form intact while the user edits it.
   if(page==='settings' && renderedLanguage===state.settings.language && content.querySelector('#settings-form') && document.activeElement?.closest('#settings-form, #nuclei-settings-form'))return;
   content.innerHTML=(disconnected?`<div class="error-box connection-error">The engine is disconnected. Displayed data may be out of date. ${button('refresh','Reconnect','refresh')}</div>`:'')+views[page]();
@@ -1232,6 +1241,33 @@ function overviewView(){
     (typeof scanCapabilityPanel==='function'?scanCapabilityPanel():'')+
     attentionPanel()+protocolFilterChipBar()+`<div class="operation-grid">${topologyPanel(scoped.filter(a=>assetMatchesProtocol(a)&&matches(a.host,a.taskName,...a.services.map(s=>s.name+':'+s.port))),true)}${priorityFindings()}</div>`+
     `<section class="panel recent-operations"><div class="panel-header"><div><div class="section-index">03 / OPERATIONS</div><h2>Recent scan tasks</h2></div>${button('go-tasks','View all tasks','arrow')}</div>${recentTasks()}</section>`;
+}
+// Dedicated entry point for a plain TCP/UDP discovery. The full wizard stays one
+// click away; the bounded safe-discovery form gives an inline start without a
+// dialog, and recent network tasks stay visible with their progress.
+function networkScanView(){
+  const networkTasks=selectedTasks()
+    .filter(task=>!task.web_scan&&!['ad','web'].includes(task.discovery_mode))
+    .filter(task=>matches(task.name,task.targets))
+    .slice()
+    .sort((a,b)=>b.created_at-a.created_at)
+    .slice(0,8);
+  const running=state.tasks.filter(task=>['running','paused','queued'].includes(task.status)&&!task.web_scan&&task.discovery_mode!=='ad').length;
+  const totals=(key)=>networkTasks.reduce((sum,task)=>sum+Number(task[key]||0),0);
+  const stats=[
+    ['Network tasks',networkTasks.length,'Current window'],
+    ['Active now',running,'Running, paused or queued'],
+    ['Assets recorded',totals('assets'),'Across the listed tasks'],
+    ['Findings',networkTasks.reduce((sum,task)=>sum+(task.findings||[]).length,0),'Open and reviewed records'],
+  ];
+  return heading('Network scan','Discover TCP and UDP services on an authorized scope, then review the result in Assets and Analysis.',button('new-scan','New scan','plus',true))+
+    `<div class="stats operation-stats">${stats.map(([label,value,caption])=>`<div class="stat"><span class="stat-top">${esc(label)}</span><strong>${Number(value).toLocaleString()}</strong><small>${esc(caption)}</small></div>`).join('')}</div>`+
+    `<section class="panel"><div class="panel-header"><div><h2>${tr('Start a network scan')}</h2><p>${tr('Scope, exclusions, TCP ports and discovery options stay visible before anything runs.')}</p></div>${button('new-scan','Open the full wizard','plus',true)}</div>
+     <div class="panel-body"><p>${tr('The full wizard selects TCP profiles, UDP discovery, host liveness, protocol checks, vulnerability scanning, credential auditing and a scheduled start. The bounded form below previews the scope and queues the same engine with safe defaults.')}</p>
+     <p class="muted">${tr('Service identification and technology detection always run. Vulnerability scanning is optional and enabled by default in the wizard.')}</p>
+     <div class="actions">${button('new-scan','New scan task','plus',true)}${button('go-analysis','Open analysis','analysis')}</div></div></section>`+
+    (typeof safeScanForm==='function'?safeScanForm():'')+
+    `<section class="panel space-top"><div class="panel-header"><div><h2>${tr('Recent network scans')}</h2><p>${tr('Latest TCP/UDP discovery tasks in this scope.')}</p></div>${button('go-tasks','View all tasks','arrow')}</div>${networkTasks.length?table(['Task / scope','Status','Last activity','Progress','Assets','Next action'],networkTasks.map(task=>`<tr class="${['running','paused','queued'].includes(task.status)?'task-row-live':''}"><td><button class="text-link" data-action="task-detail" data-id="${attr(task.id)}"><strong>${esc(task.name)}</strong></button><small class="mono">${esc(task.targets.slice(0,55))}${task.targets.length>55?'…':''}</small></td><td>${badge(task.status)}${task.status==='running'&&task.phase?`<small>${esc(localizeText(task.phase))}</small>`:''}</td><td><div class="task-timing">${taskTiming(task)}</div></td><td>${scanProgressBar(task)}</td><td>${task.assets.length}</td><td>${nextScanAction(task)}</td></tr>`),'task-table'):empty('tasks','No network scans in this scope','Open the wizard to define a target scope, or change the filters.',button('new-scan','Create a scan task','plus',true))}</section>`;
 }
 function taskTiming(task){
   if(task.status==='queued'&&task.scheduled_at)return `<span>${tr('Scheduled')}</span><time class="mono">${date(task.scheduled_at)}</time>`;
@@ -2709,7 +2745,16 @@ function webLandscapeEndpointTable(rows){
     return `<tr><td><button class="text-link mono" data-action="asset-detail" ${dataAttrs(a.taskId,a.host)}>${esc(a.host)}</button></td><td class="mono">${s.port}</td><td class="mono">${esc(web.url)}</td><td>${technologyIcon(server)}<span data-no-translate>${esc(tr(server))}</span></td><td><span class="service-technologies">${tech}</span></td><td class="mono">${esc(scheme)}</td><td class="mono">${status||'—'}</td><td class="actions">${button('port-detail',tr('Inspect port'),'search',false,`${dataAttrs(a.taskId,a.host)} data-port="${s.port}"`)}</td></tr>`;
   }),'web-landscape-endpoints')+(rows.length>100?`<p class="analysis-chart-note">${tr('Showing the most frequent')} 100 / ${rows.length}</p>`:'');
 }
+// The page actions are part of the heading on the dedicated page; the Analysis
+// tab has its own heading, so it renders the same actions inside the body.
+function webLandscapeActions(){
+  return `<div class="actions space-top">${button('new-scan','Discover web endpoints','plus',true,'data-preset="All"')}${button('go-screenshots','Open screenshots','screenshots')}</div>`;
+}
 function webView(){
+  return heading('Web landscape','Rank discovered HTTP(S) endpoints by web server family, recorded technologies, scheme and edge identity — not screenshots.',button('new-scan','Discover web endpoints','plus',true,'data-preset="All"')+button('go-screenshots','Open screenshots','screenshots'))+webLandscapeBody();
+}
+// The landscape without its page heading, so Analysis can embed it as a tab.
+function webLandscapeBody(embedded){
   const all=webLandscapeRecords();
   const rows=webLandscapeFocused(all);
   const servers=webLandscapeCount(all.map(r=>r.server));
@@ -2746,8 +2791,8 @@ function webView(){
   const techPanel=`<section class="panel"><div class="panel-header"><div><h2>${tr('Ranked technologies')}</h2><p>${tr('Share of endpoints advertising each technology or product label.')}</p></div></div>${webLandscapeRankTable(techRows,all.length,'web-focus-technology','Technology')}</section>`;
   const endpointsPanel=`<section class="panel"><div class="panel-header"><div><h2>${tr('Web endpoint register')}</h2><p>${tr('Filterable inventory of discovered HTTP(S) interfaces. Open Screenshots for captured images.')}</p></div><div class="actions">${button('go-screenshots',tr('Open screenshots'),'screenshots')}</div></div>${toolbar('',`<span class="muted">${rows.length} ${tr('Web endpoints')}</span>`)}${webLandscapeEndpointTable(rows)}</section>`;
   const body=webLandscapeTab==='servers'?serversPanel:webLandscapeTab==='technologies'?techPanel:webLandscapeTab==='endpoints'?endpointsPanel:overview;
-  if(!all.length)return heading('Web landscape','Rank discovered HTTP(S) endpoints by web server family, recorded technologies, scheme and edge identity — not screenshots.',button('new-scan','Discover web endpoints','plus',true,'data-preset="All"'))+`<div class="notice">${icon('globe')}<span>${tr('Interface captures belong on Screenshots. This view ranks how discovered web applications present themselves.')}</span></div>`+empty('globe','No web responses discovered yet','Run a new scan to identify HTTP(S) services. Screenshots live under Screenshots; this page ranks server and technology evidence.');
-  return heading('Web landscape','Rank discovered HTTP(S) endpoints by web server family, recorded technologies, scheme and edge identity — not screenshots.',button('new-scan','Discover web endpoints','plus',true,'data-preset="All"')+button('go-screenshots','Open screenshots','screenshots'))+`<div class="notice">${icon('globe')}<span>${tr('Server family attributions use recorded product and technology evidence; they are not a guaranteed inventory of installed software.')}</span></div>${metrics}${focusChip}${tablist}<div id="web-landscape-panel" class="web-landscape-panel" role="tabpanel" aria-labelledby="web-tab-${webLandscapeTab}">${body}</div>`;
+  if(!all.length)return `${embedded?webLandscapeActions():''}<div class="notice">${icon('globe')}<span>${tr('Interface captures belong on Screenshots. This view ranks how discovered web applications present themselves.')}</span></div>`+empty('globe','No web responses discovered yet','Run a new scan to identify HTTP(S) services. Screenshots live under Screenshots; this page ranks server and technology evidence.');
+  return `${embedded?webLandscapeActions():''}<div class="notice">${icon('globe')}<span>${tr('Server family attributions use recorded product and technology evidence; they are not a guaranteed inventory of installed software.')}</span></div>${metrics}${focusChip}${tablist}<div id="web-landscape-panel" class="web-landscape-panel" role="tabpanel" aria-labelledby="web-tab-${webLandscapeTab}">${body}</div>`;
 }
 
 function desktopScreenshotCard(capture,taskId,host,port,index=0){

@@ -155,7 +155,7 @@ assert.ok(!run('priorityFindings()').includes('Critical priority fixture'));
 // exposure only; the recovery view owns the load-time quarantine list.
 // The Analysis tab bar keeps one position on every tab: directly under the
 // heading and before the filter controls, metrics and result panel.
-for(const tab of ['summary','surface','exposure','evidence','ad']){
+for(const tab of ['summary','surface','exposure','evidence','ad','web-security','web']){
   const html=run(`(()=>{analysisTab='${tab}';return analysisView();})()`);
   const headingAt=html.indexOf('<h1>');
   const tabAt=html.indexOf('class="analysis-tabs"');
@@ -911,9 +911,25 @@ assert.ok(!run("webScanTimeline({status:'failed',phase:'crawling'})").includes('
 
 assert.equal(run("webScanEffectiveState({effective:{crawl:{paths:true}}}).crawl"),true);
 assert.deepEqual(JSON.parse(JSON.stringify(run("webScanEffectiveState({request:{targets:'a.test\\nb.test'}}).targets"))),['a.test','b.test']);
-for(const route of ['overview','tasks','active-directory','assets','findings','web-scan','analysis','network','remote-desktop','smb-scan','screenshots','web-security','operations','assurance','web','accounts','reports','activity','rules','nvd','icons','capabilities','services']){
+// Every scan type lives in Workspace; Web security and Web landscape are
+// Analysis tabs, so they must not also appear as top-level navigation links.
+for(const route of ['overview','tasks','active-directory','assets','findings','network-scan','web-scan','smb-scan','analysis','network','remote-desktop','screenshots','operations','assurance','accounts','reports','activity','rules','nvd','icons','capabilities','services']){
  assert.equal((run('renderNavigation()').match(new RegExp('href="#'+route+'"','g'))||[]).length,1,route);
 }
+for(const route of ['web-security','web']){
+ assert.equal((run('renderNavigation()').match(new RegExp('href="#'+route+'"','g'))||[]).length,0,`${route} is an Analysis tab, not a navigation link`);
+ const tabId=route==='web'?'web':'web-security';
+ assert.ok(run("analysisView()").includes(`data-tab="${tabId}"`),`${route} renders as an Analysis tab`);
+}
+// The four scan types share one navigation group instead of being split up.
+const workspaceGroup=run("NAV_GROUPS.find(([id])=>id==='workspace')[2]");
+for(const route of ['network-scan','web-scan','smb-scan','active-directory'])assert.ok(workspaceGroup.includes(route),`${route} sits in Workspace`);
+const investigateGroup=run("NAV_GROUPS.find(([id])=>id==='investigate')[2]");
+for(const route of ['web-security','web','web-scan','smb-scan'])assert.ok(!investigateGroup.includes(route),`${route} left Investigate`);
+// Analysis-only pages still report the Analysis breadcrumb section.
+run("page='web-security'");assert.equal(run('pageSection()'),'Analysis');
+run("page='web'");assert.equal(run('pageSection()'),'Analysis');
+run("page='overview'");assert.equal(run('pageSection()'),'Workspace');
 // Profile policy derives all non-fixture families for `full` and crawl-only for `discovery`.
 run("webScanPreview=null;webScanDraft.profile='full'");
 assert.equal(run('webScanPolicyState().families.length'),15);

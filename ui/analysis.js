@@ -289,12 +289,17 @@ function analysisEvidence(data){
     analysisPanel('04 / '+tr('METHOD'),'How to read this analysis','Analysis never sends probes or starts scans.',`<div class="analysis-method"><p>${tr('Targets are keyed by recorded host text. DNS names and IP addresses are not assumed equivalent.')}</p><p>${tr('Endpoint totals use a historical union, keeping the newest record per host, transport and port. Missing observations do not imply removal.')}</p><p>${tr('Findings use the newest record per host, port, stable finding ID, evidence class and CVE. Distinct Nuclei paths and matchers remain separate. Latest review decisions replace older observations; prior tasks remain available in history.')}</p><p>${tr('Search selects target context using recorded names, ports, products, tags and finding titles. Date filters use task completion time, falling back to creation time.')}</p><p>${tr('CVE and KEV references identify relevant intelligence, not proof of exploitation. No composite risk score or inferred topology is generated.')}</p></div>`);
 }
 function analysisView(){
-  const tabs=[['summary','General analysis'],['surface','Attack surface'],['exposure','Findings analysis'],['evidence','Evidence quality'],['ad','Active Directory']];
+  // Web security and Web landscape live here as tabs beside Active Directory;
+  // their former top-level pages stay reachable through the same hashes.
+  const tabs=[['summary','General analysis'],['surface','Attack surface'],['exposure','Findings analysis'],['evidence','Evidence quality'],['ad','Active Directory'],['web-security','Web security'],['web','Web landscape']];
   const tabsHtml=`<div class="analysis-tabs" role="tablist" aria-label="${attr(tr('Analysis views'))}">${tabs.map(([id,label])=>`<button id="analysis-tab-${id}" role="tab" aria-controls="analysis-results" aria-selected="${analysisTab===id}" tabindex="${analysisTab===id?'0':'-1'}" data-action="analysis-tab" data-tab="${id}">${tr(label)}</button>`).join('')}</div>`;
   // One heading for every tab. The action set stays identical so the tab bar
   // never shifts between views; the export button follows the active tab.
-  const headingHtml=heading('Analysis','Explore recorded attack surface, prioritize observations and inspect the evidence.',button('analysis-export','Export analysis CSV','download')+button('new-scan','New scan','plus',true));
+  // One fixed action pair for every tab, so the tab bar keeps one position.
+  const headingHtml=heading('Analysis','Explore recorded attack surface, prioritize observations and inspect the evidence.',button('analysis-export',analysisTab==='web-security'?'Export web findings':'Export analysis CSV','download')+button('new-scan','New scan','plus',true));
   if(analysisTab==='ad')return headingHtml+tabsHtml+`<div id="analysis-results" role="tabpanel" aria-labelledby="analysis-tab-ad" tabindex="0">${adAnalysisView()}</div>`;
+  if(analysisTab==='web-security')return headingHtml+tabsHtml+`<div id="analysis-results" role="tabpanel" aria-labelledby="analysis-tab-web-security" tabindex="0">${webSecurityBody(true)}</div>`;
+  if(analysisTab==='web')return headingHtml+tabsHtml+`<div id="analysis-results" role="tabpanel" aria-labelledby="analysis-tab-web" tabindex="0">${webLandscapeBody(true)}</div>`;
   const data=analysisModel(),lastObserved=data.tasks.reduce((latest,task)=>Math.max(latest,analysisTime(task)),0);
   const allPorts=Array.from(new Set([...data.ports,...(analysisPort==='all'?[]:[Number(analysisPort)])])).sort((a,b)=>a-b);
   const select=(id,label,values,current)=>`<label class="analysis-filter"><span>${tr(label)}</span><select id="${id}" aria-label="${attr(tr(label))}">${values.map(([value,text])=>`<option value="${attr(value)}" ${String(value)===String(current)?'selected':''}>${esc(tr(text))}</option>`).join('')}</select></label>`;
@@ -317,7 +322,12 @@ function exportAnalysis(){
 function handleAnalysisAction(element){
   const action=element.dataset.action;if(!action.startsWith('analysis-'))return false;
   if(action==='analysis-clear'){const key=element.dataset.key;if(key==='task')taskFilter='all';if(key==='days')analysisDays='all';if(key==='port')analysisPort='all';if(key==='review')analysisReview='all';if(key==='severity')analysisSeverity='all';if(key==='search'){query='';document.getElementById('global-search').value='';}analysisPage=0;analysisEndpointPage=0;}
-  if(action==='analysis-export'){if(analysisTab==='ad')exportAdAnalysis('csv');else exportAnalysis();return true;}
+  if(action==='analysis-export'){
+    if(analysisTab==='ad')exportAdAnalysis('csv');
+    else if(analysisTab==='web-security'&&typeof exportWebSecurity==='function')exportWebSecurity();
+    else exportAnalysis();
+    return true;
+  }
   if(action==='analysis-saved-run'){void calculateSavedAnalysis();return true;}
   if(action==='analysis-saved-export'){const scope=analysisSavedScope(analysisModel());if(analysisSavedCache.key===scope.key&&analysisSavedCache.report)download('cumo-saved-analysis.json','application/json',JSON.stringify(analysisSavedCache.report,null,2));return true;}
   if(action==='analysis-tab'){analysisTab=element.dataset.tab;analysisPage=0;}

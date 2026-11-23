@@ -54,7 +54,7 @@ The interface has 23 destinations, grouped by task:
 - **Reference:** Rules, NVD, Icons, Capabilities and Services.
 - **Settings and About** are available from the sidebar footer.
 
-SMB Scan is an independent share scanner with its own stored reports and evidence; it does not create workspace tasks or assets. Web Scan is the web assessment launcher. Web Security reviews web findings; Web lists observed web resources. Analysis includes saved protocol analysis and Active Directory evidence, and every scan type can be started from the Overview as well as from Scan tasks. These views retain access to existing task and asset records. Existing hash routes and the AD route alias remain supported.
+SMB Scan is an independent share scanner with its own stored reports and evidence; it does not create workspace tasks or assets. Web Scan is the web assessment launcher. Web Security reviews web findings; Web lists observed web resources. Analysis includes saved protocol analysis and Active Directory evidence, and every scan type has one place under Workspace: Overview, Scan tasks, Network scan, Web scan, SMB scan and Active Directory scan, with the Overview repeating all four launchers. These views retain access to existing task and asset records. Existing hash routes and the AD route alias remain supported.
 
 Shared typography, spacing, status labels, forms and inspection panels use Cumo's design system and custom circuit symbols. English/Turkish, dark/light/system theme, compact density, a collapsible sidebar and a narrow-screen navigation drawer are available. The command palette opens with Ctrl/Cmd+K. Task scope remains visible; view filters survive in-session back navigation, while saved views and column preferences use browser storage.
 
