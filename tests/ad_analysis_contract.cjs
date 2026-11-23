@@ -71,6 +71,61 @@ assert.match(rendered,/900/);
 assert.match(rendered,/Requires group policy file parsing/);
 assert.match(rendered,/object-aaaaaaaaaaaa/);
 assert.equal(run('adHealthcheckHtml({address:"192.0.2.9"})'),'');
+// The analysis tab leads with charts, then keeps every detail reachable below.
+Object.assign(context,{adText:(en,tr)=>en,tr:value=>value});
+const chartModel={
+ controllers:[
+  {dc:{address:'192.0.2.9',hostname:'dc.lab.test',domain:'lab.test',coverage:{users:{complete:true},groups:{complete:false}}},reportId:'r1',observedAt:100,limited:false},
+  {dc:{address:'192.0.2.10',hostname:'dc2.lab.test',domain:'lab.test',coverage:{users:{complete:true}}},reportId:'r1',observedAt:100,limited:false,healthcheck:null}
+ ],
+ rows:[
+  {severity:'high',status:'confirmed_misconfiguration',domain:'lab.test'},
+  {severity:'medium',status:'risk_indicator',domain:'lab.test'},
+  {severity:'info',status:'not_assessed',domain:'other.test'}
+ ]};
+chartModel.controllers[0].dc.healthcheck=JSON.parse(JSON.stringify(healthcheckDc.healthcheck));
+const charts=run('adAnalysisCharts('+JSON.stringify(chartModel)+')');
+assert.match(charts,/Directory risk score/);
+assert.match(charts,/30/,'the global score is printed as a number');
+assert.match(charts,/of 100/);
+assert.match(charts,/Stale objects|Privileged accounts|Anomalies|Trusts/,'category names are printed');
+assert.match(charts,/By severity/);
+assert.match(charts,/By control status/);
+assert.match(charts,/Exposure by domain/);
+assert.match(charts,/lab\.test/);
+assert.match(charts,/other\.test/);
+assert.match(charts,/Collection completeness/);
+// Every chart row is a real button with an accessible label, not a bare div.
+const bars=(charts.match(/<button type="button" class="analysis-bar/g)||[]).length;
+assert.ok(bars>=8,`chart bars are buttons (${bars})`);
+assert.equal((charts.match(/<button type="button" class="analysis-bar[^>]*aria-label="/g)||[]).length,bars,'each chart bar carries an aria-label');
+// Colour is never the only signal: the numeric value is printed in every bar.
+assert.equal((charts.match(/class="mono">/g)||[]).length>=(charts.match(/analysis-bar-track/g)||[]).length,true,'each bar prints its number');
+// Selecting a bar applies a filter instead of navigating away.
+assert.match(charts,/data-ad-analysis-action="severity" data-value="high"/);
+assert.match(charts,/data-ad-analysis-action="status" data-value="not_assessed"/);
+assert.match(charts,/data-ad-analysis-action="domain"/);
+assert.equal(run('adAnalysisCharts({controllers:[],rows:[]})'),'','no charts without data');
+// The charts are wired into the Analysis tab ahead of the detail sections.
+Object.assign(context,{
+ date:value=>String(value),badge:value=>`<span class="badge">${value}</span>`,icon:()=>'',csvCell:value=>String(value),
+ currentWorkspaceId:()=>'w',detectionContext:()=>'w',
+});
+run(`state.settings.language='en';query='';`);
+const viewReports=[{id:'view-1',name:'Fixture',created_at:100,scope:'192.0.2.0/24',domains:['lab.test'],truncated:false,omitted_findings:0,
+ controllers:[{...chartModel.controllers[0].dc,healthcheck:healthcheckDc.healthcheck}],
+ findings:[{check_id:'A-Krbtgt',title:'Krbtgt rotation',severity:'critical',status:'risk_indicator',domain:'lab.test',controller:'192.0.2.9',affected_object:'object-a',description:'d',severity_reason:'r',evidence:'e',readonly_check:'ro',impact:'i',remediation:'rem'}]}];
+run(`adWorkspace='w';adLoading=false;adData={reports:${JSON.stringify(viewReports)}};adAnalysisFilters=adAnalysisDefaults();analysisTab='ad';`);
+const view=run('adAnalysisView()');
+assert.match(view,/Directory risk score/);
+assert.match(view,/Observation mix/);
+assert.match(view,/AD evidence and remediation/);
+assert.match(view,/DC collection coverage/);
+assert.ok(view.indexOf('Directory risk score')<view.indexOf('AD evidence and remediation'),'charts precede the detail sections');
+assert.ok(view.indexOf('Directory risk score')<view.indexOf('DC collection coverage'),'charts precede the coverage detail');
+run("analysisTab='summary';");
+Object.assign(context,{currentWorkspaceId:()=> 'fixture-workspace'});
+run("state.settings.language='tr'");
 (async()=>{
  await run('downloadAdReport("fixture","xlsx")');
  assert.equal(fetched.route,'/api/ad/reports/fixture/export/xlsx?language=tr');

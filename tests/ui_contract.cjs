@@ -128,6 +128,14 @@ run(`state.tasks=operationFixture.tasks;taskFilter='all';query='';
     {id:'resolved-priority',host:'192.0.2.10',port:80,title:'Resolved fixture',severity:'critical',status:'resolved'});
 `);
 const operations=run('overviewView()');
+// The overview starts every scan type exactly like Scan tasks does: network,
+// web, SMB and Active Directory. Each card must carry its launcher action.
+for(const action of ['new-scan','tasks-scan-web','tasks-scan-smb','tasks-scan-ad']){
+  assert.ok(operations.includes(`data-action="${action}"`),`overview exposes ${action}`);
+  assert.ok(run('tasksView()').includes(`data-action="${action}"`),`scan tasks exposes ${action}`);
+}
+assert.equal((operations.match(/class="stat stat-link scan-capability"/g)||[]).length,4,'overview shows four scan capabilities');
+assert.equal((run('tasksView()').match(/class="stat stat-link scan-capability"/g)||[]).length,4,'scan tasks shows four scan capabilities');
 assert.ok(!operations.includes('coverage-ring'));
 assert.ok(operations.includes('192.0.2.10'));
 assert.ok(operations.includes('data-action="port-detail"'));
@@ -145,6 +153,20 @@ assert.ok(run('overviewView()').includes('No matching assets'));
 assert.ok(!run('priorityFindings()').includes('Critical priority fixture'));
 // Quarantined records stay reachable, but the overview describes current
 // exposure only; the recovery view owns the load-time quarantine list.
+// The Analysis tab bar keeps one position on every tab: directly under the
+// heading and before the filter controls, metrics and result panel.
+for(const tab of ['summary','surface','exposure','evidence','ad']){
+  const html=run(`(()=>{analysisTab='${tab}';return analysisView();})()`);
+  const headingAt=html.indexOf('<h1>');
+  const tabAt=html.indexOf('class="analysis-tabs"');
+  const controlsAt=html.indexOf('class="analysis-controls"');
+  const metricsAt=html.indexOf('class="analysis-metrics"');
+  assert.equal((html.match(/class="analysis-tabs"/g)||[]).length,1,`${tab} renders one tab bar`);
+  assert.ok(tabAt>headingAt,`${tab} tab bar follows the heading`);
+  if(controlsAt>=0)assert.ok(controlsAt>tabAt,`${tab} tab bar precedes the filter controls`);
+  if(metricsAt>=0)assert.ok(metricsAt>tabAt,`${tab} tab bar precedes the metrics`);
+}
+run("analysisTab='summary'");
 run(`state.quarantine=[{kind:'web_scan_report',reason:'invalid native web page evidence',location:'https://192.0.2.10:443/:443 · web_scan_report'}];`);
 assert.ok(!run('overviewView()').includes('192.0.2.10:443'));
 const recovery=run('opsRecovery()');

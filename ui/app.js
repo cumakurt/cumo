@@ -1229,6 +1229,7 @@ function overviewView(){
   const stats=[['Discovered assets',unique,'assets','Targets with a TCP/UDP/ICMP response'],['TCP services',services,'assets','Observed open TCP endpoints'],['Findings to review',open.length,'findings','Exposure observations'],['Scan tasks',selectedTasks().length,'tasks','Task history & queue']];
   return heading('Operation overview','Assets, services and exposure in your local workspace.',button('import','Import tasks','upload')+button('new-scan','New scan','plus',true))+
     `<div class="stats operation-stats">${stats.map(([label,value,target,caption])=>`<button class="stat stat-link" data-action="go-${target}"><span class="stat-top">${label}</span><strong>${value.toLocaleString()}</strong><small>${caption}</small></button>`).join('')}</div>`+
+    (typeof scanCapabilityPanel==='function'?scanCapabilityPanel():'')+
     attentionPanel()+protocolFilterChipBar()+`<div class="operation-grid">${topologyPanel(scoped.filter(a=>assetMatchesProtocol(a)&&matches(a.host,a.taskName,...a.services.map(s=>s.name+':'+s.port))),true)}${priorityFindings()}</div>`+
     `<section class="panel recent-operations"><div class="panel-header"><div><div class="section-index">03 / OPERATIONS</div><h2>Recent scan tasks</h2></div>${button('go-tasks','View all tasks','arrow')}</div>${recentTasks()}</section>`;
 }

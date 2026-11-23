@@ -461,6 +461,89 @@ function buildAdAnalysis(reports,filters={},now=Date.now()/1000){
  rows.sort((a,b)=>rank(a.severity)-rank(b.severity)||Number(b.observedAt)-Number(a.observedAt)||String(a.controller).localeCompare(String(b.controller))||String(a.check_id).localeCompare(String(b.check_id)));
  return {rows,controllers,options:Object.fromEntries(Object.entries(options).map(([key,values])=>[key,Array.from(values).sort()])),confirmed:rows.filter(r=>r.status==='confirmed_misconfiguration').length,risks:rows.filter(r=>r.status==='risk_indicator').length,unknown:rows.filter(r=>r.status==='not_assessed').length};
 }
+// Visual summary for the Analysis tab. Every bar is a real button that either
+// narrows the observation table or jumps to the detailed section, and the exact
+// numbers stay printed next to the bar, so nothing is only encoded by colour or
+// width. The full rule table, evidence text and coverage records remain below.
+function adAnalysisCharts(model){
+ const controllers=model.controllers||[],rows=model.rows||[];
+ const summaries=controllers.map(c=>c.dc&&c.dc.healthcheck).filter(Boolean);
+ if(!controllers.length&&!rows.length)return '';
+ const num=value=>Number(value)||0;
+ const pct=(value,total)=>total?Math.max(0,Math.min(100,Math.round(value/total*100))):0;
+ const barRow=(label,count,total,tone,attrs='',note='')=>`<button type="button" class="analysis-bar ${attrs.includes('data-ad-analysis-filter')?'':''} ${tone||''}" ${attrs} aria-label="${attr(`${label}: ${count}${total?` / ${total}`:''}`)}"><span class="analysis-bar-label">${esc(label)}</span><span class="analysis-bar-track" aria-hidden="true"><i style="width:${total?pct(count,total):(count?100:0)}%"></i></span><strong class="mono">${count.toLocaleString()}</strong>${note?`<small class="ad-bar-note">${esc(note)}</small>`:''}</button>`;
+ const bars=body=>`<div class="analysis-bars">${body}</div>`;
+ const sectionIndex=index=>`${index} / ${adText('AD','AD')}`;
+
+ // 1. Risk score by category, averaged over the selected controllers.
+ const categories={};
+ for(const summary of summaries){
+  for(const [name,score] of Object.entries(summary.categories||{})){
+   const entry=categories[name]||(categories[name]={total:0,count:0,peak:0});
+   entry.total+=num(score);entry.count+=1;entry.peak=Math.max(entry.peak,num(score));
+  }
+ }
+ const categoryOrder=['stale_objects','privileged_accounts','trusts','anomalies'];
+ const categoryLabel={stale_objects:'Stale objects',privileged_accounts:'Privileged accounts',trusts:'Trusts',anomalies:'Anomalies'};
+ const categoryRows=categoryOrder.filter(name=>categories[name]).map(name=>{
+  const entry=categories[name],average=Math.round(entry.total/entry.count);
+  const tone=average>=70?'critical':average>=40?'high':average>=20?'medium':'low';
+  return barRow(adText(categoryLabel[name],adText(categoryLabel[name],categoryLabel[name])),average,100,tone,'',average===entry.peak?adText('peak','tepe'):`${adText('peak','tepe')} ${entry.peak}`);
+ });
+ const globalScore=Math.max(0,...Object.values(categories).map(entry=>Math.round(entry.total/entry.count)));
+ const maturities=summaries.map(summary=>num(summary.maturity)).filter(value=>value>0);
+ const maturity=Math.min(5,...(maturities.length?maturities:[5]));
+ const scoreTone=globalScore>=70?'critical':globalScore>=40?'high':globalScore>=20?'medium':'low';
+ const scorePanel=`<section class="panel analysis-panel"><div class="panel-header"><div><div class="section-index">${sectionIndex('02')}</div><h2>${adText('Directory risk score','Dizin risk puanı')}</h2></div><span class="badge ${scoreTone==='critical'?'critical':scoreTone}">${globalScore} / 100</span></div>
+  <p class="analysis-caption">${adText('PingCastle-compatible score from the saved healthcheck of the selected controllers. A category is the average of the saved reports; the peak stays listed. Maturity is the lowest affected level.','Seçili denetleyicilerin kayıtlı sağlık denetiminden PingCastle uyumlu puan. Kategori, kayıtlı raporların ortalamasıdır; tepe değer ayrıca yazılır. Olgunluk, etkilenen en düşük düzeydir.')}</p>
+  <div class="ad-score-hero"><div class="ad-score-dial ${scoreTone}" role="img" aria-label="${attr(`${adText('Directory risk score','Dizin risk puanı')}: ${globalScore} / 100`)}"><strong class="mono">${globalScore}</strong><small>${adText('of 100','/ 100')}</small></div>
+   <dl class="ad-score-facts"><div><dt>${adText('Maturity level','Olgunluk düzeyi')}</dt><dd class="mono">${maturity} / 5</dd></div><div><dt>${adText('Controllers with a healthcheck','Sağlık denetimi olan DC')}</dt><dd class="mono">${summaries.length} / ${controllers.length}</dd></div><div><dt>${adText('Triggered rules','Tetiklenen kurallar')}</dt><dd class="mono">${summaries.reduce((n,summary)=>n+num(summary.risky),0)}</dd></div><div><dt>${adText('Rules without evidence','Kanıtsız kurallar')}</dt><dd class="mono">${summaries.reduce((n,summary)=>n+num(summary.not_assessed),0)}</dd></div></dl></div>
+  ${categoryRows.length?bars(categoryRows.join('')):`<p class="analysis-no-data">${adText('No saved healthcheck score yet. Run an assessment with the healthcheck enabled to chart directory risk.','Henüz kayıtlı sağlık denetimi puanı yok. Dizin riskini grafiklemek için sağlık denetimi açık bir değerlendirme çalıştırın.')}</p>`}
+  ${categoryRows.length?'':''}</section>`;
+
+ // 2. Observation severity and status, each row narrows the table below.
+ const severityOrder=['critical','high','medium','low','info'];
+ const bySeverity=severityOrder.map(severity=>({severity,count:rows.filter(row=>row.severity===severity).length}));
+ const severityTotal=rows.length;
+ const statusOrder=['confirmed_misconfiguration','risk_indicator','not_assessed'];
+ const byStatus=statusOrder.map(status=>({status,count:rows.filter(row=>row.status===status).length}));
+ const severityPanel=`<section class="panel analysis-panel"><div class="panel-header"><div><div class="section-index">${sectionIndex('03')}</div><h2>${adText('Observation mix','Gözlem dağılımı')}</h2></div><span class="badge outline">${severityTotal} ${adText('observations','gözlem')}</span></div>
+  <p class="analysis-caption">${adText('Selecting a bar applies that filter to the observation table below. The same counts are printed as numbers.','Bir çubuğa basmak aşağıdaki gözlem tablosuna o filtreyi uygular. Aynı sayılar metin olarak da yazılıdır.')}</p>
+  <h3 class="ad-chart-title">${adText('By severity','Önem düzeyine göre')}</h3>${bars(bySeverity.map(row=>barRow(tr(row.severity.charAt(0).toUpperCase()+row.severity.slice(1)),row.count,severityTotal,row.severity,`data-ad-analysis-action="severity" data-value="${attr(row.severity)}"`)).join('')||`<p class="analysis-no-data">${adText('No observations in this scope.','Bu kapsamda gözlem yok.')}</p>`)}
+  <h3 class="ad-chart-title">${adText('By control status','Kontrol durumuna göre')}</h3>${bars(byStatus.map(row=>barRow(adStatus(row.status),row.count,severityTotal,row.status==='confirmed_misconfiguration'?'critical':row.status==='risk_indicator'?'medium':'low',`data-ad-analysis-action="status" data-value="${attr(row.status)}"`)).join(''))}</section>`;
+
+ // 3. Domain exposure: confirmed and indicator counts per domain.
+ const domains={};
+ for(const row of rows){
+  const key=row.domain||adText('Unknown domain','Bilinmeyen etki alanı');
+  const entry=domains[key]||(domains[key]={confirmed:0,indicators:0,unassessed:0,total:0});
+  entry.total+=1;
+  if(row.status==='confirmed_misconfiguration')entry.confirmed+=1;
+  else if(row.status==='risk_indicator')entry.indicators+=1;
+  else entry.unassessed+=1;
+ }
+ const domainNames=Object.keys(domains).sort((a,b)=>domains[b].total-domains[a].total);
+ const domainPeak=Math.max(1,...domainNames.map(name=>domains[name].total));
+ const domainPanel=domainNames.length?`<section class="panel analysis-panel"><div class="panel-header"><div><div class="section-index">${sectionIndex('04')}</div><h2>${adText('Exposure by domain','Etki alanına göre maruziyet')}</h2></div><span class="badge outline">${domainNames.length} ${adText('domains','etki alanı')}</span></div>
+  <p class="analysis-caption">${adText('Total observation count per domain, split into confirmed misconfigurations, risk indicators and unassessed controls. Selecting a domain narrows the table.','Etki alanı başına toplam gözlem sayısı; doğrulanmış yanlış yapılandırma, risk göstergesi ve denetlenemeyen kontroller olarak ayrılır. Etki alanına basmak tabloyu daraltır.')}</p>
+  <div class="analysis-bars">${domainNames.map(name=>{
+   const entry=domains[name];
+   return `<button type="button" class="analysis-bar" data-ad-analysis-action="domain" data-value="${attr(name)}" aria-label="${attr(`${name}: ${entry.total}`)}"><span class="analysis-bar-label mono">${esc(name)}</span><span class="analysis-bar-track ad-stack" aria-hidden="true"><i class="critical" style="width:${entry.confirmed/domainPeak*100}%"></i><i class="medium" style="width:${entry.indicators/domainPeak*100}%"></i><i class="low" style="width:${entry.unassessed/domainPeak*100}%"></i></span><strong class="mono">${entry.total}</strong></button>`;
+  }).join('')}</div>
+  <div class="analysis-metric-split-legend"><span class="critical">${adText('Confirmed','Doğrulanmış')} <b class="mono">${domainNames.reduce((n,name)=>n+domains[name].confirmed,0)}</b></span><span class="medium">${adText('Indicators','Göstergeler')} <b class="mono">${domainNames.reduce((n,name)=>n+domains[name].indicators,0)}</b></span><span class="low">${adText('Unassessed','Denetlenmemiş')} <b class="mono">${domainNames.reduce((n,name)=>n+domains[name].unassessed,0)}</b></span></div></section>`:'';
+
+ // 4. Collection completeness per controller, from the recorded coverage rows.
+ const coverageRows=controllers.map(({dc,observedAt})=>{
+  const rows=Object.values(dc.coverage||{}),complete=rows.filter(row=>row.complete).length;
+  return {name:dc.hostname||dc.address,domain:dc.domain||'',complete,total:rows.length,observedAt};
+ });
+ const coveragePanel=coverageRows.some(row=>row.total)?`<section class="panel analysis-panel"><div class="panel-header"><div><div class="section-index">${sectionIndex('05')}</div><h2>${adText('Collection completeness','Veri toplama tamlığı')}</h2></div></div>
+  <p class="analysis-caption">${adText('Completed directory searches per controller. A partial search is not a clean result; open the coverage section for the per-query limit reasons.','Denetleyici başına tamamlanan dizin sorguları. Eksik sorgu temiz sonuç değildir; sorgu bazlı sınır nedenleri için kapsam bölümünü açın.')}</p>
+  <div class="analysis-bars">${coverageRows.map(row=>barRow(`${row.name}${row.domain?` · ${row.domain}`:''}`,row.complete,row.total||0,row.total&&row.complete===row.total?'low':'high','',`${row.complete} / ${row.total}`)).join('')}</div></section>`:'';
+
+ const chartGrid=`<div class="analysis-grid ad-analysis-grid">${scorePanel}${severityPanel}${domainPanel}${coveragePanel}</div>`;
+ return chartGrid;
+}
 function adAnalysisModel(){return buildAdAnalysis(currentAdReports(),{...adAnalysisFilters,search:query});}
 function adAnalysisView(){
  if(!adData&&!adLoading)refreshAd();
@@ -478,6 +561,7 @@ function adAnalysisView(){
  ${select('severity',adText('AD severity','AD önem düzeyi'),[['all',all],...['critical','high','medium','low','info'].map(s=>[s,tr(s)])])}
  <button class="button" data-ad-analysis-action="reset">${adText('Reset AD filters','AD filtrelerini sıfırla')}</button></div>
  <div class="analysis-metrics">${[[adText('Matching observations','Eşleşen gözlemler'),model.rows.length],[adText('Confirmed misconfigurations','Doğrulanmış yanlış yapılandırma'),model.confirmed],[adText('Risk indicators','Risk göstergeleri'),model.risks],[adText('Unassessed controls','Denetlenemeyen kontroller'),model.unknown]].map(([label,count])=>`<div class="analysis-metric-card"><span>${esc(label)}</span><strong class="mono analysis-metric-value">${count}</strong></div>`).join('')}</div>
+ ${adAnalysisCharts(model)}
  <p role="status">${esc(adMessage||(!adData?adText('Loading AD reports…','AD raporları yükleniyor…'):''))}</p><button class="button" data-ad-analysis-action="refresh">${adText('Refresh reports','Raporları yenile')}</button>
  <button class="button" data-ad-analysis-action="csv">${adText('Export filtered AD CSV','Filtrelenmiş AD CSV aktar')}</button> <button class="button" data-ad-analysis-action="json">${adText('Export filtered AD JSON','Filtrelenmiş AD JSON aktar')}</button></div></section>
  <section class="panel space-top"><div class="panel-header"><h2>${adText('AD evidence and remediation','AD kanıtları ve düzeltme')}</h2></div><div class="panel-body">${model.rows.slice(adAnalysisPage*25,(adAnalysisPage+1)*25).map(row=>`<article class="ad-observation space-top"><p class="ad-source">${date(row.observedAt)} · ${adText('Source report','Kaynak rapor')}: ${esc(row.reportId)} · ${esc(row.check_id)}${row.limited?` · ${adText('Limited report','Sınırlı rapor')} (${Number(row.omitted)} ${adText('omitted results','atlanmış sonuç')})`:''}</p>${adFindingList([row])}</article>`).join('')||`<p>${reports.length?adText('No AD observations match these filters. Unassessed controls are not a clean result.','Bu filtrelerle eşleşen AD gözlemi yok. Denetlenemeyen kontroller temiz sonuç anlamına gelmez.'):adText('No saved AD reports yet. Open DC discovery and assessment to collect evidence.','Henüz kayıtlı AD raporu yok. Kanıt toplamak için DC keşfi ve denetimini açın.')}</p>`}
@@ -498,6 +582,9 @@ document.addEventListener('click',event=>{
  if(action==='refresh'){refreshAd(true).then(()=>{if(page==='analysis')render();});return;}
  if(action==='csv'||action==='json'){exportAdAnalysis(action);return;}
  if(action==='reset'){adAnalysisFilters=adAnalysisDefaults();query='';document.getElementById('global-search').value='';adAnalysisPage=0;adCoveragePage=0;}
+ if(action==='severity'){adAnalysisFilters.severity=button.dataset.value==='all'?'all':button.dataset.value;adAnalysisPage=0;}
+ if(action==='status'){adAnalysisFilters.status=button.dataset.value;adAnalysisPage=0;}
+ if(action==='domain'){adAnalysisFilters.domain=button.dataset.value;adAnalysisPage=0;}
  if(action==='prev')adAnalysisPage=Math.max(0,adAnalysisPage-1);
  if(action==='next')adAnalysisPage++;
  if(action==='coverage-prev')adCoveragePage=Math.max(0,adCoveragePage-1);

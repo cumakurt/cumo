@@ -54,7 +54,7 @@ Arayüz, göreve göre gruplanmış 23 bölüme sahiptir:
 - **Başvuru:** Kurallar, NVD, İkonlar, Yetenekler, Servisler.
 - **Ayarlar ve Hakkında**, yan menünün alt bölümündedir.
 
-SMB Scan, kendi raporlarını ve kanıtlarını saklayan bağımsız bir paylaşım tarayıcısıdır; çalışma alanı görev veya varlığı oluşturmaz. Web Scan web değerlendirmesini başlatır; Web Güvenliği web bulgularını, Web ise gözlenen web kaynaklarını inceler. Analiz içinde kayıtlı protokol analizi ve Active Directory kanıtları bulunur. Mevcut görev/varlık kayıtlarına erişim, hash bağlantıları ve AD yol takma adı korunur.
+SMB Scan, kendi raporlarını ve kanıtlarını saklayan bağımsız bir paylaşım tarayıcısıdır; çalışma alanı görev veya varlığı oluşturmaz. Web Scan web değerlendirmesini başlatır; Web Güvenliği web bulgularını, Web ise gözlenen web kaynaklarını inceler. Analiz içinde kayıtlı protokol analizi ve Active Directory kanıtları bulunur; her tarama türü Scan tasks yanında Overview sayfasından da başlatılabilir. Mevcut görev/varlık kayıtlarına erişim, hash bağlantıları ve AD yol takma adı korunur.
 
 Ortak tipografi, boşluklar, durum adları, formlar ve inceleme panelleri Cumo tasarım dilini ve uygulamaya özel devre sembollerini kullanır. Türkçe/İngilizce, açık/koyu/sistem teması, sıkı görünüm, daraltılabilir yan menü ve dar ekran menüsü desteklenir. Komut paleti Ctrl/Cmd+K ile açılır. Görev kapsamı görünür kalır; görünüm filtreleri oturum içi geri gezinmede, kayıtlı görünümler ve sütun tercihleri tarayıcı depolamasında korunur.
 

@@ -1818,6 +1818,38 @@ input[type=range] {
   font-variant-numeric: tabular-nums;
 }
 
+/* A scan capability card reuses the stat layout for its icon and caption, but
+   its last line is a call to action, not a metric. Keeping it at UI text size
+   stops "Start web scan" rendering as a 28px number. */
+.scan-capability strong {
+  display: flex;
+  align-items: center;
+  gap: var(--s2);
+  margin-top: var(--s4);
+  font-family: var(--font-sans, inherit);
+  font-size: 13px;
+  font-weight: 620;
+  letter-spacing: 0;
+  line-height: 1.3;
+  color: var(--accent);
+}
+
+.scan-capability .stat-top {
+  justify-content: flex-start;
+  font-size: 13px;
+  font-weight: 620;
+  color: var(--text-strong);
+}
+
+.scan-capability small {
+  color: var(--muted);
+  line-height: 1.5;
+}
+
+.scan-capability .icon {
+  flex-shrink: 0;
+}
+
 .stat small {
   color: var(--muted);
   font-size: var(--t-meta);

@@ -41,6 +41,17 @@ Select **Save named directory inventory and admin group memberships** for a cred
 
 Select a saved report under **AD reports**, choose a format and download the report. Technical HTML, PDF and DOCX provide evidence and coverage. Executive editions summarize the recorded assessment and prioritize observations. JSON retains the saved snapshot. Excel (.xlsx) puts users, groups, both admin memberships, computers, GPOs, OUs and coverage on separate sheets. Older reports without named records show the missing coverage. Run a new assessment with named inventory enabled to populate those sheets. CSV, JSON Lines, CEF and XML provide structured output for downstream analysis. PDF uses Cumo's existing Chromium renderer.
 
+## Analysis view
+
+**Analysis → Active Directory** leads with charts and keeps every detail one click away:
+
+- **Directory risk score** shows the PingCastle-compatible global score, the average per category with each category's peak, the maturity level, and how many controllers actually produced a healthcheck.
+- **Observation mix** breaks the selected observations down by severity and by control status. Selecting a bar applies that filter to the table below.
+- **Exposure by domain** stacks confirmed misconfigurations, risk indicators and unassessed controls per domain.
+- **Collection completeness** shows completed versus total directory searches per controller.
+
+Every bar is a real button with an accessible label and prints its own number, so nothing depends on colour or width alone. Below the charts the full observation list with evidence text, the complete healthcheck rule table and the per-controller coverage records remain available, and the existing filters, exports and paging apply to them. The tab bar itself keeps one fixed position on every Analysis tab.
+
 ## Integration structure
 
 - AtilKurt's collectors feed separate analysis and reporting stages. Cumo keeps the corresponding boundaries in `ad_transport`, `ad`, and `ad_reporting`. Inventory uses the existing bounded LDAP session and records aggregate coverage alongside configuration evidence.
