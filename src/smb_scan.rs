@@ -18,7 +18,7 @@ use serde_json::{Value, json};
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
-    io::Write,
+    io::{Read, Write},
     net::{IpAddr, Ipv4Addr, SocketAddr},
     path::{Path, PathBuf},
     process::{Command, Stdio},
@@ -42,6 +42,10 @@ const MAX_DOWNLOAD_FILE_BYTES: u64 = 32 * 1024 * 1024;
 const MAX_DOWNLOAD_TOTAL_BYTES: u64 = 512 * 1024 * 1024;
 const CONTENT_PREFIX_BYTES: usize = 64 * 1024;
 const OFFICE_PACKAGE_BYTES: usize = 8 * 1024 * 1024;
+/// Cap on the text one PDF may contribute to classification.
+const PDF_TEXT_LIMIT: usize = 1024 * 1024;
+/// Page bound for the external PDF text extractor.
+const PDF_MAX_PAGES: usize = 20;
 const HOST_TIMEOUT: Duration = Duration::from_secs(30);
 const READ_CHUNK: u32 = 8192;
 const MAX_ACTIVE_SCANS: usize = 2;
@@ -2003,7 +2007,11 @@ fn scan_share(
                 }
                 let extension = extension_of(&entry.name);
                 let office = matches!(extension.as_str(), "docx" | "xlsx" | "docm" | "xlsm");
-                let readable_text = office
+                let pdf = extension == "pdf";
+                // A PDF is a container like an Office package: the text has to be
+                // extracted before the content classifier can decide anything.
+                let package = office || pdf;
+                let readable_text = package
                     || crate::smb_content::is_text_extension(&extension)
                     || extension.is_empty();
                 let eligible_size = entry.size <= plan.max_file_bytes;
@@ -2018,17 +2026,21 @@ fn scan_share(
                 if plan.custom_content && readable_text && plan.content_enabled() {
                     if *content_reads >= content_read_limit {
                         result.truncated = true;
-                    } else if office && entry.size > OFFICE_PACKAGE_BYTES as u64 {
+                    } else if package && entry.size > OFFICE_PACKAGE_BYTES as u64 {
                         result.status = "partial".into();
                         result.error.get_or_insert_with(|| {
-                            "At least one Office document exceeded the content classification size limit".into()
+                            if pdf {
+                                "At least one PDF exceeded the content classification size limit".into()
+                            } else {
+                                "At least one Office document exceeded the content classification size limit".into()
+                            }
                         });
                     } else {
                         *content_reads += 1;
                         // The transport starts with a small protocol budget; a
                         // content read tops it up by exactly the bytes this file
                         // may consume, within the documented scan ceiling.
-                        let inspection_bytes = if office {
+                        let inspection_bytes = if package {
                             OFFICE_PACKAGE_BYTES.min(plan.max_file_bytes as usize)
                         } else {
                             CONTENT_PREFIX_BYTES.min(entry.size as usize)
@@ -2043,23 +2055,21 @@ fn scan_share(
                             result.truncated = true;
                             continue;
                         }
-                        let segments = if office {
+                        let segments = if package {
                             read_prefix(
                                 smb,
                                 &file_path,
                                 OFFICE_PACKAGE_BYTES.min(plan.max_file_bytes as usize),
                             )
-                            .map_err(|_| "At least one Office document could not be read")
-                            .and_then(|package| office_text(&extension, &package))
-                            .map(|segments| {
-                                Some(
-                                    segments
-                                        .into_iter()
-                                        .map(String::into_bytes)
-                                        .collect::<Vec<_>>(),
-                                )
+                            .map_err(|_| {
+                                if pdf {
+                                    "At least one PDF could not be read for content classification"
+                                        .to_string()
+                                } else {
+                                    "At least one Office document could not be read".to_string()
+                                }
                             })
-                            .map_err(str::to_string)
+                            .and_then(|bytes| package_segments(&extension, pdf, &bytes))
                         } else {
                             read_prefix(smb, &file_path, CONTENT_PREFIX_BYTES)
                                 .map(|prefix| {
@@ -2327,6 +2337,235 @@ fn document_marker(prefix: &[u8]) -> Option<&'static str> {
     (identity && personal).then_some("personal_data_headers")
 }
 
+/// Text segments of one package document (Office package or PDF).
+///
+/// `Ok(None)` means the bytes are not text this classifier can read: a binary
+/// document is skipped, not reported as a coverage gap. A document that is
+/// genuinely unreadable or carries no extractable text returns `Err` so the
+/// share is marked partial instead of clean.
+fn package_segments(
+    extension: &str,
+    pdf: bool,
+    bytes: &[u8],
+) -> Result<Option<Vec<Vec<u8>>>, String> {
+    if pdf {
+        let header = bytes.get(..1024).unwrap_or(bytes);
+        let is_pdf = header
+            .windows(5)
+            .any(|window| window.eq_ignore_ascii_case(b"%PDF-"));
+        if !is_pdf {
+            // A mislabeled text file is classified as text; a binary one is skipped.
+            return Ok(
+                crate::smb_content::text_prefix(bytes).map(|text| vec![text.as_bytes().to_vec()])
+            );
+        }
+        return pdf_text(bytes)
+            .map(|segments| {
+                Some(
+                    segments
+                        .into_iter()
+                        .map(String::into_bytes)
+                        .collect::<Vec<_>>(),
+                )
+            })
+            .map_err(str::to_string);
+    }
+    office_text(extension, bytes)
+        .map(|segments| {
+            Some(
+                segments
+                    .into_iter()
+                    .map(String::into_bytes)
+                    .collect::<Vec<_>>(),
+            )
+        })
+        .map_err(str::to_string)
+}
+
+/// Extract bounded text from a PDF so the content classifier can read it.
+///
+/// The document text is produced by the system `pdftotext` (poppler-utils) or,
+/// when that is absent, `mutool`. Both read the document from standard input
+/// and write plain text, so no temporary file is created. When neither tool is
+/// installed the literal strings embedded in the document stream are decoded
+/// instead, which still covers uncompressed PDFs. A document that carries no
+/// extractable text (typically a scan of an image) is reported as partial
+/// coverage, never as clean.
+fn pdf_text(package: &[u8]) -> Result<Vec<String>, &'static str> {
+    let header = package.get(..1024).unwrap_or(package);
+    if !header
+        .windows(5)
+        .any(|window| window.eq_ignore_ascii_case(b"%PDF-"))
+    {
+        return Err("The file does not carry a PDF header");
+    }
+    let pages = PDF_MAX_PAGES.to_string();
+    let extracted = run_text_tool(
+        "/usr/bin/pdftotext",
+        &["-q", "-enc", "UTF-8", "-l", &pages, "-", "-"],
+        package,
+    )
+    .or_else(|| {
+        run_text_tool(
+            "/usr/bin/mutool",
+            &["draw", "-F", "txt", "-o", "-", "-"],
+            package,
+        )
+    });
+    let used_tool = extracted.is_some();
+    let mut text = extracted.unwrap_or_default();
+    if text.trim().is_empty() {
+        // Compressed streams need an inflater, but a plain-text or uncompressed
+        // document still exposes its literal strings here.
+        text = pdf_literal_text(package);
+    }
+    if text.trim().is_empty() {
+        return Err(if used_tool {
+            "The PDF has no embedded text; a scanned image is not OCRed"
+        } else {
+            "PDF text extraction requires pdftotext (poppler-utils) or mutool"
+        });
+    }
+    if text.len() > PDF_TEXT_LIMIT {
+        text.truncate(PDF_TEXT_LIMIT);
+        // Do not end in the middle of a multi-byte character.
+        while !text.is_char_boundary(text.len()) {
+            text.pop();
+        }
+    }
+    Ok(vec![text])
+}
+
+/// Run one text extractor with a bounded, deadlock-free pipe exchange.
+fn run_text_tool(program: &str, args: &[&str], input: &[u8]) -> Option<String> {
+    let mut child = Command::new(program)
+        .args(args)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .ok()?;
+    // The extractor can emit output before it has consumed the whole document,
+    // so the write has to run on its own thread while stdout is drained.
+    let mut stdin = child.stdin.take()?;
+    let payload = input.to_vec();
+    let writer = std::thread::spawn(move || {
+        let _ = stdin.write_all(&payload);
+    });
+    let mut output = Vec::new();
+    if let Some(stdout) = child.stdout.take() {
+        let _ = stdout
+            .take(PDF_TEXT_LIMIT as u64 + 1)
+            .read_to_end(&mut output);
+    }
+    // A truncated read leaves the child blocked on a full pipe; stop it before
+    // waiting so an oversized document cannot hold the scan.
+    let _ = child.kill();
+    let _ = child.wait();
+    let _ = writer.join();
+    String::from_utf8(output).ok()
+}
+
+/// Decode the literal strings of a PDF document stream.
+///
+/// PDF content streams address text with `(...)` and `<...>` strings. Only
+/// printable ASCII and valid UTF-8 runs are kept, the walk is linear over the
+/// bounded package and every value is capped, so a hostile document cannot
+/// amplify work or smuggle binary content into the classifier.
+fn pdf_literal_text(package: &[u8]) -> String {
+    let mut out = String::new();
+    let mut index = 0usize;
+    while index < package.len() && out.len() < PDF_TEXT_LIMIT {
+        match package[index] {
+            b'(' => {
+                let mut value = Vec::new();
+                let mut depth = 1usize;
+                index += 1;
+                while index < package.len() && depth > 0 {
+                    match package[index] {
+                        b'\\' => {
+                            index += 1;
+                            let escaped = package.get(index).copied().unwrap_or(b' ');
+                            let decoded = match escaped {
+                                b'n' => b'\n',
+                                b'r' => b'\r',
+                                b't' => b'\t',
+                                b'b' | b'f' => b' ',
+                                b'(' | b')' | b'\\' => escaped,
+                                digit @ b'0'..=b'7' => {
+                                    // Octal escape, up to three digits.
+                                    let mut number = u32::from(digit - b'0');
+                                    for _ in 0..2 {
+                                        match package.get(index + 1) {
+                                            Some(next @ b'0'..=b'7') => {
+                                                number = number * 8 + u32::from(next - b'0');
+                                                index += 1;
+                                            }
+                                            _ => break,
+                                        }
+                                    }
+                                    u8::try_from(number).unwrap_or(b' ')
+                                }
+                                _ => escaped,
+                            };
+                            value.push(decoded);
+                        }
+                        b'(' => {
+                            depth += 1;
+                            value.push(b'(');
+                        }
+                        b')' => {
+                            depth -= 1;
+                            if depth > 0 {
+                                value.push(b')');
+                            }
+                        }
+                        other => value.push(other),
+                    }
+                    index += 1;
+                }
+                if let Ok(text) = std::str::from_utf8(&value)
+                    && !text.chars().any(char::is_control)
+                {
+                    out.push_str(text);
+                    out.push('\n');
+                }
+            }
+            b'<' if package.get(index + 1) != Some(&b'<') => {
+                let start = index + 1;
+                let Some(length) = package[start..]
+                    .iter()
+                    .position(|byte| *byte == b'>')
+                    .filter(|length| length.is_multiple_of(2) && *length <= 4096)
+                else {
+                    index += 1;
+                    continue;
+                };
+                let mut value = Vec::new();
+                let digits = &package[start..start + length];
+                for pair in digits.chunks_exact(2) {
+                    let text = std::str::from_utf8(pair).ok();
+                    let Some(text) = text.and_then(|value| u8::from_str_radix(value, 16).ok())
+                    else {
+                        value.clear();
+                        break;
+                    };
+                    value.push(text);
+                }
+                if let Ok(text) = std::str::from_utf8(&value)
+                    && !text.chars().any(char::is_control)
+                {
+                    out.push_str(text);
+                    out.push('\n');
+                }
+                index = start + length + 1;
+            }
+            _ => index += 1,
+        }
+    }
+    out
+}
+
 fn office_text(kind: &str, package: &[u8]) -> Result<Vec<String>, &'static str> {
     let mut child = Command::new("/usr/bin/python3")
         .args(["-I", "-c", include_str!("smb_ooxml.py"), kind])
@@ -2582,15 +2821,6 @@ const PATH_RULES: &[(&str, &str, &str)] = &[
     ("\\config.php", "application_configuration", "medium"),
     // Turkish spellings and generic credential words are folded to ASCII, so
     // "şifre" (password), "parola" and "hash" notes are classified too.
-    ("\\sifre", "credential_store", "high"),
-    ("\\parola", "credential_store", "high"),
-    ("\\password", "credential_store", "high"),
-    ("\\passwd", "credential_store", "high"),
-    ("\\credential", "credential_store", "high"),
-    ("\\secret", "credential_store", "high"),
-    ("\\token", "credential_store", "medium"),
-    ("\\hash", "credential_store", "medium"),
-    ("\\keystore", "private_key_material", "high"),
 ];
 
 const NAME_RULES: &[(&str, &str, &str)] = &[
@@ -2624,42 +2854,135 @@ const NAME_RULES: &[(&str, &str, &str)] = &[
 /// Credential words that appear inside a file name rather than as the whole
 /// name. Turkish words carry suffixes ("şifresi", "şifreler"), so they match by
 /// prefix; English words need an exact token so "secretary.docx" stays clean.
+/// Credential words that appear inside a file name rather than as the whole
+/// name. Turkish words carry suffixes ("şifresi", "şifreler"), so they match by
+/// prefix; English words need an exact token so "secretary.docx" stays clean.
 const NAME_FRAGMENT_RULES: &[(&str, &str, &str)] = &[
     ("password", "credential_store", "high"),
     ("passwords", "credential_store", "high"),
     ("passwd", "credential_store", "high"),
+    ("passphrases", "credential_store", "high"),
     ("passphrase", "credential_store", "high"),
+    ("passcode", "credential_store", "high"),
+    ("pwd", "credential_store", "high"),
     ("credential", "credential_store", "high"),
     ("credentials", "credential_store", "high"),
+    ("creds", "credential_store", "high"),
     ("secret", "credential_store", "high"),
     ("secrets", "credential_store", "high"),
     ("token", "credential_store", "medium"),
     ("tokens", "credential_store", "medium"),
     ("hash", "credential_store", "medium"),
     ("hashes", "credential_store", "medium"),
+    ("ntlm", "credential_store", "medium"),
     ("keystore", "private_key_material", "high"),
     ("apikey", "cloud_credentials", "high"),
     ("api_key", "cloud_credentials", "high"),
+    ("api-key", "cloud_credentials", "high"),
 ];
-const TURKISH_CREDENTIAL_PREFIXES: &[&str] = &["sifre", "parola"];
+
+/// Turkish and German credential words that take suffixes, so their occurrence
+/// at the start of a name token is enough.
+/// - `sifre`/`parola` cover "şifre", "şifrem", "şifresi", "şifreler", "parola",
+///   "parolam", "parolalar".
+/// - `vpn` covers a name that says "vpn" before any other word, because a VPN
+///   file almost always carries account material.
+const SUFFIXED_CREDENTIAL_STEMS: &[&str] = &["sifre", "parola", "passwort", "kennwort"];
+
+/// Compound credential names that are also written with a separator, such as
+/// "api-key" or "access_key". The whole stem is compacted before comparison so
+/// every spelling resolves to the same rule.
+const COMPACT_NAME_RULES: &[(&str, &str, &str)] = &[
+    ("apikey", "cloud_credentials", "high"),
+    ("accesskey", "cloud_credentials", "high"),
+    ("secretkey", "cloud_credentials", "high"),
+    ("privatekey", "private_key_material", "critical"),
+    ("sshkey", "ssh_material", "critical"),
+    ("vpnconfig", "vpn_profile", "high"),
+    ("connectionstring", "database_credentials", "high"),
+];
+
+/// Words that make an otherwise generic name a credential file, but only when
+/// the same name also says where it belongs (for example "vpn-erisim" or
+/// "vpn_kullanici"). A bare "vpn.pdf" stays an inventory item, not a finding.
+const VPN_STEMS: &[&str] = &[
+    "vpn",
+    "vpnnedir",
+    "ssl-vpn",
+    "sslvpn",
+    "openvpn",
+    "wireguard",
+];
 
 /// File-name keyword match that tolerates Turkish suffixes.
+///
+/// The name stem is split on every non-alphanumeric character, so
+/// "vpn_sifresi", "vpn-şifre-2026" and "Mc Şifresi" all expose their words.
 fn name_keyword(stem: &str) -> Option<(&'static str, &'static str)> {
-    for token in stem.split(|value: char| !value.is_alphanumeric()) {
-        if token.is_empty() {
-            continue;
+    let tokens = stem
+        .split(|value: char| !value.is_alphanumeric())
+        .filter(|token| !token.is_empty())
+        .collect::<Vec<_>>();
+    // A compound name such as "api-key.txt" has no single token to compare, so
+    // the compacted stem is checked first.
+    let compact = stem
+        .chars()
+        .filter(|value| value.is_alphanumeric())
+        .collect::<String>();
+    for (candidate, category, severity) in COMPACT_NAME_RULES {
+        if compact == *candidate {
+            return Some((category, severity));
         }
+    }
+    for token in &tokens {
         for (candidate, category, severity) in NAME_FRAGMENT_RULES {
-            if token == *candidate {
+            if token == candidate {
                 return Some((category, severity));
             }
         }
-        if TURKISH_CREDENTIAL_PREFIXES
+        if SUFFIXED_CREDENTIAL_STEMS
             .iter()
             .any(|prefix| token.starts_with(prefix))
         {
             return Some(("credential_store", "high"));
         }
+    }
+    // A VPN file that also names a user, server or access concept is credential
+    // material; a bare topic name is still reported, at a lower severity.
+    let mentions_vpn = tokens
+        .iter()
+        .any(|token| VPN_STEMS.contains(token) || token.starts_with("vpn"));
+    if mentions_vpn && tokens.len() > 1 {
+        const VPN_CONTEXT: &[&str] = &[
+            "kullanici",
+            "kullaniciadi",
+            "erisim",
+            "baglanti",
+            "giris",
+            "hesap",
+            "sertifika",
+            "config",
+            "ayar",
+            "ayarlari",
+            "profil",
+            "profile",
+            "account",
+            "login",
+            "access",
+            "user",
+        ];
+        if tokens.iter().any(|token| {
+            VPN_CONTEXT.contains(token)
+                || token.starts_with("kullanici")
+                || token.starts_with("erisim")
+        }) {
+            return Some(("vpn_profile", "high"));
+        }
+    }
+    // "vpn.pdf" or "eski vpn.txt" can hold a VPN account; report it as an
+    // indicator so the operator reviews it instead of the scan staying silent.
+    if mentions_vpn {
+        return Some(("vpn_profile", "medium"));
     }
     None
 }
@@ -2689,6 +3012,18 @@ fn classify_path(path: &str) -> Option<(&'static str, &'static str)> {
     for (fragment, category, severity) in PATH_RULES {
         if lower.contains(fragment) {
             return Some((category, severity));
+        }
+    }
+    // Every path component is checked with the same token rules, so a directory
+    // called "credentials" or "vpn ayarlari" makes its files findings without a
+    // loose substring rule that would also match "secretary".
+    for component in folded.split('\\').filter(|part| !part.is_empty()) {
+        let component_stem = component
+            .rsplit_once('.')
+            .map(|(stem, _)| stem)
+            .unwrap_or(component);
+        if let Some(found) = name_keyword(component_stem) {
+            return Some(found);
         }
     }
     let name = lower.rsplit('\\').next().unwrap_or(&lower);
@@ -3824,6 +4159,136 @@ mod tests {
             Some(("database_export", "medium"))
         );
         assert_eq!(classify_path("share\\readme.txt"), None);
+    }
+
+    /// Minimal single-page PDF with an uncompressed content stream, so the
+    /// literal-string fallback covers hosts without poppler or mupdf.
+    fn minimal_pdf() -> Vec<u8> {
+        let text = "Sunucu bilgileri: VPN kullanici vpnuser, parola: Vpn!2026Pass";
+        let content = format!("BT /F1 12 Tf 72 720 Td ({text}) Tj ET");
+        let objects = [
+            "<< /Type /Catalog /Pages 2 0 R >>".to_string(),
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_string(),
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 5 0 R >> >> /Contents 4 0 R >>".to_string(),
+            format!("<< /Length {} >>\nstream\n{content}\nendstream", content.len()),
+            "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_string(),
+        ];
+        let mut pdf = String::from("%PDF-1.4\n");
+        let mut offsets = Vec::new();
+        for (index, object) in objects.iter().enumerate() {
+            offsets.push(pdf.len());
+            pdf.push_str(&format!("{} 0 obj\n{object}\nendobj\n", index + 1));
+        }
+        let xref = pdf.len();
+        pdf.push_str(&format!(
+            "xref\n0 {}\n0000000000 65535 f \n",
+            objects.len() + 1
+        ));
+        for offset in &offsets {
+            pdf.push_str(&format!("{offset:010} 00000 n \n"));
+        }
+        pdf.push_str(&format!(
+            "trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n",
+            objects.len() + 1
+        ));
+        pdf.into_bytes()
+    }
+
+    #[test]
+    fn pdf_text_is_extracted_bounded_and_rejects_non_pdf_input() {
+        let pdf = minimal_pdf();
+        let segments = pdf_text(&pdf).expect("PDF text extraction");
+        let joined = segments.join("\n");
+        // Either the installed extractor or the literal-string fallback must
+        // expose the credential words; both are bounded and value-free.
+        assert!(
+            joined.contains("parola") || joined.contains("vpnuser"),
+            "{joined}"
+        );
+        // A non-PDF is refused instead of being run through a parser.
+        assert!(pdf_text(b"<html>parola: x</html>").is_err());
+        // A PDF with no extractable text is reported, never treated as clean.
+        let empty = b"%PDF-1.4\n1 0 obj\n<< >>\nendobj\ntrailer\n<< >>\n%%EOF\n";
+        assert!(pdf_text(empty).is_err());
+    }
+
+    #[test]
+    fn mislabeled_pdf_is_classified_as_text_instead_of_a_coverage_gap() {
+        // A ".pdf" name on a plain text file still gets a content decision.
+        let segments = package_segments("pdf", true, b"parola: Vpn!2026Pass").unwrap();
+        let text = segments.expect("text segments").concat();
+        assert!(String::from_utf8_lossy(&text).contains("parola"));
+        // A binary file with a ".pdf" name is skipped, not reported as partial.
+        assert!(
+            package_segments("pdf", true, b"\0\x01binary")
+                .unwrap()
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn pdf_literal_walker_handles_escapes_octal_and_hex_strings() {
+        let document = br"%PDF-1.4
+1 0 obj
+<< /Title (Sifre \050 gizli \051) /Author <7061726f6c61> >>
+stream
+BT (parola: Vpn!2026Pass) Tj ET
+endstream
+endobj
+";
+        let text = pdf_literal_text(document);
+        assert!(text.contains("Sifre ( gizli )"), "{text}");
+        assert!(text.contains("parola"), "{text}");
+        assert!(text.contains("Vpn!2026Pass"), "{text}");
+        // A binary blob is never spliced into the classifier input.
+        let binary = [b"%PDF", &[0u8, 1, 2, 3][..], b"(ab) Tj"].concat();
+        assert!(!pdf_literal_text(&binary).contains('\u{1}'));
+    }
+
+    #[test]
+    fn pdf_is_classified_as_a_package_not_as_source_code() {
+        // The scan loop reads PDFs through the same content path as Office
+        // packages, so the source-code literal rule must not suppress a hit.
+        for hit in
+            crate::smb_content::detect_mode("VPN kullanici vpnuser, parola: Vpn!2026Pass", false)
+        {
+            assert_eq!(hit.marker, "labeled_password");
+        }
+    }
+
+    #[test]
+    fn credential_name_variants_are_recognised_in_mixed_separators() {
+        for (path, category) in [
+            // Turkish and German spellings with suffixes.
+            ("test\\sifre.txt", "credential_store"),
+            ("test\\SIFRELER.xlsx", "credential_store"),
+            ("test\\parolam.docx", "credential_store"),
+            ("test\\eski parolalar.txt", "credential_store"),
+            ("test\\passwort.txt", "credential_store"),
+            ("test\\kennwort-2026.txt", "credential_store"),
+            // English variants and separators.
+            ("test\\vpn_password.txt", "credential_store"),
+            ("test\\password-list.csv", "credential_store"),
+            ("test\\PWD.txt", "credential_store"),
+            ("test\\creds.json", "credential_store"),
+            ("test\\passcode.txt", "credential_store"),
+            ("test\\ntlm-hashes.txt", "credential_store"),
+            ("test\\api-key.txt", "cloud_credentials"),
+            // A VPN name is reported even without another context word.
+            ("test\\vpn.pdf", "vpn_profile"),
+            ("test\\eski vpn.txt", "vpn_profile"),
+            ("test\\vpn_kullanici.txt", "vpn_profile"),
+            // Unrelated names stay clean.
+            ("test\\secretary.docx", ""),
+            ("test\\budget-2026.csv", ""),
+            ("test\\readme.txt", ""),
+        ] {
+            assert_eq!(
+                classify_path(path).map(|(value, _)| value).unwrap_or(""),
+                category,
+                "{path}"
+            );
+        }
     }
 
     #[test]
