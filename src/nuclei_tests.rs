@@ -390,3 +390,36 @@ fn untrusted_executable_paths_are_refused() {
 
     fs::remove_dir_all(directory).unwrap();
 }
+
+/// A root-owned installation is valid only while the process runs as root or as
+/// that same owner; the diagnostic must name both uids and the remedy.
+#[test]
+fn ownership_diagnostic_names_the_running_uid_and_the_remedy() {
+    use std::os::unix::fs::MetadataExt;
+    use std::os::unix::fs::PermissionsExt;
+    let directory = std::env::temp_dir().join(crate::operations::id("nuclei-owner"));
+    fs::create_dir_all(&directory).unwrap();
+    let binary = directory.join("nuclei");
+    fs::write(&binary, b"#!/bin/sh\nexit 0\n").unwrap();
+    fs::set_permissions(&binary, fs::Permissions::from_mode(0o755)).unwrap();
+    let path = binary.to_string_lossy().into_owned();
+    let metadata = fs::metadata(&binary).unwrap();
+    let owner = metadata.uid();
+    let euid = current_euid();
+
+    if owner == euid || owner == 0 {
+        require_trusted_binary(&metadata, &path).unwrap();
+    } else {
+        let error = require_trusted_binary(&metadata, &path).unwrap_err();
+        assert!(
+            error.contains(&format!("uid {owner}")),
+            "unexpected: {error}"
+        );
+        assert!(
+            error.contains(&format!("uid {euid}")),
+            "unexpected: {error}"
+        );
+        assert!(error.contains("install.sh"), "unexpected: {error}");
+    }
+    fs::remove_dir_all(directory).unwrap();
+}

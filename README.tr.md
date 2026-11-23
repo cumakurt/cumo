@@ -13,10 +13,10 @@ Gereksinimler: Linux, **Rust 1.94+**, Cargo, C bağlayıcısı, OpenSSL gelişti
 ```sh
 ./install.sh --dry-run
 ./install.sh
-cumo --open
+sudo cumo --open
 ```
 
-Yönetilen kurulum `/usr/local/cumo` kullanır. Sistem paketleri ve kurulum dizinleri için yükseltilmiş yetki istenebilir; uygulamayı normal kullanıcınızla çalıştırın. Güncelleme çalışma alanlarını korur. Önce yapılacak işlemleri görüntüleyebilir veya farklı dizin seçebilirsiniz:
+Yönetilen kurulum `/usr/local/cumo` kullanır. Kurulum root yetkisi gerektirir ve kendini sudo ile yeniden çalıştırır; bu yüzden normal kabuğunuzdan başlatabilirsiniz. Cumo da root olarak çalışır ve `/usr/local/bin/cumo` ile `/usr/local/cumo` ağacının tamamı `root:root` sahipliğindedir (ikili `0755`, veri dizini `0750`). Yeniden çalıştırma, içeriğe dokunmadan mevcut kurulumun sahipliğini düzeltir. `--dry-run` hiçbir şey değiştirmediği için yetki istemez. Güncelleme çalışma alanlarını korur. Önce yapılacak işlemleri görüntüleyebilirsiniz:
 
 ```sh
 ./install.sh --no-system-packages --prefix /opt/cumo

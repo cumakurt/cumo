@@ -17,17 +17,21 @@ usage() {
   cat <<'EOF'
 Cumo installer
 Usage: ./install.sh [--dry-run] [--prefix /usr/local] [--no-system-packages]
+       (requires root; re-executes itself through sudo)
 
 Builds Cumo and installs:
   /usr/local/bin/cumo
-  /usr/local/cumo          (default workspace, owned by the installing user)
+  /usr/local/cumo          (default workspace)
   /usr/local/cumo/nuclei   (verified static Nuclei binary and official templates)
 
 Re-running updates changed binaries only. Current Nuclei/templates are kept.
-Workspace data, existing ownership and community templates are preserved.
-Restart a running Cumo process to load an update.
+Workspace data and community templates are preserved. Ownership of the
+installation tree is normalized to root so the application can run as root.
 
-Run as your regular user. sudo is used only for system packages and installation.
+The installer and Cumo both run as root. Start the application with sudo:
+  sudo /usr/local/bin/cumo --open
+
+Run the installer as your regular user; it re-executes itself through sudo.
 --dry-run previews actions without changing the system or building.
 EOF
 }
@@ -43,6 +47,19 @@ while (($#)); do
 done
 
 [[ "$(uname -s)" == Linux ]] || { echo "This installer supports Linux." >&2; exit 1; }
+
+# The installation tree is root-owned and Cumo runs as root, so a real install
+# must be root too. A dry run changes nothing, so it stays unprivileged and
+# simply reports the privileged steps instead of prompting for a password.
+if [[ "$(id -u)" -ne 0 ]] && ! $DRY_RUN; then
+  if ! command -v sudo >/dev/null 2>&1; then
+    echo "install.sh must run as root; install sudo or run it from a root shell." >&2
+    exit 1
+  fi
+  # Re-run the script exactly as invoked, but as root. Recomputing the path from
+  # the resolved script keeps --prefix and --no-system-packages intact.
+  exec sudo -- bash -- "$PROJECT_DIR/$(basename -- "${BASH_SOURCE[0]}")" "$@"
+fi
 [[ -f "$PROJECT_DIR/Cargo.toml" ]] || { echo "Missing Cumo project: $PROJECT_DIR" >&2; exit 1; }
 [[ "$PREFIX" == /* && "$PREFIX" != / ]] || { echo "Use an absolute, non-root installation prefix." >&2; exit 2; }
 
@@ -148,18 +165,11 @@ as_root() {
   fi
 }
 
-owner_name() {
-  if [[ -n "${SUDO_USER:-}" && "${SUDO_USER}" != root ]]; then
-    printf '%s' "$SUDO_USER"
-  elif [[ "$(id -u)" -eq 0 ]]; then
-    printf 'root'
-  else
-    id -un
-  fi
-}
 
-OWNER="$(owner_name)"
-OWNER_GROUP="$(id -gn "$OWNER" 2>/dev/null || printf '%s' "$OWNER")"
+# The installation tree and its runtime data belong to root, matching the
+# account Cumo runs as. SUDO_USER is intentionally ignored.
+OWNER=root
+OWNER_GROUP=root
 
 ID=unknown
 ID_LIKE=
@@ -531,11 +541,18 @@ elif [[ -x "$PREFIX/bin/cumo" ]] && cmp -s -- "$PROJECT_DIR/target/release/cumo"
 else
   replace_binary "$PROJECT_DIR/target/release/cumo" "$PREFIX/bin/cumo"
 fi
-ok "Binary: $PREFIX/bin/cumo"
+as_root chown "$OWNER:$OWNER_GROUP" "$PREFIX/bin/cumo"
+as_root chmod 0755 "$PREFIX/bin/cumo"
+ok "Binary: $PREFIX/bin/cumo (owned by $OWNER:$OWNER_GROUP)"
 
 step "Workspace directory $DATA_DIR"
 if [[ ! -d "$DATA_DIR" ]]; then as_root install -d -m 0750 -o "$OWNER" -g "$OWNER_GROUP" "$DATA_DIR"; fi
-ok "Data dir: $DATA_DIR (existing data and ownership preserved)"
+# Normalize an existing tree so an earlier user-owned install can never leave a
+# root-run Cumo with files it is not allowed to read or a Nuclei binary the
+# ownership check refuses. Contents are preserved; only ownership changes.
+as_root chown -R "$OWNER:$OWNER_GROUP" "$DATA_DIR"
+as_root chmod 0750 "$DATA_DIR"
+ok "Data dir: $DATA_DIR (contents preserved, owned by $OWNER:$OWNER_GROUP)"
 
 step "Shared NVD cache $DATA_DIR/nvd"
 as_root install -d -m 0750 -o "$OWNER" -g "$OWNER_GROUP" "$DATA_DIR/nvd"
@@ -545,7 +562,14 @@ ok "Shared NVD cache ready; existing feed archives preserved"
 step "Checking Nuclei and official templates; installing only missing components or updates"
 if [[ ! -d "$DATA_DIR/nuclei" ]]; then as_root install -d -m 0750 -o "$OWNER" -g "$OWNER_GROUP" "$DATA_DIR/nuclei"; fi
 as_root bash "$PROJECT_DIR/tools/install-nuclei.sh" "$DATA_DIR/nuclei" "$OWNER"
-ok "Nuclei: $DATA_DIR/nuclei/nuclei"
+if ! $DRY_RUN; then
+  # The helper only touches what it installs; normalize the rest so a previous
+  # user-owned template tree cannot break a root-run scan.
+  as_root chown -R "$OWNER:$OWNER_GROUP" "$DATA_DIR/nuclei"
+  as_root chmod 0755 "$DATA_DIR/nuclei/nuclei" 2>/dev/null || true
+  as_root chmod 0750 "$DATA_DIR/nuclei"
+fi
+ok "Nuclei: $DATA_DIR/nuclei/nuclei (owned by $OWNER:$OWNER_GROUP)"
 
 if ! $DRY_RUN; then
   "$PREFIX/bin/cumo" --help >/dev/null
@@ -563,7 +587,7 @@ else
   printf '\n'
   printf '  %sBinary%s   %s/bin/cumo\n' "$C_BOLD" "$C_RESET" "$PREFIX"
   printf '  %sData%s     %s\n' "$C_BOLD" "$C_RESET" "$DATA_DIR"
-  printf '  %sStart%s    %s/bin/cumo --open\n' "$C_BOLD" "$C_RESET" "$PREFIX"
+  printf '  %sStart%s    sudo %s/bin/cumo --open\n' "$C_BOLD" "$C_RESET" "$PREFIX"
   printf '  %sURL%s      http://127.0.0.1:8362\n' "$C_BOLD" "$C_RESET"
   printf '  %sLicense%s  AGPL-3.0-only · Cuma KURT\n' "$C_BOLD" "$C_RESET"
   printf '\n'

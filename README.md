@@ -13,10 +13,10 @@ Requirements: Linux, Rust **1.94+**, Cargo, a C linker, OpenSSL development libr
 ```sh
 ./install.sh --dry-run
 ./install.sh
-cumo --open
+sudo cumo --open
 ```
 
-The managed installation uses `/usr/local/cumo`. The installer requests elevated privileges for system packages and installation paths; run the application as your normal user. Updates preserve workspace data. Preview installation changes first, or use a different prefix:
+The managed installation uses `/usr/local/cumo`. The installer requires root and re-executes itself through sudo, so it can be started from your regular shell. Cumo also runs as root, and `/usr/local/bin/cumo` plus the whole `/usr/local/cumo` tree are owned by `root:root` (`0755` binary, `0750` data directory). A re-run normalizes ownership of an existing installation without touching its contents. `--dry-run` changes nothing and therefore needs no privileges. Updates preserve workspace data. Preview installation changes first:
 
 ```sh
 ./install.sh --no-system-packages --prefix /opt/cumo

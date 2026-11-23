@@ -542,10 +542,15 @@ fn require_trusted_binary(metadata: &fs::Metadata, path: &str) -> Result<(), Str
             "Nuclei binary {path} is writable by group or other; install it with owner-only permissions"
         ));
     }
+    // Executing another local account's binary would let that account run code as
+    // the Cumo process. Accept the effective user and root, and explain how to
+    // repair an installation that no longer matches the running account.
     let owner = metadata.uid();
-    if owner != current_euid() && owner != 0 {
+    let euid = current_euid();
+    if owner != euid && owner != 0 {
         return Err(format!(
-            "Nuclei binary {path} is not owned by the current user; refusing to execute it"
+            "Nuclei binary {path} is owned by uid {owner} but Cumo runs as uid {euid}; \
+             re-run install.sh so the binary and its directory are owned by that account"
         ));
     }
     Ok(())

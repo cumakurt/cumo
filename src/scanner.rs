@@ -4114,7 +4114,19 @@ fn run_task(
             }
         }
         if safe_profile.is_none() && wait_until_runnable(&store, &id) {
-            crate::nuclei::scan_task(&store, &id)?;
+            // Nuclei is an optional post-processing stage. Its configuration,
+            // binary-ownership or template problems are recorded on the task and
+            // shown in the live log, but they must not discard a completed
+            // discovery that already produced assets and findings.
+            if let Err(error) = crate::nuclei::scan_task(&store, &id)
+                && let Ok(mut db) = lock_store(&store)
+            {
+                let message = format!("Task {id}: Nuclei unavailable · {error}");
+                let _ = db.change(|db| {
+                    db.event(message);
+                    Ok(())
+                });
+            }
         }
         Ok(())
     })();
