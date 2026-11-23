@@ -1,0 +1,5 @@
+{
+  "ref": "../../benchmarks/oracle-delta.json",
+  "scope": "10 existing synthetic oracle fixtures only",
+  "broad_acceptance_delta": null
+}

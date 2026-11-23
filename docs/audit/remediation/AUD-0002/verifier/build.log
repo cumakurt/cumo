@@ -1,0 +1,26 @@
+['rustc', '--edition=2024', '--test', 'docs/audit/remediation/AUD-0002/verifier/independent.rs', '--crate-name', 'cumo_phase1', '-L', 'dependency=/tmp/cumo-phase0-target/debug/deps', '--extern', 'serde=/tmp/cumo-phase0-target/debug/deps/libserde-5ff37437ede2148f.rlib', '--extern', 'serde_json=/tmp/cumo-phase0-target/debug/deps/libserde_json-617ca412214fb987.rlib', '-l', 'ssl', '-l', 'crypto', '-o', '/tmp/cumo-verifier-canaries']
+error[E0433]: failed to resolve: use of undeclared type `TcpListener`
+  --> /depo/cuma/projelerim/cumo/src/chromium/capture_tests.rs:14:24
+   |
+14 |         let listener = TcpListener::bind((ip, 0)).unwrap();
+   |                        ^^^^^^^^^^^ use of undeclared type `TcpListener`
+   |
+help: consider importing one of these structs
+   |
+ 2 + use crate::TcpListener;
+   |
+ 2 + use std::net::TcpListener;
+   |
+
+error[E0282]: type annotations needed
+  --> /depo/cuma/projelerim/cumo/src/chromium/capture_tests.rs:28:17
+   |
+28 |                 socket
+   |                 ^^^^^^ cannot infer type
+
+error: aborting due to 2 previous errors
+
+Some errors have detailed explanations: E0282, E0433.
+For more information about an error, try `rustc --explain E0282`.
+
+exit_code=1

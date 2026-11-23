@@ -1,0 +1,70 @@
+$ ['unshare', '--user', '--map-current-user', '--keep-caps', '--net', 'sh', '-c', 'ip link set lo up && sysctl -q -w net.ipv4.ip_unprivileged_port_start=0 && exec setpriv --inh-caps=-all --ambient-caps=-all --bounding-set=-all "$@"', 'audit-local', '/tmp/cumo-aud7-verifier/original/verifier-tests', 'web::curlrc_tests::', '--test-threads=1', '--nocapture']
+
+running 3 tests
+test web::curlrc_tests::discovery_ignores_ambient_curlrc_for_names_and_addresses ... 
+running 1 test
+test web::curlrc_tests::discovery_ignores_ambient_curlrc_for_names_and_addresses ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 3210 filtered out; finished in 0.01s
+
+probe=discover host=127.0.0.1 selected_requests=1 ambient_extra_requests=0
+
+running 1 test
+test web::curlrc_tests::discovery_ignores_ambient_curlrc_for_names_and_addresses ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 3210 filtered out; finished in 0.02s
+
+probe=discover host=localhost selected_requests=1 ambient_extra_requests=1
+
+thread 'web::curlrc_tests::discovery_ignores_ambient_curlrc_for_names_and_addresses' (1505276) panicked at /tmp/cumo-aud7-verifier/original/src/web/curlrc_tests.rs:68:9:
+ambient curlrc added an unselected request
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+FAILED
+test web::curlrc_tests::exposure_get_ignores_ambient_curlrc_for_names_and_addresses ... 
+running 1 test
+test web::curlrc_tests::exposure_get_ignores_ambient_curlrc_for_names_and_addresses ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 3210 filtered out; finished in 0.02s
+
+probe=get host=127.0.0.1 selected_requests=1 ambient_extra_requests=0
+
+running 1 test
+test web::curlrc_tests::exposure_get_ignores_ambient_curlrc_for_names_and_addresses ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 3210 filtered out; finished in 0.02s
+
+probe=get host=localhost selected_requests=1 ambient_extra_requests=1
+
+thread 'web::curlrc_tests::exposure_get_ignores_ambient_curlrc_for_names_and_addresses' (1505287) panicked at /tmp/cumo-aud7-verifier/original/src/web/curlrc_tests.rs:68:9:
+ambient curlrc added an unselected request
+FAILED
+test web::curlrc_tests::independent_ambient_config_variants ... 
+running 1 test
+test web::curlrc_tests::independent_ambient_config_variants ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 3210 filtered out; finished in 0.02s
+
+context=ipv4 mode=get allowed=1 ambient_extra=0
+
+running 1 test
+test web::curlrc_tests::independent_ambient_config_variants ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 3210 filtered out; finished in 0.02s
+
+context=hostname mode=get allowed=1 ambient_extra=1
+
+thread 'web::curlrc_tests::independent_ambient_config_variants' (1505300) panicked at /tmp/cumo-aud7-verifier/original/src/web/curlrc_tests.rs:122:13:
+default config added an unselected request
+FAILED
+
+failures:
+
+failures:
+    web::curlrc_tests::discovery_ignores_ambient_curlrc_for_names_and_addresses
+    web::curlrc_tests::exposure_get_ignores_ambient_curlrc_for_names_and_addresses
+    web::curlrc_tests::independent_ambient_config_variants
+
+test result: FAILED. 0 passed; 3 failed; 0 ignored; 0 measured; 3208 filtered out; finished in 0.20s
+
+
+AUDIT_RESULT {"name": "original-real-curl", "command": ["unshare", "--user", "--map-current-user", "--keep-caps", "--net", "sh", "-c", "ip link set lo up && sysctl -q -w net.ipv4.ip_unprivileged_port_start=0 && exec setpriv --inh-caps=-all --ambient-caps=-all --bounding-set=-all \"$@\"", "audit-local", "/tmp/cumo-aud7-verifier/original/verifier-tests", "web::curlrc_tests::", "--test-threads=1", "--nocapture"], "exit_code": 101, "seconds": 0.266, "timeout": false, "log": "original-real-curl.log"}

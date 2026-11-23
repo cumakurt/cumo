@@ -1,0 +1,482 @@
+['rustc', '--edition=2024', '--test', '/tmp/cumo-verifier-baseline/independent.rs', '--crate-name', 'cumo_phase1', '-L', 'dependency=/tmp/cumo-phase0-target/debug/deps', '--extern', 'serde=/tmp/cumo-phase0-target/debug/deps/libserde-5ff37437ede2148f.rlib', '--extern', 'serde_json=/tmp/cumo-phase0-target/debug/deps/libserde_json-617ca412214fb987.rlib', '-l', 'ssl', '-l', 'crypto', '-o', '/tmp/cumo-verifier-baseline-canaries']
+error: couldn't read `/tmp/cumo-verifier-baseline/src/../resources/cumo-reference-inventory.json`: No such file or directory (os error 2)
+    --> /tmp/cumo-verifier-baseline/src/api.rs:1931:42
+     |
+1931 |                       serde_json::from_str(include_str!(
+     |  __________________________________________^
+1932 | |                         "../resources/cumo-reference-inventory.json"
+1933 | |                     ))
+     | |_____________________^
+
+error: couldn't read `/tmp/cumo-verifier-baseline/src/../resources/cumo-reference-rules.json`: No such file or directory (os error 2)
+    --> /tmp/cumo-verifier-baseline/src/api.rs:1958:38
+     |
+1958 |                 serde_json::from_str(include_str!("../resources/cumo-reference-rules.json"))
+     |                                      ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+error: couldn't read `/tmp/cumo-verifier-baseline/src/../resources/cumo-reference-inventory.json`: No such file or directory (os error 2)
+    --> /tmp/cumo-verifier-baseline/src/api.rs:1962:38
+     |
+1962 |                 serde_json::from_str(include_str!("../resources/cumo-reference-inventory.json"))
+     |                                      ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+error: couldn't read `/tmp/cumo-verifier-baseline/src/../resources/custom-rule-example.json`: No such file or directory (os error 2)
+    --> /tmp/cumo-verifier-baseline/src/api.rs:4496:34
+     |
+4496 |             serde_json::from_str(include_str!("../resources/custom-rule-example.json")).unwrap();
+     |                                  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+error: couldn't read `/tmp/cumo-verifier-baseline/src/../resources/custom-rule-example.json`: No such file or directory (os error 2)
+    --> /tmp/cumo-verifier-baseline/src/api.rs:4537:34
+     |
+4537 |             serde_json::from_str(include_str!("../resources/custom-rule-example.json")).unwrap();
+     |                                  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+error: couldn't read `/tmp/cumo-verifier-baseline/src/../resources/custom-rule-example.json`: No such file or directory (os error 2)
+    --> /tmp/cumo-verifier-baseline/src/api.rs:4577:34
+     |
+4577 |             serde_json::from_str(include_str!("../resources/custom-rule-example.json")).unwrap();
+     |                                  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+error: couldn't read `/tmp/cumo-verifier-baseline/src/../resources/custom-rule-example.json`: No such file or directory (os error 2)
+    --> /tmp/cumo-verifier-baseline/src/api.rs:4626:34
+     |
+4626 |             serde_json::from_str(include_str!("../resources/custom-rule-example.json")).unwrap();
+     |                                  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+error: couldn't read `/tmp/cumo-verifier-baseline/src/../examples/sample-tasks.json`: No such file or directory (os error 2)
+  --> /tmp/cumo-verifier-baseline/src/assurance_tests.rs:11:30
+   |
+11 |         serde_json::from_str(include_str!("../examples/sample-tasks.json")).unwrap();
+   |                              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+error: couldn't read `/tmp/cumo-verifier-baseline/src/../examples/sample-tasks.json`: No such file or directory (os error 2)
+   --> /tmp/cumo-verifier-baseline/src/assurance_tests.rs:531:9
+    |
+531 |         include_bytes!("../examples/sample-tasks.json"),
+    |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+error: couldn't read `/tmp/cumo-verifier-baseline/src/../resources/dictionaries/ftp_user_pass.dict`: No such file or directory (os error 2)
+  --> /tmp/cumo-verifier-baseline/src/dictionary.rs:99:18
+   |
+99 |         "ftp" => include_str!("../resources/dictionaries/ftp_user_pass.dict"),
+   |                  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+error: couldn't read `/tmp/cumo-verifier-baseline/src/../resources/dictionaries/mqtt_user_pass.dict`: No such file or directory (os error 2)
+   --> /tmp/cumo-verifier-baseline/src/dictionary.rs:100:19
+    |
+100 |         "mqtt" => include_str!("../resources/dictionaries/mqtt_user_pass.dict"),
+    |                   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+error: couldn't read `/tmp/cumo-verifier-baseline/src/../resources/dictionaries/mssql_user_pass.dict`: No such file or directory (os error 2)
+   --> /tmp/cumo-verifier-baseline/src/dictionary.rs:101:20
+    |
+101 |         "mssql" => include_str!("../resources/dictionaries/mssql_user_pass.dict"),
+    |                    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+error: couldn't read `/tmp/cumo-verifier-baseline/src/../resources/dictionaries/mysql_user_pass.dict`: No such file or directory (os error 2)
+   --> /tmp/cumo-verifier-baseline/src/dictionary.rs:102:20
+    |
+102 |         "mysql" => include_str!("../resources/dictionaries/mysql_user_pass.dict"),
+    |                    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+error: couldn't read `/tmp/cumo-verifier-baseline/src/../resources/dictionaries/postgres_user_pass.dict`: No such file or directory (os error 2)
+   --> /tmp/cumo-verifier-baseline/src/dictionary.rs:103:23
+    |
+103 |         "postgres" => include_str!("../resources/dictionaries/postgres_user_pass.dict"),
+    |                       ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+error: couldn't read `/tmp/cumo-verifier-baseline/src/../resources/dictionaries/rdp_user_pass.dict`: No such file or directory (os error 2)
+   --> /tmp/cumo-verifier-baseline/src/dictionary.rs:104:18
+    |
+104 |         "rdp" => include_str!("../resources/dictionaries/rdp_user_pass.dict"),
+    |                  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+error: couldn't read `/tmp/cumo-verifier-baseline/src/../resources/dictionaries/smb_user_pass.dict`: No such file or directory (os error 2)
+   --> /tmp/cumo-verifier-baseline/src/dictionary.rs:105:18
+    |
+105 |         "smb" => include_str!("../resources/dictionaries/smb_user_pass.dict"),
+    |                  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+error: couldn't read `/tmp/cumo-verifier-baseline/src/../resources/dictionaries/snmp_pass.dict`: No such file or directory (os error 2)
+   --> /tmp/cumo-verifier-baseline/src/dictionary.rs:106:19
+    |
+106 |         "snmp" => include_str!("../resources/dictionaries/snmp_pass.dict"),
+    |                   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+error: couldn't read `/tmp/cumo-verifier-baseline/src/../resources/dictionaries/ssh_user_pass.dict`: No such file or directory (os error 2)
+   --> /tmp/cumo-verifier-baseline/src/dictionary.rs:107:18
+    |
+107 |         "ssh" => include_str!("../resources/dictionaries/ssh_user_pass.dict"),
+    |                  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+error: couldn't read `/tmp/cumo-verifier-baseline/src/../resources/dictionaries/tomcat_user_pass.dict`: No such file or directory (os error 2)
+   --> /tmp/cumo-verifier-baseline/src/dictionary.rs:108:21
+    |
+108 |         "tomcat" => include_str!("../resources/dictionaries/tomcat_user_pass.dict"),
+    |                     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+error: couldn't read `/tmp/cumo-verifier-baseline/src/../resources/dictionaries/user_pass.dict`: No such file or directory (os error 2)
+   --> /tmp/cumo-verifier-baseline/src/dictionary.rs:109:22
+    |
+109 |         "generic" => include_str!("../resources/dictionaries/user_pass.dict"),
+    |                      ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+error: couldn't read `/tmp/cumo-verifier-baseline/src/../resources/dictionaries/vnc_user_pass.dict`: No such file or directory (os error 2)
+   --> /tmp/cumo-verifier-baseline/src/dictionary.rs:110:18
+    |
+110 |         "vnc" => include_str!("../resources/dictionaries/vnc_user_pass.dict"),
+    |                  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+error: couldn't read `/tmp/cumo-verifier-baseline/src/../resources/dictionaries/manifest.json`: No such file or directory (os error 2)
+   --> /tmp/cumo-verifier-baseline/src/dictionary.rs:293:30
+    |
+293 |         serde_json::from_str(include_str!("../resources/dictionaries/manifest.json"))
+    |                              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+error: couldn't read `/tmp/cumo-verifier-baseline/src/../examples/sample-tasks.json`: No such file or directory (os error 2)
+   --> /tmp/cumo-verifier-baseline/src/auxiliary_discovery_tests.rs:382:30
+    |
+382 |         serde_json::from_str(include_str!("../examples/sample-tasks.json")).unwrap();
+    |                              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+error: couldn't read `/tmp/cumo-verifier-baseline/src/../resources/native-behavior-inventory.json`: No such file or directory (os error 2)
+ --> /tmp/cumo-verifier-baseline/src/check_catalog.rs:8:30
+  |
+8 |         serde_json::from_str(include_str!("../resources/native-behavior-inventory.json"))
+  |                              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+error: couldn't read `/tmp/cumo-verifier-baseline/src/../examples/sample-tasks.json`: No such file or directory (os error 2)
+  --> /tmp/cumo-verifier-baseline/src/desktop_storage_tests.rs:43:34
+   |
+43 |             serde_json::from_str(include_str!("../examples/sample-tasks.json")).unwrap();
+   |                                  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+error: couldn't read `/tmp/cumo-verifier-baseline/src/../examples/sample-tasks.json`: No such file or directory (os error 2)
+   --> /tmp/cumo-verifier-baseline/src/detection_api.rs:378:34
+    |
+378 |             serde_json::from_str(include_str!("../examples/sample-tasks.json")).unwrap();
+    |                                  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+error: couldn't read `/tmp/cumo-verifier-baseline/src/../examples/sample-tasks.json`: No such file or directory (os error 2)
+   --> /tmp/cumo-verifier-baseline/src/engine.rs:576:34
+    |
+576 |             serde_json::from_str(include_str!("../examples/sample-tasks.json")).unwrap();
+    |                                  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+error: couldn't read `/tmp/cumo-verifier-baseline/src/../examples/sample-tasks.json`: No such file or directory (os error 2)
+   --> /tmp/cumo-verifier-baseline/src/engine.rs:902:34
+    |
+902 |             serde_json::from_str(include_str!("../examples/sample-tasks.json")).unwrap();
+    |                                  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+error: couldn't read `/tmp/cumo-verifier-baseline/src/../examples/sample-tasks.json`: No such file or directory (os error 2)
+   --> /tmp/cumo-verifier-baseline/src/native_discovery_tests.rs:161:30
+    |
+161 |         serde_json::from_str(include_str!("../examples/sample-tasks.json")).unwrap();
+    |                              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+error: couldn't read `/tmp/cumo-verifier-baseline/src/../examples/sample-tasks.json`: No such file or directory (os error 2)
+  --> /tmp/cumo-verifier-baseline/src/native_saved_analysis_tests.rs:51:30
+   |
+51 |         serde_json::from_str(include_str!("../examples/sample-tasks.json")).unwrap();
+   |                              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+error: couldn't read `/tmp/cumo-verifier-baseline/src/../examples/sample-tasks.json`: No such file or directory (os error 2)
+  --> /tmp/cumo-verifier-baseline/src/operations_tests.rs:17:34
+   |
+17 |             serde_json::from_str(include_str!("../examples/sample-tasks.json")).unwrap();
+   |                                  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+error: couldn't read `/tmp/cumo-verifier-baseline/src/../examples/sample-tasks.json`: No such file or directory (os error 2)
+   --> /tmp/cumo-verifier-baseline/src/operations_worker.rs:542:34
+    |
+542 |             serde_json::from_str(include_str!("../examples/sample-tasks.json")).unwrap();
+    |                                  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+error: couldn't read `/tmp/cumo-verifier-baseline/src/../examples/sample-tasks.json`: No such file or directory (os error 2)
+   --> /tmp/cumo-verifier-baseline/src/operations_worker.rs:563:34
+    |
+563 |             serde_json::from_str(include_str!("../examples/sample-tasks.json")).unwrap();
+    |                                  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+error: couldn't read `/tmp/cumo-verifier-baseline/src/../resources/cumo-reference-rules.json`: No such file or directory (os error 2)
+   --> /tmp/cumo-verifier-baseline/src/poc.rs:351:34
+    |
+351 |             serde_json::from_str(include_str!("../resources/cumo-reference-rules.json")).unwrap();
+    |                                  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+error: couldn't read `/tmp/cumo-verifier-baseline/src/../resources/cumo-reference-rules.json`: No such file or directory (os error 2)
+   --> /tmp/cumo-verifier-baseline/src/poc.rs:522:34
+    |
+522 |             serde_json::from_str(include_str!("../resources/cumo-reference-rules.json")).unwrap();
+    |                                  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+error: couldn't read `/tmp/cumo-verifier-baseline/src/../resources/cumo-go-callback-overrides.json`: No such file or directory (os error 2)
+   --> /tmp/cumo-verifier-baseline/src/poc.rs:524:34
+    |
+524 |             serde_json::from_str(include_str!("../resources/cumo-go-callback-overrides.json"))
+    |                                  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+error: couldn't read `/tmp/cumo-verifier-baseline/src/../resources/custom-rule-example.json`: No such file or directory (os error 2)
+   --> /tmp/cumo-verifier-baseline/src/rules.rs:282:31
+    |
+282 |         let examples = import(include_bytes!("../resources/custom-rule-example.json")).unwrap();
+    |                               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+error: couldn't read `/tmp/cumo-verifier-baseline/src/../examples/sample-tasks.json`: No such file or directory (os error 2)
+    --> /tmp/cumo-verifier-baseline/src/scanner.rs:4506:34
+     |
+4506 |             serde_json::from_str(include_str!("../examples/sample-tasks.json")).unwrap();
+     |                                  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+error: couldn't read `/tmp/cumo-verifier-baseline/src/../examples/sample-tasks.json`: No such file or directory (os error 2)
+    --> /tmp/cumo-verifier-baseline/src/scanner.rs:4602:34
+     |
+4602 |             serde_json::from_str(include_str!("../examples/sample-tasks.json")).unwrap();
+     |                                  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+error: couldn't read `/tmp/cumo-verifier-baseline/src/../examples/sample-tasks.json`: No such file or directory (os error 2)
+    --> /tmp/cumo-verifier-baseline/src/scanner.rs:4703:34
+     |
+4703 |             serde_json::from_str(include_str!("../examples/sample-tasks.json")).unwrap();
+     |                                  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+error: couldn't read `/tmp/cumo-verifier-baseline/src/../examples/sample-tasks.json`: No such file or directory (os error 2)
+    --> /tmp/cumo-verifier-baseline/src/scanner.rs:4806:34
+     |
+4806 |             serde_json::from_str(include_str!("../examples/sample-tasks.json")).unwrap();
+     |                                  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+error: couldn't read `/tmp/cumo-verifier-baseline/src/../examples/sample-tasks.json`: No such file or directory (os error 2)
+    --> /tmp/cumo-verifier-baseline/src/scanner.rs:4986:34
+     |
+4986 |             serde_json::from_str(include_str!("../examples/sample-tasks.json")).unwrap();
+     |                                  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+error: couldn't read `/tmp/cumo-verifier-baseline/src/../examples/sample-tasks.json`: No such file or directory (os error 2)
+    --> /tmp/cumo-verifier-baseline/src/scanner.rs:5149:34
+     |
+5149 |             serde_json::from_str(include_str!("../examples/sample-tasks.json")).unwrap();
+     |                                  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+error: couldn't read `/tmp/cumo-verifier-baseline/src/../examples/sample-tasks.json`: No such file or directory (os error 2)
+    --> /tmp/cumo-verifier-baseline/src/scanner.rs:5206:34
+     |
+5206 |             serde_json::from_str(include_str!("../examples/sample-tasks.json")).unwrap();
+     |                                  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+error: couldn't read `/tmp/cumo-verifier-baseline/src/../examples/sample-tasks.json`: No such file or directory (os error 2)
+    --> /tmp/cumo-verifier-baseline/src/scanner.rs:5475:34
+     |
+5475 |             serde_json::from_str(include_str!("../examples/sample-tasks.json")).unwrap();
+     |                                  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+error: couldn't read `/tmp/cumo-verifier-baseline/src/../examples/sample-tasks.json`: No such file or directory (os error 2)
+    --> /tmp/cumo-verifier-baseline/src/scanner.rs:5629:34
+     |
+5629 |             serde_json::from_str(include_str!("../examples/sample-tasks.json")).unwrap();
+     |                                  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+error: couldn't read `/tmp/cumo-verifier-baseline/src/../examples/sample-tasks.json`: No such file or directory (os error 2)
+    --> /tmp/cumo-verifier-baseline/src/scanner.rs:5756:34
+     |
+5756 |             serde_json::from_str(include_str!("../examples/sample-tasks.json")).unwrap();
+     |                                  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+error: couldn't read `/tmp/cumo-verifier-baseline/src/../examples/sample-tasks.json`: No such file or directory (os error 2)
+   --> /tmp/cumo-verifier-baseline/src/scan_selection_tests.rs:113:34
+    |
+113 |             serde_json::from_str(include_str!("../examples/sample-tasks.json")).unwrap();
+    |                                  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+error: couldn't read `/tmp/cumo-verifier-baseline/src/../examples/sample-tasks.json`: No such file or directory (os error 2)
+    --> /tmp/cumo-verifier-baseline/src/scanner.rs:5806:34
+     |
+5806 |             serde_json::from_str(include_str!("../examples/sample-tasks.json")).unwrap();
+     |                                  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+error: couldn't read `/tmp/cumo-verifier-baseline/src/../examples/sample-tasks.json`: No such file or directory (os error 2)
+   --> /tmp/cumo-verifier-baseline/src/state_benchmark_tests.rs:332:30
+    |
+332 |         serde_json::from_str(include_str!("../examples/sample-tasks.json"))
+    |                              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+error: couldn't read `/tmp/cumo-verifier-baseline/src/../examples/sample-tasks.json`: No such file or directory (os error 2)
+   --> /tmp/cumo-verifier-baseline/src/task_commands.rs:185:34
+    |
+185 |             serde_json::from_str(include_str!("../examples/sample-tasks.json")).unwrap();
+    |                                  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+error: couldn't read `/tmp/cumo-verifier-baseline/src/../resources/vendor-vulnerability-catalog.json`: No such file or directory (os error 2)
+  --> /tmp/cumo-verifier-baseline/src/vendor_catalog.rs:18:28
+   |
+18 | const CATALOG_JSON: &str = include_str!("../resources/vendor-vulnerability-catalog.json");
+   |                            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+error: couldn't read `/tmp/cumo-verifier-baseline/src/../resources/vendor-version-fingerprints.json`: No such file or directory (os error 2)
+  --> /tmp/cumo-verifier-baseline/src/vendor_catalog.rs:19:32
+   |
+19 | const FINGERPRINT_JSON: &str = include_str!("../resources/vendor-version-fingerprints.json");
+   |                                ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+error: couldn't read `/tmp/cumo-verifier-baseline/src/../resources/exposure-rules.json`: No such file or directory (os error 2)
+    --> /tmp/cumo-verifier-baseline/src/vulnerability.rs:1009:34
+     |
+1009 |             serde_json::from_str(include_str!("../resources/exposure-rules.json")).unwrap();
+     |                                  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+error: couldn't read `/tmp/cumo-verifier-baseline/src/../examples/sample-tasks.json`: No such file or directory (os error 2)
+    --> /tmp/cumo-verifier-baseline/src/web.rs:2502:34
+     |
+2502 |             serde_json::from_str(include_str!("../examples/sample-tasks.json")).unwrap();
+     |                                  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+error: couldn't read `/tmp/cumo-verifier-baseline/src/../examples/sample-tasks.json`: No such file or directory (os error 2)
+   --> /tmp/cumo-verifier-baseline/src/web_coverage.rs:119:34
+    |
+119 |             serde_json::from_str(include_str!("../examples/sample-tasks.json")).unwrap();
+    |                                  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+error: couldn't read `/tmp/cumo-verifier-baseline/src/../examples/sample-tasks.json`: No such file or directory (os error 2)
+   --> /tmp/cumo-verifier-baseline/src/web_findings.rs:210:51
+    |
+210 |         serde_json::from_str::<serde_json::Value>(include_str!("../examples/sample-tasks.json"))
+    |                                                   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+error: couldn't read `/tmp/cumo-verifier-baseline/src/web_scanner/../../examples/sample-tasks.json`: No such file or directory (os error 2)
+   --> /tmp/cumo-verifier-baseline/src/web_scanner/authentication_tests.rs:204:30
+    |
+204 |         serde_json::from_str(include_str!("../../examples/sample-tasks.json")).unwrap();
+    |                              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+error: couldn't read `/tmp/cumo-verifier-baseline/src/web_sessions/../../examples/sample-tasks.json`: No such file or directory (os error 2)
+   --> /tmp/cumo-verifier-baseline/src/web_sessions/tests.rs:632:30
+    |
+632 |         serde_json::from_str(include_str!("../../examples/sample-tasks.json")).unwrap();
+    |                              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+error: couldn't read `/tmp/cumo-verifier-baseline/src/../ui/index.html`: No such file or directory (os error 2)
+   --> /tmp/cumo-verifier-baseline/src/main.rs:534:20
+    |
+534 | const HTML: &str = include_str!("../ui/index.html");
+    |                    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+error: couldn't read `/tmp/cumo-verifier-baseline/src/../ui/design.css`: No such file or directory (os error 2)
+   --> /tmp/cumo-verifier-baseline/src/main.rs:535:26
+    |
+535 | const DESIGN_CSS: &str = include_str!("../ui/design.css");
+    |                          ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+error: couldn't read `/tmp/cumo-verifier-baseline/src/../ui/style.css`: No such file or directory (os error 2)
+   --> /tmp/cumo-verifier-baseline/src/main.rs:536:19
+    |
+536 | const CSS: &str = include_str!("../ui/style.css");
+    |                   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+error: couldn't read `/tmp/cumo-verifier-baseline/src/../ui/app.js`: No such file or directory (os error 2)
+   --> /tmp/cumo-verifier-baseline/src/main.rs:537:18
+    |
+537 | const JS: &str = include_str!("../ui/app.js");
+    |                  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+error: couldn't read `/tmp/cumo-verifier-baseline/src/../ui/ux.js`: No such file or directory (os error 2)
+   --> /tmp/cumo-verifier-baseline/src/main.rs:538:21
+    |
+538 | const UX_JS: &str = include_str!("../ui/ux.js");
+    |                     ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+error: couldn't read `/tmp/cumo-verifier-baseline/src/../ui/surface.js`: No such file or directory (os error 2)
+   --> /tmp/cumo-verifier-baseline/src/main.rs:539:26
+    |
+539 | const SURFACE_JS: &str = include_str!("../ui/surface.js");
+    |                          ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+error: couldn't read `/tmp/cumo-verifier-baseline/src/../ui/web-findings.js`: No such file or directory (os error 2)
+   --> /tmp/cumo-verifier-baseline/src/main.rs:540:31
+    |
+540 | const WEB_FINDINGS_JS: &str = include_str!("../ui/web-findings.js");
+    |                               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+error: couldn't read `/tmp/cumo-verifier-baseline/src/../ui/surface.css`: No such file or directory (os error 2)
+   --> /tmp/cumo-verifier-baseline/src/main.rs:541:27
+    |
+541 | const SURFACE_CSS: &str = include_str!("../ui/surface.css");
+    |                           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+error: couldn't read `/tmp/cumo-verifier-baseline/src/../ui/ad.js`: No such file or directory (os error 2)
+   --> /tmp/cumo-verifier-baseline/src/main.rs:542:21
+    |
+542 | const AD_JS: &str = include_str!("../ui/ad.js");
+    |                     ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+error: couldn't read `/tmp/cumo-verifier-baseline/src/../ui/detection.js`: No such file or directory (os error 2)
+   --> /tmp/cumo-verifier-baseline/src/main.rs:543:28
+    |
+543 | const DETECTION_JS: &str = include_str!("../ui/detection.js");
+    |                            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+error: couldn't read `/tmp/cumo-verifier-baseline/src/../ui/web-recorder.js`: No such file or directory (os error 2)
+   --> /tmp/cumo-verifier-baseline/src/main.rs:544:31
+    |
+544 | const WEB_RECORDER_JS: &str = include_str!("../ui/web-recorder.js");
+    |                               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+error: couldn't read `/tmp/cumo-verifier-baseline/src/../ui/assurance.js`: No such file or directory (os error 2)
+   --> /tmp/cumo-verifier-baseline/src/main.rs:545:28
+    |
+545 | const ASSURANCE_JS: &str = include_str!("../ui/assurance.js");
+    |                            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+error: couldn't read `/tmp/cumo-verifier-baseline/src/../ui/operations.js`: No such file or directory (os error 2)
+   --> /tmp/cumo-verifier-baseline/src/main.rs:546:29
+    |
+546 | const OPERATIONS_JS: &str = include_str!("../ui/operations.js");
+    |                             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+error: couldn't read `/tmp/cumo-verifier-baseline/src/../ui/analysis.js`: No such file or directory (os error 2)
+   --> /tmp/cumo-verifier-baseline/src/main.rs:547:27
+    |
+547 | const ANALYSIS_JS: &str = include_str!("../ui/analysis.js");
+    |                           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+error: couldn't read `/tmp/cumo-verifier-baseline/src/../ui/catalog/brands.json`: No such file or directory (os error 2)
+   --> /tmp/cumo-verifier-baseline/src/main.rs:550:5
+    |
+550 |     include_str!("../ui/catalog/brands.json"),
+    |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+error: couldn't read `/tmp/cumo-verifier-baseline/src/../ui/technology-icons.js`: No such file or directory (os error 2)
+   --> /tmp/cumo-verifier-baseline/src/main.rs:553:23
+    |
+553 | const ICON_JS: &str = include_str!("../ui/technology-icons.js");
+    |                       ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+error: couldn't read `/tmp/cumo-verifier-baseline/src/../LICENSE`: No such file or directory (os error 2)
+    --> /tmp/cumo-verifier-baseline/src/main.rs:1065:68
+     |
+1065 |         "/license"=>respond(stream,200,"text/plain; charset=utf-8",include_bytes!("../LICENSE")),
+     |                                                                    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+error: couldn't read `/tmp/cumo-verifier-baseline/src/../ui/catalog/LICENSE-SIMPLE-ICONS.md`: No such file or directory (os error 2)
+    --> /tmp/cumo-verifier-baseline/src/main.rs:1081:102
+     |
+1081 | ...rset=utf-8",concat!("Simple Icons\n",include_str!("../ui/catalog/LICENSE-SIMPLE-ICONS.md"),"\n",include_str!("../ui/catalog/TRA...
+     |                                         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+error: couldn't read `/tmp/cumo-verifier-baseline/src/../ui/catalog/TRADEMARKS.md`: No such file or directory (os error 2)
+    --> /tmp/cumo-verifier-baseline/src/main.rs:1081:161
+     |
+1081 | ...ui/catalog/LICENSE-SIMPLE-ICONS.md"),"\n",include_str!("../ui/catalog/TRADEMARKS.md"),"\nDashboard Icons\n",include_str!("../ui...
+     |                                              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+error: couldn't read `/tmp/cumo-verifier-baseline/src/../ui/catalog/LICENSE-DASHBOARD-ICONS.txt`: No such file or directory (os error 2)
+    --> /tmp/cumo-verifier-baseline/src/main.rs:1081:227
+     |
+1081 | ...DEMARKS.md"),"\nDashboard Icons\n",include_str!("../ui/catalog/LICENSE-DASHBOARD-ICONS.txt")).as_bytes()),
+     |                                       ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+error: aborting due to 79 previous errors
+
+
+exit_code=1

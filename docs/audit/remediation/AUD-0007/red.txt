@@ -1,0 +1,55 @@
+$ ['unshare', '--user', '--map-current-user', '--keep-caps', '--net', 'sh', '-c', 'ip link set lo up && sysctl -q -w net.ipv4.ip_unprivileged_port_start=0 && exec setpriv --inh-caps=-all --ambient-caps=-all --bounding-set=-all "$@"', 'audit-local', 'cargo', 'test', '--offline', '--locked', '--bin', 'cumo', '--target-dir', '/tmp/cumo-audit-final', 'web::curlrc_tests::', '--', '--test-threads=1', '--nocapture']
+   Compiling cumo v0.1.0 (/depo/cuma/projelerim/cumo)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 25.63s
+     Running unittests src/main.rs (/tmp/cumo-audit-final/debug/deps/cumo-e99de4e5942f45cf)
+
+running 2 tests
+test web::curlrc_tests::discovery_ignores_ambient_curlrc_for_names_and_addresses ... 
+running 1 test
+test web::curlrc_tests::discovery_ignores_ambient_curlrc_for_names_and_addresses ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 3206 filtered out; finished in 0.02s
+
+probe=discover host=127.0.0.1 selected_requests=1 ambient_extra_requests=0
+
+running 1 test
+test web::curlrc_tests::discovery_ignores_ambient_curlrc_for_names_and_addresses ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 3206 filtered out; finished in 0.02s
+
+probe=discover host=localhost selected_requests=1 ambient_extra_requests=1
+
+thread 'web::curlrc_tests::discovery_ignores_ambient_curlrc_for_names_and_addresses' (1478841) panicked at src/web/curlrc_tests.rs:42:9:
+ambient curlrc added an unselected request
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+FAILED
+test web::curlrc_tests::exposure_get_ignores_ambient_curlrc_for_names_and_addresses ... 
+running 1 test
+test web::curlrc_tests::exposure_get_ignores_ambient_curlrc_for_names_and_addresses ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 3206 filtered out; finished in 0.02s
+
+probe=get host=127.0.0.1 selected_requests=1 ambient_extra_requests=0
+
+running 1 test
+test web::curlrc_tests::exposure_get_ignores_ambient_curlrc_for_names_and_addresses ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 3206 filtered out; finished in 0.02s
+
+probe=get host=localhost selected_requests=1 ambient_extra_requests=1
+
+thread 'web::curlrc_tests::exposure_get_ignores_ambient_curlrc_for_names_and_addresses' (1478852) panicked at src/web/curlrc_tests.rs:42:9:
+ambient curlrc added an unselected request
+FAILED
+
+failures:
+
+failures:
+    web::curlrc_tests::discovery_ignores_ambient_curlrc_for_names_and_addresses
+    web::curlrc_tests::exposure_get_ignores_ambient_curlrc_for_names_and_addresses
+
+test result: FAILED. 0 passed; 2 failed; 0 ignored; 0 measured; 3205 filtered out; finished in 0.14s
+
+error: test failed, to rerun pass `--bin cumo`
+
+AUDIT_RESULT {"name": "curlrc-red", "command": ["unshare", "--user", "--map-current-user", "--keep-caps", "--net", "sh", "-c", "ip link set lo up && sysctl -q -w net.ipv4.ip_unprivileged_port_start=0 && exec setpriv --inh-caps=-all --ambient-caps=-all --bounding-set=-all \"$@\"", "audit-local", "cargo", "test", "--offline", "--locked", "--bin", "cumo", "--target-dir", "/tmp/cumo-audit-final", "web::curlrc_tests::", "--", "--test-threads=1", "--nocapture"], "exit_code": 101, "seconds": 25.905, "timeout": false, "log": "curlrc-red.log"}

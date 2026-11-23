@@ -1,0 +1,2 @@
+A) --disable only (auxiliary sites): PROXIED ->['http://target.invalid/x']
+B) --disable + --noproxy * (scan probes): no proxy contact

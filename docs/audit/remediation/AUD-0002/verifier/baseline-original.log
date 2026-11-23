@@ -1,0 +1,4 @@
+['unshare', '--user', '--map-current-user', '--keep-caps', '--net', 'sh', '-c', 'ip link set lo up && sysctl -q -w net.ipv4.ip_unprivileged_port_start=0 && exec setpriv --inh-caps=-all --ambient-caps=-all --bounding-set=-all "$@"', 'audit-local', '/tmp/cumo-phase1-canaries', 'phase1_canaries::screenshot_shared_browser', '--test-threads=1', '--nocapture']
+Cannot open netlink socket: Operation not permitted
+
+exit_code=1

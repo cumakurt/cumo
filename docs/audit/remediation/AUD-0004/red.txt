@@ -1,0 +1,7 @@
+$ /tmp/cumo-audit-wire
+
+thread 'main' (44) panicked at docs/audit/artifacts/session-20261112/wire-canary.rs:17:4:
+credential-like anonymous body value persisted
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+exit_code=101

@@ -1,0 +1,9 @@
+['unshare', '--user', '--map-current-user', '--keep-caps', '--net', 'sh', '-c', 'ip link set lo up && sysctl -q -w net.ipv4.ip_unprivileged_port_start=0 && exec setpriv --inh-caps=-all --ambient-caps=-all --bounding-set=-all "$@"', 'audit-local', '/tmp/cumo-audit-final/debug/deps/cumo-e99de4e5942f45cf', 'chromium::egress::failure_tests::', '--test-threads=1', '--nocapture', '--ignored']
+
+running 1 test
+test chromium::egress::failure_tests::unavailable_filter_never_falls_back_to_an_unrestricted_browser ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 3204 filtered out; finished in 0.02s
+
+
+exit=0

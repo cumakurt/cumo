@@ -1,0 +1,11 @@
+['unshare', '--user', '--map-current-user', '--keep-caps', '--net', 'sh', '-c', 'ip link set lo up && sysctl -q -w net.ipv4.ip_unprivileged_port_start=0 && exec setpriv --inh-caps=-all --ambient-caps=-all --bounding-set=-all "$@"', 'audit-local', '/tmp/cumo-audit-final/debug/deps/cumo-e99de4e5942f45cf', 'chromium::capture_tests::', '--test-threads=1', '--nocapture']
+
+running 2 tests
+test chromium::capture_tests::screenshot_egress_is_blocked_across_protocols_and_child_targets ... ok
+test chromium::capture_tests::screenshot_shared_browser_retains_cookie_between_distinct_origins ... shared_browser=true distinct_origin_ports=true workspace_a_cookie_received_by_b=false
+ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 3202 filtered out; finished in 6.20s
+
+
+exit=0

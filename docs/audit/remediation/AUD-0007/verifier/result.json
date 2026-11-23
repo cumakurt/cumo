@@ -1,0 +1,16 @@
+{
+  "finding": "AUD-0007",
+  "verdict": "INCONCLUSIVE",
+  "bounded_reproduction_fix_variants": "PASS",
+  "same_session_separate_agent": true,
+  "external_full_audit": false,
+  "fixer_record_read": false,
+  "original_security_tests_failed": 6,
+  "fixed_security_tests_passed": 6,
+  "independently_authored_live_context_method_cases": 8,
+  "static_literal_curl_constructors": 9,
+  "original_recheck_failed_after_green": true,
+  "V6_complete": false,
+  "V7_complete_control_reaudit": false,
+  "product_files_changed": 0
+}

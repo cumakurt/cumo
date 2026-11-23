@@ -1,0 +1,14 @@
+=== AUD-0004 follow-up: RED ===
+Before the fragment/separator fix:
+  panicked: "user	bob
+password	hunter2" -> password	 hunter2 (value survived)
+  Also undisclosed at that time: pwd=, passcode=, pin=, otp=, session_id=, credentials=, api-key=, şifre=
+
+=== GREEN ===
+test web_scanner::sensitive_evidence::tests::abbreviated_and_localised_credential_keys_are_redacted ... ok
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 3215 filtered out; finished in 0.00s
+
+=== related groups ===
+test result: ok. 14 passed; 0 failed; 0 ignored; 0 measured; 3202 filtered out; finished in 0.01s
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 3210 filtered out; finished in 0.99s
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 3210 filtered out; finished in 0.00s

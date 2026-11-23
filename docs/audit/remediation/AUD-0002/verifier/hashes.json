@@ -1,0 +1,5 @@
+{
+  "docs/audit/artifacts/session-20261112/src__chromium.rs.before": "c881c8386a894f554d1b2de0d51542c8b4f5525d5277e9c893fa3a5c52f28645",
+  "src/chromium.rs": "90da2785b6f433c88fb9af5ce64eb69f2679009afd9f9ad38ef4c5a31c7485ba",
+  "docs/audit/remediation/AUD-0002/verifier/independent.rs": "89e37baf1a99db811413f4f4f2114a7d9ac0972747d6795ed51c39f92c467812"
+}

@@ -1,0 +1,9 @@
+{
+  "measured": false,
+  "tpr_delta": null,
+  "fpr_delta": null,
+  "confirmed_precision_delta": null,
+  "evidence_completeness_delta": null,
+  "reason": "No complete pinned detector baseline/final benchmark, a11y or final closure evidence. Do not interpret null as zero.",
+  "provisional_fixture_ref": "benchmarks/preliminary-20261112.json"
+}

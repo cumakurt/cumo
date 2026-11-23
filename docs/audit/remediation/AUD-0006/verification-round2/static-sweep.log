@@ -1,0 +1,10 @@
+['rg', '-n', 'launch_mode\\(false\\)|Fetch.continueRequest|pub fn allows|comparison_path|capture_resource|tcp_connect\\(address', 'src/chromium.rs', 'src/chromium/capture_network.rs', 'src/native_http.rs', 'src/web_scanner/policy.rs']
+src/web_scanner/policy.rs:37:pub fn allows(config: &Config, path: &str) -> bool {
+src/web_scanner/policy.rs:51:    comparison_path(path).is_some_and(|canonical| admitted(&canonical))
+src/web_scanner/policy.rs:54:fn comparison_path(path: &str) -> Option<String> {
+src/chromium.rs:538:                        "Fetch.continueRequest",
+src/chromium/capture_network.rs:56:        let response = crate::native_http::capture_resource(
+src/native_http.rs:513:    let socket = crate::net_policy::tcp_connect(address, budget.connect_timeout, interface)?;
+src/native_http.rs:1188:pub(crate) fn capture_resource(
+
+Exit 0

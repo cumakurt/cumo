@@ -1,0 +1,3 @@
+['rustc', '--edition=2024', 'docs/audit/remediation/AUD-0004/verifier/variants.rs', '--crate-name', 'cumo_phase1', '-L', 'dependency=/tmp/cumo-phase0-target/debug/deps', '--extern', 'serde=/tmp/cumo-phase0-target/debug/deps/libserde-5ff37437ede2148f.rlib', '--extern', 'serde_json=/tmp/cumo-phase0-target/debug/deps/libserde_json-617ca412214fb987.rlib', '-l', 'ssl', '-l', 'crypto', '-o', '/tmp/cumo-wire-verifier']
+
+exit_code=0

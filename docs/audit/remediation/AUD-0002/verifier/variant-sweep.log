@@ -1,0 +1,27 @@
+['rg', '-n', 'Browser::launch|\\.capture\\(|createBrowserContext|browserContextId|static CAPTURE_QUEUE', 'src', '--glob', '*.rs']
+src/chromium/egress.rs:195:            let error = crate::chromium::Browser::launch_discovery()
+src/chromium/capture_tests.rs:79:    let mut browser = Browser::launch().unwrap();
+src/chromium/capture_tests.rs:86:            .capture(&target_a.url(), &output, None, None)
+src/chromium/capture_tests.rs:93:            .capture(&target_b.url(), &output, None, None)
+src/chromium/discovery.rs:286:        let browser = match Browser::launch_discovery() {
+src/chromium/discovery.rs:943:            "Target.createBrowserContext",
+src/chromium/discovery.rs:945:        )?["browserContextId"]
+src/chromium/discovery.rs:952:            json!({"behavior":"deny","browserContextId":self.context}),
+src/chromium/discovery.rs:957:            json!({"permissions":[],"browserContextId":self.context}),
+src/chromium/discovery.rs:973:            json!({"url":"about:blank","browserContextId":self.context}),
+src/chromium.rs:46:    match Browser::launch() {
+src/chromium.rs:230:        let context = self.call(None, "Target.createBrowserContext", json!({}))?;
+src/chromium.rs:232:            .get("browserContextId")
+src/chromium.rs:250:            json!({"browserContextId": context_id}),
+src/chromium.rs:391:            params["browserContextId"] = json!(context);
+src/chromium.rs:796:        let mut browser = Browser::launch().expect("chromium");
+src/chromium.rs:798:        let (title, error) = browser.capture(&url, &output, None, None).unwrap();
+src/chromium.rs:810:        let mut browser = Browser::launch().expect("chromium");
+src/chromium.rs:816:            .capture(
+src/web.rs:1652:static CAPTURE_QUEUE: Mutex<Option<Result<BrowserWorker, String>>> = Mutex::new(None);
+src/web.rs:1656:        crate::chromium::Browser::launch()
+src/web.rs:1678:                .capture(&job.url, Path::new(&job.output), username, password)?;
+src/web.rs:1869:                Ok(browser) => browser.capture(
+src/web.rs:1999:                Ok(browser) => browser.capture(
+
+exit_code=0

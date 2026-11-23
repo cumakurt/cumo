@@ -1,0 +1,10 @@
+=== AUD-0021 RED: real release binary, oversized-but-valid workspace ===
+Cumo: Invalid browser client-observation envelope   (exit 1)
+
+=== AUD-0021 GREEN: after the load-time bound ===
+Cumo is ready: http://127.0.0.1:8402
+Data directory: /tmp/e2e/rustws
+startup_http=200
+postmessage rows: 32  status: limited
+limitation: Retained client observations were bounded on load: dropped 8 postMessage row(s) and 0 storage row(s) beyond the 32/32 limits. This run's client-side evidence is incomplete; run a new authorized scan to recollect it.
+activity events naming postMessage: 1

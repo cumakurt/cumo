@@ -1,0 +1,7 @@
+=== AUD-0008 regression: new_scan_focus_browser (3 activation/viewport cases) ===
+[{"width":1440,"activation":"keyboard","open":true,"visibleInput":true,"inside":true,"activeTag":"INPUT","activeId":"scan-name"},{"width":1440,"activation":"mouse","open":true,"visibleInput":true,"inside":true,"activeTag":"INPUT","activeId":"scan-name"},{"width":390,"activation":"keyboard","open":true,"visibleInput":true,"inside":true,"activeTag":"INPUT","activeId":"scan-name"}]
+exit=0
+
+=== AUD-0009 regressions ===
+native_target_planner_browser          exit=0
+native_inventory_options_browser       exit=0

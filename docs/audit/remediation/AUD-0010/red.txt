@@ -1,0 +1,30 @@
+$ ['unshare', '--user', '--map-current-user', '--keep-caps', '--net', 'sh', '-c', 'ip link set lo up && sysctl -q -w net.ipv4.ip_unprivileged_port_start=0 && exec setpriv --inh-caps=-all --ambient-caps=-all --bounding-set=-all "$@"', 'audit-local', '/tmp/cumo-provider-original/original-tests', 'report::tests::provider_', '--test-threads=1', '--nocapture']
+
+running 3 tests
+test report::tests::provider_export_preserves_schema_and_decodes_without_credentials ... 
+thread 'report::tests::provider_export_preserves_schema_and_decodes_without_credentials' (240508) panicked at /tmp/cumo-provider-original/src/report.rs:2262:9:
+assertion `left == right` failed: preserve the existing field as an empty credential
+  left: String("CANARYCANARYCANARYCANARY")
+ right: ""
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+FAILED
+test report::tests::provider_key_is_omitted_from_html_configuration ... 
+thread 'report::tests::provider_key_is_omitted_from_html_configuration' (240509) panicked at /tmp/cumo-provider-original/src/report.rs:2227:9:
+provider API key leaked into operator-facing HTML
+FAILED
+test report::tests::provider_key_is_omitted_from_json_export ... 
+thread 'report::tests::provider_key_is_omitted_from_json_export' (240510) panicked at /tmp/cumo-provider-original/src/report.rs:2251:9:
+provider API key leaked into versioned JSON export
+FAILED
+
+failures:
+
+failures:
+    report::tests::provider_export_preserves_schema_and_decodes_without_credentials
+    report::tests::provider_key_is_omitted_from_html_configuration
+    report::tests::provider_key_is_omitted_from_json_export
+
+test result: FAILED. 0 passed; 3 failed; 0 ignored; 0 measured; 3210 filtered out; finished in 0.12s
+
+
+AUDIT_RESULT {"name": "provider-original-replay", "command": ["unshare", "--user", "--map-current-user", "--keep-caps", "--net", "sh", "-c", "ip link set lo up && sysctl -q -w net.ipv4.ip_unprivileged_port_start=0 && exec setpriv --inh-caps=-all --ambient-caps=-all --bounding-set=-all \"$@\"", "audit-local", "/tmp/cumo-provider-original/original-tests", "report::tests::provider_", "--test-threads=1", "--nocapture"], "exit_code": 101, "seconds": 0.167, "timeout": false, "log": "provider-original-replay.log"}

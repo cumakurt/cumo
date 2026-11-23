@@ -1,0 +1,13 @@
+$ ['unshare', '--user', '--map-current-user', '--keep-caps', '--net', 'sh', '-c', 'ip link set lo up && sysctl -q -w net.ipv4.ip_unprivileged_port_start=0 && exec setpriv --inh-caps=-all --ambient-caps=-all --bounding-set=-all "$@"', 'audit-local', 'node', 'tests/new_scan_focus_browser.cjs']
+[{"width":1440,"activation":"keyboard","open":true,"visibleInput":true,"inside":false,"activeTag":"BODY","activeId":""},{"width":1440,"activation":"mouse","open":true,"visibleInput":true,"inside":false,"activeTag":"BODY","activeId":""},{"width":390,"activation":"keyboard","open":true,"visibleInput":true,"inside":false,"activeTag":"BODY","activeId":""}]
+AssertionError [ERR_ASSERTION]: opening scan dialog must place focus inside the visible dialog
+    at /depo/cuma/projelerim/cumo/tests/new_scan_focus_browser.cjs:28:1 {
+  generatedMessage: false,
+  code: 'ERR_ASSERTION',
+  actual: false,
+  expected: true,
+  operator: '==',
+  diff: 'simple'
+}
+
+AUDIT_RESULT {"name": "scan-focus-red-executed", "command": ["unshare", "--user", "--map-current-user", "--keep-caps", "--net", "sh", "-c", "ip link set lo up && sysctl -q -w net.ipv4.ip_unprivileged_port_start=0 && exec setpriv --inh-caps=-all --ambient-caps=-all --bounding-set=-all \"$@\"", "audit-local", "node", "tests/new_scan_focus_browser.cjs"], "exit_code": 1, "seconds": 2.271, "timeout": false, "log": "scan-focus-red-executed.log"}

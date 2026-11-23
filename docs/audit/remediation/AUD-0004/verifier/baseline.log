@@ -1,0 +1,15 @@
+case=json_mixed_case request_leak=true response_leak=true generic_header_leak=true ordinary_evidence=true hashes_match=true validates=true
+case=form_multiple request_leak=true response_leak=true generic_header_leak=true ordinary_evidence=true hashes_match=true validates=true
+case=plaintext_arrow request_leak=true response_leak=true generic_header_leak=true ordinary_evidence=true hashes_match=true validates=true
+case=json_quoted_comma request_leak=true response_leak=true generic_header_leak=true ordinary_evidence=true hashes_match=true validates=true
+case=json_escaped_quote request_leak=true response_leak=true generic_header_leak=true ordinary_evidence=true hashes_match=true validates=true
+case=json_escaped_key request_leak=true response_leak=true generic_header_leak=true ordinary_evidence=true hashes_match=true validates=true
+case=form_encoded_key request_leak=true response_leak=true generic_header_leak=true ordinary_evidence=true hashes_match=true validates=true
+
+thread 'main' (87) panicked at docs/audit/remediation/AUD-0004/verifier/baseline-variants.rs:36:2:
+assertion `left == right` failed: credential assignments persist in wire evidence
+  left: 7
+ right: 0
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+exit_code=101

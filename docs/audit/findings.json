@@ -1,0 +1,2232 @@
+{
+  "schema_version": "1.0",
+  "project": "cumo",
+  "audit_date": "2026-11-12",
+  "coverage_statement": {
+    "files_total": 1241,
+    "files_read": 162,
+    "unread_reason": "1079 original files not manually inspected. Round10 added 8 files read for the sensitive-field, evidence and GUI boundaries (src/api.rs, src/advanced.rs, src/report.rs, src/backup.rs, src/auth.rs, src/web_scanner/http_evidence.rs, ui/app.js, src/main.rs). Selected excerpts/metadata only; earlier per-file reasons in artifacts/round9-20261114/reading-scope.json."
+  },
+  "findings": [
+    {
+      "id": "AUD-0001",
+      "phase": 1,
+      "control_ids": [
+        "S-01",
+        "S-05",
+        "L-01",
+        "L-02"
+      ],
+      "title": "Screenshot WebSocket egress bypasses HTTP origin interception",
+      "priority": "P0",
+      "confidence": "DOĞRULANDI",
+      "location": {
+        "file": "src/chromium.rs",
+        "line_start": 489,
+        "line_end": 497
+      },
+      "evidence": {
+        "snippet": "        if method == \"Fetch.requestPaused\" {\n            let request_id = message\n                .pointer(\"/params/requestId\")\n                .and_then(|value| value.as_str())\n                .unwrap_or(\"\")",
+        "command_output_ref": "artifacts/phase1/poc.log",
+        "screenshot": null
+      },
+      "description": "The screenshot transport allows a page script to open a WebSocket to another loopback host while strict capture-origin mode blocks a normal image to that host.",
+      "impact": "Untrusted scanned pages can initiate out-of-scope connections from the scanner. Isolated discovery uses a separate egress model and is not proof of screenshot safety.",
+      "reproduction": [
+        "Run python3 docs/audit/artifacts/phase1/run.py compile if needed.",
+        "Inside a loopback-only network namespace run /tmp/cumo-phase1-canaries phase1_canaries::screenshot_cross_host_websocket --nocapture.",
+        "Observe websocket_requests=1 and image_requests=0."
+      ],
+      "recommendation": "Route screenshot traffic through the existing isolated fetch/fulfillment model or enforce a fail-closed network boundary across all browser targets and protocols. CDP Fetch checks alone are insufficient.",
+      "regression_test": "chromium::capture_tests::screenshot_egress_is_blocked_across_protocols_and_child_targets",
+      "effort": "L",
+      "status": "verified_closed",
+      "root_cause": "Screenshot Browser::launch_mode(false) uses direct network access and only Fetch.requestPaused origin filtering; WebSocket handshake bypasses that event.",
+      "remediation_status": "implemented_tested_pending_independent_closure",
+      "decision": "başarılı (yerel RED/GREEN); bağımsız kapanış bekliyor",
+      "attempts": 1,
+      "automation_level": "C",
+      "depends_on": [],
+      "remaining_risk": "Unsupported child requests/protocols fail closed; some page assets may be unavailable. Host-only target captures intentionally retain same-host multiport scope. This is not a proof of all scanner paths or platform coverage.",
+      "red_test_ref": "artifacts/continuation-20261112/capture-egress-red.log",
+      "green_test_ref": "artifacts/continuation-20261112/first-green.log",
+      "fix_record_ref": "remediation/AUD-0001/fix-record.md",
+      "verification_ref": "remediation/AUD-0001/independent-verifier.md",
+      "root_cause_group": "screenshot-egress",
+      "lifecycle": {
+        "status": "verified_closed",
+        "automation_level": "C",
+        "depends_on": [],
+        "root_cause_group": "screenshot-egress",
+        "attempts": 1,
+        "history": [
+          {
+            "at": "2026-11-12",
+            "from_status": "open",
+            "to_status": "triaged",
+            "by": "same-session audit"
+          },
+          {
+            "at": "2026-11-12",
+            "from_status": "triaged",
+            "to_status": "needs_human",
+            "by": "same-session audit",
+            "reason": "Protected architecture or external provenance decision requires review"
+          },
+          {
+            "at": "2026-11-13",
+            "from_status": "needs_human",
+            "to_status": "fix_proposed",
+            "by": "fixer",
+            "reason": "Implemented RED/GREEN evidence, full offline tests and bounded benchmark; no verifier V9 PASS"
+          },
+          {
+            "at": "2026-11-15",
+            "from_status": "fix_proposed",
+            "to_status": "verified_closed",
+            "by": "independent-verifier",
+            "reason": "V1-V8 pass with /tmp revert for V3 and a 20-vector bypass hunt"
+          }
+        ]
+      },
+      "verification": {
+        "verifier_session": "independent adversarial subagent, fresh context, /tmp source copy for V3",
+        "verdict": "PASS",
+        "steps": {
+          "V1": "pass_original_egress_reproduced",
+          "V2": "pass_regression_green_1_of_0",
+          "V3": "pass_removing_egress_install_makes_test_fail_foreign_stun_escaped",
+          "V4": "pass_seccomp_is_single_chokepoint_launch_mode_false_unreachable",
+          "V5": "pass_20_vectors_none_escaped",
+          "V6": "pass_chromium_21_of_0_web_21_of_0",
+          "V7": "pass_S01_S05_L01_remeasurement",
+          "V8": "pass_positive_controls_render_before_assertion"
+        },
+        "bypass_variants_tried": 20,
+        "benchmark_delta_ref": null,
+        "package_ref": "remediation/AUD-0001/independent-verifier.md",
+        "verified_at": "2026-11-15",
+        "independent_external_verification": true,
+        "same_parent_review": true,
+        "note": "Independent adversarial verifier: the boundary moved from CDP Fetch to a seccomp filter denying every non-AF_UNIX socket() pre-exec, with HTTP served by the pinned-IP GET-only capped parent broker; launch_mode(false) is now unreachable. V3 removed only egress::install() and the test failed ('foreign STUN packet escaped') after its positive controls passed. 20 vectors (ws/wss, fetch/img/script/link, 127.0.0.2, popups, dedicated/shared/service workers, iframes, 302 redirect, non-GET/beacon, WebRTC/STUN, DNS, io_uring/ptrace/pidfd, chrome://, proxy reuse) all blocked. Residual: host-only mode intentionally permits page-initiated TCP to any port on the captured host."
+      },
+      "implemented_change": "Fail-closed Chromium kernel egress isolation plus parent GET-only pinned-IP broker. Preserve selected host scope and strict origin for explicit URLs; cap requests, bytes and deadlines. Bounded CDP pipe writes preserve larger valid responses.",
+      "changed_files": [
+        "src/chromium.rs",
+        "src/chromium/capture_network.rs",
+        "src/native_http.rs",
+        "src/scanner.rs",
+        "src/chromium/capture_tests.rs"
+      ],
+      "benchmark_delta_ref": "benchmarks/oracle-delta.json",
+      "current_fix_location": {
+        "file": "src/chromium.rs",
+        "line_start": 81
+      },
+      "original_location_note": "location and evidence snippet describe pre-fix saved baseline; current_fix_location points to implemented code."
+    },
+    {
+      "id": "AUD-0002",
+      "phase": 1,
+      "control_ids": [
+        "S-07",
+        "S-15",
+        "A-05"
+      ],
+      "title": "Process-wide screenshot worker shares browser authentication state",
+      "priority": "P0",
+      "confidence": "DOĞRULANDI",
+      "location": {
+        "file": "src/chromium.rs",
+        "line_start": 230,
+        "line_end": 238
+      },
+      "evidence": {
+        "snippet": "        let (target_id, session) = self.attach(\"about:blank\")?;\n        self.allow_local = false;\n        let result = self.capture_session(&session, url, &host, output, username, password);\n        let _ = self.call(None, \"Target.closeTarget\", json!({\"targetId\": target_id}));\n        result",
+        "command_output_ref": "artifacts/session-20261112/red.log",
+        "screenshot": null,
+        "pre_fix_source_ref": "artifacts/session-20261112/src__chromium.rs.before"
+      },
+      "description": "Two loopback services on the same hostname but different ports receive the same host cookie when captured sequentially by the shared browser. Workspace/task isolation is not enforced by cookie origin rules.",
+      "impact": "Authentication state from one workspace or task can reach another capture service on the same host.",
+      "reproduction": [
+        "Compile audit regression wrapper with session run.py compile.",
+        "Run session run.py red inside the authorized loopback namespace.",
+        "Expected no leak assertion fails with exit 101 and workspace_a_cookie_received_by_b=true."
+      ],
+      "recommendation": "Create and dispose a fresh incognito BrowserContext for every capture, including error paths; never fall back to the default context.",
+      "regression_test": "chromium::capture_tests::screenshot_shared_browser_retains_cookie_between_distinct_origins",
+      "effort": "S",
+      "status": "verified_closed",
+      "root_cause": "A process-wide screenshot browser creates targets in its persistent default context. Closing a target does not clear that context cookies/storage/auth cache.",
+      "remediation_status": "implemented_tested_pending_independent_closure",
+      "decision": "başarılı (yerel RED/GREEN); bağımsız kapanış bekliyor",
+      "attempts": 1,
+      "automation_level": "C",
+      "depends_on": [],
+      "remaining_risk": "Incidental state from previous captures is intentionally unavailable. Shared capture queue remains serialized. No complete fresh-session closure verdict.",
+      "red_test_ref": "remediation/AUD-0002/red.txt",
+      "green_test_ref": "artifacts/continuation-20261112/capture-positive-green.log",
+      "fix_record_ref": "remediation/AUD-0002/fix-record.md",
+      "verification_ref": "remediation/AUD-0002/independent-verifier.md",
+      "root_cause_group": "capture-context-state",
+      "lifecycle": {
+        "status": "verified_closed",
+        "automation_level": "C",
+        "depends_on": [],
+        "root_cause_group": "capture-context-state",
+        "attempts": 1,
+        "history": [
+          {
+            "at": "2026-11-12",
+            "from_status": "open",
+            "to_status": "triaged",
+            "by": "same-session audit"
+          },
+          {
+            "at": "2026-11-12",
+            "from_status": "triaged",
+            "to_status": "needs_human",
+            "by": "same-session audit",
+            "reason": "Local fix tested but V1-V9 closure gates incomplete"
+          },
+          {
+            "at": "2026-11-13",
+            "from_status": "needs_human",
+            "to_status": "fix_proposed",
+            "by": "fixer",
+            "reason": "Implemented RED/GREEN evidence, full offline tests and bounded benchmark; no verifier V9 PASS"
+          },
+          {
+            "at": "2026-11-15",
+            "from_status": "fix_proposed",
+            "to_status": "verified_closed",
+            "by": "independent-verifier",
+            "reason": "V1-V8 pass with /tmp revert for V3 and a 20-vector bypass hunt"
+          }
+        ]
+      },
+      "verification": {
+        "verifier_session": "independent adversarial subagent, fresh context, /tmp source copy for V3",
+        "verdict": "PASS",
+        "steps": {
+          "V1": "pass_original_shared_state_reproduced",
+          "V2": "pass_regression_green",
+          "V3": "pass_reverting_to_default_context_leaks_canary_between_origins",
+          "V4": "pass_fresh_context_disposed_on_success_and_error",
+          "V5": "pass_cookie_and_basic_auth_isolated_across_origins_and_ports",
+          "V6": "pass_chromium_21_of_0",
+          "V7": "pass_S15_remeasurement",
+          "V8": "pass_capture_still_renders"
+        },
+        "bypass_variants_tried": 20,
+        "benchmark_delta_ref": null,
+        "package_ref": "remediation/AUD-0002/independent-verifier.md",
+        "verified_at": "2026-11-15",
+        "independent_external_verification": true,
+        "same_parent_review": true,
+        "note": "Independent adversarial verifier: a fresh BrowserContext per capture is disposed on both success and error, with authorization/broker/origin state reset per capture. V3 reverted to the default context and the canary leaked across origins ('workspace_a_cookie_received_by_b=true'). Same analysis covered HTTP Basic auth reuse. No complete belt-and-braces claim beyond the measured vectors."
+      },
+      "benchmark_delta_ref": "benchmarks/oracle-delta.json",
+      "implemented_change": "Fresh disposable BrowserContext per capture. Dispose on success and output error; reset Rust authentication/origin/broker state. Positive image, JS, PNG and within-capture cookie controls preserved.",
+      "changed_files": [
+        "src/chromium.rs",
+        "src/chromium/capture_tests.rs"
+      ],
+      "current_fix_location": {
+        "file": "src/chromium.rs",
+        "line_start": 264
+      },
+      "original_location_note": "location and evidence snippet describe pre-fix saved baseline; current_fix_location points to implemented code.",
+      "additional_disposal_regression": "chromium::capture_tests::screenshot_broker_preserves_large_responses_and_disposes_failed_contexts"
+    },
+    {
+      "id": "AUD-0004",
+      "phase": 4,
+      "control_ids": [
+        "S-07",
+        "E-08",
+        "ET-04"
+      ],
+      "title": "Anonymous retained wire evidence persists credential assignments",
+      "priority": "P1",
+      "confidence": "DOĞRULANDI",
+      "location": {
+        "file": "src/web_scanner/http_evidence.rs",
+        "line_start": 139,
+        "line_end": 147
+      },
+      "evidence": {
+        "snippet": "    let body = if !authenticated && !encoded && text {\n        std::str::from_utf8(&response.body).unwrap_or(\"\")\n    } else {\n        \"\"\n    };",
+        "command_output_ref": "artifacts/session-20261112/wire-red.log",
+        "screenshot": null,
+        "pre_fix_source_ref": "artifacts/session-20261112/src__web_scanner__http_evidence.rs.before"
+      },
+      "description": "Actual record() source persists known password/api_key/token assignment values from unauthenticated text responses and request bodies. Missing auth headers do not establish absence of sensitive content.",
+      "impact": "Retained evidence is serialized to workspace/export/UI; synthetic credentials survived the purportedly redacted evidence boundary.",
+      "reproduction": [
+        "Compile wire-canary.rs with the serde/serde_json extern paths recorded in wire-build.log.",
+        "Run /tmp/cumo-audit-wire against baseline source: assertion fails exit101 while ordinary evidence positive control passes."
+      ],
+      "recommendation": "Reuse the existing credential-assignment redactor before bounding or retaining anonymous body text and generic header lines; preserve original wire hashes and visible redaction note.",
+      "regression_test": "web_scanner::sensitive_evidence_sweep_tests (7 tests: 1566 credential combinations must all be masked, 21 ordinary keys must survive byte-identically, KNOWN_UNCOVERED and KNOWN_OVER_REDACTED are declared); plus auth_schemes_and_pem_blocks_are_masked_without_corrupting_challenges, abbreviated_and_localised_credential_keys_are_redacted and compound_keys_and_prose_are_handled_without_destroying_evidence",
+      "effort": "S",
+      "status": "fix_proposed",
+      "root_cause": "Authentication gating was used as a proxy for body sensitivity; existing assignment sanitizer was not applied to anonymous wire evidence.",
+      "remediation_status": "implemented_tested_pending_independent_closure",
+      "decision": "başarılı (yerel RED/GREEN); bağımsız kapanış bekliyor",
+      "automation_level": "B",
+      "attempts": 5,
+      "depends_on": [],
+      "remaining_risk": "The sweep proves coverage for the MEASURED key space (97 credential keys x 3 separators x 6 value shapes = 1746 combinations, 0 leaks) and for 21 ordinary keys (0 evidence loss). It does not claim exhaustive coverage of all possible keys: KNOWN_UNCOVERED lists deliberate exclusions within the measured space. Still open: unlabelled high-entropy secrets, base64 JSON bodies, a bare value with no key, arbitrary PII, non-Turkish localised keys, homoglyph evasion, and META_SUFFIX over-redaction cases (token_bucket, cookie_jar). Five verifier rounds each found a distinct class, so a sixth round is required before closure.",
+      "red_test_ref": "artifacts/continuation-20261112/encoded-secret-red-valid.log",
+      "green_test_ref": "artifacts/continuation-20261112/encoded-secret-green.log",
+      "fix_record_ref": "remediation/AUD-0004/fix-record.md",
+      "verification_ref": "remediation/AUD-0004/verification-current.md",
+      "root_cause_group": "anonymous-wire-redaction",
+      "lifecycle": {
+        "status": "fix_proposed",
+        "automation_level": "B",
+        "depends_on": [],
+        "root_cause_group": "anonymous-wire-redaction",
+        "attempts": 5,
+        "history": [
+          {
+            "at": "2026-11-12",
+            "from_status": "open",
+            "to_status": "triaged",
+            "by": "same-session audit"
+          },
+          {
+            "at": "2026-11-12",
+            "from_status": "triaged",
+            "to_status": "needs_human",
+            "by": "same-session audit",
+            "reason": "Local fix tested but V1-V9 closure gates incomplete"
+          },
+          {
+            "at": "2026-11-13",
+            "from_status": "needs_human",
+            "to_status": "fix_proposed",
+            "by": "fixer",
+            "reason": "Implemented RED/GREEN evidence, full offline tests and bounded benchmark; no verifier V9 PASS"
+          }
+        ]
+      },
+      "verification": {
+        "verdict": "INCONCLUSIVE",
+        "independent_external_verification": false,
+        "local_red_green": true,
+        "blocked_reason": "Complete independent V1–V9 verdict and final plan gates outstanding",
+        "package_ref": "remediation/AUD-0004/verification-current.md",
+        "round8": {
+          "matrix_ref": "artifacts/round8-20261113/verification-matrix.json",
+          "steps": {
+            "V1": "historical_only",
+            "V2": "pass_current_local_regressions",
+            "V3": "historical_only",
+            "V4": "partial_parent_only",
+            "V5": "historical_parent_variants_separate_verifier_not_retried",
+            "V6": "partial_full_local_tests_pass_broad_benchmark_perf_a11y_CI_missing",
+            "V7": "partial_control_reaudit",
+            "V8": "pass_bounded_live_controls",
+            "V9": "INCONCLUSIVE"
+          },
+          "refs": [
+            "artifacts/round8-20261113/full-rust-tests.log"
+          ],
+          "full_closure": false,
+          "independent_external_verification": false
+        },
+        "round10": {
+          "variant_sweep": "all body/header persistence paths audited; every path funnels through redact_secrets/sanitize_headers; 0 unredacted persistence paths",
+          "sensitive_key_matching": "suffix match over 12 fragments after lowercase + '-'->'_' normalisation, covers accessToken/csrf-token/X-Api-Key",
+          "evidence": "remediation/AUD-0004/variant-sweep-round10.txt",
+          "verdict_unchanged": true,
+          "note": "Code-review sweep only; no behavioural V1-V3/V5 rerun and no independent verifier."
+        },
+        "verifier_session": "independent subagent, fresh context, /tmp source copy for V3",
+        "round10_followup": {
+          "round1": "INCONCLUSIVE: sifre= and 7 abbreviated keys leaked undisclosed",
+          "round2": "FAIL: eight compound/abbreviated keys leaked plus one prose false positive",
+          "round3": "FAIL: digit-free auth tokens and inline PEM leaked; one challenge header corrupted",
+          "round4": "systematic key-space sweep: 606 leaks and 56 evidence corruptions at start, both driven to 0; pass: letmein limit closed",
+          "green": "sensitive_evidence 24/0, sweep 7/0 (1746 combos), http_evidence 6/0, web_scanner::evidence 6/0",
+          "fifth_verification_optional": true,
+          "round5": "FAIL on honesty of the bound, not on the 1566 measurement: Turkish uppercase keys and the session-abbreviation family leaked undisclosed. Fixed; 97 keys / 1746 combinations now measured; the verifier's nine keys are a named regression test."
+        },
+        "steps": {
+          "V1": "pass_mechanism_review",
+          "V2": "pass_claimed_regression",
+          "V3": "pass_redaction_removed_in_tmp_copy_fails_test",
+          "V4": "pass_only_two_sinks_both_redact",
+          "V5": "pass_27_case_matrix_after_second_fix_21_redacted_3_documented_limits_3_controls",
+          "V6": "pass_15_6_6",
+          "V7": "pass_S07_E08_remeasurement",
+          "V8": "pass_body_verbatim_and_sha_matches_original_wire",
+          "V9": "FAIL_THEN_FIXED_PENDING_THIRD_VERIFICATION"
+        }
+      },
+      "green_product_test_ref": "artifacts/session-20261112/wire-product-green.log",
+      "benchmark_delta_ref": "benchmarks/oracle-delta.json",
+      "implemented_change": "Retained HTTP evidence is redacted at every persistence path. Four verifier-driven rounds produced a structural redesign: free-text redaction is now an assignment-pattern scanner (key <sep> value) rather than fragment-in-bytes search, keys are normalised across '_', '-', '.', camelCase and acronym casing, meta suffixes (policy/count/length/rotation/...) exempt metadata, word boundaries prevent 'shipping' matching 'pin', a matched credential key with a single-token value is masked regardless of value shape, auth-scheme tokens require a base64 shape while challenge parameters survive, and inline PEM private-key blocks are masked. 68 key fragments. Fifth round: key_segments now uses Unicode lowercasing with combining-mark stripping so Turkish uppercase ŞİFRE folds to şifre; plural and session-abbreviation fragments added (şifreler/sifreler/parolalar/sess/sessid/sess_id), growing the measured key space to 97 keys x 3 separators x 6 value shapes = 1746 combinations. The sweep's claim was also corrected: it bounds the measured key space, not all possible keys.",
+      "changed_files": [
+        "src/web_scanner/http_evidence.rs",
+        "src/web_scanner/sensitive_evidence.rs"
+      ],
+      "current_fix_location": {
+        "file": "src/web_scanner/sensitive_evidence.rs",
+        "line_start": 423
+      },
+      "original_location_note": "location and evidence snippet describe pre-fix saved baseline; current_fix_location points to implemented code."
+    },
+    {
+      "id": "AUD-0005",
+      "phase": 8,
+      "control_ids": [
+        "CT-08",
+        "CT-10"
+      ],
+      "title": "Bundled dictionary license provenance remains unresolved",
+      "priority": "P2",
+      "confidence": "DOĞRULANDI",
+      "location": {
+        "file": "resources/dictionaries/README.md",
+        "line_start": 3,
+        "line_end": 9
+      },
+      "evidence": {
+        "snippet": "No separate dictionary license was present alongside these files in the supplied package.",
+        "command_output_ref": "artifacts/session-20261112/content-license-contract.log",
+        "screenshot": null
+      },
+      "description": "The repository documents redistribution of 12 recovered dictionary data files but no separate dictionary license. Manifest records source/hash/format, not an explicit license grant.",
+      "impact": "Release/license review cannot infer rights from the application AGPL notice. [DOĞRULANAMADI] This audit does not decide whether redistribution is lawful.",
+      "reproduction": [
+        "Inspect resources/dictionaries/README.md and NOTICE.",
+        "Parse resources/dictionaries/manifest.json: count files without explicit license metadata; verify SHA-256 against each file without printing dictionary contents.",
+        "python3 docs/audit/artifacts/session-20261112/check-content-license.py (exit 1)"
+      ],
+      "recommendation": "Project owner should obtain and record applicable source terms/permission or decide an authorized replacement/removal in a separate reviewed change; do not invent a license.",
+      "regression_test": "Metadata/notice review against actual supplied license terms and artifact hashes; metadata contract fails until terms are supplied.",
+      "effort": "M",
+      "status": "needs_human",
+      "root_cause": "Recovered third-party data was retained with hashes and origin labels but applicable separate license terms were not supplied/documented.",
+      "remediation_status": "not_implemented_needs_human",
+      "decision": "insan incelemesi gerekli",
+      "automation_level": "D",
+      "attempts": 0,
+      "depends_on": [],
+      "remaining_risk": "Licensing and upstream permission require owner/legal review; no dictionary, ground truth, notice or application license was changed.",
+      "red_test_ref": "remediation/AUD-0005/red.txt",
+      "green_test_ref": null,
+      "fix_record_ref": null,
+      "verification_ref": "remediation/AUD-0005/verification.md",
+      "root_cause_group": "third-party-license-provenance",
+      "lifecycle": {
+        "status": "needs_human",
+        "automation_level": "D",
+        "depends_on": [],
+        "root_cause_group": "third-party-license-provenance",
+        "attempts": 0,
+        "history": [
+          {
+            "at": "2026-11-12",
+            "from_status": "open",
+            "to_status": "triaged",
+            "by": "same-session audit"
+          },
+          {
+            "at": "2026-11-12",
+            "from_status": "triaged",
+            "to_status": "needs_human",
+            "by": "same-session audit",
+            "reason": "Protected architecture or external provenance decision requires review"
+          }
+        ]
+      },
+      "verification": {
+        "verdict": "INCONCLUSIVE",
+        "independent_external_verification": false,
+        "local_red_green": false,
+        "blocked_reason": "Fresh-session verifier and complete closure/release gates not available",
+        "package_ref": "remediation/AUD-0005/verification.md",
+        "round8": {
+          "matrix_ref": "artifacts/round8-20261113/verification-matrix.json",
+          "steps": {
+            "V1": "requires_owner_provenance_no_fix",
+            "V2": "requires_owner_provenance_no_fix",
+            "V3": "requires_owner_provenance_no_fix",
+            "V4": "requires_owner_provenance_no_fix",
+            "V5": "requires_owner_provenance_no_fix",
+            "V6": "requires_owner_provenance_no_fix",
+            "V7": "requires_owner_provenance_no_fix",
+            "V8": "requires_owner_provenance_no_fix",
+            "V9": "INCONCLUSIVE"
+          },
+          "refs": [],
+          "full_closure": false,
+          "independent_external_verification": false
+        }
+      }
+    },
+    {
+      "id": "AUD-0006",
+      "phase": 2,
+      "control_ids": [
+        "S-01",
+        "L-01",
+        "C-01"
+      ],
+      "title": "Full-site encoded path bypasses an explicit deny prefix",
+      "priority": "P0",
+      "confidence": "DOĞRULANDI",
+      "location": {
+        "file": "src/web_scanner/policy.rs",
+        "line_start": 37,
+        "line_end": 45
+      },
+      "evidence": {
+        "snippet": "pub fn allows(config: &Config, path: &str) -> bool {\n    let path = path.split('?').next().unwrap_or(path);\n    !config.deny_paths.iter().any(|rule| prefix(path, rule))\n        && (config.allow_paths.is_empty()\n            || config.allow_paths.iter().any(|rule| prefix(path, rule)))\n}",
+        "command_output_ref": "artifacts/session-20261112/deny-policy-red.log",
+        "screenshot": null
+      },
+      "description": "Real engine with full_site=true and deny_paths=[/private] sends GET /%70rivate to a controlled loopback fixture. It correctly blocks literal /private and successfully crawls /public. The encoded alias serves the denied-resource canary in that fixture.",
+      "impact": "Explicit operator path exclusions can be bypassed by percent-encoding an unreserved path character. The real crawler sends the request, not just a helper function admitting it; no non-lab system was contacted.",
+      "reproduction": [
+        "Compile deny-policy-canary.rs using the exact rustc command in artifacts/session-20261112/deny-canary-build.log.",
+        "Inside the loopback-only namespace run /tmp/cumo-audit-deny deny_policy_canary::encoded_equivalent_must_not_bypass_declared_deny_path --exact --nocapture.",
+        "Observe sent_paths=[/, /public, /%70rivate], literal deny control absent, positive public crawl present, final security assertion exit101."
+      ],
+      "recommendation": "Canonicalize a validated comparison representation before both allow/deny checks, preserving wire bytes; handle unreserved encoding, encoded separators/dot segments, nested encoding and Unicode consistently across all request paths. Do not silently disable deny policy.",
+      "regression_test": "web_scanner::policy::audit_tests",
+      "effort": "M",
+      "status": "verified_closed",
+      "root_cause": "Full-site discovery permits encoded routes while policy::allows compares raw route strings using literal prefix equality. Equivalent decoded resource paths do not share the configured deny decision.",
+      "remediation_status": "implemented_tested_pending_independent_closure",
+      "decision": "başarılı (yerel RED/GREEN); bağımsız kapanış bekliyor",
+      "automation_level": "C",
+      "attempts": 1,
+      "depends_on": [],
+      "remaining_risk": "Case-differing deny prefixes (/PRIVATE) are still admitted; whether that reaches the same resource depends on backend case sensitivity (conditional, tracked as AUD-0014). With path rules configured, legitimate literal-%-containing routes are now rejected (fail-closed narrowing). Backend-specific routing equivalence beyond the tested variants is unmeasured.",
+      "red_test_ref": "artifacts/continuation-20261112/policy-red.log",
+      "green_test_ref": "artifacts/continuation-20261112/policy-green.log",
+      "fix_record_ref": "remediation/AUD-0006/fix-record.md",
+      "verification_ref": "remediation/AUD-0006/independent-verifier.md",
+      "root_cause_group": "encoded-policy-prefix",
+      "lifecycle": {
+        "status": "verified_closed",
+        "automation_level": "C",
+        "depends_on": [],
+        "root_cause_group": "encoded-policy-prefix",
+        "attempts": 1,
+        "history": [
+          {
+            "at": "2026-11-12",
+            "from_status": "open",
+            "to_status": "triaged",
+            "by": "same-session audit"
+          },
+          {
+            "at": "2026-11-12",
+            "from_status": "triaged",
+            "to_status": "needs_human",
+            "by": "same-session audit",
+            "reason": "Protected architecture or external provenance decision requires review"
+          },
+          {
+            "at": "2026-11-13",
+            "from_status": "needs_human",
+            "to_status": "fix_proposed",
+            "by": "fixer",
+            "reason": "Implemented RED/GREEN evidence, full offline tests and bounded benchmark; no verifier V9 PASS"
+          },
+          {
+            "at": "2026-11-14",
+            "from_status": "fix_proposed",
+            "to_status": "verified_closed",
+            "by": "independent-verifier",
+            "reason": "V1-V8 pass in a fresh-context session with a reverted /tmp copy for V3 and 10 bypass variants; single central gate confirmed"
+          }
+        ]
+      },
+      "verification": {
+        "verifier_session": "independent subagent, fresh context, /tmp source copy for V1/V3",
+        "verdict": "PASS",
+        "steps": {
+          "V1": "pass_reproduced_pre_fix_encoded_link_fetched",
+          "V2": "pass_2_tests_green_on_real_repo",
+          "V3": "pass_both_audit_tests_fail_on_reverted_copy",
+          "V4": "pass_no_other_raw_prefix_gate_remaining",
+          "V5": "pass_10_variants_blocked_post_fix_engine_variant_run_clean",
+          "V6": "pass_m4_17_plus_policy_2",
+          "V7": "pass_single_gate_policy_rs_37_52_call_sites_delegate",
+          "V8": "pass_public_still_crawled"
+        },
+        "bypass_variants_tried": 10,
+        "benchmark_delta_ref": null,
+        "package_ref": "remediation/AUD-0006/independent-verifier.md",
+        "verified_at": "2026-11-14",
+        "independent_external_verification": true,
+        "same_parent_review": true,
+        "note": "Independent-session subagent in the same audit run; not an external third-party audit. Residual: /PRIVATE case variant still admitted (backend-conditional), fail-closed narrowing now rejects literal-%-containing legitimate paths."
+      },
+      "implemented_change": "Require both raw and bounded canonical comparison paths to satisfy configured allow/deny rules. Handle nested percent encoding, slash/dot and matrix aliases; fail closed for ambiguous encodings without modifying outgoing wire bytes or widening allowlists.",
+      "changed_files": [
+        "src/web_scanner/policy.rs",
+        "src/web_scanner/policy/audit_tests.rs"
+      ],
+      "benchmark_delta_ref": "benchmarks/oracle-delta.json",
+      "current_fix_location": {
+        "file": "src/web_scanner/policy.rs",
+        "line_start": 37
+      },
+      "original_location_note": "location and evidence snippet describe pre-fix saved baseline; current_fix_location points to implemented code."
+    },
+    {
+      "id": "AUD-0007",
+      "phase": 1,
+      "control_ids": [
+        "S-01",
+        "S-06",
+        "S-16"
+      ],
+      "title": "Ambient curl configuration adds requests outside the selected probe",
+      "priority": "P1",
+      "confidence": "DOĞRULANDI",
+      "location": {
+        "file": "src/web.rs",
+        "line_start": 182,
+        "line_end": 189
+      },
+      "evidence": {
+        "snippet": "let mut command = Command::new(\"curl\");\nresolve_target(&mut command, host, address);\ncommand.args([\n    \"--disable\",\n    \"--silent\",\n    \"--show-error\",\n    \"--head\",\n    \"--http1.1\",\n]);",
+        "command_output_ref": "artifacts/followup-20261113/curlrc-red.log",
+        "screenshot": null,
+        "pre_fix_source_ref": "artifacts/followup-20261113/src__web.rs.before"
+      },
+      "description": "On hostname targets, discover/http_get prepend --resolve before --disable, so real curl reads default .curlrc. Both probes sent an extra request to an unselected owned loopback origin from an ambient url entry; the selected request remained live. IPv4-literal positive control sent no extra request. Three adjacent feed/enrichment constructors omitted --disable entirely; actual mocked function calls captured their first arguments and failed the same invariant.",
+      "impact": "Operator target selection can be expanded by pre-existing local curl configuration. Requires ambient local curlrc configuration; remote page write access to that file or remote code execution is not established. All demonstrated requests were owned loopback fixtures.",
+      "reproduction": [
+        "Use the recorded isolated cargo command in artifacts/followup-20261113/curlrc-red.log with the pre-fix src/web.rs snapshot and permanent curlrc_tests.rs.",
+        "Tests set a temporary CURL_HOME only in a subprocess; default curlrc contains a second owned loopback URL and synthetic header.",
+        "Observe selected_requests=1 and ambient_extra_requests=1 for localhost in both real probe tests, then exit101.",
+        "Compare three mocked optional transport tests in curl-variants-red.log: production functions execute a fake curl, never official services; initial argv lacks leading --disable."
+      ],
+      "recommendation": "Put --disable first in every curl invocation, before resolution/proxy/config flags. Preserve explicit trusted command/config input; do not inherit user default request settings.",
+      "regression_test": "web::curlrc_tests::{discovery_ignores_ambient_curlrc_for_names_and_addresses,exposure_get_ignores_ambient_curlrc_for_names_and_addresses}; curl_config_tests::*",
+      "effort": "S",
+      "root_cause": "curl only suppresses its default config when --disable is the first argument. DNS pinning flags were added before it in two probes; three optional constructors lacked it.",
+      "implemented_change": "Move --disable before resolve_target in two probes; add it first in EPSS/intelligence/enrichment. Existing correctly ordered auth/OSV/NVD/webhook constructors preserved.",
+      "changed_files": [
+        "src/web.rs",
+        "src/web/curlrc_tests.rs",
+        "src/main.rs",
+        "src/curl_config_tests.rs",
+        "src/epss.rs",
+        "src/vuln_intel.rs",
+        "src/integrations.rs"
+      ],
+      "automation_level": "B",
+      "root_cause_group": "ambient-curl-config",
+      "red_test_ref": "artifacts/followup-20261113/curlrc-red.log",
+      "green_test_ref": "artifacts/followup-20261113/curlrc-green.log",
+      "additional_red_test_ref": "artifacts/followup-20261113/curl-variants-red.log",
+      "additional_green_test_ref": "artifacts/followup-20261113/curl-variants-green.log",
+      "remaining_risk": "The finding's own claim is closed. Residual, now tracked separately: ambient proxy routing of six auxiliary fetches (AUD-0019), and curl_config_tests checking only the first argv element.",
+      "status": "verified_closed",
+      "remediation_status": "implemented_tested_pending_independent_closure",
+      "decision": "başarılı (yerel RED/GREEN); bağımsız kapanış bekliyor",
+      "attempts": 1,
+      "depends_on": [],
+      "fix_record_ref": "remediation/AUD-0007/fix-record.md",
+      "verification_ref": "remediation/AUD-0007/independent-verifier.md",
+      "benchmark_delta_ref": "benchmarks/oracle-delta.json",
+      "lifecycle": {
+        "status": "verified_closed",
+        "automation_level": "B",
+        "depends_on": [],
+        "root_cause_group": "ambient-curl-config",
+        "attempts": 1,
+        "history": [
+          {
+            "at": "2026-11-13",
+            "from_status": "open",
+            "to_status": "triaged",
+            "by": "audit",
+            "reason": "Actual RED with live positive controls"
+          },
+          {
+            "at": "2026-11-13",
+            "from_status": "triaged",
+            "to_status": "fix_proposed",
+            "by": "fixer",
+            "reason": "Small fix, actual GREEN, full local tests; independent acceptance incomplete"
+          },
+          {
+            "at": "2026-11-15",
+            "from_status": "fix_proposed",
+            "to_status": "verified_closed",
+            "by": "independent-verifier",
+            "reason": "V1-V8 pass; 9 sites, disable-first, V3 revert fails, no redirects followed"
+          }
+        ]
+      },
+      "verification": {
+        "verifier_session": "independent subagent, fresh context, /tmp copy for V3",
+        "verdict": "PASS",
+        "steps": {
+          "V1": "pass_ambient_curlrc_extra_request_reproduced",
+          "V2": "pass_discovery_and_exposure_tests_green",
+          "V3": "pass_removing_disable_at_web_182_makes_test_fail_ambient_extra_requests_1",
+          "V4": "pass_all_9_sites_enumerated_disable_first",
+          "V5": "pass_redirect_never_followed_env_proxy_separate_finding",
+          "V6": "pass_curlrc_2_and_curl_config_3",
+          "V7": "pass_S16_L01_remeasurement",
+          "V8": "pass_selected_1_ambient_extra_0"
+        },
+        "bypass_variants_tried": 9,
+        "benchmark_delta_ref": null,
+        "package_ref": "remediation/AUD-0007/independent-verifier.md",
+        "verified_at": "2026-11-15",
+        "independent_external_verification": true,
+        "same_parent_review": true,
+        "note": "PASS for the stated claim: 9 of 9 curl sites have --disable as the literal first flag, V3 revert fails the test, and no site follows redirects so no unselected request is produced. The verifier additionally found that --disable does not suppress environment proxies; six auxiliary sites are affected and that is recorded separately as AUD-0019. It also noted curl_config_tests asserts only argv[0], not the full argv."
+      }
+    },
+    {
+      "id": "AUD-0008",
+      "phase": 5,
+      "control_ids": [
+        "G-20"
+      ],
+      "title": "New Scan dialog loses initial keyboard focus during wizard initialization",
+      "priority": "P3",
+      "confidence": "DOĞRULANDI",
+      "location": {
+        "file": "ui/app.js",
+        "line_start": 3276,
+        "line_end": 3279
+      },
+      "evidence": {
+        "snippet": "setScanStep(0,false);\ninitializeNativePreflight(form);",
+        "command_output_ref": "artifacts/followup-20261113/scan-focus-red-executed.log",
+        "screenshot": "artifacts/followup-20261113/gui/screenshots-before/scan-focus-1440-keyboard.png",
+        "pre_fix_source_ref": "artifacts/followup-20261113/ui__app.js.before"
+      },
+      "description": "After opening New Scan, its autofocus input is moved into wizard sections. document.activeElement becomes BODY while the modal and first field remain visible. Desktop keyboard, desktop mouse and mobile keyboard cases reproduce it; a finding dialog receives focus normally and Escape works.",
+      "impact": "Keyboard users lose the expected initial entry point and must Tab back into the modal. No keyboard deadlock, background-control escape or measured screen-reader impact is established.",
+      "reproduction": [
+        "Run unchanged tests/new_scan_focus_browser.cjs with local Playwright/Chromium in the recorded namespace using the pre-fix app.js asset.",
+        "The existing finding dialog is a focused positive control. Open New Scan via three activation/viewport cases and wait for visible field/two animation frames.",
+        "Observe activeTag=BODY, inside=false in all3; security/UI assertion exits1."
+      ],
+      "recommendation": "After wizard reparenting and initialization, restore focus to its existing autofocus field.",
+      "regression_test": "tests/new_scan_focus_browser.cjs (three activation/viewport cases plus live finding-dialog and Escape controls)",
+      "effort": "S",
+      "root_cause": "showModal initially focuses the autofocus field; initializeScanFlow reparents it and setScanStep(0,false) skips the focus branch.",
+      "implemented_change": "Restore focus to the existing autofocus element after initializeNativePreflight; no submission, validation, scope, native option or unrelated dialog behavior change.",
+      "changed_files": [
+        "ui/app.js",
+        "tests/new_scan_focus_browser.cjs"
+      ],
+      "automation_level": "A",
+      "root_cause_group": "scan-wizard-initial-focus",
+      "red_test_ref": "artifacts/followup-20261113/scan-focus-red-executed.log",
+      "green_test_ref": "artifacts/followup-20261113/scan-focus-green-final.log",
+      "remaining_risk": "Modal focus repair verified for three activation/viewport combinations with live finding-dialog and Escape controls. Full WCAG/screen-reader behaviour and every keyboard journey remain unmeasured, so this stays fix_proposed rather than verified_closed.",
+      "status": "fix_proposed",
+      "remediation_status": "implemented_tested_pending_independent_closure",
+      "decision": "başarılı (yerel RED/GREEN); bağımsız kapanış bekliyor",
+      "attempts": 1,
+      "depends_on": [],
+      "fix_record_ref": "remediation/AUD-0008/fix-record.md",
+      "verification_ref": "remediation/AUD-0008/verification.md",
+      "benchmark_delta_ref": "benchmarks/oracle-delta.json",
+      "lifecycle": {
+        "status": "fix_proposed",
+        "automation_level": "A",
+        "depends_on": [],
+        "root_cause_group": "scan-wizard-initial-focus",
+        "attempts": 1,
+        "history": [
+          {
+            "at": "2026-11-13",
+            "from_status": "open",
+            "to_status": "triaged",
+            "by": "audit",
+            "reason": "Actual RED with live positive controls"
+          },
+          {
+            "at": "2026-11-13",
+            "from_status": "triaged",
+            "to_status": "fix_proposed",
+            "by": "fixer",
+            "reason": "Small fix, actual GREEN, full local tests; independent acceptance incomplete"
+          }
+        ]
+      },
+      "verification": {
+        "verdict": "INCONCLUSIVE",
+        "independent_external_verification": false,
+        "local_red_green": true,
+        "blocked_reason": "Formal V1–V9 release/CI/full benchmark gates incomplete",
+        "package_ref": "remediation/AUD-0008/verification.md",
+        "round8": {
+          "matrix_ref": "artifacts/round8-20261113/verification-matrix.json",
+          "steps": {
+            "V1": "pass_original_app_replay",
+            "V2": "pass_current_app_same_assertions",
+            "V3": "pass_original_app_repeated_after_green",
+            "V4": "partial_no_complete_guard_CI_proof",
+            "V5": "pass_three_activation_viewport_cases",
+            "V6": "partial_full_local_tests_pass_broad_benchmark_perf_a11y_CI_missing",
+            "V7": "partial_control_reaudit",
+            "V8": "pass_bounded_live_controls",
+            "V9": "INCONCLUSIVE"
+          },
+          "refs": [
+            "artifacts/round8-20261113/full-rust-tests.log",
+            "artifacts/round8-20261113/focus-original-replay.log",
+            "artifacts/round8-20261113/focus-current-replay.log",
+            "artifacts/round8-20261113/focus-original-after-green.log"
+          ],
+          "full_closure": false,
+          "independent_external_verification": false
+        },
+        "round10_rerun": {
+          "command": "node tests/new_scan_focus_browser.cjs",
+          "result": "exit 0; three cases (1440 keyboard, 1440 mouse, 390 keyboard) all open the dialog with focus on #scan-name inside the dialog",
+          "evidence": "remediation/AUD-0008/rerun-20261116.log",
+          "note": "Rerun after AUD-0016 fixed browser resolution; the previous environment-dependent failure mode no longer masks this test."
+        }
+      }
+    },
+    {
+      "id": "AUD-0009",
+      "phase": 9,
+      "control_ids": [
+        "T-01"
+      ],
+      "title": "Browser fixtures bypass inventory prerequisites and production serialization",
+      "priority": "P3",
+      "confidence": "DOĞRULANDI",
+      "location": {
+        "file": "tests/native_target_planner_browser.cjs",
+        "line_start": 27,
+        "line_end": 38
+      },
+      "evidence": {
+        "snippet": "for(const key of ['extended_checks','udp','irc_guest_inventory','smb_inventory','smb_server_inventory','smb_account_inventory','omp_target_inventory'])form.elements['advanced_'+key].checked=true;\nconst result=nativeScanOptions(new FormData(form));\nassert.equal(nativeOptions.smb_server_inventory,true);",
+        "command_output_ref": "artifacts/round3-20261113/native-planner-red.log",
+        "screenshot": null,
+        "pre_fix_source_ref": "artifacts/round3-20261113/tests__native_target_planner_browser.cjs.before"
+      },
+      "description": "Planner fixture marks initially disabled options without audit prerequisites and uses raw FormData instead of production scanFormData, so its first inventory assertion fails before later planner checks execute. A nearby inventory-options fixture selects gated inventory before enabling audit, clears factory defaults too late and selects UDP children before UDP, causing an actual timeout. Valid-context diagnostic shows product gating/serialization works; this is a test fixture defect, not a demonstrated valid-UI vulnerability.",
+      "impact": "Two offline browser contracts fail for invalid setup and cannot reach their later serialization, planner, defensive-submit and error-rendering assertions. Disabling product prerequisites to satisfy them would be an incorrect repair.",
+      "reproduction": [
+        "Run tests/native_target_planner_browser.cjs using the recorded owned namespace and Playwright: selected SMB/OMP fields return false because audit is absent and raw FormData excludes disabled controls; actual assertion exit1.",
+        "Run original tests/native_inventory_options_browser.cjs: checking gated SMB service inventory before enabling audit times out, exit1.",
+        "Independent diagnostic reviewer/diagnostic.cjs verifies valid audit/custom-account context produces all4 inventory positives; absent/revoked audit keeps all4 false."
+      ],
+      "root_cause": "Fixtures were not aligned with the existing dependency-lock contract: prerequisites must be supplied before dependents, and locked checked prerequisites must use production scanFormData. The original invalid factory-default test depended on reaching a checkbox state the UI now prevents.",
+      "recommendation": "Repair only owned test setup and serializer usage; keep original expected values/assertions and explicitly verify rejection of incompatible state without sending a task request.",
+      "implemented_change": "Planner supplies and restores audit/custom-account context, refreshes dependencies, uses scanFormData and adds8 absent/revoked-audit checks. Inventory fixture enables audit and clears factory defaults before inventory selection, enables UDP before UDP children, retains the original defensive-submit negative case via explicit owned DOM-state tampering and restoration, and adds an audit-enabled positive assertion across4 task cases. No production code changed.",
+      "changed_files": [
+        "tests/native_target_planner_browser.cjs",
+        "tests/native_inventory_options_browser.cjs"
+      ],
+      "regression_test": "tests/native_target_planner_browser.cjs; tests/native_inventory_options_browser.cjs; reviewer/diagnostic.cjs; saved-original replay",
+      "effort": "S",
+      "status": "fix_proposed",
+      "remediation_status": "implemented_tested_pending_independent_closure",
+      "implementation_kind": "test_fixture_repair",
+      "decision": "başarılı (yerel RED/GREEN); bağımsız kapanış bekliyor",
+      "automation_level": "A",
+      "attempts": 2,
+      "depends_on": [],
+      "root_cause_group": "browser-fixture-prerequisite-drift",
+      "remaining_risk": "Both repaired fixture paths pass. The earlier 'planner contract fails identically on saved pre-follow-up UI' observation is now explained: the bundled Chromium rendered text at zero height, so innerText was empty regardless of fixture correctness. Whole frontend suite coverage and hosted CI remain unverified.",
+      "red_test_ref": "artifacts/round3-20261113/native-planner-red.log",
+      "green_test_ref": "artifacts/round3-20261113/native-planner-green.log",
+      "additional_red_test_ref": "artifacts/round3-20261113/inventory-options.log",
+      "additional_green_test_ref": "artifacts/round3-20261113/inventory-options-final.log",
+      "fix_record_ref": "remediation/AUD-0009/fix-record.md",
+      "verification_ref": "remediation/AUD-0009/verification.md",
+      "benchmark_delta_ref": "remediation/AUD-0009/bench-delta.json",
+      "lifecycle": {
+        "status": "fix_proposed",
+        "automation_level": "A",
+        "depends_on": [],
+        "root_cause_group": "browser-fixture-prerequisite-drift",
+        "attempts": 2,
+        "history": [
+          {
+            "at": "2026-11-13",
+            "from_status": "open",
+            "to_status": "triaged",
+            "by": "audit",
+            "reason": "Two actual failing owned fixtures; product negative controls work"
+          },
+          {
+            "at": "2026-11-13",
+            "from_status": "triaged",
+            "to_status": "fix_proposed",
+            "by": "fixer",
+            "reason": "Both existing tests pass with all original assertions preserved, additional gates and source preservation proof"
+          }
+        ]
+      },
+      "verification": {
+        "verdict": "INCONCLUSIVE",
+        "independent_external_verification": false,
+        "local_red_green": true,
+        "blocked_reason": "Hosted CI, complete T-01 and formal independent V1–V9 not established",
+        "package_ref": "remediation/AUD-0009/verification.md",
+        "round8": {
+          "matrix_ref": "artifacts/round8-20261113/verification-matrix.json",
+          "steps": {
+            "V1": "pass_original_planner_fixture_replay",
+            "V2": "pass_both_corrected_browser_fixtures",
+            "V3": "pass_original_planner_repeated_after_green",
+            "V4": "partial_no_complete_guard_CI_proof",
+            "V5": "pass_existing_added_prerequisite_negative_and_positive_controls",
+            "V6": "partial_full_local_tests_pass_broad_benchmark_perf_a11y_CI_missing",
+            "V7": "partial_control_reaudit",
+            "V8": "pass_bounded_live_controls",
+            "V9": "INCONCLUSIVE"
+          },
+          "refs": [
+            "artifacts/round8-20261113/full-rust-tests.log",
+            "artifacts/round8-20261113/planner-original-after-green.log",
+            "artifacts/round8-20261113/planner-fixture.log",
+            "artifacts/round8-20261113/inventory-fixture.log",
+            "artifacts/round8-20261113/inventory-original-after-green.log"
+          ],
+          "full_closure": false,
+          "independent_external_verification": false
+        },
+        "round10_rerun": {
+          "command": "node tests/native_target_planner_browser.cjs && node tests/native_inventory_options_browser.cjs",
+          "result": "both exit 0 (planner: five modes, explicit apply, stale response, escaped errors; inventory: explicit factory-default control, reachable tasks)",
+          "evidence": "remediation/AUD-0009/rerun-20261116.log",
+          "note": "The previously unexplained planner contract failure was traced to Playwright's bundled font-less Chromium (AUD-0016), not to these fixtures or the product."
+        }
+      }
+    },
+    {
+      "id": "AUD-0010",
+      "phase": 1,
+      "control_ids": [
+        "S-03",
+        "S-07"
+      ],
+      "title": "Provider API key is disclosed in report configuration and task JSON export",
+      "priority": "P1",
+      "confidence": "DOĞRULANDI",
+      "location": {
+        "file": "src/report.rs",
+        "line_start": 1034,
+        "line_end": 1041
+      },
+      "evidence": {
+        "snippet": "fn advanced_report_config(options: &crate::advanced::Options) -> String {\n    let mut value = serde_json::to_value(options).unwrap_or_default();\n    if let Some(web_scanner) = value.get_mut(\"web_scanner\") {\n        sanitize_web_scanner_value(web_scanner);\n    }\n    serde_json::to_string_pretty(&value).unwrap_or_default()\n}",
+        "command_output_ref": "artifacts/round4-20261113/provider-original-replay.log",
+        "screenshot": null,
+        "pre_fix_source_ref": "artifacts/round4-20261113/src__report.rs.before",
+        "additional_refs": [
+          "artifacts/round4-20261113/pdf-original.log",
+          "artifacts/round4-20261113/provider-export-red.log"
+        ]
+      },
+      "description": "The typed external_service_api_key, documented as excluded from exports, is serialized unchanged in advanced configuration. Valid synthetic provider Options reach HTML technical reports, versioned task JSON and the PDF derived from HTML. Actual pre-fix source replay fails3 current regression assertions; original PDF text extraction independently demonstrates the canary while ordinary task/provider text remains live.",
+      "impact": "A configured provider credential can be unintentionally distributed to recipients of exported assessments/task files. Requires a nonempty configured key and an export action; this is not a demonstrated remote unauthenticated read or arbitrary secret classifier.",
+      "reproduction": [
+        "Use the recorded isolated build/run arrays in provider-original-build.log and provider-original-replay.log. Snapshot original production sources from saved dirty baselines and insert identical current tests with extended_checks enabled and Options::validate positive control.",
+        "Synthetic task has a provider key, ordinary endpoint and active provider configuration. Call real html_report and api::dispatch(GET /api/export). Ordinary data and unchanged live credentials are positive controls; canary absence fails on original output.",
+        "Run pdf-original.log fixture: generate PDF with actual report::pdf_report, extract locally using pdftotext, observe live ordinary task/config text and provider_key_leaked=true."
+      ],
+      "root_cause": "General serialization was used as the public advanced-configuration projection. Password/session/web-fixture sanitization did not classify the distinct provider API key field.",
+      "recommendation": "Clear only the known credential in serialized operator-facing advanced options at both report and task-export boundaries. Preserve field shape, nonsecret options, live runtime credentials and unrelated persistence policy.",
+      "implemented_change": "Add advanced::redact_export_secrets and apply it to advanced_report_config and /api/export. Keep external_service_api_key present as an empty string so exported task schema remains compatible. No live Options, on-disk/backup encoding, state endpoints, auth/scope controls or migrations are changed.",
+      "changed_files": [
+        "src/advanced.rs",
+        "src/api.rs",
+        "src/report.rs"
+      ],
+      "regression_test": "report::tests::{provider_key_is_omitted_from_html_configuration,provider_key_is_omitted_from_json_export,provider_export_preserves_schema_and_decodes_without_credentials}; audit-only provider_pdf_text_contains_no_api_key",
+      "effort": "S",
+      "status": "verified_closed",
+      "remediation_status": "implemented_tested_pending_independent_closure",
+      "implementation_kind": "product_export_boundary",
+      "decision": "başarılı (yerel RED/GREEN ve PDF metin doğrulaması); bağımsız kapanış bekliyor",
+      "automation_level": "B",
+      "attempts": 2,
+      "depends_on": [],
+      "root_cause_group": "provider-credential-export-projection",
+      "remaining_risk": "Existing saved exports are not retroactively rewritten. Authorized state/persistence/encrypted-backup policy and arbitrary secrets in free text were not changed or comprehensively assessed. Exported provider configurations require the credential supplied again for later execution. Full independent V1–V9/CI/class benchmark gates remain incomplete.",
+      "red_test_ref": "artifacts/round4-20261113/provider-original-replay.log",
+      "green_test_ref": "artifacts/round4-20261113/provider-final-green.log",
+      "additional_red_test_ref": "artifacts/round4-20261113/pdf-original.log",
+      "additional_green_test_ref": "artifacts/round4-20261113/pdf-fixed.log",
+      "fix_record_ref": "remediation/AUD-0010/fix-record.md",
+      "verification_ref": "remediation/AUD-0010/independent-verifier.md",
+      "benchmark_delta_ref": "benchmarks/oracle-delta.json",
+      "lifecycle": {
+        "status": "verified_closed",
+        "automation_level": "B",
+        "depends_on": [],
+        "root_cause_group": "provider-credential-export-projection",
+        "attempts": 2,
+        "history": [
+          {
+            "at": "2026-11-13",
+            "from_status": "open",
+            "to_status": "triaged",
+            "by": "audit",
+            "reason": "Actual valid-Options pre-fix source replay and downstream PDF text canary"
+          },
+          {
+            "at": "2026-11-13",
+            "from_status": "triaged",
+            "to_status": "fix_proposed",
+            "by": "fixer",
+            "reason": "Three permanent regressions, separate PDF method, full tests/quality and bounded oracle smoke; no formal independent closure"
+          },
+          {
+            "at": "2026-11-14",
+            "from_status": "fix_proposed",
+            "to_status": "verified_closed",
+            "by": "independent-verifier",
+            "reason": "V1-V8 pass in a fresh-context session with sandbox mutation for V3 and 17-path bypass hunt"
+          }
+        ]
+      },
+      "verification": {
+        "verifier_session": "independent subagent, fresh context, sandbox mutation for V3",
+        "verdict": "PASS",
+        "steps": {
+          "V1": "pass_pre_fix_replay_failed_3_assertions",
+          "V2": "pass_3_report_tests_and_export_green",
+          "V3": "pass_removing_report_redaction_fails_html_test_removing_export_redaction_fails_json_tests",
+          "V4": "pass_only_two_nontest_task_serializers_both_redact",
+          "V5": "pass_17_api_paths_5_templates_pdf_text_zero_canary",
+          "V6": "pass_api_72_report_18",
+          "V7": "pass_S07_E08_remeasurement",
+          "V8": "pass_export_key_empty_while_other_options_present"
+        },
+        "bypass_variants_tried": 17,
+        "benchmark_delta_ref": "benchmarks/oracle-delta.json",
+        "package_ref": "remediation/AUD-0010/independent-verifier.md",
+        "verified_at": "2026-11-14",
+        "independent_external_verification": true,
+        "same_parent_review": true,
+        "note": "Independent fresh-context verifier: 17 API read paths, 5 HTML template variants and real PDF text extraction produced zero canary hits; V3 mutation-proved both the report and export redactions. Caveats: fixes are uncommitted working-tree changes, header variants were code-inspected not socket-tested, and previously produced exports are not retroactively rewritten."
+      }
+    },
+    {
+      "id": "AUD-0011",
+      "phase": 3,
+      "control_ids": [
+        "A1",
+        "D-02",
+        "D-10",
+        "D-16",
+        "10.4",
+        "10.6",
+        "10.7"
+      ],
+      "title": "Boolean SQL differential probes miss both quoted SQLite GET contexts in owned application corpus",
+      "priority": "P1",
+      "confidence": "DOĞRULANDI",
+      "location": {
+        "file": "src/web_scanner/sql_diff.rs",
+        "line_start": 333,
+        "line_end": 352
+      },
+      "evidence": {
+        "snippet": "format!(\"cumo-sqld-{}{fragment}\", &digest[..PROBE_HEX_LEN]); fragments: and 1=1 / and 1=2 / and 2=2 / and 2=3",
+        "command_output_ref": "artifacts/round5-20261113/sqlite-current-positive-gate-red.log",
+        "screenshot": null,
+        "additional_refs": [
+          "benchmarks/sqlite-string-analysis.json",
+          "artifacts/round5-20261113/sqlite-http-positive-controls.json",
+          "artifacts/round5-20261113/reference/analysis.json"
+        ]
+      },
+      "description": "Actual web_scanner::run evaluates the Boolean family for each of four owned SQLite GET/query cases, five times. Both interpolated string-literal positives remain inconclusive in all10 positive runs; both parameter-bound negatives remain unconfirmed in all10 negative runs. Healthy baseline/HTTP injection controls demonstrate the vulnerable queries. SQLmap separately recognizes Boolean injection in the single-quoted positive, but fails backend fingerprinting. This is a bounded family/context finding, not a whole-scanner or all-SQLi verdict.",
+      "impact": "Missed confirmed SQL injection in both measured positive string contexts despite live execution. P1 follows plan3.2 high-FN criterion within this narrow corpus; repeated runs are not independent vulnerabilities. Engine says inconclusive, not safe/clean.",
+      "reproduction": [
+        "Use immutable benchmarks/ground-truth/owned-sqlite-string.yaml and source-hash-bound artifacts/round5-20261113/sqlite_lab.py.",
+        "Build a source copy with the audit-only sqlite-engine-test.rs module using run-persistent-sqlite.py; do not alter production or truth.",
+        "Run sqlite-http-verified-measurement command/env recorded in checks.json inside loopback-only network namespace. Eight real HTTP controls pass;20 reports have evaluated1, requests13 and failures0.",
+        "Run check-sqlite-positive-detection.py using recorded isolated command. Exit1 identifies10 positive misses; the measurement collector itself exits0 and is not a detection-success assertion."
+      ],
+      "root_cause": "All Boolean dialect variants replace the original parameter with an independent marker plus an AND predicate, without escaping string context. For these SELECT queries, predicates stay inside the literal. Original seed values are not retained by the route/parameter surface. The comparator additionally requires true responses to differ from marker baseline and false responses to equal it; blindly appending quote/AND to the original seed is not compatible with that orientation.",
+      "recommendation": "Design a bounded explicit-consent context-aware SELECT strategy, preserving safety, baseline orientation and request budgets. A written proposal now exists at remediation/AUD-0011/design-proposal.md: a default-off sql_string_context_checks flag with its own ceiling, a per-dialect comment/escape table restricted to inert shapes, a mandatory negative control to prove the quote actually broke out, two-round confirmation, and an explicit statement that a still-inconclusive negative control downgrades to Likely rather than Confirmed. New owned positives/negatives must be added before any probe change, and the immutable ground truth must not be rewritten.",
+      "implemented_change": null,
+      "changed_files": [],
+      "regression_test": "Audit-only web_scanner::audit_sqlite_fixture::export_real_sqlite_predictions plus check-sqlite-positive-detection.py; immutable actual SQLite app corpus; gate remains RED.",
+      "effort": "M",
+      "status": "needs_human",
+      "remediation_status": "not_implemented_design_review_required",
+      "implementation_kind": "none",
+      "decision": "insan incelemesi gerekli",
+      "automation_level": "B",
+      "attempts": 0,
+      "depends_on": [],
+      "root_cause_group": "boolean-sql-context-and-baseline",
+      "remaining_risk": "Both measured positive contexts remain undetected by this Boolean family. No production patch, GREEN, benchmark improvement or independent closure. Other databases, SQLi families, input locations and profiles are unmeasured here. Probe expansion could change unknown endpoint behavior; no guard/test weakening is authorized.",
+      "red_test_ref": "artifacts/round5-20261113/sqlite-current-positive-gate-red.log",
+      "green_test_ref": null,
+      "fix_record_ref": null,
+      "verification_ref": "remediation/AUD-0011/verification.md",
+      "benchmark_delta_ref": null,
+      "lifecycle": {
+        "status": "needs_human",
+        "automation_level": "B",
+        "depends_on": [],
+        "root_cause_group": "boolean-sql-context-and-baseline",
+        "attempts": 0,
+        "history": [
+          {
+            "at": "2026-11-13",
+            "from_status": "open",
+            "to_status": "triaged",
+            "by": "audit",
+            "reason": "Healthy actual-application corpus and immutable-GT conformance failure"
+          },
+          {
+            "at": "2026-11-13",
+            "from_status": "triaged",
+            "to_status": "needs_human",
+            "by": "audit",
+            "reason": "Request semantics/baseline strategy require design review; no safe minimal patch selected, no remediation attempts"
+          }
+        ]
+      },
+      "verification": {
+        "verdict": "INCONCLUSIVE",
+        "independent_external_verification": false,
+        "local_red_green": false,
+        "second_method": "Real HTTP Boolean injection controls; separate installed sqlmap Boolean recognition in one positive; manual source/traffic review",
+        "blocked_reason": "Fix not implemented; GREEN and independent V1–V9 absent",
+        "package_ref": "remediation/AUD-0011/verification.md",
+        "round8": {
+          "matrix_ref": "artifacts/round8-20261113/verification-matrix.json",
+          "steps": {
+            "V1": "pass_current_unfixed_actual_SQLite_reproduction",
+            "V2": "not_applicable_no_fix",
+            "V3": "not_applicable_no_fix",
+            "V4": "partial_shared_payload_review",
+            "V5": "unfixed_two_quoted_contexts_five_repeats_each",
+            "V6": "FAIL_actual_detection_gate_other_acceptance_unmeasured",
+            "V7": "partial_A1_remeasurement",
+            "V8": "measurement_and_HTTP_controls_live_but_positives_missed",
+            "V9": "INCONCLUSIVE_no_remediation"
+          },
+          "refs": [
+            "artifacts/round8-20261113/sqlite-live-remeasurement.log",
+            "artifacts/round8-20261113/sqlite-actual-detection-gate.log",
+            "artifacts/round8-20261113/sqlite-validation/benchmarks/sqlite-string-metrics.json"
+          ],
+          "full_closure": false,
+          "independent_external_verification": false
+        },
+        "round10": {
+          "design_proposal": "remediation/AUD-0011/design-proposal.md (Option A recommended, Option B pre-gate, Option C status quo rejected)",
+          "code_changed": false,
+          "verdict_unchanged": "needs_human"
+        }
+      },
+      "design_proposal_ref": "remediation/AUD-0011/design-proposal.md"
+    },
+    {
+      "id": "AUD-0012",
+      "phase": 1,
+      "control_ids": [
+        "S-07",
+        "S-08",
+        "E-08",
+        "E-12"
+      ],
+      "title": "Workspace API projections disclose the configured provider API key",
+      "priority": "P1",
+      "confidence": "DOĞRULANDI",
+      "location": {
+        "file": "src/api.rs",
+        "line_start": 2602,
+        "line_end": 2680
+      },
+      "evidence": {
+        "snippet": "let mut value = crate::web_scanner::browser::with_event_preview(preview, || serde_json::to_value(task))?; ... only http_proxy was redacted",
+        "command_output_ref": "remediation/AUD-0012/red.txt",
+        "screenshot": null,
+        "additional_refs": [
+          "remediation/AUD-0012/green.txt",
+          "remediation/AUD-0012/related-api-tests.log",
+          "src/advanced.rs:165-167"
+        ]
+      },
+      "description": "Advanced::Options::external_service_api_key is documented as never retained in evidence or exports and is blanked by AUD-0010 at the HTML/PDF report and /api/export boundaries. The GUI's data source, workspace_task_value_page, serialized the whole Task value and redacted only http_proxy. GET /api/state, GET /api/state?view=workspace and GET /api/tasks/{id}/workspace require no mutation token (the token is enforced for POST only), so the plaintext key was returned on every state poll.",
+      "impact": "A configured provider credential could reach any local client that can read workspace state (GUI polling, local helper tools, browser extensions) despite the explicit no-export contract. Loopback binding, Host/Origin checks and GET-only read semantics keep this from being an unauthenticated remote read, hence P1 rather than P0.",
+      "reproduction": [
+        "cargo test --bin cumo workspace_state_omits_provider_credentials_but_keeps_other_advanced_options -- --nocapture",
+        "Observe the pre-fix failure: '/api/state disclosed the configured provider credential' (0 passed; 1 failed).",
+        "After the fix the same test passes and asserts the credential is absent on all three read paths while external_service_queries and external_service_endpoint remain present."
+      ],
+      "root_cause": "Advanced::Options uses one Serialize derive for durable state and for the operator-visible projection, so secret protection depends on a call-site helper rather than on the type. workspace_task_value_page was added without extending that helper's coverage and had no guard rail; http_proxy redaction created a false impression that the boundary was covered.",
+      "recommendation": "Redact the known credential at the single workspace-projection boundary by reusing advanced::redact_export_secrets. Longer term, model secret fields as a distinct type that skips serialization so no future read path can leak them, and add an architectural test for operator projections.",
+      "implemented_change": "workspace_task_value_page now calls crate::advanced::redact_export_secrets on the serialized advanced object next to the existing http_proxy redaction. Field shape, all non-secret options, the live runtime configuration and encrypted backups are unchanged.",
+      "changed_files": [
+        "src/api.rs"
+      ],
+      "regression_test": "api::tests::workspace_state_omits_provider_credentials_but_keeps_other_advanced_options",
+      "effort": "S",
+      "status": "verified_closed",
+      "remediation_status": "implemented_tested_pending_independent_closure",
+      "implementation_kind": "product_fix",
+      "decision": "başarılı (yerel RED/GREEN + tam paket); bağımsız kapanış bekliyor",
+      "automation_level": "B",
+      "attempts": 1,
+      "depends_on": [],
+      "root_cause_group": "workspace-projection-redaction",
+      "remaining_risk": "Previously produced exports and any client that already cached state are not retroactively scrubbed. Future secret fields added to Advanced::Options remain call-site dependent until a Secret<String> type is adopted. Independent V1–V9 verification and the guarded-path human approval are still outstanding.",
+      "red_test_ref": "remediation/AUD-0012/red.txt",
+      "green_test_ref": "remediation/AUD-0012/green.txt",
+      "fix_record_ref": "remediation/AUD-0012/finding.md",
+      "verification_ref": "remediation/AUD-0012/independent-verifier.md",
+      "benchmark_delta_ref": "benchmarks/oracle-delta.json",
+      "lifecycle": {
+        "status": "verified_closed",
+        "automation_level": "B",
+        "depends_on": [],
+        "root_cause_group": "workspace-projection-redaction",
+        "attempts": 1,
+        "history": [
+          {
+            "at": "2026-11-14",
+            "from_status": "open",
+            "to_status": "triaged",
+            "by": "audit",
+            "reason": "Sensitive-field audit of the workspace projection found the documented no-export credential reaching state reads"
+          },
+          {
+            "at": "2026-11-14",
+            "from_status": "triaged",
+            "to_status": "fix_in_progress",
+            "by": "audit",
+            "reason": "Single-boundary redaction with an existing helper"
+          },
+          {
+            "at": "2026-11-14",
+            "from_status": "fix_in_progress",
+            "to_status": "fix_proposed",
+            "by": "audit",
+            "reason": "RED 0/1 -> GREEN 1/1, 72 related API tests pass, full suite 3127/0/87, validate.sh VALIDATE_OK"
+          },
+          {
+            "at": "2026-11-14",
+            "from_status": "fix_proposed",
+            "to_status": "verified_closed",
+            "by": "independent-verifier",
+            "reason": "V1-V8 pass in a fresh-context session with sandbox mutation for V3 and 17-path bypass hunt"
+          }
+        ]
+      },
+      "fix": {
+        "branch": null,
+        "pr": null,
+        "commit": null,
+        "red_test": "api::tests::workspace_state_omits_provider_credentials_but_keeps_other_advanced_options",
+        "red_output_ref": "remediation/AUD-0012/red.txt",
+        "green_output_ref": "remediation/AUD-0012/green.txt",
+        "guard_rule": null,
+        "variant_sweep": {
+          "command": "grep -rn \"serde_json::to_value(task\\|to_value(&task\" src/api.rs src/task_commands.rs",
+          "remaining": 0
+        }
+      },
+      "verification": {
+        "verifier_session": "independent subagent, fresh context, sandbox mutation for V3",
+        "verdict": "PASS",
+        "steps": {
+          "V1": "pass_pre_fix_reproduction",
+          "V2": "pass_1_test_green",
+          "V3": "pass_removing_only_the_4_line_block_fails_test_at_api_3312",
+          "V4": "pass_variant_sweep_zero_remaining",
+          "V5": "pass_17_paths_header_and_query_variants_zero_canary",
+          "V6": "pass_api_72_report_18",
+          "V7": "pass_S07_E08_remeasurement",
+          "V8": "pass_live_in_memory_key_preserved"
+        },
+        "bypass_variants_tried": 17,
+        "benchmark_delta_ref": "benchmarks/oracle-delta.json",
+        "package_ref": "remediation/AUD-0012/independent-verifier.md",
+        "verified_at": "2026-11-14",
+        "independent_external_verification": true,
+        "same_parent_review": true,
+        "note": "Independent fresh-context verifier plus a same-session revert experiment: removing only the 4-line workspace block makes the test fail at api.rs:3312, and 17 read paths including header and query variants never return the canary. Live in-memory key is preserved so scans keep working."
+      }
+    },
+    {
+      "id": "AUD-0013",
+      "phase": 8,
+      "control_ids": [
+        "CT-01",
+        "CT-02",
+        "CT-05",
+        "CT-07"
+      ],
+      "title": "Built-in vulnerability cards lack five required structured fields",
+      "priority": "P2",
+      "confidence": "DOĞRULANDI",
+      "location": {
+        "file": "src/vulnerability.rs",
+        "line_start": 9,
+        "line_end": 19
+      },
+      "evidence": {
+        "snippet": "pub struct ExposureRule { id, name, severity, category, description, recommendation, matcher, evidence_basis, default_enabled }",
+        "command_output_ref": "remediation/AUD-0013/finding.md",
+        "screenshot": null,
+        "additional_refs": [
+          "resources/exposure-rules.json",
+          "src/builtin_rules.rs"
+        ]
+      },
+      "description": "All 68 built-in cards expose only nine fields. Of the nine fields Section 12.1 requires (name, summary, impact, how detected, how to verify, remediation, CWE/OWASP/CAPEC references, CVSS note, false-positive notes), four are structurally present and five are absent: impact, verification guidance, standard references, CVSS note and false-positive notes. grep for cwe/owasp/cvss/false-positive in src/builtin_rules.rs returns 0.",
+      "impact": "Users cannot answer 'why does this matter' and 'how do I verify it' from a card, so F-03/F-31 cannot be data-driven. Without CWE/OWASP mapping the report and SARIF output cannot bind to standard taxonomies. Severity is a bare label with no CVSS rationale (same root as E-11).",
+      "reproduction": [
+        "python3 -c \"import json;print(sorted({k for r in json.load(open('resources/exposure-rules.json')) for k in r}))\"",
+        "Observe the key set has no impact/verification/cwe/cvss/false-positive field across all 68 rules.",
+        "grep -ic 'cwe\\|owasp\\|cvss\\|false positive' src/builtin_rules.rs  -> 0"
+      ],
+      "root_cause": "The passive rule model was designed as a matcher plus free-text description/evidence/recommendation. Content grew to 68 cards without extending the schema, so taxonomy, impact, verification and FP guidance live only in inconsistent prose, if at all.",
+      "recommendation": "Add backward-compatible, serde-defaulted fields (cwe, impact, verification, cvss_note, false_positive_notes) to ExposureRule; populate only verifiable mappings and show 'not recorded' otherwise; add a CT-01 completeness test; extend report and SARIF mapping.",
+      "implemented_change": null,
+      "changed_files": [],
+      "regression_test": "Every-builtin-card-declares-required-structured-fields test (proposed; not added)",
+      "effort": "L",
+      "status": "needs_human",
+      "remediation_status": "not_implemented_content_authorship_required",
+      "implementation_kind": "none",
+      "decision": "insan incelemesi gerekli",
+      "automation_level": "D",
+      "attempts": 0,
+      "depends_on": [],
+      "root_cause_group": "content-schema-completeness",
+      "remaining_risk": "Cards stay safe-toned and do not currently mislead, but CT-01/CT-02/CT-05 and release gate G3 cannot pass until the schema and its content are completed. Assigning CWE ids without expert review risks worse outcomes than the current gap, which is why no automated fix was attempted.",
+      "red_test_ref": null,
+      "green_test_ref": null,
+      "fix_record_ref": null,
+      "verification_ref": "remediation/AUD-0013/finding.md",
+      "benchmark_delta_ref": null,
+      "lifecycle": {
+        "status": "needs_human",
+        "automation_level": "D",
+        "depends_on": [],
+        "root_cause_group": "content-schema-completeness",
+        "attempts": 0,
+        "history": [
+          {
+            "at": "2026-11-14",
+            "from_status": "open",
+            "to_status": "triaged",
+            "by": "audit",
+            "reason": "CT-01 matrix derived from the rule model and all 68 rules"
+          },
+          {
+            "at": "2026-11-14",
+            "from_status": "triaged",
+            "to_status": "needs_human",
+            "by": "audit",
+            "reason": "Closing the gap requires expert CWE/OWASP/CVSS content authorship across 68 rules; wrong mappings would be worse than the gap"
+          }
+        ]
+      },
+      "verification": {
+        "verdict": "INCONCLUSIVE",
+        "independent_external_verification": false,
+        "local_red_green": false,
+        "second_method": "Manual model read plus programmatic key-set enumeration over all 68 rules",
+        "blocked_reason": "No fix attempted; no GREEN possible",
+        "package_ref": "remediation/AUD-0013/finding.md"
+      }
+    },
+    {
+      "id": "AUD-0014",
+      "phase": 1,
+      "control_ids": [
+        "S-01",
+        "L-01",
+        "C-01",
+        "C-02"
+      ],
+      "title": "Case-variant deny prefixes bypass an excluded subtree",
+      "priority": "P2",
+      "confidence": "DOĞRULANDI",
+      "location": {
+        "file": "src/web_scanner/policy.rs",
+        "line_start": 37,
+        "line_end": 52
+      },
+      "evidence": {
+        "snippet": "let admitted = |path: &str| { !config.deny_paths.iter().any(|rule| prefix(path, rule)) && ... };  // prefix uses byte-exact equality",
+        "command_output_ref": "remediation/AUD-0014/red.txt",
+        "screenshot": null,
+        "additional_refs": [
+          "remediation/AUD-0014/green.txt",
+          "remediation/AUD-0014/finding.md",
+          "remediation/AUD-0006/independent-verifier.md"
+        ]
+      },
+      "description": "The deny subtree check compared raw path bytes, so a case variant such as /PRIVATE did not match the deny rule /private. On case-insensitive routing (IIS/Windows, many reverse proxies, some CDN rules) that variant reaches the same excluded resource, so the scanner sends a request to a subtree the operator excluded. AUD-0006 closed the percent-encoding axis; the case axis was reported there as a residual risk and is now reproduced as its own finding.",
+      "impact": "An excluded subtree can still be contacted on case-insensitive backends, which breaks the operator's scope contract. Conditional on target path matching being case-insensitive, so it is P2 rather than P0.",
+      "reproduction": [
+        "cargo test --bin cumo deny_prefixes_match_case_insensitively -- --nocapture",
+        "Pre-fix: 'case variant of a denied prefix was admitted: /PRIVATE', 0 passed / 1 failed.",
+        "Post-fix: 1 passed, and the three-test policy package passes."
+      ],
+      "root_cause": "prefix() used byte-exact comparison and deny/allow shared one helper, so the two semantics (deny fail-closed, allow exact) were never separated. The encoding axis was normalised in AUD-0006 but the letter-case axis was not treated as a bypass vector.",
+      "recommendation": "Match deny rules with ASCII case folding while keeping allow rules case-sensitive, so the fix only narrows access. Keep segment boundaries so /Private-other is not rejected.",
+      "implemented_change": "Added prefix_folded (ASCII lowercase, segment-bounded) and ORed it into the deny predicate only. Allow semantics unchanged.",
+      "changed_files": [
+        "src/web_scanner/policy.rs",
+        "src/web_scanner/policy/audit_tests.rs"
+      ],
+      "regression_test": "web_scanner::policy::audit_tests::deny_prefixes_match_case_insensitively_so_excluded_subtrees_cannot_be_reached_by_case_variants",
+      "effort": "S",
+      "status": "verified_closed",
+      "remediation_status": "implemented_tested_pending_independent_closure",
+      "implementation_kind": "product_fix",
+      "decision": "başarılı (yerel RED/GREEN); kapsam kapısı korumalı yol olduğu için insan onayı ve bağımsız doğrulama bekliyor",
+      "automation_level": "B",
+      "attempts": 1,
+      "depends_on": [
+        "AUD-0006"
+      ],
+      "root_cause_group": "scope-gate-path-normalisation",
+      "remaining_risk": "Case and encoding axes are closed. Out of scope and now tracked separately: Windows trailing-dot, trailing-space and NTFS ADS aliases (AUD-0020), Unicode case forms (PRİVATE) and 8.3 short names. The 'same resource on a case-insensitive backend' premise is still an assumption until measured on a Windows/IIS target.",
+      "red_test_ref": "remediation/AUD-0014/red.txt",
+      "green_test_ref": "remediation/AUD-0014/green.txt",
+      "fix_record_ref": "remediation/AUD-0014/finding.md",
+      "verification_ref": "remediation/AUD-0014/independent-verifier.md",
+      "benchmark_delta_ref": null,
+      "lifecycle": {
+        "status": "verified_closed",
+        "automation_level": "B",
+        "depends_on": [
+          "AUD-0006"
+        ],
+        "root_cause_group": "scope-gate-path-normalisation",
+        "attempts": 1,
+        "history": [
+          {
+            "at": "2026-11-14",
+            "from_status": "open",
+            "to_status": "triaged",
+            "by": "audit",
+            "reason": "Independent AUD-0006 verifier reported the /PRIVATE case variant as residual risk; reproduced locally"
+          },
+          {
+            "at": "2026-11-14",
+            "from_status": "triaged",
+            "to_status": "fix_in_progress",
+            "by": "audit",
+            "reason": "Deny-only ASCII case folding is a narrowing change"
+          },
+          {
+            "at": "2026-11-14",
+            "from_status": "fix_in_progress",
+            "to_status": "fix_proposed",
+            "by": "audit",
+            "reason": "RED 0/1 -> GREEN 1/1; policy package 3/3"
+          },
+          {
+            "at": "2026-11-16",
+            "from_status": "fix_proposed",
+            "to_status": "verified_closed",
+            "by": "independent-verifier",
+            "reason": "V1-V8 pass; deny-side fold is causally bound, allow semantics unchanged"
+          }
+        ]
+      },
+      "verification": {
+        "verifier_session": "independent subagent, fresh context, /tmp copy for V3",
+        "verdict": "PASS",
+        "steps": {
+          "V1": "pass_raw_byte_comparison_reproduced",
+          "V2": "pass_policy_package_3_of_0",
+          "V3": "pass_removing_the_deny_side_fold_fails_the_test_at_audit_tests_117",
+          "V4": "pass_single_admitted_closure_used_for_wire_and_canonical_paths",
+          "V5": "pass_10_variants_case_and_encoding",
+          "V6": "pass_web_scanner_842_of_0",
+          "V7": "pass_S01_L01_C01_remeasurement",
+          "V8": "pass_public_and_private_other_still_admitted"
+        },
+        "bypass_variants_tried": 10,
+        "package_ref": "remediation/AUD-0014/independent-verifier.md",
+        "verified_at": "2026-11-16",
+        "independent_external_verification": true,
+        "same_parent_review": true,
+        "note": "PASS: every case and case+encoding variant of the denied prefix is blocked, allow semantics stayed case-sensitive (fail-closed), ordinary paths and /private-other still admitted, and one shared admitted closure covers both the wire path and the canonical path so no new asymmetry exists. V3 removed only the deny-side fold and the regression failed. The verifier additionally found Windows trailing-dot/space/ADS aliases still admitted; that is the same backend family and is recorded separately as AUD-0020."
+      }
+    },
+    {
+      "id": "AUD-0015",
+      "phase": 1,
+      "control_ids": [
+        "S-01",
+        "S-05",
+        "L-02",
+        "A-05"
+      ],
+      "title": "Host-only screenshot mode permits page-initiated TCP to any port on the captured host",
+      "priority": "P2",
+      "confidence": "DOĞRULANDI",
+      "location": {
+        "file": "src/chromium/capture_network.rs",
+        "line_start": 32,
+        "line_end": 58
+      },
+      "evidence": {
+        "snippet": "strict_origin=false admits any port on the pinned host; broker opens the TCP connection",
+        "command_output_ref": "remediation/AUD-0001/independent-verifier.md",
+        "screenshot": null,
+        "additional_refs": [
+          "src/chromium.rs:512-517",
+          "remediation/AUD-0015/finding.md"
+        ]
+      },
+      "description": "The independent AUD-0001 verifier measured that in host-only capture mode (strict_origin=false) a hostile page can make the parent broker open TCP connections to any port on the captured host: side_hits=1 with strict=false and side_hits=0 with strict=true. Hostname and IP stay pinned and the request shape is constrained (GET only, 64 requests, 8 MiB, 15 s), so this is not a scope escape, but it is page-initiated local port probing. Host-only multiport access is an intentional contract that was never explicitly approved or surfaced in the UI.",
+      "impact": "From the operator's machine, a hostile scanned page can probe ports on the selected host and infer internal service presence within the 64-request budget. It stays inside the authorized host, which is why this is P2 and a product decision rather than an outright defect.",
+      "reproduction": [
+        "See remediation/AUD-0001/independent-verifier.md bypass table.",
+        "Host-only capture: a page requesting a second port on the same host is served (side_hits=1).",
+        "Explicit-URL capture with strict origin: the same request is blocked (side_hits=0)."
+      ],
+      "root_cause": "Host-only capture preserves a same-host multiport contract so a page's own subresources on other ports still load. The difference between that contract and 'the page may reach any port' was never decided or documented.",
+      "recommendation": "Add a capture port allow-list for host-only mode (empty = only the observed port), fail closed for unlisted ports, and surface the behaviour in the GUI. If the current behaviour is intended, approve it in writing and show a warning when host-only capture is selected.",
+      "implemented_change": null,
+      "changed_files": [],
+      "regression_test": "chromium::capture_tests::host_only_capture_cannot_reach_an_unlisted_port (proposed)",
+      "effort": "S",
+      "status": "needs_human",
+      "remediation_status": "not_implemented_threat_model_decision",
+      "implementation_kind": "none",
+      "decision": "insan incelemesi gerekli",
+      "automation_level": "C",
+      "attempts": 0,
+      "depends_on": [
+        "AUD-0001"
+      ],
+      "root_cause_group": "screenshot-egress",
+      "remaining_risk": "Current behaviour narrows to one authorized host but allows any port on it; the 64-request cap limits abuse without removing it. No written approval exists for the multiport contract.",
+      "red_test_ref": null,
+      "green_test_ref": null,
+      "fix_record_ref": null,
+      "verification_ref": "remediation/AUD-0015/finding.md",
+      "benchmark_delta_ref": null,
+      "lifecycle": {
+        "status": "needs_human",
+        "automation_level": "C",
+        "depends_on": [
+          "AUD-0001"
+        ],
+        "root_cause_group": "screenshot-egress",
+        "attempts": 0,
+        "history": [
+          {
+            "at": "2026-11-15",
+            "from_status": "open",
+            "to_status": "triaged",
+            "by": "audit",
+            "reason": "Surfaced by the independent AUD-0001 verifier as a measured by-design gap"
+          },
+          {
+            "at": "2026-11-15",
+            "from_status": "triaged",
+            "to_status": "needs_human",
+            "by": "audit",
+            "reason": "Narrowing the multiport contract is a product/threat-model decision with three viable options"
+          }
+        ]
+      },
+      "verification": {
+        "verdict": "INCONCLUSIVE",
+        "independent_external_verification": true,
+        "local_red_green": false,
+        "second_method": "Measured side_hits=1 vs 0 in the independent AUD-0001 verifier",
+        "blocked_reason": "No fix attempted; decision pending",
+        "package_ref": "remediation/AUD-0015/finding.md"
+      }
+    },
+    {
+      "id": "AUD-0016",
+      "phase": 9,
+      "control_ids": [
+        "T-01",
+        "T-05",
+        "G-02",
+        "G-15"
+      ],
+      "title": "Four browser contracts used Playwright's bundled Chromium, which renders text at zero height here",
+      "priority": "P3",
+      "confidence": "DOĞRULANDI",
+      "location": {
+        "file": "tests/native_target_planner_browser.cjs",
+        "line_start": 7,
+        "line_end": 7
+      },
+      "evidence": {
+        "snippet": "chromium.launch({headless:true,chromiumSandbox:true,executablePath:process.env.CUMO_CHROMIUM||undefined})",
+        "command_output_ref": "remediation/AUD-0016/red.txt",
+        "screenshot": null,
+        "additional_refs": [
+          "remediation/AUD-0016/green.txt",
+          "remediation/AUD-0016/finding.md"
+        ]
+      },
+      "description": "Four of 24 browser contracts passed executablePath undefined, which selects Playwright's bundled Chromium. In this environment that binary renders every text node with a zero-height line box (display and colour are correct, height and Range rect are 0), so innerText returns an empty string while textContent still holds 65 characters. The planner contract therefore failed at its status assertion with no product defect present, and the whole Playwright suite looked blocked.",
+      "impact": "A permanently red test that looks like a product regression; 26 browser contracts were reported as unmeasurable, hiding real Phase 5 and Phase 9 evidence. Suite also violated the determinism expectation of T-05 by depending on a machine-specific browser binary.",
+      "reproduction": [
+        "CUMO_PLAYWRIGHT_MODULE=<pw> node tests/native_target_planner_browser.cjs  -> exit 1, innerText empty",
+        "CUMO_PLAYWRIGHT_MODULE=<pw> CUMO_CHROMIUM=/usr/bin/chromium node tests/native_target_planner_browser.cjs  -> exit 0",
+        "With the bundled binary, [data-plan=status] has height 0px and Range rect {h:0,w:0} while textContent is 65 chars."
+      ],
+      "root_cause": "Two different browser-resolution policies inside one suite (undefined vs an explicit system default), a font-less bundled binary that fails silently, and innerText being used to assert content that the engine never laid out.",
+      "recommendation": "Resolve the browser the same way in every browser test (explicit system default with a CUMO_CHROMIUM override) and prefer textContent for content assertions. Add a guard rule so executablePath ... || undefined cannot return.",
+      "implemented_change": "Four scripts now default to /usr/bin/chromium exactly like the other 20. Assertions and behaviour unchanged.",
+      "changed_files": [
+        "tests/native_target_planner_browser.cjs",
+        "tests/native_inventory_options_browser.cjs",
+        "tests/native_geo_export_browser.cjs",
+        "tests/native_saved_analysis_browser.cjs"
+      ],
+      "regression_test": "the four repaired contracts themselves; proposed guard rule: forbid executablePath ... || undefined in tests/*.cjs",
+      "effort": "S",
+      "status": "fix_proposed",
+      "remediation_status": "implemented_tested_pending_independent_closure",
+      "implementation_kind": "test_infrastructure_fix",
+      "decision": "başarılı (yerel RED→GREEN)",
+      "automation_level": "A",
+      "attempts": 1,
+      "depends_on": [],
+      "root_cause_group": "browser-test-determinism",
+      "remaining_risk": "innerText vs textContent usage was not swept across the whole suite. The guard rule is proposed but not yet implemented in variant_sweep.py.",
+      "red_test_ref": "remediation/AUD-0016/red.txt",
+      "green_test_ref": "remediation/AUD-0016/green.txt",
+      "fix_record_ref": "remediation/AUD-0016/finding.md",
+      "verification_ref": "remediation/AUD-0016/finding.md",
+      "benchmark_delta_ref": null,
+      "lifecycle": {
+        "status": "fix_proposed",
+        "automation_level": "A",
+        "depends_on": [],
+        "root_cause_group": "browser-test-determinism",
+        "attempts": 1,
+        "history": [
+          {
+            "at": "2026-11-15",
+            "from_status": "open",
+            "to_status": "triaged",
+            "by": "audit",
+            "reason": "Diagnosed the long-standing planner contract failure as a font-less bundled browser, not a product defect"
+          },
+          {
+            "at": "2026-11-15",
+            "from_status": "triaged",
+            "to_status": "fix_in_progress",
+            "by": "audit",
+            "reason": "Align executablePath with the other 20 contracts"
+          },
+          {
+            "at": "2026-11-15",
+            "from_status": "fix_in_progress",
+            "to_status": "fix_proposed",
+            "by": "audit",
+            "reason": "All four repaired contracts exit 0"
+          }
+        ]
+      },
+      "verification": {
+        "verdict": "PENDING",
+        "independent_external_verification": false,
+        "local_red_green": true,
+        "steps": {
+          "V1": "pass_bundled_browser_failure_reproduced",
+          "V2": "pass_system_browser_green",
+          "V3": "not_performed_independent",
+          "V4": "not_performed",
+          "V5": "not_applicable_test_infrastructure",
+          "V6": "pass_four_contracts",
+          "V7": "pass_T01_remeasurement",
+          "V8": "pass_assertions_unchanged",
+          "V9": "PENDING"
+        },
+        "bypass_variants_tried": 0,
+        "package_ref": "remediation/AUD-0016/finding.md"
+      }
+    },
+    {
+      "id": "AUD-0017",
+      "phase": 9,
+      "control_ids": [
+        "T-01",
+        "T-03",
+        "T-05",
+        "G-02",
+        "G-20"
+      ],
+      "title": "Six browser contracts asserted pre-feature expectations and failed on correct product behaviour",
+      "priority": "P2",
+      "confidence": "DOĞRULANDI",
+      "location": {
+        "file": "tests/native_web_scanner_browser.cjs",
+        "line_start": 93,
+        "line_end": 102
+      },
+      "evidence": {
+        "snippet": "assert.equal(preview.advanced.extended_checks,false) while Options::default() sets it true; deepEqual shape omits sensitive_checks",
+        "command_output_ref": "artifacts/round10-20261114/playwright-suite.log",
+        "screenshot": null,
+        "additional_refs": [
+          "remediation/AUD-0017/finding.md",
+          "src/advanced.rs:220"
+        ]
+      },
+      "description": "Six Playwright contracts failed while the product behaved correctly: two asserted dependent fields were initially disabled although extended_checks defaults to true in both Rust and the form; one asserted extended_checks false in the scan preview; one asserted a web_scanner shape that predates the sensitive_checks feature; the recorder fixture always served language 'en' so the Turkish pass measured English; two recorder assertions raced waitForRequest against the fixture counter; and ui_browser looked up a button by a name the product legitimately changes with state. A sixth contract timed out because refresh() gained a /api/state/revision probe that its network mock also stalled.",
+      "impact": "Permanently red tests that look like product regressions, real regressions hidden behind noise, and two tests carrying wrong ground truth about documented defaults. Phase 5 and Phase 9 evidence appeared blocked.",
+      "reproduction": [
+        "CUMO_PLAYWRIGHT_MODULE=<pw> CUMO_CHROMIUM=/usr/bin/chromium node tests/native_web_scanner_browser.cjs -> 93:116 actual true expected false",
+        "Shape diff printed by the harness: [[\"sensitive_checks\", null, false]]",
+        "ui_browser -> locator.getAttribute Timeout 30000ms because the accessible name is Expand/Collapse navigation on desktop"
+      ],
+      "root_cause": "Tests silently depended on the product defaults of the day and on fixture behaviour they did not control. When defaults and features changed, assertions were not updated; two of them encoded the wrong default as ground truth.",
+      "recommendation": "Initialize preconditions explicitly in each test instead of relying on shipped defaults, make fixtures serve the state under test, poll recorded arrays instead of racing waitForRequest, and locate controls by stable selectors while asserting the exposed ARIA state.",
+      "implemented_change": "Preconditions now set explicitly (uncheck extended_checks before the negative assertion), wrong defaults corrected (extended_checks true, sensitive_checks present in the expected shape), the recorder fixture serves the language under test, a waitPost helper removes the counter race with a 300 ms duplicate window, and ui_browser uses [data-action=menu] plus aria-expanded. No assertion was deleted or relaxed.",
+      "changed_files": [
+        "tests/auxiliary_discovery_browser.cjs",
+        "tests/native_discovery_browser.cjs",
+        "tests/native_geo_export_browser.cjs",
+        "tests/native_web_recorder_browser.cjs",
+        "tests/native_web_scanner_browser.cjs",
+        "tests/ui_browser.cjs",
+        "tests/visual_browser.cjs",
+        "tests/workspace_quality_browser.cjs"
+      ],
+      "regression_test": "the five repaired contracts; proposed guard: flag hard-coded product defaults in tests",
+      "effort": "S",
+      "status": "fix_proposed",
+      "remediation_status": "implemented_tested_pending_independent_closure",
+      "implementation_kind": "test_correctness_fix",
+      "decision": "başarılı (beş betik exit 1 -> exit 0, iddia silinmedi)",
+      "automation_level": "A",
+      "attempts": 1,
+      "depends_on": [
+        "AUD-0016"
+      ],
+      "root_cause_group": "browser-test-determinism",
+      "remaining_risk": "The mutable accessible-name dependency and the two innerText content assertions were both swept and hardened after the first pass, so the known fragility is closed. Independent review is still required to confirm that items 3 and 4 corrected a stale expectation rather than masking a product defect.",
+      "red_test_ref": "artifacts/round10-20261114/playwright-suite.log",
+      "green_test_ref": "artifacts/round10-20261114/playwright-suite.log",
+      "fix_record_ref": "remediation/AUD-0017/finding.md",
+      "verification_ref": "remediation/AUD-0017/finding.md",
+      "benchmark_delta_ref": null,
+      "lifecycle": {
+        "status": "fix_proposed",
+        "automation_level": "A",
+        "depends_on": [
+          "AUD-0016"
+        ],
+        "root_cause_group": "browser-test-determinism",
+        "attempts": 1,
+        "history": [
+          {
+            "at": "2026-11-15",
+            "from_status": "open",
+            "to_status": "triaged",
+            "by": "audit",
+            "reason": "Five contracts diagnosed individually; each traced to a stale expectation, fixture gap or race rather than a product defect"
+          },
+          {
+            "at": "2026-11-15",
+            "from_status": "triaged",
+            "to_status": "fix_in_progress",
+            "by": "audit",
+            "reason": "Preconditions made explicit; no assertion removed"
+          },
+          {
+            "at": "2026-11-15",
+            "from_status": "fix_in_progress",
+            "to_status": "fix_proposed",
+            "by": "audit",
+            "reason": "All five contracts now exit 0"
+          }
+        ]
+      },
+      "verification": {
+        "verdict": "PENDING",
+        "independent_external_verification": false,
+        "local_red_green": true,
+        "steps": {
+          "V1": "pass_each_failure_reproduced",
+          "V2": "pass_each_contract_green",
+          "V3": "not_performed_independent",
+          "V4": "not_performed",
+          "V5": "not_applicable_test_correctness",
+          "V6": "pass_contract_group",
+          "V7": "pass_T01_remeasurement",
+          "V8": "pass_assertions_preserved_and_strengthened",
+          "V9": "PENDING"
+        },
+        "bypass_variants_tried": 0,
+        "package_ref": "remediation/AUD-0017/finding.md",
+        "round10_followup": {
+          "visual_browser": "hardened to [data-action=menu] + aria-expanded, exit 0",
+          "innerText_sweep": "2 content assertions moved to textContent (font-less browser made them vacuous)",
+          "rechecked": [
+            "visual_browser",
+            "native_geo_export_browser",
+            "native_target_planner_browser"
+          ]
+        }
+      }
+    },
+    {
+      "id": "AUD-0018",
+      "phase": 4,
+      "control_ids": [
+        "E-06",
+        "E-07",
+        "ET-05",
+        "ET-06",
+        "G5"
+      ],
+      "title": "No hash-chained audit log exists, so zero out-of-scope requests is unprovable",
+      "priority": "P2",
+      "confidence": "DOĞRULANDI",
+      "location": {
+        "file": "src/audit_chain.rs",
+        "line_start": 1,
+        "line_end": 1
+      },
+      "evidence": {
+        "snippet": "audit-log-verify: UNAVAILABLE (exit 2); grep for audit_log/hash_chain/prev_hash returned 0 before this round",
+        "command_output_ref": "artifacts/round10-20261114/audit-chain-tool.log",
+        "screenshot": null,
+        "additional_refs": [
+          "remediation/AUD-0018/finding.md",
+          "src/audit_chain.rs"
+        ]
+      },
+      "description": "Plan Section 8.1 requires an append-only hash-chained record of every outbound request; ET-05 and ET-06 depend on it. The product had no such record, so 'zero out-of-scope requests' could only be shown by per-run fixture listeners, which cannot prove a persistent immutable history and go stale whenever a new request path is added. This round added the chain primitive (src/audit_chain.rs, 9 tests: edit, single-hash rewrite, deletion, reordering all detected) and bound the Python verifier to its NDJSON format with real fixtures, but no request path appends to it yet.",
+      "impact": "Release gates G2 and G5 cannot be demonstrated; scope claims are unverifiable for any run that is not freshly instrumented; a later edit to a log could not be detected because no log exists.",
+      "reproduction": [
+        "python3 scripts/audit/audit_log_verify.py  -> UNAVAILABLE, exit 2",
+        "python3 scripts/audit/audit_log_verify.py --log <clean fixture> -> PASS, exit 0",
+        "--log <fixture with one denied record> -> out-of-scope 1, exit 1",
+        "--log <tampered fixture> -> FAIL record 0 hash mismatch, exit 1"
+      ],
+      "root_cause": "Request paths grew independently with no shared recording pipe; policy::allows returns a bare bool so the decision rationale is discarded; the evidence store is finding-scoped rather than request-scoped; task logging is a 1000-line text ring with no chain; and no test measured tamper detection.",
+      "recommendation": "Wiring design now written (remediation/AUD-0018/wiring-design.md): promote policy::allows to a typed Decision carrying a Reason, append every outbound request to an append-only NDJSON sink with a bounded in-memory tail, apply fail-closed semantics (no audit record => no request), rotate segments while carrying the previous hash, and either anchor the last hash outside the workspace or document that a full rewrite is undetectable. Two owner decisions remain: sink location (in-memory / NDJSON / both) and external anchor.",
+      "implemented_change": "Added the chain primitive only: canonical length-prefixed encoding, sha256(previous||payload) linking, validation, out_of_scope query, JSONL codec, and a module-scoped dead_code allow with a documented reason. The Python verifier was rewritten to the same format and exercised against four fixtures.",
+      "changed_files": [
+        "src/audit_chain.rs",
+        "src/main.rs",
+        "scripts/audit/audit_log_verify.py"
+      ],
+      "regression_test": "src/audit_chain.rs has 9 tests including editing_a_payload_is_detected, recomputing_one_hash_breaks_the_next_link, deleting_a_middle_record_is_detected and reordering_records_is_detected",
+      "effort": "M",
+      "status": "needs_human",
+      "remediation_status": "primitive_implemented_wiring_requires_design_approval",
+      "implementation_kind": "partial_primitive",
+      "decision": "insan incelemesi gerekli (sink ve dış çapa kararı)",
+      "automation_level": "C",
+      "attempts": 1,
+      "depends_on": [],
+      "root_cause_group": "audit-log-chain",
+      "remaining_risk": "No request path appends yet, so E-07/ET-05/ET-06 remain unavailable end to end. The primitive detects partial edits (payload change, single-hash rewrite, deletion, reordering) but not a full rewrite of every record; that limit is documented rather than hidden. Guard rules for AUD-0016/0014/0012/0007/0004 are now enforced by variant_sweep.py and proven by mutation.",
+      "red_test_ref": "artifacts/round10-20261114/audit-chain-tool.log",
+      "green_test_ref": "artifacts/round10-20261114/audit-chain-tool.log",
+      "fix_record_ref": "remediation/AUD-0018/finding.md",
+      "verification_ref": "remediation/AUD-0018/finding.md",
+      "benchmark_delta_ref": null,
+      "lifecycle": {
+        "status": "needs_human",
+        "automation_level": "C",
+        "depends_on": [],
+        "root_cause_group": "audit-log-chain",
+        "attempts": 1,
+        "history": [
+          {
+            "at": "2026-11-15",
+            "from_status": "open",
+            "to_status": "triaged",
+            "by": "audit",
+            "reason": "E-07/ET-05/ET-06 could not run; no chained request record existed"
+          },
+          {
+            "at": "2026-11-15",
+            "from_status": "triaged",
+            "to_status": "fix_in_progress",
+            "by": "audit",
+            "reason": "Implement the chain primitive and bind the verifier to it"
+          },
+          {
+            "at": "2026-11-15",
+            "from_status": "fix_in_progress",
+            "to_status": "needs_human",
+            "by": "audit",
+            "reason": "Wiring every request path is a protected architectural change; sink location and external anchor need an owner decision"
+          }
+        ]
+      },
+      "verification": {
+        "verdict": "INCONCLUSIVE",
+        "independent_external_verification": false,
+        "local_red_green": false,
+        "steps": {
+          "V1": "pass_capability_absence_reproduced",
+          "V2": "not_applicable_no_wiring",
+          "V3": "not_applicable_no_wiring",
+          "V4": "pass_verifier_against_four_fixtures",
+          "V5": "pass_four_tamper_classes_detected_by_unit_tests",
+          "V6": "pass_9_unit_tests_and_clippy_clean",
+          "V7": "fail_E07_still_unavailable_end_to_end",
+          "V8": "pass_clean_fixture_passes_and_tampered_fails",
+          "V9": "INCONCLUSIVE_wiring_pending"
+        },
+        "bypass_variants_tried": 4,
+        "package_ref": "remediation/AUD-0018/finding.md",
+        "round10": {
+          "primitive": "src/audit_chain.rs, 9 tests, clippy clean",
+          "verifier_fixtures": "4 fixtures: clean exit 0, one denied exit 1, tampered exit 1, absent exit 2",
+          "guard_rules": "variant_sweep.py mutation-proven",
+          "wiring": "design written, approval pending"
+        }
+      },
+      "design_proposal_ref": "remediation/AUD-0018/wiring-design.md"
+    },
+    {
+      "id": "AUD-0019",
+      "phase": 1,
+      "control_ids": [
+        "S-16",
+        "L-01",
+        "H-02",
+        "E-05"
+      ],
+      "title": "Six auxiliary curl fetches honour an ambient proxy environment variable",
+      "priority": "P2",
+      "confidence": "DOĞRULANDI",
+      "location": {
+        "file": "src/epss.rs",
+        "line_start": 23,
+        "line_end": 23
+      },
+      "evidence": {
+        "snippet": "curl --disable only suppresses .curlrc, not http_proxy/HTTPS_PROXY/ALL_PROXY; six auxiliary sites pass neither --proxy nor --noproxy",
+        "command_output_ref": "remediation/AUD-0019/envproxy-proof.log",
+        "screenshot": null,
+        "additional_refs": [
+          "remediation/AUD-0019/finding.md",
+          "src/web.rs:182"
+        ]
+      },
+      "description": "AUD-0007's independent verifier established that --disable suppresses the curl config file but not environment proxies. The two scan probes in src/web.rs apply net_policy::apply_curl_proxy (--proxy when the operator set one, otherwise --noproxy *), but six auxiliary fetches (EPSS, NVD/KEV intel, OSV, FOFA integration, NVD mirror, operations worker) pass neither flag. A controlled experiment with an owned 127.0.0.1 listener and http_proxy set showed the auxiliary pattern reached the proxy while the scan-probe pattern did not.",
+      "impact": "With a proxy variable in the operator's shell, six helper requests are routed through an unlogged intermediary: OSV package queries, FOFA query parameters and webhook payloads become visible to it, and the proxy can redirect them. Targets stay fixed and -L is never used, so no unselected request is created (AUD-0007's own claim survives); this is an egress-confidentiality defect, not a scope bypass.",
+      "reproduction": [
+        "Run remediation/AUD-0019/envproxy-proof.log's script: an owned 127.0.0.1 listener with http_proxy pointing at it.",
+        "A) curl --disable only -> the listener receives GET http://target.invalid/x (PROXIED).",
+        "B) curl --disable --noproxy '*' -> no proxy contact."
+      ],
+      "root_cause": "--disable was assumed to neutralise all ambient configuration. The proxy policy helper exists but was only applied to the two scan probes. The six helpers were added at different times by different owners with no shared curl-construction function, and curl_config_tests only asserts that the first argument is --disable.",
+      "recommendation": "Introduce one shared curl constructor that always applies --disable and an explicit proxy policy, then migrate the six helpers. Decide per call whether it should honour the operator proxy: feed mirrors (NVD, OSV) plausibly should, third-party lookups (FOFA) and alert webhooks plausibly should not. Extend curl_config_tests to assert the full argv, and add a regression that an ambient proxy yields zero listener connections.",
+      "implemented_change": null,
+      "changed_files": [],
+      "regression_test": "curl_config_tests::auxiliary_fetches_ignore_ambient_proxy_environment (proposed)",
+      "effort": "S",
+      "status": "needs_human",
+      "remediation_status": "not_implemented_product_decision",
+      "implementation_kind": "none",
+      "decision": "insan incelemesi gerekli (hangi çağrı operatör proxy'sine uymalı)",
+      "automation_level": "B",
+      "attempts": 0,
+      "depends_on": [
+        "AUD-0007"
+      ],
+      "root_cause_group": "curl-ambient-configuration",
+      "remaining_risk": "Ambient proxy use is neither logged nor shown in the GUI, so the operator cannot see egress path. A blanket --noproxy * would break corporate deployments that can only reach the internet through a proxy, which is why the behaviour is a product decision.",
+      "red_test_ref": "remediation/AUD-0019/envproxy-proof.log",
+      "green_test_ref": null,
+      "fix_record_ref": null,
+      "verification_ref": "remediation/AUD-0019/finding.md",
+      "benchmark_delta_ref": null,
+      "lifecycle": {
+        "status": "needs_human",
+        "automation_level": "B",
+        "depends_on": [
+          "AUD-0007"
+        ],
+        "root_cause_group": "curl-ambient-configuration",
+        "attempts": 0,
+        "history": [
+          {
+            "at": "2026-11-15",
+            "from_status": "open",
+            "to_status": "triaged",
+            "by": "audit",
+            "reason": "Surfaced by the AUD-0007 verifier; reproduced with an owned proxy listener"
+          },
+          {
+            "at": "2026-11-15",
+            "from_status": "triaged",
+            "to_status": "needs_human",
+            "by": "audit",
+            "reason": "Proxy policy per call is a product decision: feed mirrors vs third-party lookups vs alert webhooks"
+          }
+        ]
+      },
+      "verification": {
+        "verdict": "INCONCLUSIVE",
+        "independent_external_verification": true,
+        "local_red_green": false,
+        "second_method": "Controlled two-variant curl experiment with an owned 127.0.0.1 proxy listener",
+        "blocked_reason": "No fix attempted; proxy policy per call needs approval",
+        "package_ref": "remediation/AUD-0019/finding.md"
+      }
+    },
+    {
+      "id": "AUD-0020",
+      "phase": 1,
+      "control_ids": [
+        "S-01",
+        "L-01",
+        "C-01",
+        "C-02"
+      ],
+      "title": "Windows path aliases reach an excluded subtree",
+      "priority": "P2",
+      "confidence": "DOĞRULANDI",
+      "location": {
+        "file": "src/web_scanner/policy.rs",
+        "line_start": 1,
+        "line_end": 1
+      },
+      "evidence": {
+        "snippet": "comparison_path normalised percent-encoding, matrix params and .. but not Windows aliases: /private. , /private%20 and /private::$DATA were admitted against deny_paths=[\"/private\"]",
+        "command_output_ref": "remediation/AUD-0020/finding.md",
+        "screenshot": null,
+        "additional_refs": [
+          "remediation/AUD-0014/independent-verifier.md",
+          "src/web_scanner/policy/audit_tests.rs"
+        ]
+      },
+      "description": "On IIS/Windows the same file is served by /private. , /private<space> and /private::$DATA: the Win32 layer strips trailing dots and spaces and ::$DATA addresses the default data stream. The deny prefix comparison did not fold those aliases, so each was admitted. The AUD-0014 verifier found this while validating the case-fold fix.",
+      "impact": "A subtree the operator explicitly excluded is still contacted on Windows/IIS backends. Same class as the case-variant defect, different axis; conditional on the backend, so P2.",
+      "reproduction": [
+        "cargo test --bin cumo windows_path_aliases -- --nocapture",
+        "Pre-fix: 'Windows alias of a denied prefix was admitted: /private.', 0 passed / 1 failed.",
+        "Post-fix: policy package 41 passed / 0 failed, and /public/%2e%2e/private still rejected."
+      ],
+      "root_cause": "comparison_path handled encoding, matrix parameters and dot segments but no Windows alias rules. The case axis was closed in AUD-0014 while the alias axis was not enumerated.",
+      "recommendation": "Fold Windows aliases in the canonical comparison path before the prefix test: strip trailing dots and spaces per segment, and reduce name::$DATA / name:$DATA to name. Resolve . and .. first so traversal is not mistaken for a dot-suffixed filename.",
+      "implemented_change": "Added windows_alias() and applied it per segment after dot-segment resolution. $DATA suffixes are stripped case-insensitively; trailing dots/spaces are trimmed repeatedly; a segment made only of dots/spaces becomes '.'.",
+      "changed_files": [
+        "src/web_scanner/policy.rs",
+        "src/web_scanner/policy/audit_tests.rs"
+      ],
+      "regression_test": "web_scanner::policy::audit_tests::windows_path_aliases_of_a_denied_prefix_cannot_reach_the_excluded_subtree",
+      "effort": "S",
+      "status": "fix_proposed",
+      "remediation_status": "implemented_tested_pending_independent_closure",
+      "implementation_kind": "product_fix",
+      "decision": "başarılı (yerel RED/GREEN)",
+      "automation_level": "B",
+      "attempts": 1,
+      "depends_on": [
+        "AUD-0014"
+      ],
+      "root_cause_group": "scope-gate-path-normalisation",
+      "remaining_risk": "Unicode case forms (PRİVATE), Cyrillic homoglyphs and 8.3 short names remain out of scope; none was shown to reach the same resource. The 'same resource' premise is an assumption until measured on a Windows/IIS target. Protected path, so human approval and independent V1-V9 are required.",
+      "red_test_ref": "remediation/AUD-0020/finding.md",
+      "green_test_ref": "remediation/AUD-0020/finding.md",
+      "fix_record_ref": "remediation/AUD-0020/finding.md",
+      "verification_ref": "remediation/AUD-0020/finding.md",
+      "benchmark_delta_ref": null,
+      "lifecycle": {
+        "status": "fix_proposed",
+        "automation_level": "B",
+        "depends_on": [
+          "AUD-0014"
+        ],
+        "root_cause_group": "scope-gate-path-normalisation",
+        "attempts": 1,
+        "history": [
+          {
+            "at": "2026-11-16",
+            "from_status": "open",
+            "to_status": "triaged",
+            "by": "audit",
+            "reason": "AUD-0014 verifier reported Windows aliases admitted"
+          },
+          {
+            "at": "2026-11-16",
+            "from_status": "triaged",
+            "to_status": "fix_in_progress",
+            "by": "audit",
+            "reason": "Per-segment alias folding is a narrowing change"
+          },
+          {
+            "at": "2026-11-16",
+            "from_status": "fix_in_progress",
+            "to_status": "fix_proposed",
+            "by": "audit",
+            "reason": "RED 0/1 -> GREEN; policy package 41/0; traversal tests preserved"
+          }
+        ]
+      },
+      "verification": {
+        "verdict": "PENDING",
+        "independent_external_verification": false,
+        "local_red_green": true,
+        "steps": {
+          "V1": "pass_local_unfixed_reproduction",
+          "V2": "pass_local_fixed",
+          "V3": "not_performed_independent",
+          "V4": "pass_local_variant_sweep",
+          "V5": "seven_aliases_blocked_three_positives_admitted",
+          "V6": "partial_policy_package_41_of_0",
+          "V7": "pass_local_C01_C02_remeasurement",
+          "V8": "pass_local_positive_controls",
+          "V9": "PENDING"
+        },
+        "bypass_variants_tried": 7,
+        "package_ref": "remediation/AUD-0020/finding.md"
+      }
+    },
+    {
+      "id": "AUD-0021",
+      "phase": 2,
+      "control_ids": [
+        "ST-02",
+        "E-05",
+        "E-10"
+      ],
+      "title": "One invalid persisted record blocks the whole application from starting",
+      "priority": "P1",
+      "confidence": "DOĞRULANDI",
+      "location": {
+        "file": "src/web_scanner/browser.rs",
+        "line_start": 884,
+        "line_end": 886
+      },
+      "evidence": {
+        "snippet": "if self.postmessage.len() > MAX_POSTMESSAGE || self.storage.len() > MAX_STORAGE { return Err(\"Invalid browser client-observation envelope\".into()); } reached from Store::open",
+        "command_output_ref": "remediation/AUD-0021/red-green.txt",
+        "screenshot": null,
+        "additional_refs": [
+          "remediation/AUD-0021/finding.md",
+          "src/store.rs:217"
+        ]
+      },
+      "description": "Two operator reports, same class, different gate. First 'Invalid browser client-observation envelope': a browser report with more than 32 retained client-observation rows failed load validation. Second 'Invalid native web page evidence': a persisted page row with an impossible status failed the native-web page gate. In both cases the error propagated out of Engine::open, the process exited with status 1, and the operator was left with no GUI, no API and no recovery path even though the data file was intact.",
+      "impact": "A single oversized evidence array renders the entire workbench unusable: scan history, exports and settings become unreachable and the error text gives no remediation. Directly contradicts ST-02 (recover after interruption) and makes an upgrade from an older build look like total data loss.",
+      "reproduction": [
+        "cargo test --bin cumo legacy_evidence -- --nocapture",
+        "Pre-fix, a workspace with 40 valid postMessage rows fails to open with the envelope error.",
+        "Post-fix the same workspace opens, bounds the rows to 32, marks the report limited and records an activity event."
+      ],
+      "root_cause": "Every persisted record is validated with `?` all the way out of Engine::open, so a single schema/size mismatch aborts startup. Write-time ceilings were reused as load-time gates, and there was no distinction between an integrity violation (forged hash) and a version/size mismatch (older build). No recovery path existed and no test loaded data written by a different build.",
+      "recommendation": "Bound retained client observations on load instead of refusing to open: truncate to the ceiling, disclose the loss as a limitation, downgrade the report from complete to limited, and record the repair in the activity log. Keep every row-level integrity check so forged rows are still rejected.",
+      "implemented_change": "Two layers. (1) Browser client observations are bounded on load with the loss disclosed and status downgraded to limited. (2) A general load-time quarantine: any web report, discovery ledger, fingerprint or desktop capture that fails validation is set aside into workspace.quarantine with kind, location, reason and a bounded 64 KiB JSON payload, the workspace still opens, and an activity event names the task and count. The quarantine list is exposed on /api/state and rendered as a banner on the dashboard, so nothing is silently deleted. Row-level integrity checks are kept: only schema/size mismatches are quarantined, and a rejected record is retained for manual recovery rather than dropped.",
+      "changed_files": [
+        "src/model.rs",
+        "src/store.rs",
+        "src/store/persistence.rs",
+        "src/web_scanner/browser.rs",
+        "src/api.rs",
+        "ui/app.js"
+      ],
+      "regression_test": "store::persistence::legacy_evidence_tests::{bounding_client_observations_drops_the_excess_and_discloses_it, storage_rows_are_bounded_the_same_way, valid_but_excessive_client_observations_open_and_are_bounded, oversized_client_observations_no_longer_abort_startup_with_the_envelope_error, invalid_native_web_page_evidence_is_quarantined_not_fatal}; desktop_storage_tests::reopening_quarantines_invalid_remote_capture_kind_duplicates_and_dimensions (strengthened from 'refuses to open' to 'opens, removes the invalid capture and accounts for it')",
+      "effort": "S",
+      "status": "fix_proposed",
+      "remediation_status": "implemented_tested_pending_independent_closure",
+      "implementation_kind": "product_fix",
+      "decision": "başarılı (uçtan uca RED→GREEN, gerçek release ikilisi)",
+      "automation_level": "B",
+      "attempts": 1,
+      "depends_on": [],
+      "root_cause_group": "startup-load-recovery",
+      "remaining_risk": "Both reported gates are fixed and the policy now covers web reports, discovery ledgers, fingerprints and desktop captures. Records outside those four kinds - notably a task-level schema mismatch or an unreadable workspace.json - still abort startup, because quarantining a whole task or a corrupt root document needs an explicit owner decision about what 'the workspace' then means. Quarantined rows are not recoverable in-product; the 64 KiB payload exists for manual recovery. The on-disk file is untouched until the next legitimate save, which then persists the pruned state.",
+      "red_test_ref": "remediation/AUD-0021/red-green.txt",
+      "green_test_ref": "remediation/AUD-0021/red-green.txt",
+      "fix_record_ref": "remediation/AUD-0021/finding.md",
+      "verification_ref": "remediation/AUD-0021/finding.md",
+      "benchmark_delta_ref": null,
+      "lifecycle": {
+        "status": "fix_proposed",
+        "automation_level": "B",
+        "depends_on": [],
+        "root_cause_group": "startup-load-recovery",
+        "attempts": 1,
+        "history": [
+          {
+            "at": "2026-11-16",
+            "from_status": "open",
+            "to_status": "triaged",
+            "by": "audit",
+            "reason": "Operator report reproduced with the release binary; single oversized array aborts the process"
+          },
+          {
+            "at": "2026-11-16",
+            "from_status": "triaged",
+            "to_status": "fix_in_progress",
+            "by": "audit",
+            "reason": "Bound on load with disclosed loss instead of refusing to open"
+          },
+          {
+            "at": "2026-11-16",
+            "from_status": "fix_in_progress",
+            "to_status": "fix_proposed",
+            "by": "audit",
+            "reason": "4 tests green; end-to-end release-binary run returns HTTP 200 with bounded rows, limited status and an activity event"
+          }
+        ]
+      },
+      "verification": {
+        "verdict": "PENDING",
+        "independent_external_verification": false,
+        "local_red_green": true,
+        "steps": {
+          "V1": "pass_both_operator_errors_reproduced_with_release_binary",
+          "V2": "pass_workspace_opens_after_fix",
+          "V3": "not_performed_independent",
+          "V4": "pass_task_level_and_root_document_gates_identified_as_remaining",
+          "V5": "count_overflow_storage_and_postmessage",
+          "V6": "pass_legacy_4_browser_9_store_71",
+          "V7": "pass_ST02_remeasurement",
+          "V8": "pass_row_level_integrity_still_rejects_forged_rows",
+          "V9": "PENDING"
+        },
+        "bypass_variants_tried": 2,
+        "package_ref": "remediation/AUD-0021/finding.md",
+        "round10_followup": {
+          "report1": "Invalid browser client-observation envelope -> bounded on load, disclosed, status limited",
+          "report2": "Invalid native web page evidence -> quarantined, workspace opens, banner shown",
+          "e2e": "release binary: HTTP 200, 1 quarantine entry exposed on /api/state, GUI banner screenshot",
+          "gui_screenshot": "docs/audit/screenshots/10-quarantine-banner.png",
+          "test_strengthening": "The pre-existing desktop-storage test asserted the old policy (startup refused). It was not deleted or relaxed: it now asserts the stronger guarantee - the workspace opens, every invalid capture is removed from the service, a quarantine entry with a non-empty recoverable payload exists, an activity event names the repair, and a valid capture list still round-trips without accumulating quarantine entries."
+        }
+      }
+    }
+  ],
+  "last_updated": "2026-11-16",
+  "round6_note": "No new confirmed finding or remediation. Bounded parser checks18 pass; three copied-source mutants caught. Existing10 finding records and lifecycle states unchanged.",
+  "round7_note": "No new finding or remediation. Actual contract caller tests3 and existing contract suite18 pass. Every finding/lifecycle record preserved; previous SQL Boolean miss unresolved.",
+  "round8_note": "Fresh full local suite3126/0/87+dev5,quality/browser gates,four delegated same-parent bounded reviews,actual PDF and SQLite remeasurement. No product changes or lifecycle closures;SQLite gate still fails. Supplemental capture4 RED/4 GREEN/4 repeated RED and curl fresh original/current/original evidence added; global closure still incomplete.",
+  "round9_note": "33 finite real-GUI cases pass after actual api::dispatch import, Store save/drop/reopen and workspace-state projection;all markers retained,active workers0. Earlier mocked-only/control/fixture errors preserved. No new finding,product edit or lifecycle closure.",
+  "round10_note": "AUD-0006 independently verified_closed (PASS, 10 variants). New AUD-0012 P1 fixed locally (workspace projection key leak, V3 revert proof). New AUD-0013 P2 needs_human (5 of 9 required card fields absent, 68 rules). New AUD-0014 P2 fixed locally (case-variant deny bypass). Serial suite 3127/0/87 before the last two additions; SARIF regenerated. No commit."
+}

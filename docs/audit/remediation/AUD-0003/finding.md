@@ -1,0 +1,3 @@
+# AUD-0003 — Withdrawn candidate, not a verified runtime finding
+
+[DOĞRULANAMADI] Helper-only RED is preserved in red.txt. It combined a restricted Scope root with full-site resolution, but actual engine construction uses `restricted && !config.full_site` (engine.rs:8215,8270). Full-site intentionally covers the whole origin. Therefore the old proof does not establish a reachable subtree bypass and was removed from findings.json and severity totals. No fix or verified closure claimed. Original candidate and withdrawal reasoning preserved in original-candidate.md / artifacts/session-20261112/withdrawn-candidate-AUD-0003.json.

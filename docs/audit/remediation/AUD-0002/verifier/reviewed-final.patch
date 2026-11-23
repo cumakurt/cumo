@@ -1,0 +1,67 @@
+--- docs/audit/artifacts/session-20261112/src__chromium.rs.before	2026-11-12 11:41:03.307550371 +0300
++++ src/chromium.rs	2026-11-12 11:44:01.643265815 +0300
+@@ -11,6 +11,8 @@
+     time::{Duration, Instant},
+ };
+ 
++#[cfg(test)]
++mod capture_tests;
+ mod discovery;
+ mod egress;
+ pub(crate) mod interaction;
+@@ -223,10 +225,30 @@
+         if !matches!(scheme.as_str(), "http" | "https" | "data") {
+             return Ok((String::new(), Some("Unsupported page URL".into())));
+         }
+-        let (target_id, session) = self.attach("about:blank")?;
+-        self.allow_local = false;
+-        let result = self.capture_session(&session, url, &host, output, username, password);
+-        let _ = self.call(None, "Target.closeTarget", json!({"targetId": target_id}));
++        // The process-wide screenshot worker is shared across tasks/workspaces.
++        // A fresh context isolates cookies, storage, service workers and HTTP auth.
++        let context = self.call(None, "Target.createBrowserContext", json!({}))?;
++        let context_id = context
++            .get("browserContextId")
++            .and_then(Value::as_str)
++            .filter(|id| !id.is_empty())
++            .ok_or("Chromium did not create an isolated capture context")?;
++        let result = (|| {
++            let (target_id, session) = self.attach_in_context("about:blank", Some(context_id))?;
++            self.allow_local = false;
++            let result = self.capture_session(&session, url, &host, output, username, password);
++            let _ = self.call(None, "Target.closeTarget", json!({"targetId": target_id}));
++            result
++        })();
++        self.authorization = None;
++        self.capture_origin = None;
++        self.host_guard.clear();
++        // Dispose on both navigation/capture failure and success; never reuse it.
++        self.call(
++            None,
++            "Target.disposeBrowserContext",
++            json!({"browserContextId": context_id}),
++        )?;
+         result
+     }
+ 
+@@ -356,7 +378,19 @@
+     }
+ 
+     fn attach(&mut self, url: &str) -> Result<(String, String), String> {
+-        let target = self.call(None, "Target.createTarget", json!({"url": url}))?;
++        self.attach_in_context(url, None)
++    }
++
++    fn attach_in_context(
++        &mut self,
++        url: &str,
++        context: Option<&str>,
++    ) -> Result<(String, String), String> {
++        let mut params = json!({"url": url});
++        if let Some(context) = context {
++            params["browserContextId"] = json!(context);
++        }
++        let target = self.call(None, "Target.createTarget", params)?;
+         let target_id = target
+             .get("targetId")
+             .and_then(|value| value.as_str())

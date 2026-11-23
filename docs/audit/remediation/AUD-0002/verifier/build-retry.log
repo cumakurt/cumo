@@ -1,0 +1,3 @@
+['rustc', '--edition=2024', '--test', 'docs/audit/remediation/AUD-0002/verifier/independent.rs', '--crate-name', 'cumo_phase1', '-L', 'dependency=/tmp/cumo-phase0-target/debug/deps', '--extern', 'serde=/tmp/cumo-phase0-target/debug/deps/libserde-5ff37437ede2148f.rlib', '--extern', 'serde_json=/tmp/cumo-phase0-target/debug/deps/libserde_json-617ca412214fb987.rlib', '-l', 'ssl', '-l', 'crypto', '-o', '/tmp/cumo-verifier-canaries']
+
+exit_code=0

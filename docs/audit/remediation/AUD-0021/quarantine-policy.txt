@@ -1,0 +1,13 @@
+=== AUD-0021 follow-up: quarantine policy (2026-11-16) ===
+
+Operator report 2: 'Cumo: Invalid native web page evidence' — same class, another gate.
+
+RED (before policy): process exits, no GUI/API.
+GREEN (after policy), release binary, workspace with page.status=99:
+Cumo is ready: http://127.0.0.1:8413
+Data directory: /tmp/q1/ws3
+startup_http=200
+api_quarantine_entries: 1
+   web_scan_report 192.0.2.10:22 | Invalid native web report envelope | payload_bytes 880
+
+GUI: docs/audit/screenshots/10-quarantine-banner.png shows the banner with location, kind and reason.

@@ -1,0 +1,81 @@
+   Compiling cumo v0.1.0 (/depo/cuma/projelerim/cumo)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 18.56s
+     Running unittests src/main.rs (target/debug/deps/cumo-e99de4e5942f45cf)
+
+running 72 tests
+test api::tests::bulk_finding_triage_updates_many_records ... ok
+test api::tests::append_scan_preserves_assets_and_sets_append_mode ... ok
+test api::tests::active_workers_block_destructive_reuse_and_pause_resumes ... ok
+test api::tests::advanced_scope_options_and_progress_round_trip_without_starting_network ... ok
+test api::tests::configured_inventory_readiness_needs_no_secret_but_enqueue_still_requires_one ... ok
+test api::tests::credential_option_is_independent_and_passwords_clear_on_stop ... ok
+test api::tests::credential_dictionaries_can_be_replaced_and_restored ... ok
+test api::tests::custom_rule_preview_is_offline_and_disabled_rules_can_be_tested ... ok
+test api::tests::custom_library_persists_and_import_failure_is_atomic ... ok
+test api::tests::explicit_service_and_manager_tasks_require_and_accept_factory_defaults_off ... ok
+test api::tests::exclusive_workspace_lock_and_failed_save_rollback ... ok
+test api::tests::custom_selection_and_busy_library_guards_preserve_task_contract ... ok
+test api::tests::finding_recheck_summary_is_hashes_and_counters_only ... ok
+test api::tests::finding_recheck_rejects_unknown_finding_and_missing_observation ... ok
+test api::tests::finding_recheck_appends_history_and_keeps_triage_monotonic ... ok
+test api::tests::factory_catalog_and_accepted_default_provenance_round_trip_without_network ... ok
+test api::tests::finding_triage_appends_a_persistable_evidence_event ... ok
+test api::tests::import_rejects_an_unsafe_audit_path_without_starting_a_scan ... ok
+test api::tests::live_speed_api_preserves_results_status_and_worker_and_rolls_back_failed_save ... ok
+test api::tests::location_export_and_configured_inventory_previews_never_mutate_or_launch_tasks ... ok
+test api::tests::recheck_in_flight_registry_deduplicates_and_releases ... ok
+test api::tests::recheck_in_flight_registry_enforces_its_bound ... ok
+test api::tests::malformed_import_does_not_mutate_workspace ... ok
+test api::tests::manual_intelligence_merge_preserves_distinct_companion_conditions ... ok
+test api::tests::offline_target_preparation_never_creates_a_task_or_mutates_the_workspace ... ok
+test api::tests::report_scope_routes_are_read_only_and_validate_requests ... ok
+test api::tests::remediation_comparison_api_is_read_only_and_classifies_histories ... ok
+test api::tests::sarif_export_omits_synthetic_secret_markers ... ok
+test api::tests::rust_phase_capabilities_and_offline_evaluation_are_real_and_read_only ... ok
+test api::tests::sarif_export_routes_are_read_only_and_task_scoped ... ok
+test api::tests::scan_mode_defaults_to_pcap_and_socket_settings_round_trip ... ok
+test api::tests::settings_merge_redacted_proxy_host_changes ... ok
+test api::tests::state_revision_advances_with_committed_workspace_changes ... ok
+test api::tests::smb_preview_does_not_need_secrets_and_enqueue_enforces_one_explicit_pair ... ok
+test api::tests::summary_state_view_omits_detail_and_reports_counts ... ok
+test api::tests::task_comparison_api_is_read_only_and_requires_completed_scans ... ok
+test api::tests::task_workspace_detail_is_paged_only_when_requested ... ok
+test api::tests::task_backups_transfer_custom_rules_without_starting_scans ... ok
+test api::tests::task_lifecycle_settings_and_persistence ... ok
+test api::tests::udp_only_and_ipv6_url_imports_preserve_evidence_and_reject_off_scope_pages ... ok
+test api::tests::web_coverage_is_derived_in_detail_without_changing_export_or_summary ... ok
+test api::tests::web_scan_accepts_target_lists_and_unions_their_ports ... ok
+test api::tests::web_scan_applies_scheme_and_port_precedence_per_target ... ok
+test api::tests::task_workspace_page_bounds_derived_web_fields ... ok
+test api::tests::web_scan_derived_request_is_accepted_by_task_creation ... ok
+test api::tests::web_scan_names_are_bounded_and_trimmed ... ok
+test api::tests::web_scan_normalises_ip_domain_url_and_path_targets ... ok
+test api::tests::unified_catalog_has_one_common_shape_for_all_mandatory_and_recovered_records ... ok
+test api::tests::web_scan_prepare_applies_the_enforced_scope_policy ... ok
+test api::tests::web_scan_identity_survives_custom_names_and_workspace_reload ... ok
+test api::tests::web_scan_profiles_map_to_exactly_their_families ... ok
+test api::tests::web_scan_prepare_is_read_only_and_starts_no_scan ... ok
+test api::tests::web_scan_rejects_operator_limits_and_uses_internal_ceilings ... ok
+test api::tests::web_scan_review_profiles_select_implemented_families_and_bounded_quick_limits ... ok
+test api::tests::web_scan_profile_catalog_is_read_only_and_matches_preparation ... ok
+test api::tests::web_scan_target_lists_are_bounded ... ok
+test api::tests::web_scan_unknown_profile_lists_the_valid_profiles ... ok
+test api::tests::web_scan_rejects_ambiguous_or_hostile_targets ... ok
+test api::tests::web_scan_rule_catalog_is_read_only_and_separates_execution_prerequisites ... ok
+test api::tests::workspace_poll_is_scoped_to_the_selected_task ... ok
+test api::tests::workspace_state_omits_provider_credentials_but_keeps_other_advanced_options ... ok
+test detection_api::tests::ad_requires_authorization_without_mutation_or_retained_input ... ok
+test detection_api::tests::busy_guard_blocks_scan_start_and_resets_after_error ... ok
+test detection_api::tests::invalid_schedule_and_sbom_are_transactional ... ok
+test detection_api::tests::remote_collection_rejects_scope_and_permission_before_subprocesses ... ok
+test api::tests::wider_network_tasks_round_trip_without_scanning ... ok
+test native_http_api::tests::api_metadata_requires_expected_schemas_and_does_not_retain_configuration_secrets ... ok
+test native_http_api::tests::couchdb_catalog_stats_and_riak_are_bounded_typed_advertisements ... ok
+test surface_api::tests::safe_scope_disallows_authentication_and_unselected_protocol_hints ... ok
+test detection_api::tests::replay_is_idempotent_preserves_review_and_marks_historical_evidence ... ok
+test detection_api::tests::retrospective_findings_export_and_import_with_their_evidence_history ... ok
+test api::tests::vulnerability_feeds_import_atomically_and_apply_kev_tags ... ok
+
+test result: ok. 72 passed; 0 failed; 0 ignored; 0 measured; 3142 filtered out; finished in 2.11s
+
+EXIT=0

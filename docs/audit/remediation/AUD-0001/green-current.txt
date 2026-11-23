@@ -1,0 +1,2 @@
+GREEN evidence: artifacts/continuation-20261112/first-green.log
+Final full suite: ../../artifacts/continuation-20261112/full-tests-final.log (3118 passed,0 failed,87 ignored;dev5 passed).

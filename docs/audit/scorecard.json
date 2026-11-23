@@ -1,0 +1,126 @@
+{
+  "provisional": true,
+  "areas": [
+    {
+      "area": "Scanner self security",
+      "phase": 1,
+      "weight": 12,
+      "score": 1,
+      "weighted_points": 2.4,
+      "evidence": "01-self-security-report.md",
+      "confidence": "VARSAYIM",
+      "note": "Round10: three P0s (AUD-0001/0002/0006) independently PASS and closed; AUD-0012 P1 closed; AUD-0004 P1 widened after a verifier found labelled leaks. Open P0 = 0, open P1 = 3 (one needs_human). Still provisional: screenshot host-only multiport is an open threat-model decision (AUD-0015)."
+    },
+    {
+      "area": "Engine logic",
+      "phase": 2,
+      "weight": 14,
+      "score": 2,
+      "weighted_points": 5.6,
+      "evidence": "02-engine-logic-report.md",
+      "confidence": "VARSAYIM",
+      "note": "Unchanged provisional. D-04 still a single fixed 200 ms delay; D-09 has no WAF body classifier; AUD-0011 Boolean SQL string-context gap remains needs_human with a written design proposal."
+    },
+    {
+      "area": "Coverage depth",
+      "phase": 3,
+      "weight": 14,
+      "score": 1,
+      "weighted_points": 2.8,
+      "evidence": "03-coverage-matrix.md",
+      "confidence": "VARSAYIM",
+      "note": "Unchanged: 0/47 full, 34/47 partial measured. No detector was added this round."
+    },
+    {
+      "area": "Detection accuracy",
+      "phase": 6,
+      "weight": 14,
+      "score": null,
+      "weighted_points": null,
+      "evidence": "06-detection-benchmark-report.md",
+      "confidence": "DOĞRULANAMADI",
+      "note": "No representative multi-class/profile accuracy benchmark. Measured small SQLite Boolean subset TPR0/FPR0/precision undefined, not generalized."
+    },
+    {
+      "area": "Evidence/log reliability",
+      "phase": 4,
+      "weight": 14,
+      "score": 2,
+      "weighted_points": 5.6,
+      "evidence": "04-evidence-and-logging-report.md",
+      "confidence": "VARSAYIM",
+      "note": "Round10 improved measurably: masking redesigned as an assignment-pattern scanner after four verifier rounds, with a bounded sweep (1566 credential combinations, 0 leaks; 21 ordinary keys, 0 evidence loss) and declared KNOWN_UNCOVERED/KNOWN_OVER_REDACTED lists. Still open: audit log chain primitive exists but no request path appends (AUD-0018), no CVSS vector, no suppression workflow, no retrospective scrub."
+    },
+    {
+      "area": "GUI/UX",
+      "phase": 5,
+      "weight": 16,
+      "score": 2,
+      "weighted_points": 6.4,
+      "evidence": "05-gui-ux-report.md",
+      "confidence": "VARSAYIM",
+      "note": "Measured: 26/26 Playwright contracts pass, 11 routes have zero automated a11y findings, 9 real screenshots, AUD-0008 focus repair re-verified across three activation/viewport cases. Human task success, SUS and full WCAG remain unmeasured."
+    },
+    {
+      "area": "Performance/resilience",
+      "phase": 7,
+      "weight": 6,
+      "score": 2,
+      "weighted_points": 2.4,
+      "evidence": "07-performance-resilience-report.md",
+      "confidence": "VARSAYIM",
+      "note": "Unchanged provisional. Timeout hierarchy and backpressure verified by code; no soak, chaos or scale run."
+    },
+    {
+      "area": "Content",
+      "phase": 8,
+      "weight": 6,
+      "score": 2,
+      "weighted_points": 2.4,
+      "evidence": "08-content-report.md",
+      "confidence": "VARSAYIM",
+      "note": "Unchanged provisional. AUD-0013: 4 of 9 required card fields exist across 68 rules."
+    },
+    {
+      "area": "Test/CI/docs",
+      "phase": 9,
+      "weight": 4,
+      "score": 3,
+      "weighted_points": 2.4,
+      "evidence": "09-test-ci-docs-report.md",
+      "confidence": "VARSAYIM",
+      "note": "Improved: validate.sh VALIDATE_OK, 3147 serial tests green, 26/26 Playwright, 11/11 node contracts, 5 mutation-proven guard rules in variant_sweep.py, SECURITY.md/CONTRIBUTING.md/API reference/detector guide. Still no hosted CI, no coverage number, no release process."
+    }
+  ],
+  "total_score": null,
+  "known_weighted_points": 30.0,
+  "known_weight": 86,
+  "reason": "Unknown detection score not normalized or counted as zero; ratings provisional, release blocked by P0s and missing gates",
+  "last_updated": "2026-11-14",
+  "continuation_note": "Provisional reviewer scores retained conservatively; narrow oracle decision benchmark is not general detection precision. Final total unmeasured; independent closure gates outstanding.",
+  "followup_note": "Seven findings, six tested fixes; one pre-existing frontend contract failure. Narrow new metrics do not establish final acceptance; conservative provisional scores retained.",
+  "round3_note": "Eight findings, six tested product fixes plus one tested fixture repair; targeted frontend failures resolved with all assertions intact. Final acceptance remains unmeasured; conservative provisional scores retained.",
+  "round4_note": "Nine findings, seven tested product fixes plus one grouped fixture repair. New report/JSON/PDF provider-key boundary verified with full tests; no full acceptance/score normalization inferred.",
+  "round5_note": "Ten findings P0=3/P1=4/P2=1/P3=2; eight local tested implementations, two needs_human, zero verified_closed. New actual-application Boolean subset miss does not establish all-class accuracy. No score normalization or final acceptance.",
+  "measured_subset": {
+    "confidence": "DOĞRULANDI",
+    "ref": "benchmarks/sqlite-string-analysis.json",
+    "distinct_positives": 2,
+    "distinct_negatives": 2,
+    "repeats": 5,
+    "tpr": 0,
+    "fpr": 0,
+    "precision": null,
+    "f1": 0,
+    "youden": 0,
+    "scope": "Owned SQLite quoted GET Boolean family only; preliminary, not a detection-area rating"
+  },
+  "round6_note": "No new findings or source changes. Selected parser18 tests pass,3 copied-source mutants caught;10.8 partial. Global scores remain provisional, overall unmeasured. Prior actual SQLite miss remains unresolved.",
+  "round7_note": "21 actual contract entry/existing tests pass; no new finding or product edit. Existing10 finding records unchanged,147/1241 selected files. Global ratings provisional; overall unknown; prior SQLite miss unresolved.",
+  "round8_note": "Fresh standard3126/0/87+dev5,quality/browser and4 delegated bounded reviews plus PDF/SQLite methods. No lifecycle closure/product change;actual SQLite gate still FAIL. Overall and global metrics remain unmeasured. Capture/curl V1–V3 supplemental source-copy proofs completed; still not full closure.",
+  "release_gate_ref": "artifacts/round8-20261113/release-gates.json",
+  "round9_note": "33 finite mocked-state real-GUI canaries pass with executed positive control,154/1241 selected files;no new finding or code change. Overall score stays unmeasured;broader S-02/WCAG/pipeline acceptance incomplete. Actual selected33-case import/persist/reload-to-GUI path also passes;no live scanner/all-surface assurance or score normalization.",
+  "round10_note": "Provisional. No score raised despite materially better evidence: the plan's acceptance thresholds (class precision, replay %, human WCAG, end-to-end audit chain) remain unmeasured, and G1 still has open P1 findings.",
+  "weighted_subtotal": 30.0,
+  "weighted_available": 86
+}

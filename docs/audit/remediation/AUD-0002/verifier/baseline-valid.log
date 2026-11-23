@@ -1,0 +1,31 @@
+['unshare', '--user', '--map-current-user', '--keep-caps', '--net', 'sh', '-c', 'ip link set lo up && sysctl -q -w net.ipv4.ip_unprivileged_port_start=0 && exec setpriv --inh-caps=-all --ambient-caps=-all --bounding-set=-all "$@"', 'audit-local', '/tmp/cumo-verifier-baseline-canaries', 'verifier_canaries::', '--skip', 'screenshot_cross_host_websocket', '--skip', 'proxy_userinfo', '--skip', 'verifier_failed_capture', '--test-threads=1', '--nocapture']
+
+running 3 tests
+test verifier_canaries::screenshot_shared_browser_retains_cookie_between_distinct_origins ... shared_browser=true distinct_origin_ports=true workspace_a_cookie_received_by_b=true
+
+thread 'verifier_canaries::screenshot_shared_browser_retains_cookie_between_distinct_origins' (191339) panicked at /tmp/cumo-verifier-baseline/independent.rs:84:9:
+A cookie reached a different capture origin
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+FAILED
+test verifier_canaries::verifier_local_and_session_storage_do_not_survive_capture ... 
+thread 'verifier_canaries::verifier_local_and_session_storage_do_not_survive_capture' (191827) panicked at /tmp/cumo-verifier-baseline/independent.rs:130:25:
+assertion `left == right` failed
+  left: "LEAKED"
+ right: "EMPTY"
+FAILED
+test verifier_canaries::verifier_same_origin_repeat_and_within_capture_cookie_control ... 
+thread 'verifier_canaries::verifier_same_origin_repeat_and_within_capture_cookie_control' (192472) panicked at /tmp/cumo-verifier-baseline/independent.rs:118:13:
+cookie leaked across captures at same origin
+FAILED
+
+failures:
+
+failures:
+    verifier_canaries::screenshot_shared_browser_retains_cookie_between_distinct_origins
+    verifier_canaries::verifier_local_and_session_storage_do_not_survive_capture
+    verifier_canaries::verifier_same_origin_repeat_and_within_capture_cookie_control
+
+test result: FAILED. 0 passed; 3 failed; 0 ignored; 0 measured; 3202 filtered out; finished in 7.46s
+
+
+AUDIT_RESULT {"exit_code": 101, "seconds": 7.492, "command": ["unshare", "--user", "--map-current-user", "--keep-caps", "--net", "sh", "-c", "ip link set lo up && sysctl -q -w net.ipv4.ip_unprivileged_port_start=0 && exec setpriv --inh-caps=-all --ambient-caps=-all --bounding-set=-all \"$@\"", "audit-local", "/tmp/cumo-verifier-baseline-canaries", "verifier_canaries::", "--skip", "screenshot_cross_host_websocket", "--skip", "proxy_userinfo", "--skip", "verifier_failed_capture", "--test-threads=1", "--nocapture"]}

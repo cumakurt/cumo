@@ -1,0 +1,8 @@
+=== RED: bundled Chromium (executablePath undefined) ===
+  code: 'ERR_ASSERTION',
+  actual: false,
+  expected: true,
+  operator: '==',
+  diff: 'simple'
+}
+exit=0

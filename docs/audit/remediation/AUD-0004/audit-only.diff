@@ -1,0 +1,100 @@
+--- before/src/web_scanner/http_evidence.rs
++++ after/src/web_scanner/http_evidence.rs
+@@ -79,7 +79,7 @@
+             {
+                 format!("{}: [redacted]", line.split_once(':').unwrap().0)
+             } else {
+-                line.to_owned()
++                super::sensitive_evidence::redact_secrets(line)
+             }
+         })
+         .collect::<Vec<_>>()
+@@ -134,19 +134,21 @@
+     } else if std::str::from_utf8(&response.body).is_err() {
+         "Non-UTF-8 body omitted; the wire response hash remains available."
+     } else {
+-        "Text body retained as received after HTTP transfer decoding; credential headers are redacted."
++        "Text body retained after HTTP transfer decoding and credential-assignment redaction; credential headers are redacted."
+     };
+-    let body = if !authenticated && !encoded && text {
++    let body = super::sensitive_evidence::redact_secrets(if !authenticated && !encoded && text {
+         std::str::from_utf8(&response.body).unwrap_or("")
+     } else {
+         ""
+-    };
++    });
+     let request = redacted_head(request_head)
+         + "\r\n\r\n"
+-        + if authenticated {
+-            "[body omitted]"
++        + &if authenticated {
++            "[body omitted]".to_owned()
+         } else {
+-            std::str::from_utf8(request_body).unwrap_or("[binary body omitted]")
++            super::sensitive_evidence::redact_secrets(
++                std::str::from_utf8(request_body).unwrap_or("[binary body omitted]"),
++            )
+         };
+     let headers = redacted_head(response_head);
+     let exchange = Exchange {
+@@ -155,7 +157,7 @@
+         truncated: request.len() > MAX_PART || headers.len() > MAX_PART || body.len() > MAX_PART,
+         request: bounded(&request),
+         response_headers: bounded(&headers),
+-        response_body: bounded(body),
++        response_body: bounded(&body),
+         request_sha256: crate::operations::hash(&response.request_wire),
+         response_sha256: crate::operations::hash(&response.response_wire),
+         body_note: body_note.into(),
+@@ -213,6 +215,51 @@
+         }
+         assert!(request.starts_with("GET /callback?[redacted] HTTP/1.1"));
+         assert!(response.contains("Location: /callback?[redacted]"));
++    }
++    #[test]
++    fn anonymous_wire_bodies_redact_assignments_without_losing_ordinary_evidence() {
++        let endpoint = crate::native_wire::Endpoint {
++            address: "127.0.0.1:80".parse().unwrap(),
++            host: "fixture.test",
++            interface: "",
++            tls: false,
++        };
++        for body in [
++            r#"{"password":"AUDIT_CANARY_VALUE","visible":"ordinary evidence"}"#,
++            "api_key=AUDIT_CANARY_VALUE&visible=ordinary evidence",
++            "token: AUDIT_CANARY_VALUE\nvisible: ordinary evidence",
++        ] {
++            let mut report = super::super::engine::initial_report(
++                endpoint,
++                "/",
++                false,
++                &super::super::Config::default(),
++            );
++            let response = crate::native_http::WorkflowResponse {
++                request_wire: format!("POST / HTTP/1.1\r\nContent-Type: application/json\r\n\r\n{body}").into_bytes(),
++                response_wire: format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nX-Debug: password=AUDIT_CANARY_VALUE\r\n\r\n{body}").into_bytes(),
++                status: 200,
++                collected_bytes: body.len(),
++                headers: std::collections::BTreeMap::from([("content-type".into(), "application/json".into())]),
++                body: body.as_bytes().to_vec(),
++                ambiguous: Default::default(),
++                cookies: vec![],
++            };
++            record(&mut report, "/", &response);
++            let serialized = serde_json::to_string(&report.exchanges).unwrap();
++            assert!(!serialized.contains("AUDIT_CANARY_VALUE"));
++            assert!(report.exchanges[0].request.contains("ordinary evidence"));
++            assert!(
++                report.exchanges[0]
++                    .response_body
++                    .contains("ordinary evidence")
++            );
++            assert_eq!(
++                report.exchanges[0].response_sha256,
++                crate::operations::hash(&response.response_wire)
++            );
++            validate(&report.exchanges).unwrap();
++        }
+     }
+     #[test]
+     fn wire_sections_remain_separate() {

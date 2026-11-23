@@ -1,0 +1,22 @@
+   Compiling cumo v0.1.0 (/depo/cuma/projelerim/cumo)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 37.18s
+     Running unittests src/main.rs (target/debug/deps/cumo-e99de4e5942f45cf)
+
+running 1 test
+test web_scanner::policy::audit_tests::deny_prefixes_match_case_insensitively_so_excluded_subtrees_cannot_be_reached_by_case_variants ... FAILED
+
+failures:
+
+---- web_scanner::policy::audit_tests::deny_prefixes_match_case_insensitively_so_excluded_subtrees_cannot_be_reached_by_case_variants stdout ----
+
+thread 'web_scanner::policy::audit_tests::deny_prefixes_match_case_insensitively_so_excluded_subtrees_cannot_be_reached_by_case_variants' (3003112) panicked at src/web_scanner/policy/audit_tests.rs:116:9:
+case variant of a denied prefix was admitted: /PRIVATE
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    web_scanner::policy::audit_tests::deny_prefixes_match_case_insensitively_so_excluded_subtrees_cannot_be_reached_by_case_variants
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 3214 filtered out; finished in 0.00s
+
+error: test failed, to rerun pass `--bin cumo`

@@ -1,0 +1,9 @@
+=== AUD-0020 evidence: Windows path variants against policy::allows ===
+
+Verifier finding (AUD-0014 report): /private.  /private%20  /private::$DATA are ADMITTED
+even though deny_paths=["/private"] — Windows/ADS aliases of the same resource.
+
+Source: deny comparison is a segment-bounded prefix test on the canonical path.
+A trailing dot, a trailing space or an NTFS alternate-data-stream suffix is not
+stripped, so the prefix no longer matches. These are the same backend family as
+the case-folding defect (IIS/Windows), so they belong in the same class.

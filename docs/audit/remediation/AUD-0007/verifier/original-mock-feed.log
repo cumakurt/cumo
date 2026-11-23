@@ -1,0 +1,55 @@
+$ ['unshare', '--user', '--map-current-user', '--keep-caps', '--net', 'sh', '-c', 'ip link set lo up && sysctl -q -w net.ipv4.ip_unprivileged_port_start=0 && exec setpriv --inh-caps=-all --ambient-caps=-all --bounding-set=-all "$@"', 'audit-local', '/tmp/cumo-aud7-verifier/original/verifier-tests', 'curl_config_tests::', '--test-threads=1', '--nocapture']
+
+running 3 tests
+test curl_config_tests::enrichment_suppresses_ambient_configuration_before_other_arguments ... 
+running 1 test
+test curl_config_tests::enrichment_suppresses_ambient_configuration_before_other_arguments ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 3210 filtered out; finished in 0.00s
+
+operation=fofa network_transport=mock first_argument=Some("--config")
+
+thread 'curl_config_tests::enrichment_suppresses_ambient_configuration_before_other_arguments' (1505316) panicked at /tmp/cumo-aud7-verifier/original/src/curl_config_tests.rs:76:5:
+assertion `left == right` failed: curlrc suppression must be the first argument
+  left: Some("--config")
+ right: Some("--disable")
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+FAILED
+test curl_config_tests::epss_suppresses_ambient_configuration_before_other_arguments ... 
+running 1 test
+test curl_config_tests::epss_suppresses_ambient_configuration_before_other_arguments ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 3210 filtered out; finished in 0.00s
+
+operation=epss network_transport=mock first_argument=Some("--silent")
+
+thread 'curl_config_tests::epss_suppresses_ambient_configuration_before_other_arguments' (1505321) panicked at /tmp/cumo-aud7-verifier/original/src/curl_config_tests.rs:76:5:
+assertion `left == right` failed: curlrc suppression must be the first argument
+  left: Some("--silent")
+ right: Some("--disable")
+FAILED
+test curl_config_tests::intelligence_suppresses_ambient_configuration_before_other_arguments ... 
+running 1 test
+test curl_config_tests::intelligence_suppresses_ambient_configuration_before_other_arguments ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 3210 filtered out; finished in 0.00s
+
+operation=intel network_transport=mock first_argument=Some("--silent")
+
+thread 'curl_config_tests::intelligence_suppresses_ambient_configuration_before_other_arguments' (1505330) panicked at /tmp/cumo-aud7-verifier/original/src/curl_config_tests.rs:76:5:
+assertion `left == right` failed: curlrc suppression must be the first argument
+  left: Some("--silent")
+ right: Some("--disable")
+FAILED
+
+failures:
+
+failures:
+    curl_config_tests::enrichment_suppresses_ambient_configuration_before_other_arguments
+    curl_config_tests::epss_suppresses_ambient_configuration_before_other_arguments
+    curl_config_tests::intelligence_suppresses_ambient_configuration_before_other_arguments
+
+test result: FAILED. 0 passed; 3 failed; 0 ignored; 0 measured; 3208 filtered out; finished in 0.05s
+
+
+AUDIT_RESULT {"name": "original-mock-feed", "command": ["unshare", "--user", "--map-current-user", "--keep-caps", "--net", "sh", "-c", "ip link set lo up && sysctl -q -w net.ipv4.ip_unprivileged_port_start=0 && exec setpriv --inh-caps=-all --ambient-caps=-all --bounding-set=-all \"$@\"", "audit-local", "/tmp/cumo-aud7-verifier/original/verifier-tests", "curl_config_tests::", "--test-threads=1", "--nocapture"], "exit_code": 101, "seconds": 0.115, "timeout": false, "log": "original-mock-feed.log"}

@@ -1,0 +1,20 @@
+   Compiling cumo v0.1.0 (/depo/cuma/projelerim/cumo)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 34.87s
+     Running unittests src/main.rs (target/debug/deps/cumo-e99de4e5942f45cf)
+
+running 1 test
+
+thread 'api::tests::workspace_state_omits_provider_credentials_but_keeps_other_advanced_options' (2585710) panicked at src/api.rs:3311:13:
+/api/state disclosed the configured provider credential
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+test api::tests::workspace_state_omits_provider_credentials_but_keeps_other_advanced_options ... FAILED
+
+failures:
+
+failures:
+    api::tests::workspace_state_omits_provider_credentials_but_keeps_other_advanced_options
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 3213 filtered out; finished in 0.11s
+
+error: test failed, to rerun pass `--bin cumo`
+EXIT=101

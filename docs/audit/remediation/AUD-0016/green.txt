@@ -1,0 +1,5 @@
+=== GREEN: system Chromium after fix ===
+native_target_planner_browser            exit=0
+native_inventory_options_browser         exit=0
+native_geo_export_browser                exit=0
+native_saved_analysis_browser            exit=0

@@ -1,0 +1,9 @@
+{
+  "src/chromium.rs": "90da2785b6f433c88fb9af5ce64eb69f2679009afd9f9ad38ef4c5a31c7485ba",
+  "src/chromium/capture_tests.rs": "14bae54e7e70478f508f2461aeb5c95792e653a944cd22c34247a8a9fcbf6e5b",
+  "docs/audit/artifacts/session-20261112/src__chromium.rs.before": "c881c8386a894f554d1b2de0d51542c8b4f5525d5277e9c893fa3a5c52f28645",
+  "/tmp/cumo-verifier-baseline/src/chromium.rs": "c881c8386a894f554d1b2de0d51542c8b4f5525d5277e9c893fa3a5c52f28645",
+  "docs/audit/remediation/AUD-0002/verifier/independent.rs": "89e37baf1a99db811413f4f4f2114a7d9ac0972747d6795ed51c39f92c467812",
+  "/tmp/cumo-verifier-canaries": "1a65996617e194bcc416fdff2d03e5cb65c612de8083f7daa30ab51860c0e8bb",
+  "/tmp/cumo-verifier-baseline-canaries": "39a8b45168731279a837bd02256296121cc7f6d6a12c3e07bf7711e6519e2e2f"
+}

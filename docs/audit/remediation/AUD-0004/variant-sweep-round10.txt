@@ -1,0 +1,26 @@
+=== AUD-0004 variant sweep (Round10) — all body/header persistence paths ===
+
+Goal: no retained wire evidence may persist an unredacted credential assignment.
+
+1) src/web_scanner/http_evidence.rs::record
+   - request/response heads: redacted_head -> credential_header() -> [redacted]
+   - Location/Content-Location/Referer: redacted_url (query+fragment removed)
+   - request target: redacted_url; path field: scope::location (query dropped)
+   - body: authenticated -> omitted entirely; otherwise redact_secrets()
+   - content-encoded / non-text / non-UTF8 body: omitted (hash only)
+
+2) src/web_scanner/evidence.rs::body_prefix
+   - sensitive_evidence::redact_secrets -> redact_probe_markers -> redact_url_authorities -> escape_controls
+
+3) src/web_scanner/sensitive_evidence.rs::build_body_prefix
+   - redact_secrets -> escape_controls; HTML/binary/unknown -> None
+
+4) Headers on both paths
+   - request: REQUEST_ALLOWED_HEADERS allow-list; Referer via redact_location
+   - response: RESPONSE_ALLOWED_HEADERS + sanitize_headers
+
+5) sensitive_key() classifies by lowercased suffix over 12 fragments
+   (password, passwd, secret, token, api_key, apikey, app_key, private_key, private key, authorization, cookie, connection_string)
+
+Result: every persistence path funnels through redact_secrets/sanitize_headers.
+Remaining unredacted persistence path: 0 (code review).

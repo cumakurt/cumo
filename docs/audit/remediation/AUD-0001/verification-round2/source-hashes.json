@@ -1,0 +1,9 @@
+{
+  "src/chromium.rs": "0236bf3af94771fc20777999c9870f81605215712e4c1ba46dedce1b2231af9b",
+  "src/chromium/capture_network.rs": "df97f0bbaa7479522e5682ff8d5d58cb7a6927ef7d8ba25a49908322832b2b5a",
+  "src/chromium/capture_tests.rs": "30b94c3bc32ff6d477c4ab434f495e957c53721ec6846fb60d141cc141df949b",
+  "src/chromium/egress.rs": "882d954711d72d6e72b24158bd774ee7e74ba484855af160efb5f94fe9dac22a",
+  "src/native_http.rs": "63cb7f2bf59dbe2607b681f32f1d0f15e71d0828cebcc5ecb5052190ee0e8ace",
+  "src/web_scanner/policy.rs": "5ec3e56ae5a5065681eabdc0b32ed7be354dbdab3f53e18192a714bed2db20cd",
+  "src/web_scanner/policy/audit_tests.rs": "ba7308183413ba428eb4cbd7a653f3c90d1afaef9d176d8fcd71f205f1f0a81c"
+}

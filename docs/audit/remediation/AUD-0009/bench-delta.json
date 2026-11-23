@@ -1,0 +1,8 @@
+{
+  "measured_this_round": false,
+  "production_source_unchanged": true,
+  "tpr_delta": null,
+  "fpr_delta": null,
+  "precision_delta": null,
+  "reason": "Fixture-only change; no new detector/benchmark measurement. Prior metric outputs retained, not interpreted as a new acceptance delta."
+}

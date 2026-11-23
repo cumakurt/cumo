@@ -1,0 +1,14 @@
+$ ['unshare', '--user', '--map-current-user', '--keep-caps', '--net', 'sh', '-c', 'ip link set lo up && sysctl -q -w net.ipv4.ip_unprivileged_port_start=0 && exec setpriv --inh-caps=-all --ambient-caps=-all --bounding-set=-all "$@"', 'audit-local', 'cargo', 'test', '--offline', '--locked', '--bin', 'cumo', '--target-dir', '/tmp/cumo-audit-round4', 'report::tests::provider_', '--', '--test-threads=1', '--nocapture']
+   Compiling cumo v0.1.0 (/depo/cuma/projelerim/cumo)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 27.18s
+     Running unittests src/main.rs (/tmp/cumo-audit-round4/debug/deps/cumo-e99de4e5942f45cf)
+
+running 3 tests
+test report::tests::provider_export_preserves_schema_and_decodes_without_credentials ... ok
+test report::tests::provider_key_is_omitted_from_html_configuration ... ok
+test report::tests::provider_key_is_omitted_from_json_export ... ok
+
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 3210 filtered out; finished in 0.15s
+
+
+AUDIT_RESULT {"name": "provider-final-green", "command": ["unshare", "--user", "--map-current-user", "--keep-caps", "--net", "sh", "-c", "ip link set lo up && sysctl -q -w net.ipv4.ip_unprivileged_port_start=0 && exec setpriv --inh-caps=-all --ambient-caps=-all --bounding-set=-all \"$@\"", "audit-local", "cargo", "test", "--offline", "--locked", "--bin", "cumo", "--target-dir", "/tmp/cumo-audit-round4", "report::tests::provider_", "--", "--test-threads=1", "--nocapture"], "exit_code": 0, "seconds": 27.423, "timeout": false, "log": "provider-final-green.log"}

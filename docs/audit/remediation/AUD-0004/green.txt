@@ -1,0 +1,4 @@
+$ /tmp/cumo-audit-wire
+PASS: JSON/form/plaintext assignment secrets absent; ordinary evidence and wire hashes retained.
+
+exit_code=0

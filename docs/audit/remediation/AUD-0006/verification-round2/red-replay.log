@@ -1,0 +1,24 @@
+['unshare', '--user', '--map-current-user', '--keep-caps', '--net', 'sh', '-c', 'ip link set lo up && sysctl -q -w net.ipv4.ip_unprivileged_port_start=0 && exec setpriv --inh-caps=-all --ambient-caps=-all --bounding-set=-all "$@"', 'audit-local', '/tmp/cumo-verifier-red-target/debug/deps/cumo-e99de4e5942f45cf', 'web_scanner::policy::audit_tests::', '--nocapture', '--test-threads=1']
+
+running 2 tests
+test web_scanner::policy::audit_tests::canonical_policy_checks_never_widen_allow_or_deny_prefixes ... 
+thread 'web_scanner::policy::audit_tests::canonical_policy_checks_never_widen_allow_or_deny_prefixes' (135779) panicked at src/web_scanner/policy/audit_tests.rs:118:9:
+/%70rivate
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+FAILED
+test web_scanner::policy::audit_tests::encoded_equivalent_must_not_bypass_declared_deny_path ... actual_engine=true deny=/private root="" sent_paths=["/", "/%70rivate", "/public"] requests=3
+
+thread 'web_scanner::policy::audit_tests::encoded_equivalent_must_not_bypass_declared_deny_path' (135780) panicked at src/web_scanner/policy/audit_tests.rs:94:5:
+encoded equivalent reached denied fixture resource
+FAILED
+
+failures:
+
+failures:
+    web_scanner::policy::audit_tests::canonical_policy_checks_never_widen_allow_or_deny_prefixes
+    web_scanner::policy::audit_tests::encoded_equivalent_must_not_bypass_declared_deny_path
+
+test result: FAILED. 0 passed; 2 failed; 0 ignored; 0 measured; 3203 filtered out; finished in 0.24s
+
+
+exit=101

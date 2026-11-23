@@ -1,0 +1,19 @@
+$ ['/tmp/cumo-audit-scope', 'encoded_dot_segments_must_not_escape_restricted_subtree', '--nocapture']
+
+running 1 test
+path=/app/%2e%2e/admin admitted=Some("/app/%2e%2e/admin")
+test encoded_dot_segments_must_not_escape_restricted_subtree ... FAILED
+
+failures:
+
+failures:
+    encoded_dot_segments_must_not_escape_restricted_subtree
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 7 filtered out; finished in 0.00s
+
+
+thread 'encoded_dot_segments_must_not_escape_restricted_subtree' (53) panicked at docs/audit/artifacts/session-20261112/scope-regression.rs:35:3:
+Encoded dot segment crossed a restricted root
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+exit_code=101

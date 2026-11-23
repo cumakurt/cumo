@@ -1,0 +1,37 @@
+['unshare', '--user', '--map-current-user', '--keep-caps', '--net', 'sh', '-c', 'ip link set lo up && sysctl -q -w net.ipv4.ip_unprivileged_port_start=0 && exec setpriv --inh-caps=-all --ambient-caps=-all --bounding-set=-all "$@"', 'audit-local', 'cargo', 'test', '--offline', '--locked', '--bin', 'cumo', '--target-dir', '/tmp/cumo-verifier-red-target', 'screenshot_egress_is_blocked', '--', '--nocapture', '--test-threads=1']
+   Compiling cumo v0.1.0 (/tmp/cumo-scope-verifier-red)
+warning: function `capture_resource` is never used
+    --> src/native_http.rs:1188:15
+     |
+1188 | pub(crate) fn capture_resource(
+     |               ^^^^^^^^^^^^^^^^
+     |
+     = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: function `capture_address` is never used
+  --> src/scanner.rs:75:15
+   |
+75 | pub(crate) fn capture_address(host: &str, port: u16) -> Result<SocketAddr, String> {
+   |               ^^^^^^^^^^^^^^^
+
+warning: `cumo` (bin "cumo" test) generated 2 warnings
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 1m 47s
+     Running unittests src/main.rs (/tmp/cumo-verifier-red-target/debug/deps/cumo-e99de4e5942f45cf)
+
+running 1 test
+test chromium::capture_tests::screenshot_egress_is_blocked_across_protocols_and_child_targets ... 
+thread 'chromium::capture_tests::screenshot_egress_is_blocked_across_protocols_and_child_targets' (135434) panicked at src/chromium/capture_tests.rs:166:9:
+foreign TCP request escaped the capture boundary
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+FAILED
+
+failures:
+
+failures:
+    chromium::capture_tests::screenshot_egress_is_blocked_across_protocols_and_child_targets
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 3204 filtered out; finished in 1.98s
+
+error: test failed, to rerun pass `--bin cumo`
+
+exit=101

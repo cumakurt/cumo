@@ -1,0 +1,61 @@
+{
+  "method": "Direct selected command-construction inspection plus literal first-option sweep, not a general shell/alias/taint analysis.",
+  "curl_command_sites": [
+    {
+      "file": "src/nvd_mirror.rs",
+      "line": 658,
+      "first_literal_option_in_constructed_command": "--disable",
+      "source_sha256": "5a49792187b634006c3c0af0aa442a0b03e0519ee508352cb87f84dbfcf7b910"
+    },
+    {
+      "file": "src/operations_worker.rs",
+      "line": 43,
+      "first_literal_option_in_constructed_command": "--disable",
+      "source_sha256": "53c939a73ebb64c8de03df2b43dd593154e1f53d9637ec51096f683c406332fa"
+    },
+    {
+      "file": "src/web.rs",
+      "line": 182,
+      "first_literal_option_in_constructed_command": "--disable",
+      "source_sha256": "479e3332623f486a050c3570e92cf0a11e4787b5e1d8f88bba7197d68ff0804f"
+    },
+    {
+      "file": "src/web.rs",
+      "line": 846,
+      "first_literal_option_in_constructed_command": "--disable",
+      "source_sha256": "479e3332623f486a050c3570e92cf0a11e4787b5e1d8f88bba7197d68ff0804f"
+    },
+    {
+      "file": "src/web.rs",
+      "line": 1393,
+      "first_literal_option_in_constructed_command": "--disable",
+      "source_sha256": "479e3332623f486a050c3570e92cf0a11e4787b5e1d8f88bba7197d68ff0804f"
+    },
+    {
+      "file": "src/vuln_intel.rs",
+      "line": 42,
+      "first_literal_option_in_constructed_command": "--disable",
+      "source_sha256": "926d007fd80e9914d63338068aa8db0c53a37214fa6ffc5f625bd8045d46ac72"
+    },
+    {
+      "file": "src/integrations.rs",
+      "line": 51,
+      "first_literal_option_in_constructed_command": "--disable",
+      "source_sha256": "d3c0da695c745b56765f5ce0895eba1fe8ed62e3c3b1db5386ea53e33069251b"
+    },
+    {
+      "file": "src/epss.rs",
+      "line": 23,
+      "first_literal_option_in_constructed_command": "--disable",
+      "source_sha256": "32f80a10dbeeed400fcd3f20a05aa7d0ec4c39cd7c74350435ee10e76e360f57"
+    },
+    {
+      "file": "src/osv.rs",
+      "line": 334,
+      "first_literal_option_in_constructed_command": "--disable",
+      "source_sha256": "aafc0cc4183253f803a8663c535a4f45c914facff94134736a38d5aafe005a1d"
+    }
+  ],
+  "sites": 9,
+  "all_first_disable": true
+}

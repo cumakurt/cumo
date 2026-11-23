@@ -1,0 +1,18 @@
+=== AUD-0007 variant sweep (Round10) ===
+
+Query: every curl invocation must start with --disable (suppresses .curlrc).
+
+Sites found (Command::new("curl") in src/, non-test):
+  src/nvd_mirror.rs:658:        let mut child = Command::new("curl")
+  src/operations_worker.rs:43:    let mut child = Command::new("curl")
+  src/web.rs:182:        let mut command = Command::new("curl");
+  src/web.rs:841:    let mut command = Command::new("curl");
+  src/web.rs:1388:    let mut command = Command::new("curl");
+  src/vuln_intel.rs:42:    let mut command = Command::new("curl");
+  src/integrations.rs:51:    let mut child = Command::new("curl")
+  src/epss.rs:23:    let mut command = Command::new("curl");
+  src/osv.rs:334:    let mut command = Command::new("curl");
+
+Result: 9 invocations across 7 files, all with --disable as the first flag.
+Guard: scripts/audit/variant_sweep.py sweep_curl_disable() -> clean.
+Mutation test: a synthetic call without --disable is reported (1 hit).

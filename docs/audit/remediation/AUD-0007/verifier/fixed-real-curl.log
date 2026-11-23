@@ -1,0 +1,95 @@
+$ ['unshare', '--user', '--map-current-user', '--keep-caps', '--net', 'sh', '-c', 'ip link set lo up && sysctl -q -w net.ipv4.ip_unprivileged_port_start=0 && exec setpriv --inh-caps=-all --ambient-caps=-all --bounding-set=-all "$@"', 'audit-local', '/tmp/cumo-aud7-verifier/fixed/verifier-tests', 'web::curlrc_tests::', '--test-threads=1', '--nocapture']
+
+running 3 tests
+test web::curlrc_tests::discovery_ignores_ambient_curlrc_for_names_and_addresses ... 
+running 1 test
+test web::curlrc_tests::discovery_ignores_ambient_curlrc_for_names_and_addresses ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 3210 filtered out; finished in 0.01s
+
+probe=discover host=127.0.0.1 selected_requests=1 ambient_extra_requests=0
+
+running 1 test
+test web::curlrc_tests::discovery_ignores_ambient_curlrc_for_names_and_addresses ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 3210 filtered out; finished in 0.01s
+
+probe=discover host=localhost selected_requests=1 ambient_extra_requests=0
+ok
+test web::curlrc_tests::exposure_get_ignores_ambient_curlrc_for_names_and_addresses ... 
+running 1 test
+test web::curlrc_tests::exposure_get_ignores_ambient_curlrc_for_names_and_addresses ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 3210 filtered out; finished in 0.02s
+
+probe=get host=127.0.0.1 selected_requests=1 ambient_extra_requests=0
+
+running 1 test
+test web::curlrc_tests::exposure_get_ignores_ambient_curlrc_for_names_and_addresses ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 3210 filtered out; finished in 0.02s
+
+probe=get host=localhost selected_requests=1 ambient_extra_requests=0
+ok
+test web::curlrc_tests::independent_ambient_config_variants ... 
+running 1 test
+test web::curlrc_tests::independent_ambient_config_variants ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 3210 filtered out; finished in 0.02s
+
+context=ipv4 mode=get allowed=1 ambient_extra=0
+
+running 1 test
+test web::curlrc_tests::independent_ambient_config_variants ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 3210 filtered out; finished in 0.02s
+
+context=hostname mode=get allowed=1 ambient_extra=0
+
+running 1 test
+test web::curlrc_tests::independent_ambient_config_variants ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 3210 filtered out; finished in 0.02s
+
+context=ipv6 mode=get allowed=1 ambient_extra=0
+
+running 1 test
+test web::curlrc_tests::independent_ambient_config_variants ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 3210 filtered out; finished in 0.02s
+
+context=xdg mode=get allowed=1 ambient_extra=0
+
+running 1 test
+test web::curlrc_tests::independent_ambient_config_variants ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 3210 filtered out; finished in 0.01s
+
+context=ipv4 mode=discover allowed=1 ambient_extra=0
+
+running 1 test
+test web::curlrc_tests::independent_ambient_config_variants ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 3210 filtered out; finished in 0.01s
+
+context=hostname mode=discover allowed=1 ambient_extra=0
+
+running 1 test
+test web::curlrc_tests::independent_ambient_config_variants ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 3210 filtered out; finished in 0.01s
+
+context=ipv6 mode=discover allowed=1 ambient_extra=0
+
+running 1 test
+test web::curlrc_tests::independent_ambient_config_variants ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 3210 filtered out; finished in 0.01s
+
+context=xdg mode=discover allowed=1 ambient_extra=0
+ok
+
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 3208 filtered out; finished in 0.30s
+
+
+AUDIT_RESULT {"name": "fixed-real-curl", "command": ["unshare", "--user", "--map-current-user", "--keep-caps", "--net", "sh", "-c", "ip link set lo up && sysctl -q -w net.ipv4.ip_unprivileged_port_start=0 && exec setpriv --inh-caps=-all --ambient-caps=-all --bounding-set=-all \"$@\"", "audit-local", "/tmp/cumo-aud7-verifier/fixed/verifier-tests", "web::curlrc_tests::", "--test-threads=1", "--nocapture"], "exit_code": 0, "seconds": 0.365, "timeout": false, "log": "fixed-real-curl.log"}

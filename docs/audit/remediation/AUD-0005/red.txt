@@ -1,0 +1,5 @@
+$ ['python3', 'docs/audit/artifacts/session-20261112/check-content-license.py']
+{"files": 12, "all_hashes_match": true, "records_without_license": 12}
+Missing explicit license metadata requires owner review; this is not a legal violation determination.
+
+AUDIT_RESULT {"name": "content-license-contract", "command": ["python3", "docs/audit/artifacts/session-20261112/check-content-license.py"], "exit_code": 1, "seconds": 0.065, "timeout": false, "log": "content-license-contract.log"}
