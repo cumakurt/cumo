@@ -143,6 +143,21 @@ for(const view of ['analysis','tasks','assets','findings','network','reports','s
  if(view==='tasks')assert.equal(await page.locator('.task-table tbody tr').count(),fixture.tasks.length);
  if(view==='tasks')await page.screenshot({path:screenshot('tasks-mobile.png'),fullPage:true});
 }
+// Match the layered service presentation using recorded fields, including a version.
+const branded=structuredClone(fixture.tasks[0]);
+branded.assets[0].services=[{port:443,protocol:'TCP',name:'HTTPS',basis:'TLS handshake',evidence:'fixture',fingerprint:{service_name:'HTTPS',product:'IIS',version:'10.0',operating_system:'Windows',technologies:[{name:'jQuery'},{name:'Bootstrap'},{name:'ASP.NET-MVC'}]}}];
+state.tasks=[branded];
+await page.goto('http://127.0.0.1:8362/#assets');await page.reload();
+const stack=page.locator('.asset-register .service-stack').first();
+await stack.locator('[data-brand="jquery"]').waitFor();
+assert.match(await stack.locator('[data-layer="server"]').innerText(),/IIS.*10.0/s);
+assert.match(await stack.locator('[data-layer="system"]').innerText(),/Windows/);
+assert.equal(await stack.locator('[data-hint="true"]').count(),0);
+assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),'Service layers overflow mobile viewport');
+await stack.screenshot({path:screenshot('network-service-badges.png')});
+await stack.click();await page.locator('dialog[open] [data-brand="bootstrap"]').first().waitFor();
+await page.keyboard.press('Escape');
+state.tasks=fixture.tasks;
 await page.route('**/api/state*',route=>route.abort());
 await page.goto('http://127.0.0.1:8362/#overview');await page.reload();
 await page.getByRole('heading',{name:'Cannot open the workspace',exact:true}).waitFor();

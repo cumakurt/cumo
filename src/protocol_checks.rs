@@ -309,6 +309,26 @@ pub fn findings(host: &str, service: &crate::model::Service) -> Vec<crate::model
             description: None,
             http_exchange: None,
             references: match row.id.as_str() {
+                "native-web-reviewed-build-key" => {
+                    vec!["https://cwe.mitre.org/data/definitions/321.html".into()]
+                }
+                "native-web-role-field" => {
+                    vec!["https://cwe.mitre.org/data/definitions/201.html".into()]
+                }
+                "native-web-personal-shared-cache" => {
+                    vec!["https://cwe.mitre.org/data/definitions/525.html".into()]
+                }
+                "native-web-graphql-error-trace"
+                | "native-web-json-error-trace"
+                | "native-web-debug-error-exposure" => {
+                    vec!["https://cwe.mitre.org/data/definitions/209.html".into()]
+                }
+                "native-web-password-form-get" => {
+                    vec!["https://cwe.mitre.org/data/definitions/598.html".into()]
+                }
+                "native-web-cors-null-credentials" => {
+                    vec!["https://cwe.mitre.org/data/definitions/942.html".into()]
+                }
                 "native-rsa-roca" => {
                     vec!["https://crocs.fi.muni.cz/public/papers/rsa_ccs17".into()]
                 }

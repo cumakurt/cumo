@@ -14,7 +14,13 @@ use crate::protocol_checks::ResultRow;
 const MAX_BODY: usize = 1_048_576;
 const MAX_EVIDENCE: usize = 1024;
 
-fn row(id: &str, title: &str, severity: &str, evidence: &str, recommendation: &str) -> ResultRow {
+pub(super) fn row(
+    id: &str,
+    title: &str,
+    severity: &str,
+    evidence: &str,
+    recommendation: &str,
+) -> ResultRow {
     let mut evidence = evidence.to_string();
     if evidence.len() > MAX_EVIDENCE {
         evidence.truncate(MAX_EVIDENCE);
@@ -46,7 +52,7 @@ fn observed(id: &str, title: &str, evidence: &str, recommendation: &str) -> Resu
     }
 }
 
-fn media_type(response: &WorkflowResponse) -> String {
+pub(super) fn media_type(response: &WorkflowResponse) -> String {
     response
         .headers
         .get("content-type")
@@ -344,6 +350,78 @@ fn debug_error_page(response: &WorkflowResponse) -> Option<ResultRow> {
             response.status, media, matched.label
         ),
         "Disable framework debug mode and detailed error pages in deployed environments, return a generic error body, and keep diagnostics in server-side logs.",
+    ))
+}
+
+fn stack_frame(line: &str) -> bool {
+    line.trim_start()
+        .strip_prefix("at ")
+        .is_some_and(|s| s.contains('(') && s.ends_with(')'))
+}
+
+fn json_error_trace(response: &WorkflowResponse) -> Option<ResultRow> {
+    let media = media_type(response);
+    if !matches!(response.status, 200 | 400..=599)
+        || response.body.len() > 65_536
+        || !(media == "application/json"
+            || media.starts_with("application/") && media.ends_with("+json"))
+    {
+        return None;
+    }
+    let value = crate::native_metadata::json_with_limit::<512>(&response.body, 65536).ok()?;
+    let graphql = value["errors"].as_array().is_some_and(|errors| {
+        errors.iter().any(|error| {
+            error["message"].is_string()
+                && error
+                    .pointer("/extensions/stacktrace")
+                    .and_then(serde_json::Value::as_array)
+                    .is_some_and(|lines| {
+                        lines
+                            .iter()
+                            .filter_map(serde_json::Value::as_str)
+                            .filter(|s| stack_frame(s))
+                            .take(2)
+                            .count()
+                            == 2
+                    })
+        })
+    });
+    if graphql {
+        return Some(row(
+            "graphql-error-trace",
+            "GraphQL error exposes stack frames",
+            "medium",
+            "A JSON errors entry contains a message and at least two stack frames in extensions.stacktrace. Frame text is omitted.",
+            "Disable client-facing GraphQL stack traces in production and retain diagnostic details in protected logs.",
+        ));
+    }
+    let has_frames = response.status >= 400
+        && [&value, &value["error"]].into_iter().any(|object| {
+            ["trace", "stack", "stackTrace", "stacktrace"]
+                .iter()
+                .any(|key| {
+                    let trace = &object[*key];
+                    if let Some(lines) = trace.as_str() {
+                        return lines.lines().filter(|s| stack_frame(s)).take(2).count() == 2;
+                    }
+                    trace.as_array().is_some_and(|frames| {
+                        frames
+                            .iter()
+                            .filter(|frame| {
+                                ["className", "methodName"].iter().all(|field| {
+                                    frame[*field].as_str().is_some_and(|s| !s.trim().is_empty())
+                                })
+                            })
+                            .take(2)
+                            .count()
+                            == 2
+                    })
+                })
+        });
+    has_frames.then(|| row(
+        "json-error-trace", "JSON error response exposes stack frames", "medium",
+        "An HTTP error response contains a structured JSON trace with at least two recognizable stack frames. Frame contents are omitted.",
+        "Return a generic error and a correlation ID to clients. Keep stack traces in access-controlled application logs.",
     ))
 }
 
@@ -867,6 +945,7 @@ pub(super) fn evaluate(
     if let Some(row) = debug_error_page(response) {
         rows.push(row);
     }
+    rows.extend(json_error_trace(response));
     if let Some(row) = version_disclosure(response) {
         rows.push(row);
     }
@@ -1162,6 +1241,82 @@ mod tests {
 
     fn ids(rows: &[ResultRow]) -> Vec<&str> {
         rows.iter().map(|row| row.id.as_str()).collect()
+    }
+
+    #[test]
+    fn graphql_success_status_requires_structured_frames() {
+        let r = response(
+            200,
+            "application/graphql-response+json",
+            r#"{"errors":[{"message":"error","extensions":{"stacktrace":["at Handler(a:1)","at Dispatch(b:2)"]}}]}"#,
+        );
+        assert_eq!(
+            json_error_trace(&r).unwrap().id,
+            "native-web-graphql-error-trace"
+        );
+        let r = response(
+            200,
+            "application/json",
+            r#"{"errors":[{"message":"Unknown field"}]}"#,
+        );
+        assert!(json_error_trace(&r).is_none());
+    }
+
+    #[test]
+    fn policy_uses_role_full_field_and_cache_directive() {
+        let policies: Vec<super::super::field_policy::Policy> = serde_json::from_str(
+            r#"[{"path":"/me","pointer":"/id","allowed_roles":["finance"],"digits":6}]"#,
+        )
+        .unwrap();
+        let review = |role, body, cache| {
+            let mut r = response(200, "application/json", body);
+            r.headers
+                .insert("cache-control".into(), String::from(cache));
+            super::super::field_policy::evaluate(&policies, role, "/me", &r, true)
+        };
+        let rows = review("support", r#"{"id":"123456"}"#, "s-maxage=120");
+        assert_eq!(
+            ids(&rows),
+            ["native-web-role-field", "native-web-personal-shared-cache"]
+        );
+        assert!(!serde_json::to_string(&rows).unwrap().contains("123456"));
+        assert!(review("finance", r#"{"id":"123456"}"#, "private, public").is_empty());
+        assert!(review("support", r#"{"id":"***456"}"#, "public").is_empty());
+        assert_eq!(
+            ids(&review("finance", r#"{"id":123456}"#, "public")),
+            ["native-web-personal-shared-cache"]
+        );
+    }
+
+    #[test]
+    fn json_trace_requires_complete_error_and_multiple_frames() {
+        let mut r = response(
+            500,
+            "application/problem+json",
+            r#"{"error":{"stack":"Exception\n at internal_secret(a:1)\n at other(b:2)"}}"#,
+        );
+        let rows = evaluate("/", &r, true, true);
+        let hit = rows
+            .iter()
+            .find(|r| r.id == "native-web-json-error-trace")
+            .unwrap();
+        assert!(
+            !serde_json::to_string(hit)
+                .unwrap()
+                .contains("internal_secret")
+        );
+        assert!(json_error_trace(&response(400, "application/json", r#"{"trace":[{"className":"A","methodName":"x"},{"className":"B","methodName":"y"}]}"#)).is_some());
+        assert!(
+            json_error_trace(&response(
+                500,
+                "application/json",
+                r#"{"trace":"at Single(x)"}"#
+            ))
+            .is_none()
+        );
+        assert!(!ids(&evaluate("/", &r, false, true)).contains(&"native-web-json-error-trace"));
+        r.status = 200;
+        assert!(json_error_trace(&r).is_none());
     }
 
     #[test]

@@ -74,6 +74,7 @@ fn published_views_preserve_assessment_provenance_without_active_content() {
     assert!(technical.contains("Hesap kilitleme eşiği</dt><dd>0"));
     assert!(technical.contains("Parola karmaşıklığı</dt><dd>Devre dışı"));
     assert!(technical.contains("Devre dışı kullanıcılar</dt><dd>2 / 10 okunabilir"));
+    assert!(technical.contains("Tamamlanan / kayıtlı dizin sorguları</dt><dd>0 / 1"));
     assert!(technical.contains("Kısmi Limit &amp; visibility"));
     assert!(technical.contains("Incomplete observation"));
     assert!(technical.contains("&lt;script&gt;alert(1)&lt;/script&gt;"));

@@ -695,11 +695,6 @@ function smbScanAllFindings() {
   return (scan.hosts || []).flatMap(host => (host.shares || []).flatMap(share => (share.findings || []).map(finding => ({ ...finding, host: host.host, share: share.name }))));
 }
 
-function smbScanCsvCell(value) {
-  const text = String(value ?? '');
-  return /[",\r\n]/.test(text) ? '"' + text.replaceAll('"', '""') + '"' : text;
-}
-
 function smbScanPruneDialog() {
   showDialog(
     dialogHeader(
@@ -888,6 +883,7 @@ function smbScanAction(element) {
   const action = element.dataset.action;
   if(action==='smb-scan-task-rerun'){smbScanResumeDialog(element.dataset.id,true);return true;}
   if(action==='smb-scan-task-open'){
+    if(dialog.open)dialog.close();
     smbScanSelected=element.dataset.id;smbScanDetail=null;smbScanQuery=null;smbScanOffset=0;smbScanLast=0;
     location.hash='smb-scan';return true;
   }
@@ -1106,7 +1102,7 @@ function smbScanAction(element) {
     ]);
     const accessFields = ['Host', 'Share', 'Severity', 'Finding', 'Evidence'];
     const accessRows = (scan.hosts || []).flatMap(host => (host.shares || []).flatMap(share => (share.access_findings || []).map(finding => [host.host, share.name, finding.severity, finding.title, finding.evidence])));
-    download('cumo-smb-scan-' + scan.id + '.csv', 'text/csv;charset=utf-8', [fields, ...rows, [], accessFields, ...accessRows].map(row => row.map(smbScanCsvCell).join(',')).join('\r\n'));
+    download('cumo-smb-scan-' + scan.id + '.csv', 'text/csv;charset=utf-8', [fields, ...rows, [], accessFields, ...accessRows].map(row => row.map(csvCell).join(',')).join('\r\n'));
     return true;
   }
   return false;

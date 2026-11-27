@@ -27,6 +27,14 @@ const state={tasks:[first,second],events:[{message:'Fixture event',timestamp:170
    return fs.existsSync(file)&&fs.statSync(file).isFile()?route.fulfill({path:file}):route.fulfill({json:{}});
   });
   await page.goto('http://127.0.0.1:8362/#reports');
+  const search=page.locator('#global-search');
+  await search.fill('compliance');
+  await page.waitForFunction(()=>document.querySelectorAll('.report-card').length===1);
+  assert.equal(await page.locator('.report-card h2').textContent(),'Compliance mapping pack');
+  await search.fill('unmatched-format');
+  await page.getByText('No matching reports',{exact:true}).waitFor();
+  await search.fill('');
+  await page.waitForFunction(()=>document.querySelectorAll('.report-card').length===11);
   await page.locator('#task-filter').selectOption(second.id);
   for(const name of ['executive','developer','compliance']){
    const [attachment]=await Promise.all([page.waitForEvent('download'),page.getByRole('button',{name:`Download ${name} pack`}).click()]);

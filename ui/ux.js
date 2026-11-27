@@ -211,15 +211,6 @@ renderScanReview=function(form){
   node.insertAdjacentHTML('beforeend',`<div class="scan-risk-summary ${risk.band}"><h4>${tr('Estimated workload')}</h4><p><strong>${risk.targets}</strong> ${tr('target lines')} · <strong>${risk.ports||'?'}</strong> ${tr('TCP ports')} · ${bandLabel}</p><ul>${warnings.map(w=>`<li>${esc(w)}</li>`).join('')}</ul>${risk.policyWarn?`<p class="error-inline">${tr('Strict assurance policy is enabled. Prefer literal IP targets so external tools cannot escape the approved scope.')}</p>`:''}</div>`);
 };
 
-const _reportsView=reportsView;
-reportsView=function(){
-  const extras=`<div class="report-list space-top">${[
-    ['reports','Executive HTML','Cover and summary only for operator briefings.','html-report','Download executive HTML','executive'],
-    ['findings','Remediation HTML','Finding-focused remediation table.','html-report','Download remediation HTML','remediation']
-  ].map(([ico,title,description,action,label,template])=>`<section class="panel report-card"><div class="report-illustration">${icon(ico)}</div><h2>${tr(title)}</h2><p>${tr(description)}</p>${button(action,label,'download',true,`data-template="${template}"`)}</section>`).join('')}</div>`;
-  return _reportsView()+extras;
-};
-
 const _scanActions=scanActions;
 scanActions=function(task,omitPrimary=false){
   const base=_scanActions(task,omitPrimary);

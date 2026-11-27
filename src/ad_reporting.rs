@@ -308,6 +308,12 @@ fn summary(report: &Report, language: Language) -> Vec<(&'static str, String)> {
             .filter(|finding| finding.status == status)
             .count()
     };
+    let queries = report
+        .controllers
+        .iter()
+        .flat_map(|dc| dc.coverage.values());
+    let total = queries.clone().count();
+    let completed = queries.filter(|row| row.complete).count();
     vec![
         (
             language.text("Report ID", "Rapor kimliği"),
@@ -332,6 +338,17 @@ fn summary(report: &Report, language: Language) -> Vec<(&'static str, String)> {
                 "Doğrulanmış yapılandırma hataları",
             ),
             counts("confirmed_misconfiguration").to_string(),
+        ),
+        (
+            language.text(
+                "Completed / recorded directory queries",
+                "Tamamlanan / kayıtlı dizin sorguları",
+            ),
+            if total == 0 {
+                language.text("Not recorded", "Kaydedilmemiş").into()
+            } else {
+                format!("{completed} / {total}")
+            },
         ),
         (
             language.text("Risk indicators", "Risk göstergeleri"),

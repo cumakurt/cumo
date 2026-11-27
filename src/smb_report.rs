@@ -171,6 +171,12 @@ pub fn html(scan: &ScanSnapshot) -> String {
         .flat_map(|host| &host.shares)
         .filter(|share| share.status != "completed" || share.truncated)
         .count();
+    let recorded_shares: usize = scan.hosts.iter().map(|host| host.shares.len()).sum();
+    let complete_shares = recorded_shares - incomplete_shares;
+    coverage_notice.insert_str(0, &format!(
+        "<h2>Recorded scan coverage</h2><p>Host results recorded: {} of {} targets. Completed share assessments: {complete_shares} of {recorded_shares} recorded shares.</p>",
+        scan.hosts.len(), scan.targets
+    ));
     if incomplete_shares > 0 {
         coverage_notice.push_str(&format!(
             "<p class=\"notice\">{incomplete_shares} share(s) were skipped, failed, or only partially assessed.</p>"
@@ -770,6 +776,7 @@ mod tests {
         assert!(html.contains("smb-acl-world-writable"));
         assert!(html.contains("private_key"));
         assert!(html.contains("critical · 2"));
+        assert!(html.contains("Completed share assessments: 1 of 1 recorded shares"));
         assert!(
             html.contains("not proof that permissions are restrictive")
                 || html.contains("may restrict access further")

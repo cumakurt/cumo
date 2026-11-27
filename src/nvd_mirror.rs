@@ -73,6 +73,7 @@ impl Runtime {
         // Annual generations may be replaced without changing their CVE or range counts.
         // Include the completeness bit because it affects retrospective result explanations.
         let mut generations = Vec::with_capacity(self.shards.len() * 66 + 1);
+        generations.extend_from_slice(b"offline-nvd-20261126-kev-20261125");
         generations.push(u8::from(self.status.catalog_complete));
         for (year, (manifest, _)) in &self.shards {
             generations.extend_from_slice(&year.to_be_bytes());
@@ -142,6 +143,22 @@ impl Snapshot {
     }
 }
 
+/// Offline public advisories used only while the corresponding annual shard is missing.
+fn offline_records() -> &'static Vec<VulnerabilityRecord> {
+    static RECORDS: std::sync::OnceLock<Vec<VulnerabilityRecord>> = std::sync::OnceLock::new();
+    RECORDS.get_or_init(|| {
+        let data: Value = serde_json::from_str(include_str!("../resources/nvd-offline.json"))
+            .expect("bundled NVD JSON");
+        let empty = BTreeSet::new();
+        data["entries"]
+            .as_array()
+            .expect("bundled CVE entries")
+            .iter()
+            .flat_map(|cve| crate::vuln_intel::records_for_cve(cve, &empty))
+            .collect()
+    })
+}
+
 impl Mirror {
     /// Production engines share one verified cache across all data directories.
     pub fn application(data_directory: &Path) -> Self {
@@ -190,6 +207,30 @@ impl Mirror {
         epss_scores: BTreeMap<String, crate::epss::EpssEntry>,
     ) -> Result<Snapshot, String> {
         let r = self.runtime.lock().map_err(|_| "NVD update lock failed")?;
+        let mut manual = manual;
+        let manual_ids: BTreeSet<_> = manual.iter().map(|record| record.cve_id.clone()).collect();
+        manual.extend(
+            offline_records()
+                .iter()
+                .filter(|record| {
+                    let year = record
+                        .cve_id
+                        .split('-')
+                        .nth(1)
+                        .and_then(|s| s.parse::<u16>().ok());
+                    !manual_ids.contains(&record.cve_id)
+                        && !year.is_some_and(|y| r.shards.contains_key(&y))
+                })
+                .cloned(),
+        );
+        let kev_ids = if kev_ids.is_empty() {
+            include_str!("../resources/kev-offline.txt")
+                .lines()
+                .map(str::to_owned)
+                .collect()
+        } else {
+            kev_ids
+        };
         Ok(Snapshot {
             shards: r.shards.values().map(|(_, c)| c.clone()).collect(),
             manual: IndexedCatalog::new(
@@ -216,6 +257,24 @@ impl Mirror {
         Ok(self
             .spawn_update(years_through(current_year()?)?, OfficialSource)?
             .is_some())
+    }
+
+    /// Keep long-running installations on the regular public-feed refresh cycle.
+    pub fn start_periodic(&self) -> Result<(), String> {
+        self.start()?;
+        let mirror = self.clone();
+        thread::Builder::new()
+            .name("nvd-refresh".into())
+            .spawn(move || {
+                loop {
+                    thread::sleep(Duration::from_secs(6 * 3600));
+                    if let Err(error) = mirror.start() {
+                        eprintln!("NVD refresh: {error}");
+                    }
+                }
+            })
+            .map_err(|e| e.to_string())?;
+        Ok(())
     }
 
     fn spawn_update(
@@ -335,6 +394,13 @@ impl Mirror {
             r.status.last_success = Some(timestamp);
         }
         for &year in years {
+            if self
+                .runtime
+                .lock()
+                .is_ok_and(|r| r.shards.contains_key(&year))
+            {
+                continue;
+            }
             match self.load_year(year) {
                 Ok(Some((manifest, catalog))) => self.publish(year, manifest, catalog),
                 Ok(None) => {}
@@ -1086,6 +1152,28 @@ mod tests {
     }
     fn service() -> crate::model::Service {
         serde_json::from_value(json!({"port":80,"protocol":"tcp","name":"http","evidence":"","basis":"fixture","web_pages":[],"web_probe_error":null,"fingerprint":{"product":"Apache","version":"2.4.59"},"exposure_observations":[]})).unwrap()
+    }
+    #[test]
+    fn offline_advisories_match_recorded_versions_before_first_sync() {
+        let dir = TestDirectory::new();
+        let snapshot = Mirror::new(&dir.0)
+            .snapshot(vec![], BTreeSet::new(), BTreeMap::new())
+            .unwrap();
+        assert!(!snapshot.catalog_complete);
+        assert_eq!(snapshot.kev_ids.len(), 1805);
+        let mut observed = service();
+        observed.fingerprint.product = Some("FFmpeg".into());
+        observed.fingerprint.vendor = Some("FFmpeg".into());
+        observed.fingerprint.version = Some("9.0".into());
+        let matched = |service: &crate::model::Service| {
+            snapshot
+                .analyze("fixture.test", service)
+                .iter()
+                .any(|f| f.vulnerability_id.as_deref() == Some("CVE-2026-135720"))
+        };
+        assert!(matched(&observed));
+        observed.fingerprint.version = None;
+        assert!(!matched(&observed));
     }
     fn sync(mirror: &Mirror, source: &Fixture) {
         assert!(mirror.begin(1).unwrap());

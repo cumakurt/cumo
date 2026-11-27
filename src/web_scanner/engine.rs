@@ -907,7 +907,7 @@ impl State<'_> {
                     if let Ok(response) = &response
                         && self.config.retain_http_evidence
                     {
-                        super::http_evidence::record(&mut self.report, &path, response);
+                        super::http_evidence::record(&mut self.report, &path, response, self.config);
                     }
                     self.prefetched.insert(path, response);
                 }
@@ -932,7 +932,7 @@ impl State<'_> {
             let result = transport.fetch(&job.path, job.kind, 32768, active);
             let response = self.apply_collection(result)?;
             if self.config.retain_http_evidence {
-                super::http_evidence::record(&mut self.report, &job.path, &response);
+                super::http_evidence::record(&mut self.report, &job.path, &response, self.config);
             }
             Ok(response)
         } else {
@@ -955,7 +955,7 @@ impl State<'_> {
                         self.report.bytes += response.collected_bytes;
                     } else {
                         if self.config.retain_http_evidence {
-                            super::http_evidence::record(&mut self.report, &job.path, &response);
+                            super::http_evidence::record(&mut self.report, &job.path, &response, self.config);
                         }
                         return Ok(response);
                     }
@@ -1932,6 +1932,10 @@ impl State<'_> {
             vec![]
         };
         if job.kind == Kind::Page && !catch_all {
+            if let Some(session) = &self.report.session
+                && session.state == "observed" && session.final_generation > 0 {
+                checks.extend(super::field_policy::evaluate(&self.config.field_policies, &session.reference.role, &job.path, &response, body_complete));
+            }
             checks.extend(super::modern::evaluate(
                 &response,
                 body_complete,
@@ -1963,6 +1967,13 @@ impl State<'_> {
                 body_complete,
                 self.report.session.is_none(),
             ));
+        }
+        if matches!(job.kind, Kind::Asset | Kind::Page) && !catch_all && body_complete
+            && response.status == 200 && response.ambiguous.is_empty()
+            && self.config.reviewed_build_sha256.contains(&signature.2) {
+            checks.push(super::passive::row("reviewed-build-key","Served artifact matches a build reviewed for embedded private key material","high",
+                &format!("Complete response matched operator-supplied SHA-256 {} for a reviewed build artifact.", signature.2),
+                "Remove the affected build, rotate the exposed key and deploy the corrected artifact."));
         }
         let selected = policy::display(&job.path, self.config, false);
         if job.kind == Kind::Control {
@@ -2378,7 +2389,7 @@ impl State<'_> {
         // Discovery responses can yield passive, exposure and policy findings.
         // Retain one bounded exchange per page so every finding derived from the
         // page can quote the request/response that produced it.
-        let http_exchange = if job.kind == Kind::Page && !catch_all && !checks.is_empty() {
+        let http_exchange = if matches!(job.kind, Kind::Page | Kind::Asset) && !catch_all && !checks.is_empty() {
             // Discovery responses are not probe exchanges: retaining their body
             // prefix would copy page content (and reflected user values) into the
             // workspace. Keep the request line/headers, status, response headers
@@ -7972,7 +7983,7 @@ fn fetch_probe_resource(
     if let Ok(response) = &response
         && config.retain_http_evidence
     {
-        super::http_evidence::record(report, path, response);
+        super::http_evidence::record(report, path, response, config);
     }
     response
 }
@@ -8002,7 +8013,7 @@ fn fetch_resource(
     if let Ok(response) = &response
         && config.retain_http_evidence
     {
-        super::http_evidence::record(report, path, response);
+        super::http_evidence::record(report, path, response, config);
     }
     response
 }
@@ -8196,7 +8207,7 @@ fn credential_probe(
         }
     };
     if config.retain_http_evidence {
-        super::http_evidence::record(report, path, &response);
+        super::http_evidence::record(report, path, &response, config);
     }
     let collected = if report.version >= 4 {
         response.collected_bytes

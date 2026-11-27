@@ -38,6 +38,16 @@ pub fn validate(i: &Inventory) -> Result<(), String> {
                 || p.version.len() > 160
                 || p.ecosystem.len() > 100
                 || p.evidence.len() > 1000
+                || p.debian_source.as_ref().is_some_and(|(name, version)| {
+                    !p.ecosystem.starts_with("Debian:")
+                        || name.is_empty()
+                        || name.len() > 300
+                        || version.is_empty()
+                        || version.len() > 160
+                        || [name, version].iter().any(|s| {
+                            s.chars().any(char::is_whitespace) || s.chars().any(char::is_control)
+                        })
+                })
                 || p.purl
                     .as_deref()
                     .is_some_and(|purl| !crate::detection::vex::valid_package_id(purl))
@@ -127,6 +137,7 @@ fn package(purl: &str, fallback: &str) -> Result<Option<PackageEvidence>, String
         name,
         version,
         evidence: "Imported SBOM package URL; installed state is operator supplied".into(),
+        debian_source: None,
         purl: crate::detection::vex::valid_package_id(purl).then(|| purl.to_owned()),
     }))
 }

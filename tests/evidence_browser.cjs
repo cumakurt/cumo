@@ -23,13 +23,22 @@ const comparison={baseline_id:'baseline',current_id:'current',baseline_name:base
 const pixel=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aX1cAAAAASUVORK5CYII=','base64');
 (async()=>{const browser=await chromium.launch({executablePath:process.env.CUMO_CHROMIUM||'/usr/bin/chromium',headless:true,chromiumSandbox:true});try{
  const page=await browser.newPage({viewport:{width:1440,height:1000}}),errors=[],writes=[],external=[];page.setDefaultTimeout(12000);page.on('pageerror',e=>errors.push(e.message));
- await page.route('**/*',async route=>{const request=route.request(),u=new URL(request.url());if(u.origin!=='http://127.0.0.1:8362')external.push(request.url());if(request.method()!=='GET')writes.push(u.pathname);
+ await page.route('**/*',async route=>{const request=route.request(),u=new URL(request.url());if(u.origin!=='http://127.0.0.1:8362')external.push(request.url());if(u.pathname==='/api/smb-scan/asset-history'){
+    assert.equal(request.method(),'POST');
+    assert.equal(request.postDataJSON().host,'192.0.2.10');
+    return route.fulfill({json:{total:1,unreadable:0,rows:[{kind:'SMB',subject:'Finance',current:{stamp:2000,source_id:'new-smb',source:'New scan',state:'failed',detail:'Access denied',findings:null},previous:{stamp:1000,source_id:'old-smb',source:'Old scan',state:'completed',findings:2}}]}});
+  }
+  if(request.method()!=='GET')writes.push(u.pathname);
   if(u.pathname==='/api/state')return route.fulfill({json:state});if(u.pathname==='/api/operations')return route.fulfill({json:operations});if(u.pathname==='/api/tasks/compare')return route.fulfill({json:comparison});
   if(u.pathname.startsWith('/screenshots/'))return route.fulfill(u.pathname.includes('missing')?{status:404,body:'Missing synthetic image'}:{body:pixel,contentType:'image/png'});
   if(u.pathname==='/icon-catalog.js')return route.fulfill({body:'const technologyIconCatalog='+fs.readFileSync(root+'/ui/catalog/brands.json','utf8')+';',contentType:'application/javascript'});
   const file=root+'/ui/'+(u.pathname==='/'?'index.html':u.pathname.slice(1));if(fs.existsSync(file)&&fs.statSync(file).isFile())return route.fulfill({path:file});return route.fulfill({json:{}});
  });
- await page.goto('http://127.0.0.1:8362/#assets');await page.locator('[data-action=asset-detail]').first().click();await page.locator('#asset-identity').getByText('Fixture owner',{exact:true}).waitFor();assert((await page.locator('#asset-identity').textContent()).includes('Fixture service 2'));await page.keyboard.press('Escape');
+ await page.goto('http://127.0.0.1:8362/#assets');await page.locator('[data-action=asset-detail]').first().click();await page.locator('#asset-identity').getByText('Fixture owner',{exact:true}).waitFor();assert((await page.locator('#asset-identity').textContent()).includes('Fixture service 2'));await page.getByRole('tab',{name:'Asset history',exact:true}).click();
+ await page.getByText('Previous findings could not be reassessed',{exact:true}).waitFor();
+ assert.match(await page.locator('#asset-history tbody').innerText(),/Recorded findings: 2/);
+ assert.equal(await page.locator('#asset-history [data-id="old-smb"]').textContent(),'Old scan');
+ await page.keyboard.press('Escape');
  await page.goto('http://127.0.0.1:8362/#overview');await page.locator('[data-action=priority-filter][data-severity=medium]').first().click();await page.getByRole('heading',{name:'Findings & exposure',exact:true}).waitFor();assert.equal(await page.locator('#severity-filter').inputValue(),'medium');assert.equal(await page.locator('#status-filter').inputValue(),'open');
  await page.locator('[data-action=finding-detail]').first().click();await page.locator('.evidence-history').waitFor();await page.getByText('Verification result',{exact:true}).waitFor();await page.locator('.evidence-history .verification details').last().locator('summary').click();await page.getByText('Synthetic verification result',{exact:true}).waitFor();await page.screenshot({path:path.join(output,'evidence-timeline.png'),fullPage:false});await page.keyboard.press('Escape');
  await page.goto('http://127.0.0.1:8362/#tasks');await page.locator('[data-action=task-detail]').first().click();assert.equal(await page.locator('#task-phase-strip li').count(),5);await page.keyboard.press('Escape');

@@ -485,6 +485,7 @@ mod web;
 mod web_assessment;
 mod web_coverage;
 mod web_findings;
+mod build_artifact;
 mod web_scanner;
 mod web_sessions;
 
@@ -618,6 +619,12 @@ fn run() -> Result<(), String> {
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
         match arg.as_str() {
+            "--review-build-artifact" => {
+                let path = args.next().ok_or("Missing build artifact path")?;
+                if args.next().is_some(){return Err("Review one build artifact per invocation".into());}
+                println!("{}", build_artifact::inspect(std::path::Path::new(&path))?);
+                return Ok(());
+            }
             "--bind" => {
                 bind_address = parse_loopback_address(&args.next().ok_or("Missing bind address")?)?;
             }
@@ -654,7 +661,7 @@ fn run() -> Result<(), String> {
             }
             "--help" | "-h" => {
                 println!(
-                    "Cumo 0.1\nUsage: cumo [--bind 127.0.0.1] [--port 8362] [--data-dir /usr/local/cumo] [--open] [--stdio] [--update-nvd] [--build-vendor-catalog DIR | --check-vendor-catalog DIR]\nBinds only loopback addresses. --open launches your browser. --stdio accepts JSON API requests without starting scans, updates or a server. --update-nvd refreshes the complete NVD mirror and exits. Normal server startup refreshes NVD in the background. --build-vendor-catalog regenerates the embedded vendor catalog from an operator-supplied directory; --check-vendor-catalog verifies it is current."
+                    "Cumo 0.1\nUsage: cumo --review-build-artifact FILE\n       cumo [--bind 127.0.0.1] [--port 8362] [--data-dir /usr/local/cumo] [--open] [--stdio] [--update-nvd] [--build-vendor-catalog DIR | --check-vendor-catalog DIR]\nBinds only loopback addresses. --open launches your browser. --stdio accepts JSON API requests without starting scans, updates or a server. --update-nvd refreshes the complete NVD mirror and exits. Normal server startup refreshes NVD in the background. --build-vendor-catalog regenerates the embedded vendor catalog from an operator-supplied directory; --check-vendor-catalog verifies it is current."
                 );
                 return Ok(());
             }
@@ -734,7 +741,7 @@ fn run() -> Result<(), String> {
             .map(|b| format!("{b:02x}"))
             .collect::<String>(),
     );
-    if let Err(error) = engine.nvd().start() {
+    if let Err(error) = engine.nvd().start_periodic() {
         eprintln!("Automatic NVD update: {error}");
     }
     engine.start_workers();
@@ -1184,6 +1191,7 @@ fn serve(
         "/app.js"=>respond(stream,200,"text/javascript; charset=utf-8",JS.as_bytes()),
         "/ux.js"=>respond(stream,200,"text/javascript; charset=utf-8",UX_JS.as_bytes()),
         "/icon-catalog.js"=>respond(stream,200,"text/javascript; charset=utf-8",ICON_CATALOG.as_bytes()),
+        "/port-registry.js"=>respond(stream,200,"text/javascript; charset=utf-8",include_bytes!("../ui/port-registry.js")),
         "/technology-icons.js"=>respond(stream,200,"text/javascript; charset=utf-8",ICON_JS.as_bytes()),
         "/icon-attribution"=>respond(stream,200,"text/plain; charset=utf-8",concat!("Simple Icons\n",include_str!("../ui/catalog/LICENSE-SIMPLE-ICONS.md"),"\n",include_str!("../ui/catalog/TRADEMARKS.md"),"\nDashboard Icons\n",include_str!("../ui/catalog/LICENSE-DASHBOARD-ICONS.txt")).as_bytes()),
         "/favicon.svg"=>respond(stream,200,"image/svg+xml",br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 40 40"><rect width="40" height="40" rx="12" fill="#167861"/><path d="M28 12a11 11 0 1 0 0 16" fill="none" stroke="white" stroke-width="3"/></svg>"##),

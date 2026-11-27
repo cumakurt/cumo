@@ -131,6 +131,7 @@ fn roles_keep_pages_api_observations_findings_and_shared_counters_separate() {
         let body=match request.path.as_str(){
             "/app/me"=>format!("identity:{role}"),
             "/app/"=>"<a href='/app/data'>data</a><a href='/app/child'>child</a><a href='/app/spec'>spec</a><a href='/app/query?view=blue'>query</a>".into(),
+            "/app/data"=>json!({"id":"58319426","role":role}).to_string(),
             "/app/spec"=>json!({"openapi":"3.1.0","paths":{"/app/data":{"get":{}}}}).to_string(),
             _=>format!("PRIVATE_RESPONSE_{role}"),
         };
@@ -142,6 +143,7 @@ fn roles_keep_pages_api_observations_findings_and_shared_counters_separate() {
         (
             200,
             vec![
+                ("Cache-Control".into(), "public".into()),
                 ("Content-Type".into(), media.into()),
                 (
                     "Set-Cookie".into(),
@@ -157,6 +159,10 @@ fn roles_keep_pages_api_observations_findings_and_shared_counters_separate() {
         session(&site, &registry, "admin"),
         session(&site, &registry, "viewer"),
     ];
+    config.field_policies = serde_json::from_value(
+        json!([{"path":"/app/data","pointer":"/id","digits":8,"allowed_roles":["admin"]}]),
+    )
+    .unwrap();
     let reports = execute(&site, &registry, &config, &|_| true);
     check(&reports, &config);
     assert_eq!(reports.len(), 3);
@@ -218,6 +224,22 @@ fn roles_keep_pages_api_observations_findings_and_shared_counters_separate() {
             .len(),
         found.len()
     );
+    let restricted: Vec<_> = found
+        .iter()
+        .filter(|f| f.rule_id.starts_with("web-native-web-role-field-"))
+        .collect();
+    assert_eq!(restricted.len(), 1);
+    assert!(restricted[0].evidence.contains("Role viewer"));
+    assert_eq!(
+        found
+            .iter()
+            .filter(|f| f
+                .rule_id
+                .starts_with("web-native-web-personal-shared-cache-"))
+            .count(),
+        2
+    );
+    assert!(!serde_json::to_string(&found).unwrap().contains("58319426"));
     assert!(found.iter().any(|f| f.evidence.contains("Role admin")));
     assert!(found.iter().any(|f| f.evidence.contains("Role viewer")));
     let json = serde_json::to_string(&reports).unwrap();

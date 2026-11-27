@@ -47,6 +47,73 @@ fn stage(
 fn words(args: &[&str]) -> Vec<String> {
     args.iter().map(|v| v.to_string()).collect()
 }
+pub fn scanners(root: &Path) -> Result<(), String> {
+    crate::process::signals();
+    let logs = root
+        .join("target/scanner-validation")
+        .join(crate::util::nonce()?);
+    fs::create_dir_all(&logs).map_err(|error| error.to_string())?;
+    println!("Validation logs: {}", logs.display());
+    let fixture = std::env::current_exe().map_err(|error| error.to_string())?;
+    let env = [("CUMO_DEV_BINARY".into(), fixture.display().to_string())];
+    let mut failures = Vec::new();
+    for (name, test, ignored) in [
+        (
+            "smb",
+            "smb_scan::tests::private_samba_scan_records_and_downloads_named_evidence",
+            true,
+        ),
+        (
+            "web",
+            "web_scanner::tests::loopback_crawl_is_bounded_redacted_and_reuses_passive_controls",
+            false,
+        ),
+        (
+            "network-tcp",
+            "scanner::tests::socket_discovery_records_real_loopback_outcomes",
+            false,
+        ),
+        (
+            "network-udp",
+            "advanced::tests::udp_loopback_fixture_returns_actual_datagram_evidence",
+            false,
+        ),
+        (
+            "ad",
+            "ad_healthcheck::tests::a_failed_collection_never_reports_compliance",
+            false,
+        ),
+    ] {
+        let mut args = words(&[
+            "cargo",
+            "test",
+            "--offline",
+            "--locked",
+            "--bin",
+            "cumo",
+            test,
+            "--",
+            "--exact",
+        ]);
+        if ignored {
+            args.push("--ignored".into());
+        }
+        match stage(root, &logs, name, &args, 300, &env) {
+            Ok(output) if output.contains("test result: ok. 1 passed;") => {}
+            Ok(_) => failures.push(format!("{name}: expected one passing test")),
+            Err(error) => failures.push(error),
+        }
+    }
+    println!(
+        "AD uses synthetic directory evidence. Live domain controller validation was not run."
+    );
+    if failures.is_empty() {
+        Ok(())
+    } else {
+        Err(failures.join("\n"))
+    }
+}
+
 pub fn run(root: &Path, args: &[String]) -> Result<(), String> {
     crate::process::signals();
     let supported = [

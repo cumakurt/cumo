@@ -42,7 +42,7 @@ Komut satırı seçenekleri:
 - `--build-vendor-catalog DİZİN` / `--check-vendor-catalog DİZİN`: kullanıcının sağladığı üretici dizininden metaveri üretir/doğrular.
 - `--help` / `--version`.
 
-Ortak NVD aynası `--data-dir` seçeneğinden bağımsız olarak `/usr/local/cumo/nvd` altında bulunur. İlk veri indirmesinin bitmesi tarama başlatmanın ön koşulu değildir. Her tarama mevcut istihbaratın sabit bir anlık görüntüsünü kullanır; eksik katalog kapsamını kaydeder.
+Ortak NVD aynası `--data-dir` seçeneğinden bağımsız olarak `/usr/local/cumo/nvd` altında bulunur. Normal sunucu başlangıcında ve altı saatte bir NVD güncellemesi denenir. Yıl arşivi yoksa 26 Kasım 2026 tarihli NVD kesitinden desteklenen ürün/sürüm kayıtları kullanılır. KEV içe aktarılmamışsa 25 Kasım 2026 tarihli 1.805 kimlik önceliklendirmeye katılır. İlk veri indirmesinin bitmesi tarama başlatmanın ön koşulu değildir. Her tarama mevcut istihbaratın sabit bir anlık görüntüsünü kullanır; eksik katalog kapsamını kaydeder.
 
 ## Gezinme ve günlük kullanım
 
@@ -93,6 +93,16 @@ Bütün site modu sınırlı tarayıcının sayfa/istek/derinlik/şablon/sorgu k
 Açık yol izin/ret kuralları hem özgün hem kanonik karşılaştırma yoluna uygulanır; yüzde kodlamalı eşdeğer yollar yapılandırılan kapsamı genişletemez. İstek URL baytları korunur.
 
 Yerel motor pasif politikaları ve açıkça yapılandırılmış yansıma/işaretleme, SQL hata/fark/zamanlama, traversal, şablon, NoSQL, SSRF, tarayıcı XSS, komut, LDAP, XPath, XXE, CRLF ve yönlendirme kontrollerini içerir. Pasif yanıt incelemesi olağan başlık ve çerez politikasını, CORS ve kimlik bilgisi ifşasını, debug/hata sayfalarını, sürüm bildiren başlıkları, reklam edilen metotları, eşitleyici token envanterini, form eylemlerini, gezilebilir dizin indekslerini, üretim dışı metin dosyalarını ve hassas ikili dosyaları (kasa veritabanları, erişim kayıtları, SQL dökümleri, arşivler, anahtar materyali ve yapılandırma yedekleri) kapsar; her satır kendi sınırını belirtir ve gövde değerlerini saklamaz. Statik JavaScript analizi ayrıca izin listesindeki GET istemci çağrılarını, enterpolasyonlu rota şablonlarını ve tanımlı `params` adlarını kod çalıştırmadan okur. Kalıcı XSS ve XXE için açık, gözden çıkarılabilir test ortamı sözleşmesi gerekir. Yetkilendirme, BOLA/BFLA, toplu alan ataması ve iş akışı kontrolleri doğrulanmış oturumlar ve tanımlı beklentiler gerektirir; uygulama hesap veya izin kuralı uydurmaz.
+
+Oturumlu taramalarda, normal tarama sihirbazındaki **Kişisel JSON alan kuralları** alanına uygulamanın erişim politikasını girin. Örneğin aşağıdaki kural, finans rolünün tam olarak on basamaklı vergi numarasını görebildiğini belirtir. Farklı bir doğrulanmış rolde tam değer gözlenirse WebScan rolü ve JSON yolunu raporlar. Aynı kişisel alanı taşıyan ve paylaşımlı önbelleğe açıkça izin veren yanıt ayrıca işaretlenir. Kurallar yalnızca toplanmış tam GET yanıtlarına uygulanır. UUID alanlarında `digits` yerine `"uuid":true` kullanılır.
+
+```json
+[{"path":"/api/account","pointer":"/taxId","digits":10,"allowed_roles":["finance"]}]
+```
+
+Derleme çıktısını dağıtımdan önce `cumo --review-build-artifact dist/app.js.map` ile inceleyebilirsiniz. Komut yerel JavaScript, JSON ve düz v3 kaynak haritalarında OpenSSL ile okunabilen gömülü özel anahtarları kontrol eder. Eşleşen dosyanın `reviewed_build_sha256` değerini Web Scan gelişmiş seçeneklerindeki **İncelenmiş derleme özetleri** alanına ekleyin. WebScan topladığı tam yanıtın baytları eşleştiğinde dağıtılan dosyayı raporlar. GraphQL hata yanıtlarında istemciye dönen çağrı yığınları varsayılan pasif kontrole dahildir.
+
+Debian paketlerinde kimliği doğrulanmış envanter toplaması ikili paketin yanı sıra kaynak paket adını ve revizyonunu saklar. OSV değerlendirmesi dağıtım sürümünü ve kaynak revizyonunu kullanır. Basit Debian sürüm aralıkları yerel `/usr/bin/dpkg` ile karşılaştırılır. Eski envanter kayıtlarına kaynak revizyonunu eklemek için envanteri yeniden toplayın.
 
 OpenAPI 2/3 JSON, GraphQL alt kümesi, WSDL ve OpenRPC ile API envanteri hazırlanabilir. Çevrimdışı önizleme sunucuya bağlanmaz. Yalnızca açıkça uygun ve kapsama bağlı GET işlemleri keşfedilir; reklam edilen işlem keyfî değişiklik yetkisi vermez.
 

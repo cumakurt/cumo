@@ -130,7 +130,7 @@ async function openAdTask(id, rerun){
  }else{
   await refreshAd(true);
   if(workspace!==detectionContext())return;
-  const report=currentAdReports().filter(report=>report.task_id===id).sort((a,b)=>b.created_at-a.created_at||String(b.id).localeCompare(String(a.id)))[0];
+  const report=adReportsNewestFirst(currentAdReports()).find(report=>report.task_id===id);
   if(!report){toast(adText('No saved AD report for this task.','Bu görev için kayıtlı AD raporu yok.'));return;}
   adReportSelection=report.id;adHistoryPage=0;
  }
@@ -276,9 +276,13 @@ document.addEventListener('click',event=>{
 function adJobStatus(status){
  return {waiting_scan:adText('Waiting for network scan','Ağ taraması bekleniyor'),queued:adText('Queued for AD analysis','AD analizi kuyruğunda'),running:adText('Analyzing controllers','DC analizi çalışıyor'),completed:adText('Completed','Tamamlandı'),failed:adText('Failed','Başarısız'),blocked_policy:adText('Blocked by scan policy','Tarama politikası engelledi')}[status]||status;
 }
+function adReportsNewestFirst(reports){
+ // Reports are appended in save order. Stable sort keeps the last saved first when timestamps tie.
+ return reports.slice().reverse().sort((a,b)=>Number(b.created_at)-Number(a.created_at));
+}
 function buildAdOverview(reports,{status='all',severity='all'}={}){
  const latest=new Map();
- for(const report of reports.slice().sort((a,b)=>Number(b.created_at)-Number(a.created_at)||String(b.id).localeCompare(String(a.id)))){
+ for(const report of adReportsNewestFirst(reports)){
   const byController=new Map();
   for(const finding of report.findings||[]){if(!byController.has(finding.controller))byController.set(finding.controller,[]);byController.get(finding.controller).push(finding);}
   for(const dc of report.controllers||[]){
@@ -334,7 +338,7 @@ function adPolicyHtml(dc,report,reports){
   }).join('')}</dl>`;
 }
 function adReportsPanel(){
- const reports=currentAdReports().slice().sort((a,b)=>b.created_at-a.created_at||String(b.id).localeCompare(String(a.id)));
+ const reports=adReportsNewestFirst(currentAdReports());
  const report=reports.find(r=>r.id===adReportSelection)||reports[0];
  if(!report)return '<section class="panel space-top">'+empty('reports',adText('No saved AD reports','Kayıtlı AD raporu yok'),adText('Run an assessment or IP/subnet discovery to collect evidence.','Kanıt toplamak için bir denetim veya IP/subnet keşfi çalıştırın.'))+'</section>';
  const model=buildAdOverview(reports);
@@ -430,7 +434,7 @@ let adAnalysisFilters=adAnalysisDefaults(),adAnalysisPage=0,adCoveragePage=0;
 // Select snapshots before filtering findings, so an older risk cannot masquerade as current.
 function buildAdAnalysis(reports,filters={},now=Date.now()/1000){
  const f={...adAnalysisDefaults(),search:'',...filters},selected=[],seen=new Set();
- for(const report of reports.slice().sort((a,b)=>Number(b.created_at)-Number(a.created_at)||String(b.id).localeCompare(String(a.id)))){
+ for(const report of adReportsNewestFirst(reports)){
   if(f.report!=='all'&&report.id!==f.report)continue;
   if(f.days!=='all'&&(Number(report.created_at)<now-Number(f.days)*86400||Number(report.created_at)>now))continue;
 

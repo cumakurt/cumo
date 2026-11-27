@@ -73,7 +73,7 @@ const LINUX: &str = r#"set -eu
 . /etc/os-release
 printf 'OS\t%s\t%s\n' "$ID" "$VERSION_ID"
 if command -v dpkg-query >/dev/null 2>&1; then
- dpkg-query -W -f='PKG\t${binary:Package}\t${Version}\n'
+ dpkg-query -W -f='DPKG\t${db:Status-Status}\t${binary:Package}\t${Version}\t${source:Package}\t${source:Version}\n'
 elif command -v rpm >/dev/null 2>&1; then
  rpm -qa --qf 'PKG\t%{NAME}\t%{VERSION}-%{RELEASE}\n'
 else exit 2; fi
@@ -214,6 +214,21 @@ fn parse(r: &Request, bytes: &[u8]) -> Result<Inventory, String> {
         let mut values = std::collections::BTreeMap::new();
         for line in lines {
             let row: Vec<_> = line.split('\t').collect();
+            let debian_source = if row.first() == Some(&"DPKG") && row.len() == 6 {
+                if row[1] != "installed" {
+                    continue;
+                }
+                ecosystem
+                    .starts_with("Debian:")
+                    .then(|| (row[4].to_owned(), row[5].to_owned()))
+            } else {
+                None
+            };
+            let row = if row.first() == Some(&"DPKG") && row.len() == 6 {
+                vec!["PKG", row[2], row[3]]
+            } else {
+                row
+            };
             if row.len() != 3 {
                 return Err("Malformed collector output".into());
             }
@@ -226,6 +241,7 @@ fn parse(r: &Request, bytes: &[u8]) -> Result<Inventory, String> {
                         "Authenticated fixed package-manager inventory; installed state observed"
                             .into(),
                     purl: None,
+                    debian_source,
                 });
             } else if row[0] == "CHECK" {
                 values.insert(row[1], row[2]);
@@ -294,6 +310,7 @@ fn parse(r: &Request, bytes: &[u8]) -> Result<Inventory, String> {
                     "Authenticated fixed uninstall-registry inventory; OSV mapping unavailable"
                         .into(),
                 purl: None,
+                debian_source: None,
             });
         }
         if r.configuration {
@@ -362,6 +379,16 @@ mod tests {
         let args = format!("{c:?}");
         assert!(args.contains("-UseSSL -Authentication Kerberos"));
         assert!(!args.contains("SkipCACheck"));
+    }
+    #[test]
+    fn debian_binary_rebuild_keeps_source_revision_and_skips_removed_packages() {
+        let inventory=parse(&request("ssh"),b"OS\tdebian\t12\nDPKG\tinstalled\tlibfoo:amd64\t1.0-1+b2\tfoo\t1.0-1\nDPKG\tconfig-files\tremoved\t1\tfoo\t1\n").unwrap();
+        assert_eq!(inventory.packages.len(), 1);
+        assert_eq!(inventory.packages[0].name, "libfoo");
+        assert_eq!(
+            inventory.packages[0].debian_source,
+            Some(("foo".into(), "1.0-1".into()))
+        );
     }
     #[test]
     fn linux_inventory_and_unknown_configuration_do_not_infer_vulnerabilities() {

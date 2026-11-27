@@ -233,6 +233,18 @@ assert.equal(run('csvCell("=SUM(A1:A3)")'),'"\'=SUM(A1:A3)"');
 assert.equal(run('csvCell("  +cmd")'),'"\'  +cmd"');
 run('globalThis.downloaded=null;download=(filename,mime,text)=>{globalThis.downloaded={filename,mime,text};};exportCsv();');
 assert.ok(sandbox.downloaded.text.includes("'=HYPERLINK"));
+{
+  const previousPage=run('page');
+  run("page='assets';protocolFilter='unmatched-protocol';exportCsv()");
+  assert.equal(sandbox.downloaded.text.split('\r\n').length,1);
+  run("page='reports';exportCsv()");
+  assert.ok(sandbox.downloaded.text.includes("'=HYPERLINK"));
+  run("protocolFilter='all';page="+JSON.stringify(previousPage));
+  run(`smbScanSelected='sample';smbScanDetail={id:'sample',hosts:[{host:'host',shares:[{name:'=1+1',access_findings:[{title:'test'}]}]}]};
+    smbScanAction({dataset:{action:'smb-scan-csv'}});smbScanSelected='';smbScanDetail=null;`);
+  assert.ok(sandbox.downloaded.text.includes('"\'=1+1"'));
+  assert.match(run('dictionaryView()'),/class="badge outline">0 files<\/span>/);
+}
 assert.ok(run('assetIdentity(state.tasks[0],state.tasks[0].assets[0])').includes('Source observation'));
 assert.ok(!run('assetIdentity(state.tasks[0],state.tasks[0].assets[0])').includes('<script>'));
 assert.ok(run('priorityDistribution()').includes('data-action="priority-filter"'));
@@ -632,7 +644,15 @@ assert.equal(run("technologyBrand('Android (unverified banner hint)')"),'android
 assert.equal(run("technologyBrand('macOS (unverified banner hint)')"),'macos');
 run('state.settings.language="tr"');assert.equal(run("tr('Technology icon catalog')"),'Teknoloji ikon kataloğu');assert.equal(run("tr('Protocol symbols')"),'Protokol simgeleri');run('state.settings.language="en"');
 const manifest=JSON.parse(fs.readFileSync(path.join(root,'ui/catalog/brands.json'),'utf8'));
-assert.equal(Object.keys(manifest.icons).length,309);
+assert.equal(Object.keys(manifest.icons).length,311);
+assert.ok(run("Object.keys(registeredPortNames.tcp).length")>5000);
+assert.match(run("serviceProtocolBadge({name:'Unknown',port:22})"),/Port hint/);
+assert.doesNotMatch(run("serviceProtocolBadge({name:'SSH',port:443,fingerprint:{service_name:'SSH'}})"),/Port hint|HTTPS/i);
+assert.match(run("serviceProtocolBadge({name:'Unknown',port:65001})"),/Unidentified/);
+assert.match(run("serviceProtocolBadge({name:'UDP',port:53},'UDP')"),/53 \/ UDP/);
+const stack=run("serviceTechnologyBadges({fingerprint:{product:'IIS',version:'10.0',operating_system:'Windows',technologies:[{name:'jQuery'},{name:'Bootstrap'},{name:'ASP.NET-MVC'}]}})");
+for(const key of ['jquery','bootstrap','microsoft','windows'])assert.ok(stack.includes('data-brand="'+key+'"'));
+assert.ok(stack.includes('10.0')&&stack.includes('data-layer="system"'));
 for(const [key,record]of Object.entries(manifest.icons)){
  assert.match(key,/^[a-z0-9-]+$/);assert.ok(record.aliases.length);assert.match(record.source,/^https:\/\//);
  if(record.png){const bytes=Buffer.from(record.png,'base64');assert.equal(bytes.subarray(0,8).toString('hex'),'89504e470d0a1a0a');assert.ok(bytes.length<200000);}
@@ -820,6 +840,11 @@ checks+=12;
 // only renders redacted evidence. Escaped findings never become raw markup.
 const sensitiveDefaults=JSON.parse(JSON.stringify(run("nativeWebScanOptions(new Map([['native_web_enabled','on']]))")));
 assert.equal(sensitiveDefaults.sensitive_checks,false);
+const fieldRule={path:'/api/me',pointer:'/taxId',digits:10,allowed_roles:['finance']};
+sandbox.fieldRule=fieldRule;
+const policyOptions=JSON.parse(JSON.stringify(run("nativeWebScanOptions(new Map([['native_web_enabled','on'],['native_web_field_policies',JSON.stringify([fieldRule])],['native_web_reviewed_build_sha256','a'.repeat(64)]]))")));
+assert.deepEqual(policyOptions.field_policies,[fieldRule]);
+assert.deepEqual(policyOptions.reviewed_build_sha256,['a'.repeat(64)]);
 const sensitiveOptIn=JSON.parse(JSON.stringify(run("nativeWebScanOptions(new Map([['native_web_enabled','on'],['native_web_sensitive_checks','on']]))")));
 assert.equal(sensitiveOptIn.sensitive_checks,true);
 const sensitiveDisabled=JSON.parse(JSON.stringify(run("nativeWebScanOptions(new Map([['native_web_sensitive_checks','on']]))")));
@@ -974,6 +999,9 @@ await clickAction({dataset:{action:'web-scan-preview'},disabled:false,isConnecte
 assert.equal(sandbox.calls.length,1);
 assert.equal(sandbox.calls[0].url,'/api/web-scan/prepare');
 assert.deepEqual(sandbox.calls[0].body,{name:'Fixture scan',targets:['https://example.test/','app.test','example.com'],scheme:'auto',port:null,nuclei:true,profile:'discovery'});
+node('web-scan-build-digests').value='b'.repeat(64);
+assert.deepEqual(Array.from(run('webScanRequestFromForm().reviewed_build_sha256')),['b'.repeat(64)]);
+node('web-scan-build-digests').value='';
 assert.ok(!('limits' in sandbox.calls[0].body));
 assert.ok(run('webScanPolicyCard()').includes('Crawl and path discovery only'));
 sandbox.calls=[];

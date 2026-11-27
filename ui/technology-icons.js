@@ -80,7 +80,7 @@ function serviceGlyph(service,family){
  return `<g transform="translate(0 -1) scale(.68)">${glyph}</g><text x="22" y="23" text-anchor="end" stroke="none" fill="currentColor" font-size="7" font-weight="700">${esc(label)}</text>`;
 }
 const protocolGroups={
- web:['http','https','http proxy','http-alt','http alternate','http/https','web','www','ws','wss'],terminal:['ssh','telnet','rlogin','rsh','ssh2'],database:['mysql','mariadb','postgres','postgresql','redis','mongodb','mssql','sql','elasticsearch','memcached','oracle','cassandra','couchdb'],mail:['smtp','smtps','submission','pop3','pop3s','imap','imaps'],directory:['ldap','ldaps','kerberos','active directory'],files:['ftp','ftps','sftp','smb','smb2','cifs','nfs','rpcbind','rsync','afp','tftp'],remote:['rdp','vnc','x11','remote desktop'],dns:['dns','domain','mdns','llmnr','netbios'],network:['snmp','ssdp','upnp','bgp','ospf','dhcp','icmp','icmpv6','modbus','bacnet','s7comm','dnp3','ipp'],printer:['printer','printing','jetdirect','lpd','cups'],camera:['rtsp','rtmp','onvif'],firewall:['firewall','vpn','ipsec','openvpn','wireguard'],lock:['tls','ssl','https tls','radius'],clock:['ntp','time'],messaging:['mqtt','mqtts','amqp','amqps','stomp','kafka','sip','sips','xmpp','ircd','irc']
+ web:['http','https','http proxy','http-alt','http alternate','http/https','web','www','ws','wss'],terminal:['ssh','telnet','rlogin','rsh','openssh','ssh2'],database:['mysql','mariadb','postgres','postgresql','redis','mongodb','mssql','sql','elasticsearch','memcached','oracle','cassandra','couchdb','opensearch','influxdb','neo4j','sql server','ms sql','tds'],mail:['smtp','smtps','submission','pop3','pop3s','imap','imaps'],directory:['ldap','ldaps','kerberos','active directory'],files:['ftp','ftps','sftp','smb','smb2','cifs','nfs','rpcbind','rsync','afp','tftp','microsoft-ds','netbios-ssn','samba','webdav','iscsi'],remote:['rdp','vnc','x11','remote desktop'],dns:['dns','domain','mdns','llmnr','netbios'],network:['rpc','msrpc','dcerpc','socks','winrm','docker','kubernetes','etcd','coap','snmp','ssdp','upnp','bgp','ospf','dhcp','icmp','icmpv6','modbus','bacnet','s7comm','dnp3','ipp'],printer:['printer','printing','jetdirect','lpd','cups'],camera:['rtsp','rtmp','onvif'],firewall:['firewall','vpn','ipsec','openvpn','wireguard'],lock:['tls','ssl','https tls','radius'],clock:['ntp','time'],messaging:['mqtt','mqtts','amqp','amqps','stomp','kafka','sip','sips','xmpp','ircd','irc']
 };
 const deviceClassKeywords={
  switch:['switch','prosafe','unifi switch','catalyst switch','netgear switch','managed switch','layer 2 switch','layer 3 switch'],
@@ -98,7 +98,10 @@ function technologyLogo(key){
  const record=technologyIconCatalog.icons[key];if(!record)return '';
  const title=attr(record.title);
  const bright=record.hex && [0,2,4].reduce((sum,i)=>sum+parseInt(record.hex.slice(i,i+2),16),0)>660;
- return `<span class="technology-logo ${bright?'logo-on-dark':''}" data-brand="${attr(key)}" role="img" aria-label="${title}" title="${title}">${record.png?`<img src="data:image/png;base64,${record.png}" alt="" width="24" height="24" loading="lazy">`:`<svg viewBox="0 0 24 24" aria-hidden="true"><path fill="#${record.hex}" d="${attr(record.path)}"/></svg>`}</span>`;
+ const artwork=key==='microsoft'
+  ? '<svg viewBox="0 0 24 24" aria-hidden="true"><path fill="#f25022" d="M0 0h11.4v11.4H0z"/><path fill="#7fba00" d="M12.6 0H24v11.4H12.6z"/><path fill="#00a4ef" d="M0 12.6h11.4V24H0z"/><path fill="#ffb900" d="M12.6 12.6H24V24H12.6z"/></svg>'
+  : record.png?`<img src="data:image/png;base64,${record.png}" alt="" width="24" height="24" loading="lazy">`:`<svg viewBox="0 0 24 24" aria-hidden="true"><path fill="#${record.hex}" d="${attr(record.path)}"/></svg>`;
+ return `<span class="technology-logo ${bright?'logo-on-dark':''}" data-brand="${attr(key)}" role="img" aria-label="${title}" title="${title}">${artwork}</span>`;
 }
 // Longest-first ordering only depends on the static alias table, so sort it once
 // instead of on every service lookup (this runs per asset, per badge and per chip).
@@ -116,7 +119,9 @@ function protocolServiceKey(value){
  return family||normalized.split(' ')[0]||'unknown';
 }
 function protocolFamilyKey(value,category='unknown'){
- return protocolAliases.get(normalizeTechnology(value))||category||'unknown';
+ const normalized=normalizeTechnology(value);
+ const key=protocolServiceKey(value);
+ return protocolAliases.get(normalized)||protocolAliases.get(key)||category||'unknown';
 }
 function technologyIcon(value,{brand=true,category='unknown',selectable=false}={}){
  const key=brand?technologyBrand(value):null;if(key)return technologyLogo(key);
@@ -220,9 +225,43 @@ function assetIdentityIcon(asset){
  if(services.some(service=>(service.web_pages||[]).length))return deviceGlyph('web',iconText('Web host','Web sunucusu'));
  return deviceGlyph('unknown',iconText('Unidentified asset','Tanımlanamayan varlık'));
 }
+function technologyLayers(service){
+ const f=service.fingerprint||{},seen=new Set(),layers={application:[],server:[],system:[]};
+ function add(layer,name,version){
+  if(!name)return;
+  const key=normalizeTechnology(name);
+  if(!key||seen.has(key))return;
+  seen.add(key);
+  const brand=technologyBrand(name);
+  const initials=String(name).match(/[a-z0-9]/gi)?.slice(0,2).join('').toUpperCase()||'·';
+  const mark=brand?technologyLogo(brand):`<span class="stack-monogram" aria-hidden="true">${esc(initials)}</span>`;
+  if(layer==='application'&&/^(?:microsoft )?(?:iis|httpapi|nginx|apache http server|apache httpd|apache tomcat|lighttpd|caddy|openresty)(?: |$)/.test(key))layer='server';
+  layers[layer].push(`<span class="technology-badge" data-no-translate>${mark}<span>${esc(name)}${version?' <bdi>'+esc(version)+'</bdi>':''}</span></span>`);
+ }
+ add('application',f.product,f.version);
+ for(const item of f.technologies||[])add('application',item.name,item.version);
+ add('application',f.vendor);
+ for(const edge of f.edge_services||[])add('application',edge.name);
+ add('system',f.operating_system);
+ return Object.entries(layers).filter(([,chips])=>chips.length).map(([layer,chips])=>
+  `<span class="stack-layer" data-layer="${layer}"><span class="stack-label">${layer==='system'?iconText('OS','Sistem'):layer==='server'?iconText('Server','Sunucu'):iconText('Software','Yazılım')}</span><span class="stack-chips">${chips.join('')}</span></span>`).join('');
+}
 function serviceTechnologyBadges(service){
- const f=service.fingerprint||{},seen=new Set();const values=[f.product,f.vendor,...(f.technologies||[]).map(t=>t.name),...(f.edge_services||[]).map(e=>e.name)];
- return `<span class="service-technologies">${values.filter(value=>{if(!value)return false;const key=technologyBrand(value)||normalizeTechnology(value);if(seen.has(key))return false;seen.add(key);return true;}).slice(0,12).map(value=>`<span class="technology-badge">${technologyIcon(value)}<span>${esc(value)}</span></span>`).join('')}</span>`;
+ const layers=technologyLayers(service);
+ return layers?`<span class="service-technologies service-stack">${layers}</span>`:'';
+}
+function serviceProtocolBadge(service,transport='TCP'){
+ const f=service.fingerprint||{}, recorded=f.service_name||service.name||'';
+ const unidentified=/^(unknown|unidentified|tcp|udp)?$/i.test(recorded);
+ const registry=registeredPortNames[transport.toLowerCase()]?.[service.port];
+ const hint=unidentified?Boolean(registry):!f.service_name&&/port convention|protocol not verified|identity not verified/i.test(service.basis||'');
+ const name=unidentified?(registry||iconText('Unidentified','Tanımlanamadı')):recorded;
+ const family=protocolFamilyKey(name);
+ return `<span class="stack-protocol" data-family="${attr(family)}" data-hint="${hint}">${technologyIcon(unidentified&&!registry?'unknown':name,{brand:false})}<strong data-no-translate>${esc(name)}</strong><bdi>${Number(service.port)} / ${esc(transport)}</bdi>${hint?`<span class="stack-hint">${iconText('Port hint','Port ipucu')}</span>`:''}</span>`;
+}
+function serviceStackButton(service,task,host,css,showHost=false){
+ const name=service.fingerprint?.service_name||service.name;
+ return `<button type="button" class="${css} protocol-tint service-stack" data-action="port-detail" data-protocol="${attr(protocolServiceKey(name))}" data-family="${attr(protocolFamilyKey(name))}" ${dataAttrs(task,host)} data-port="${Number(service.port)}">${showHost?'<span class="stack-host">'+esc(host)+'</span>':''}${serviceProtocolBadge(service)}${technologyLayers(service)}</button>`;
 }
 const iconCategoryLabels={security:'Security',network:'Networking',hardware:'Hardware',operating_system:'Operating systems',web:'Web platforms',runtime:'Languages & runtimes',database:'Databases',infrastructure:'Infrastructure',devops:'Development & delivery',monitoring:'Monitoring',cloud:'Cloud & edge',applications:'Applications'};
 function iconCatalogView(){

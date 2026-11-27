@@ -7,7 +7,7 @@ const groups={
  network:'cisco junipernetworks huawei zte mikrotik ubiquiti tplink netgear dlink aruba arubanetworks broadcom alcatellucent nokia ericsson ookla pi-hole pihole adguard bind isc arista',
  hardware:'dell hp hewlettpackardenterprise lenovo ibm intel amd arm nvidia qualcomm samsung apple raspberrypi asus acer toshiba synology qnap seagate westerndigital hikvision dahua axiscommunications ubiquiti epson canon brother xerox lexmark',
  operating_system:'linux windows windows11 microsoft ubuntu debian redhat fedora centos almalinux rockylinux alpine linux archlinux opensuse suse gentoo freebsd openbsd netbsd android ios macos unraid proxmox vmware virtualbox truenas vyos openwrt',
- web:'nginx apache apachetomcat caddy lighttpd litespeed openlitespeed haproxy traefik envoy istio php wordpress drupal joomla ghost grav magento woocommerce shopify prestashop opencart moodle typo3 craftcms strapi directus payloadcms nextcloud owncloud apacheguacamole roundcube plesk cpanel webmin cockpit microsoftiis',
+ web:'jquery bootstrap nginx apache apachetomcat caddy lighttpd litespeed openlitespeed haproxy traefik envoy istio php wordpress drupal joomla ghost grav magento woocommerce shopify prestashop opencart moodle typo3 craftcms strapi directus payloadcms nextcloud owncloud apacheguacamole roundcube plesk cpanel webmin cockpit microsoftiis',
  runtime:'nodedotjs express fastify nestjs deno bun python django flask fastapi gunicorn uvicorn ruby rubyonrails puma java openjdk spring springboot jetty eclipsejetty dotnet aspnet blazor rust go elixir phoenixframework erlang lua perl scala groovy',
  database:'mysql mariadb postgresql mongodb redis valkey keydb memcached elasticsearch opensearch solr apachesolr cassandra apachecassandra couchdb apachecouchdb couchbase neo4j influxdb clickhouse sqlite oracle microsoftsqlserver cockroachlabs cockroachdb timescale questdb surrealdb rethinkdb ravendb arangodb supabase firebase',
  infrastructure:'docker kubernetes containerd podman rancher portainer k3s helm openshift redhatopenshift nomad consul hashicorp terraform ansible puppet chef saltproject saltstack vagrant packer ceph minio rabbitmq apachekafka apacheactivemq activemq nats mosquitto eclipse-mosquitto eclipsejetty apachezookeeper apachehadoop apachespark flink apacheflink apacheairflow',
@@ -78,6 +78,9 @@ for(const [key,item]of Object.entries(metadata.icons)){
  const png=fs.readFileSync(path.join(supplemental,key+'.png'));
  if(png.subarray(0,8).toString('hex')!=='89504e470d0a1a0a'||png.length>200000)throw Error('Invalid PNG: '+key);
  icons[key]={...item,png:png.toString('base64'),source:`https://github.com/homarr-labs/dashboard-icons/blob/${metadata.commit}/png/${key}.png`,version:metadata.commit};
+}
+for(const [key,aliases] of Object.entries({jira:['Atlassian Jira'],java:['JSP','JavaServer Pages'],microsoft:['ASP.NET MVC','ASP.NET-MVC','ASP'],windows:['Windows10','Windows 10','Windows Server']})){
+ icons[key].aliases.push(...aliases);
 }
 const manifest={schema:1,packages:catalogs.map(c=>({name:'simple-icons',version:c.version,license:'CC0-1.0',source:'https://github.com/simple-icons/simple-icons'})),supplement:{name:'Dashboard Icons',commit:metadata.commit,license:'Apache-2.0'},icons};
 const root=path.resolve(__dirname,'..');fs.writeFileSync(path.join(root,'ui/catalog/brands.json'),JSON.stringify(manifest));fs.copyFileSync(path.join(packages[0],'LICENSE.md'),path.join(root,'ui/catalog/LICENSE-SIMPLE-ICONS.md'));fs.copyFileSync(path.join(packages[0],'DISCLAIMER.md'),path.join(root,'ui/catalog/TRADEMARKS.md'));

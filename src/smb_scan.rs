@@ -6,6 +6,7 @@
 //! and are only reachable through `/api/smb-scan/*` and `/smb-files/*`.
 //! Credentials stay in process memory for the lifetime of one scan and are
 //! never written to the scan record.
+mod asset_history;
 use crate::{
     digest,
     native_smb_session::{Smb, SmbCredentials, SmbSecret},
@@ -2131,7 +2132,8 @@ fn scan_share(
                     }
                 }
                 let mut detected = decide_finding(builtin, secret, sensitive_document);
-                if !named && detected.is_none() {
+                let evidence_candidate = named || detected.is_some();
+                if !evidence_candidate && !content_matched {
                     continue;
                 }
                 // Download only when the policy allows the decided category; the
@@ -2139,7 +2141,8 @@ fn scan_share(
                 let download_category = detected
                     .map(|(category, _)| category)
                     .unwrap_or(CUSTOM_CATEGORY);
-                if eligible_size
+                if evidence_candidate
+                    && eligible_size
                     && *downloaded_total < plan.max_total_bytes
                     && plan.downloads(download_category)
                 {
@@ -4064,6 +4067,7 @@ pub(crate) fn dispatch(
         }
         ("GET", value) if value.starts_with("/api/smb-scan/scan?") => scan_value(store, value),
         ("POST", "/api/smb-scan/start") => start(store, body),
+        ("POST", "/api/smb-scan/asset-history") => asset_history::read(store, body),
         ("POST", "/api/smb-scan/query") => query(store, body),
         ("POST", "/api/smb-scan/cases") => open_cases(store, body),
         ("POST", "/api/smb-scan/cancel") => cancel(body),
@@ -5379,6 +5383,7 @@ aws_secret_access_key = fixture
             .find(|finding| finding.path == "summary.log")
             .expect("content-only custom match");
         assert_eq!(content_only.category, CUSTOM_CATEGORY);
+        assert!(content_only.download.is_none());
         assert_eq!(content_only.severity, "high");
         assert!(
             content_only
@@ -5517,6 +5522,63 @@ aws_secret_access_key = fixture
         });
         scan.recompute();
         save(&directory, &scan).unwrap();
+    }
+
+    #[test]
+    fn asset_history_keeps_prior_findings_when_share_access_fails() {
+        let (store, directory) = case_store("history");
+        let host = "192.0.2.10";
+        let sample: Value =
+            serde_json::from_str(include_str!("../examples/sample-tasks.json")).unwrap();
+        let mut first: crate::model::Task =
+            serde_json::from_value(sample["tasks"][0].clone()).unwrap();
+        first.finished_at = Some(10);
+        let mut second = first.clone();
+        second.id = "later".into();
+        second.finished_at = Some(20);
+        second.assets.clear();
+        {
+            let mut db = store.lock().unwrap();
+            db.workspace.tasks.extend([first, second]);
+            crate::coverage::begin(&mut db.workspace, "later");
+            crate::coverage::record(&mut db.workspace, "later", host, host, 22, "refused");
+        }
+        for id in ["smb-first", "smb-later"] {
+            save_case_scan(&store, id, host, "sample.txt");
+        }
+        let root = scan_root(&store).unwrap();
+        let mut later = load(&root, "smb-later").unwrap();
+        later.finished_at = Some(1_700_000_200);
+        let share = &mut later.hosts[0].shares[0];
+        share.status = "failed".into();
+        share.error = Some("Access denied".into());
+        share.findings.clear();
+        share.access_findings.clear();
+        save(&root.join("smb-later"), &later).unwrap();
+        let request = serde_json::to_vec(&json!({"task":"sample-offline","host":host})).unwrap();
+        let result = dispatch(&store, "POST", "/api/smb-scan/asset-history", &request).unwrap();
+        let rows = result["rows"].as_array().unwrap();
+        let denied = rows
+            .iter()
+            .find(|r| r["current"]["source_id"] == "smb-later")
+            .unwrap();
+        assert_eq!(denied["previous"]["findings"], 2);
+        assert_eq!(denied["current"]["detail"], "Access denied");
+        assert!(denied["current"]["findings"].is_null());
+        let closed = rows
+            .iter()
+            .find(|r| r["current"]["source_id"] == "later")
+            .unwrap();
+        assert_eq!(closed["previous"]["state"], "open");
+        assert_eq!(closed["current"]["state"], "closed");
+        assert_eq!(
+            load(&root, "smb-first").unwrap().hosts[0].shares[0]
+                .findings
+                .len(),
+            1
+        );
+        drop(store);
+        fs::remove_dir_all(directory).unwrap();
     }
 
     #[test]

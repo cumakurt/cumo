@@ -76,6 +76,7 @@ pub fn packages_from_fingerprint(fp: &Fingerprint) -> Vec<PackageEvidence> {
             version: version.into(),
             evidence: proof.chars().take(1000).collect(),
             purl: None,
+            debian_source: None,
         });
         if out.len() >= MAX_PACKAGES_PER_SERVICE {
             break;
@@ -136,7 +137,12 @@ pub fn analyze(
         if budget.remaining == 0 {
             break;
         }
-        let vulns = query_package(&package, budget)?;
+        let mut lookup = package.clone();
+        if let Some((name, version)) = &package.debian_source {
+            lookup.name.clone_from(name);
+            lookup.version.clone_from(version);
+        }
+        let vulns = query_package(&lookup, budget)?;
         for vuln in vulns {
             let id = vuln
                 .get("id")
@@ -145,7 +151,10 @@ pub fn analyze(
                 .chars()
                 .take(128)
                 .collect::<String>();
-            if id.is_empty() || !seen.insert(id.clone()) {
+            if vuln.get("withdrawn").is_some_and(|v| !v.is_null())
+                || id.is_empty()
+                || seen.contains(&id)
+            {
                 continue;
             }
             let aliases = vuln
@@ -160,7 +169,10 @@ pub fn analyze(
                         .collect::<Vec<_>>()
                 })
                 .unwrap_or_default();
-            let cve = aliases.first().cloned();
+            let cve = aliases
+                .first()
+                .cloned()
+                .or_else(|| crate::vuln_intel::valid_cve(&id).then(|| id.clone()));
             let summary = vuln
                 .get("summary")
                 .and_then(Value::as_str)
@@ -182,10 +194,26 @@ pub fn analyze(
                         .collect::<Vec<_>>()
                 })
                 .unwrap_or_default();
-            let evidence = format!(
-                "Observed package {} / {} {} from {}. OSV advisory {id} matched this version. Summary: {summary} This is a package-version candidate; remote fingerprint evidence may be incomplete and the vulnerability was not exploit-tested.",
-                package.ecosystem, package.name, package.version, package.evidence
-            );
+            let revision = package
+                .debian_source
+                .as_ref()
+                .and_then(|_| debian_revision(&lookup, &vuln));
+            if revision == Some(Revision::Outside) {
+                continue;
+            }
+            seen.insert(id.clone());
+            let exact_source = revision == Some(Revision::Affected);
+            let evidence = if let Some((source, revision)) = &package.debian_source {
+                format!(
+                    "Installed binary {} {}. Debian source package {source}, revision {revision}, ecosystem {}. OSV returned {id} for this exact source revision. Affected revision established from the advisory: {exact_source}.",
+                    package.name, package.version, package.ecosystem
+                )
+            } else {
+                format!(
+                    "Observed package {} / {} {} from {}. OSV advisory {id} matched this version. Summary: {summary} This is a package-version candidate; remote fingerprint evidence may be incomplete and the vulnerability was not exploit-tested.",
+                    package.ecosystem, package.name, package.version, package.evidence
+                )
+            };
             let rule_id = format!(
                 "osv-{}-{}",
                 id.to_ascii_lowercase().replace([':', '/'], "-"),
@@ -215,7 +243,12 @@ pub fn analyze(
                     evidence,
                 }],
                 finding_type: "osv_package_candidate".into(),
-                confidence: "package_and_version_match".into(),
+                confidence: if exact_source {
+                    "affected_source_revision"
+                } else {
+                    "package_and_version_match"
+                }
+                .into(),
                 vulnerability_id: cve,
                 cvss_score: None,
                 known_exploited: false,
@@ -231,6 +264,100 @@ pub fn analyze(
         }
     }
     Ok(findings)
+}
+
+#[derive(PartialEq, Eq, Debug)]
+enum Revision {
+    Affected,
+    Outside,
+}
+
+/// Evaluate explicit version lists and simple Debian introduced/fixed intervals.
+/// Other OSV range shapes retain the query's candidate confidence.
+fn debian_revision(package: &PackageEvidence, advisory: &Value) -> Option<Revision> {
+    let mut matched = false;
+    let mut all_decided = true;
+    let entries = advisory["affected"].as_array()?;
+    if entries.len() > 64 {
+        return None;
+    }
+    let mut ranges_left = 8usize;
+    for affected in entries.iter().filter(|a| {
+        a["package"]["ecosystem"].as_str() == Some(&package.ecosystem)
+            && a["package"]["name"].as_str() == Some(&package.name)
+    }) {
+        matched = true;
+        let versions = affected["versions"].as_array();
+        if versions.is_some_and(|v| v.iter().any(|s| s.as_str() == Some(&package.version))) {
+            return Some(Revision::Affected);
+        }
+        let mut decided = versions.is_some_and(|v| !v.is_empty());
+        if let Some(ranges) = affected["ranges"].as_array().filter(|v| !v.is_empty()) {
+            decided = true;
+            ranges_left = ranges_left.checked_sub(ranges.len())?;
+            for range in ranges {
+                let Some(events) = range["events"]
+                    .as_array()
+                    .filter(|e| matches!(e.len(), 1 | 2))
+                else {
+                    decided = false;
+                    continue;
+                };
+                let Some(start) = events[0]["introduced"].as_str() else {
+                    decided = false;
+                    continue;
+                };
+                if range["type"] != "ECOSYSTEM"
+                    || events
+                        .iter()
+                        .any(|e| !e.as_object().is_some_and(|o| o.len() == 1))
+                {
+                    decided = false;
+                    continue;
+                }
+                let after_start = if start == "0" {
+                    Some(true)
+                } else {
+                    debian_compare(&package.version, "ge", start)
+                };
+                let before_end = match events.get(1) {
+                    Some(event) => event["fixed"]
+                        .as_str()
+                        .and_then(|fixed| debian_compare(&package.version, "lt", fixed)),
+                    None => Some(true),
+                };
+                match (after_start, before_end) {
+                    (Some(true), Some(true)) => return Some(Revision::Affected),
+                    (Some(_), Some(_)) => {}
+                    _ => decided = false,
+                }
+            }
+        }
+        all_decided &= decided;
+    }
+    (matched && all_decided).then_some(Revision::Outside)
+}
+
+fn debian_compare(version: &str, op: &str, bound: &str) -> Option<bool> {
+    let valid = |v: &str| {
+        v.len() <= 160
+            && v.as_bytes().first().is_some_and(u8::is_ascii_digit)
+            && v.bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'+' | b':' | b'-' | b'~'))
+    };
+    if !valid(version) || !valid(bound) {
+        return None;
+    }
+    let status = Command::new("/usr/bin/dpkg")
+        .args(["--compare-versions", version, op, bound])
+        .stderr(Stdio::null())
+        .status()
+        .ok()?;
+    match status.code() {
+        Some(0) => Some(true),
+        Some(1) => Some(false),
+        _ => None,
+    }
 }
 
 fn osv_severity(vuln: &Value) -> String {
@@ -394,6 +521,23 @@ fn fetch_osv_query(body: &Value) -> Result<Vec<u8>, String> {
 mod tests {
     use super::*;
 
+    #[test]
+    fn backports_use_debian_order_and_exact_release() {
+        let mut p = PackageEvidence {
+            ecosystem: "Debian:12".into(),
+            name: "foo".into(),
+            version: "1:1.2-2+deb12u10".into(),
+            ..Default::default()
+        };
+        let advisory = json!({"affected":[{"package":{"ecosystem":"Debian:12","name":"foo"},"ranges":[{"type":"ECOSYSTEM","events":[{"introduced":"0"},{"fixed":"1:1.2-2+deb12u10"}]}]}]});
+        if std::path::Path::new("/usr/bin/dpkg").exists() {
+            assert_eq!(debian_revision(&p, &advisory), Some(Revision::Outside));
+            p.version = "1:1.2-2+deb12u9".into();
+            assert_eq!(debian_revision(&p, &advisory), Some(Revision::Affected));
+        }
+        p.ecosystem = "Debian:11".into();
+        assert_eq!(debian_revision(&p, &advisory), None);
+    }
     #[test]
     fn maps_versioned_jquery_to_npm() {
         let fp = Fingerprint {

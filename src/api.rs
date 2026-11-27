@@ -709,6 +709,8 @@ pub(crate) mod web_scan {
         nuclei: Option<bool>,
         #[serde(default)]
         profile: Option<String>,
+        #[serde(default)]
+        reviewed_build_sha256: Vec<String>,
     }
 
     /// A profile selects web-scanner family flags and raises each selected
@@ -973,6 +975,7 @@ pub(crate) mod web_scan {
 
         // No operator limits: the launcher always sets the internal ceilings.
         let mut config = Config {
+            reviewed_build_sha256: request.reviewed_build_sha256,
             retain_http_evidence: true,
             full_site: true,
             enabled: true,
@@ -6232,12 +6235,12 @@ mod tests {
             &store,
             "POST",
             "/api/web-scan/prepare",
-            br#"{"targets":["example.com"],"scheme":"auto","port":443,"nuclei":true,"profile":"full"}"#,
+            &serde_json::to_vec(&json!({"targets":["example.com"],"scheme":"auto","port":443,"nuclei":true,"profile":"full","reviewed_build_sha256":["a".repeat(64)]})).unwrap(),
         )
         .unwrap();
         assert_eq!(response["effective"]["scheme"], "https");
         assert_eq!(response["effective"]["ports"], "443");
-        assert!(response["request"].is_object());
+        assert_eq!(response["request"]["advanced"]["web_scanner"]["reviewed_build_sha256"][0],"a".repeat(64));
         assert!(response["warnings"].as_array().unwrap().len() >= 5);
         let after = serde_json::to_value(&store.lock().unwrap().workspace).unwrap();
         assert_eq!(before, after);

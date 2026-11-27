@@ -26,6 +26,9 @@ pub struct PackageEvidence {
     /// including any qualifiers. A network guess must not populate this field.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub purl: Option<String>,
+    /// Debian advisories identify source packages; binary-only rebuilds can have another revision.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub debian_source: Option<(String, String)>,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]

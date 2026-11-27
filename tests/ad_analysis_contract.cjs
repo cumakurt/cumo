@@ -6,6 +6,13 @@ const row=(status='risk_indicator',extra={})=>({controller:'192.0.2.1',domain:'l
 const dc={address:'192.0.2.1',hostname:'dc.lab.test',domain:'lab.test',forest:'lab.test',services:{ldaps_error:'Fixture TLS failure'},checks:{Policy:'not_assessed'},coverage:{}};
 context.reports=[{id:'old',created_at:100,controllers:[dc],findings:[row()]},{id:'new',created_at:200,truncated:true,omitted_findings:2,controllers:[dc],findings:[row('not_assessed',{severity:'info'})]},{id:'orphan',created_at:150,controllers:[],findings:[row('not_assessed',{controller:'',domain:'other.test',check_id:'dns',severity:'info'})]}];
 const run=source=>vm.runInContext(source,context),before=JSON.stringify(context.reports);
+context.tiedReports=[
+ {...context.reports[0],id:'ad-200-1-9',created_at:200},
+ {...context.reports[1],id:'ad-200-1-10',created_at:200}
+];
+assert.equal(run('buildAdAnalysis(tiedReports).risks'),0);
+assert.equal(run('buildAdOverview(tiedReports).priorities.length'),0);
+assert.equal(run('tiedReports[0].id'),'ad-200-1-9');
 assert.equal(run('buildAdAnalysis(reports).rows.length'),2);
 assert.equal(run('buildAdAnalysis(reports).risks'),0);
 assert.equal(run('buildAdAnalysis(reports,{severity:"high"}).rows.length'),0,'filter must not resurrect older risk');

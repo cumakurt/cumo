@@ -19,11 +19,17 @@ cargo build --locked --release --bin cumo
 
 ## Local validation
 
-The single entry point is `tools/validate.sh`. It runs offline and prints exactly
+The full validation entry point is `tools/validate.sh`. It runs offline and prints exactly
 one `VALIDATE_OK` or `VALIDATE_FAILED` line.
 
 ```sh
 bash tools/validate.sh
+```
+
+For a focused scanner regression check, run the following command. Web and TCP/UDP checks use loopback services. SMB starts a temporary Samba share and requires local Samba tools and root or subordinate UID/GID mappings. AD checks the interpretation of synthetic directory evidence. Each run prints its log directory and returns a failure if a named test fails or is missing.
+
+```sh
+cargo run --offline --locked --bin cumo-dev -- validate-scanners
 ```
 
 Individual steps, in the order the gate runs them:

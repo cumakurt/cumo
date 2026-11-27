@@ -14,6 +14,7 @@ fn served(path: &str) -> Reply {
                 "<script src=\"https://fixture.invalid/app.js\"></script>",
                 "<link rel=\"stylesheet\" href=\"https://fixture.invalid/app.css\">",
                 "<a href=\"/.env\">env</a><a href=\"/boom\">boom</a><a href=\"/cors\">cors</a><a href=\"/untyped\">untyped</a>",
+                "<a href=\"/api-error\">API error</a>",
                 "<a href=\"/boom?PHPSESSID=fixture-session-secret\">session link</a>",
                 "<a href=\"/boom;jsessionid=fixture-path-secret\">session path</a>",
                 "<form method=\"post\" action=\"/profile\">",
@@ -39,6 +40,11 @@ fn served(path: &str) -> Reply {
                 "<html><h1>Whitelabel Error Page</h1><p>There was an unexpected error.</p></html>"
                     .into(),
         },
+        "/api-error" => Reply {
+            status: 500,
+            headers: "Content-Type: application/problem+json\r\n".into(),
+            body: r#"{"stack":"Error\n at private_internal_frame(foo)\n at dispatch(bar)"}"#.into(),
+        },
         "/cors" => Reply {
             status: 200,
             headers: "Content-Type: application/json\r\nAccess-Control-Allow-Origin: https://fixture.example\r\nCache-Control: s-maxage=60\r\n".into(),
@@ -61,12 +67,24 @@ fn served(path: &str) -> Reply {
 fn passive_observations_flow_into_checks_and_findings() {
     let site = Site::new(|path, _| served(path));
     let mut settings = config();
+    settings.reviewed_build_sha256 = vec![crate::operations::hash(b"fixture-untyped-body")];
     settings.discover_robots = false;
     settings.discover_sitemap = false;
     settings.soft404_checks = false;
     let report = site.run("/", &settings);
     report.validate().unwrap();
 
+    let build = report
+        .pages
+        .iter()
+        .find(|page| page.path == "/untyped")
+        .unwrap();
+    assert!(
+        build
+            .checks
+            .iter()
+            .any(|r| r.id == "native-web-reviewed-build-key")
+    );
     let rows: Vec<&ResultRow> = report
         .pages
         .iter()
@@ -140,8 +158,16 @@ fn passive_observations_flow_into_checks_and_findings() {
         assert_eq!(exchange.response_sha256.len(), 64);
         finding.validate().expect("valid finding");
     }
+    assert!(findings.iter().any(|f| {
+        f.rule_id.starts_with("web-native-web-json-error-trace-")
+            && f.references.iter().any(|link| link.ends_with("/209.html"))
+            && f.http_exchange
+                .as_ref()
+                .is_some_and(|http| http.path == "/api-error" && http.status == 500)
+    }));
     let encoded_findings = serde_json::to_string(&findings).unwrap();
     for secret in [
+        "private_internal_frame",
         "private-fixture-key",
         "fixture-pass",
         "fixture-token",

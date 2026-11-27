@@ -32,6 +32,7 @@ fn run() -> Result<(), String> {
         "nuclei-smoke" => nuclei_smoke::run(&args),
         "installer-test" => installer::run(root),
         "installer-fixture" => installer::mock(&args),
+        "validate-scanners" if args.is_empty() => validate::scanners(root),
         "validate-native" => validate::run(root, &args),
         "smoke" => smoke::run(root, &args),
         "fixture-tds" => tds_peer::run(),
@@ -78,6 +79,7 @@ Usage: cargo run --offline --bin cumo-dev -- COMMAND [OPTIONS]
                                    services and findings. Prints one JSON object
                                    per metric with median/p95 milliseconds and
                                    byte sizes. No network access; temp removed.
+  validate-scanners                 Check local Web/SMB/Network fixtures and AD evidence handling
   validate-native [OPTIONS]          Run Rust, UI and optional private fixture gates
     --no-release --target-dir DIR --logs DIR
     --tls --desktop --ssh --rmi --smb --webdav --ipp --autoindex --snmp --mqtt --mysql

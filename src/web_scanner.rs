@@ -28,6 +28,7 @@ mod ldap;
 mod markup;
 mod nosql;
 mod passive;
+mod field_policy;
 mod policy;
 mod redirect;
 mod scope;
@@ -175,6 +176,10 @@ pub struct Config {
     pub browser: browser::Config,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub sessions: Vec<SessionReference>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub field_policies: Vec<field_policy::Policy>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub reviewed_build_sha256: Vec<String>,
     #[serde(default, skip_serializing_if = "is_false")]
     pub reflection_checks: bool,
     #[serde(
@@ -375,6 +380,8 @@ impl Default for Config {
             max_api_operations: 64,
             browser: Default::default(),
             sessions: vec![],
+            field_policies: vec![],
+            reviewed_build_sha256: vec![],
             reflection_checks: false,
             max_reflection_checks: default_reflection_checks(),
             markup_checks: false,
@@ -630,6 +637,10 @@ impl Config {
             return Err("Sensitive discovery requires the native web scanner to be enabled".into());
         }
         policy::validate(self)?;
+        field_policy::validate(self)?;
+        if self.reviewed_build_sha256.len() > 64 || self.reviewed_build_sha256.iter().any(|s|s.len()!=64 || !s.bytes().all(|b|b.is_ascii_digit() || (b'a'..=b'f').contains(&b))) {
+            return Err("Expected at most 64 lowercase reviewed artifact SHA-256 digests".into());
+        }
         self.browser.validate()?;
         if self.browser.profile == browser::Profile::Workflow && !self.browser.enabled {
             return Err("The Workflow profile requires enabled browser discovery".into());
@@ -1693,7 +1704,9 @@ impl Report {
                 || page.body_hash.as_ref().is_some_and(|hash| {
                     hash.len() != 64 || !hash.bytes().all(|b| b.is_ascii_hexdigit())
                 })
-                || ((page.kind != Kind::Page || page.catch_all) && !page.checks.is_empty())
+                || (page.catch_all && !page.checks.is_empty())
+                || (page.kind != Kind::Page && page.checks.iter().any(|c|
+                    page.kind != Kind::Asset || c.id != "native-web-reviewed-build-key"))
                 || (page.catch_all && page.kind != Kind::Page)
                 || page
                     .http_exchange
@@ -1911,6 +1924,9 @@ pub fn validate_resume_targets(
     hosts: &[String],
     ports: &[u16],
 ) -> Result<(), String> {
+    if !config.field_policies.is_empty() && config.sessions.is_empty() {
+        return Err("JSON field policies require an authenticated session".into());
+    }
     if !config.sessions.is_empty() {
         if hosts.len() != 1 || ports.len() != 1 {
             return Err(

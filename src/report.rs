@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 //! Self-contained assessment report. Passwords and dictionary rows are never included.
+mod owasp_2025;
 use crate::{
     model::{Finding, Task, Workspace},
     scanner::SharedStore,
@@ -15,17 +16,25 @@ use std::path::PathBuf;
 struct ReportSnapshot {
     workspace: Workspace,
     workspace_dir: PathBuf,
+    network_coverage: BTreeMap<String, String>,
+    screenshot_names: std::sync::OnceLock<BTreeSet<String>>,
 }
 
 impl ReportSnapshot {
     fn from_store(db: &Store, ids: &[String], include_activity: bool) -> Result<Self, String> {
+        let tasks = select_tasks(&db.workspace, ids)?;
+        let network_coverage = tasks.iter().filter_map(|task| {
+            let run = db.workspace.assurance.coverage.get(&task.id)?;
+            let silent: usize = run.hosts.values().map(|host| host.silent.len()).sum();
+            let errors: usize = run.hosts.values().map(|host| host.errors.len()).sum();
+            let limit = if run.truncated { "; record limit reached" } else { "" };
+            Some((task.id.clone(), format!("{} hosts with recorded probe data; {silent} TCP outcomes without a positive response; {errors} TCP errors; {} name resolution failures{limit}", run.hosts.len(), run.resolution_errors.len())))
+        }).collect();
         Ok(Self {
+            network_coverage,
             workspace: Workspace {
                 settings: db.workspace.settings.clone(),
-                tasks: select_tasks(&db.workspace, ids)?
-                    .into_iter()
-                    .cloned()
-                    .collect(),
+                tasks: tasks.into_iter().cloned().collect(),
                 events: if include_activity {
                     db.workspace.events.clone()
                 } else {
@@ -34,20 +43,22 @@ impl ReportSnapshot {
                 ..Workspace::default()
             },
             workspace_dir: db.directory().to_path_buf(),
+            screenshot_names: Default::default(),
         })
     }
 
     fn read_screenshot(&self, name: &str) -> Result<Vec<u8>, String> {
-        if !crate::web::safe_filename(name)
-            || !self
-                .workspace
+        let names = self.screenshot_names.get_or_init(|| {
+            self.workspace
                 .tasks
                 .iter()
                 .flat_map(|task| &task.assets)
                 .flat_map(|asset| &asset.services)
                 .flat_map(|service| service.screenshot_names())
-                .any(|stored| stored == name)
-        {
+                .map(str::to_owned)
+                .collect()
+        });
+        if !crate::web::safe_filename(name) || !names.contains(name) {
             return Err("Screenshot is not referenced by this workspace".into());
         }
         crate::store::read_screenshot_file(&self.workspace_dir, name)
@@ -1083,8 +1094,10 @@ fn render_selected_html(
         let mut document = String::from(STYLE);
         document.push_str(&web_cover(db, tasks));
         document.push_str(&assessment_summary(tasks, true));
+        document.push_str(&recorded_coverage(db, tasks));
         document.push_str(&web_scope_and_engine(tasks));
         document.push_str(&web_discovery_coverage(tasks));
+        document.push_str(&owasp_2025::chapter(tasks));
         document.push_str(&web_surfaces(tasks));
         document.push_str(&web_findings_table(tasks));
         document.push_str(&web_finding_details(tasks));
@@ -1097,6 +1110,7 @@ fn render_selected_html(
     document.push_str(STYLE);
     document.push_str(&cover(db, tasks));
     document.push_str(&assessment_summary(tasks, false));
+    document.push_str(&recorded_coverage(db, tasks));
     if template != "executive" {
         document.push_str(&method(tasks));
     }
@@ -1799,6 +1813,33 @@ fn cover(db: &ReportSnapshot, tasks: &[&Task]) -> String {
     format!(
         "<section class=\"cover\">{logo}{org}<p class=\"eyebrow\">Cumo · Attack Surface Mapping</p><h1>{heading}</h1><p class=\"lede\">{title}</p><p>{blurb}</p><p class=\"prepared\">Generated {now} UTC<br>Cumo 0.1.0 · Cuma KURT · AGPL-3.0-only</p></section>",
         now = format_unix(crate::store::now())
+    )
+}
+
+fn recorded_coverage(db: &ReportSnapshot, tasks: &[&Task]) -> String {
+    let mut rows = String::new();
+    for task in tasks {
+        if task.discovery_mode == "ad" {
+            continue;
+        }
+        let network = db
+            .network_coverage
+            .get(&task.id)
+            .map(String::as_str)
+            .unwrap_or("Not recorded");
+        let web = crate::web_coverage::summarize(task);
+        rows.push_str(&format!(
+            "<tr><td>{}</td><td>{}</td><td>{}</td></tr>",
+            esc(&task.name),
+            network,
+            web.state.label()
+        ));
+    }
+    if rows.is_empty() {
+        return String::new();
+    }
+    format!(
+        "<section class=\"chapter\"><h2>Recorded scan coverage</h2><table><thead><tr><th>Task</th><th>Network discovery</th><th>Web assessment</th></tr></thead><tbody>{rows}</tbody></table></section>"
     )
 }
 
@@ -2877,6 +2918,17 @@ mod tests {
         db.workspace
             .dictionary_overrides
             .insert("unused".into(), "unused".into());
+        for id in ["task-1", "task-2"] {
+            crate::coverage::begin(&mut db.workspace, id);
+            crate::coverage::record(
+                &mut db.workspace,
+                id,
+                "localhost",
+                "127.0.0.1",
+                443,
+                "no_response",
+            );
+        }
         let selected =
             ReportSnapshot::from_store(&db, &["task-3".into(), "task-1".into()], false).unwrap();
         assert_eq!(
@@ -2890,6 +2942,13 @@ mod tests {
         );
         assert!(selected.workspace.events.is_empty());
         assert!(selected.workspace.dictionary_overrides.is_empty());
+        let coverage = recorded_coverage(
+            &selected,
+            &selected.workspace.tasks.iter().collect::<Vec<_>>(),
+        );
+        assert_eq!(selected.network_coverage.len(), 1);
+        assert!(coverage.contains("1 TCP outcomes without a positive response"));
+        assert!(coverage.contains("<td>Not recorded</td>"));
         drop(db);
         fs::remove_dir_all(directory).unwrap();
     }
@@ -3147,6 +3206,27 @@ mod tests {
             http_exchange: None,
             references: Vec::new(),
         }
+    }
+
+    #[test]
+    fn owasp_2025_counts_native_findings_once_per_category() {
+        let mut task = empty_task();
+        let mut native = web_finding("f1", "web_policy_indicator", "web-test", "test", "observed");
+        native.references = [209, 215]
+            .map(|id| format!("https://cwe.mitre.org/data/definitions/{id}.html"))
+            .into();
+        let mut external = native.clone();
+        external.id = "f2".into();
+        external.finding_type = "nuclei_template_match".into();
+        let mut unknown = native.clone();
+        unknown.id = "f3".into();
+        unknown.references.clear();
+        task.findings = vec![native, external, unknown];
+        let html = owasp_2025::chapter(&[&task]);
+        assert_eq!(html.matches(":2025 ").count(), 10);
+        assert!(html.contains("Exceptional Conditions</td><td>1</td>"));
+        assert!(html.contains("Injection</td><td>0</td>"));
+        assert!(html.contains("without a mapped CWE: 1."));
     }
 
     #[test]

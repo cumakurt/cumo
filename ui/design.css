@@ -3212,3 +3212,74 @@ dialog::backdrop {
     width: 100%;
   }
 }
+
+/* Network results: protocol, software and OS each retain their own visual row. */
+.service-stack,
+button.service-stack.protocol-tint[data-family] {
+  display: inline-flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 2px;
+  height: auto;
+  min-width: 0;
+  max-width: 100%;
+  padding: 3px;
+  margin: 2px;
+  vertical-align: top;
+  text-align: start;
+  white-space: normal;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+}
+button.service-stack:hover { outline: 1px solid var(--accent); }
+.stack-protocol, .stack-layer {
+  --stack-color: #43718c;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  padding: 4px 7px;
+  border-radius: 6px;
+  color: var(--text-strong);
+  background: color-mix(in srgb, var(--stack-color) 17%, var(--surface));
+  font: 600 12px/1.3 var(--font-sans, sans-serif);
+  overflow-wrap: anywhere;
+}
+.stack-protocol[data-family="web"] { --stack-color: #169bdd; }
+.stack-protocol[data-family="terminal"], .stack-protocol[data-family="remote"] { --stack-color: #00a27a; }
+.stack-protocol[data-family="database"], .stack-protocol[data-family="directory"] { --stack-color: #9b62df; }
+.stack-protocol[data-family="mail"], .stack-protocol[data-family="files"], .stack-protocol[data-family="printer"] { --stack-color: #d48624; }
+.stack-protocol[data-family="messaging"], .stack-protocol[data-family="lock"], .stack-protocol[data-family="firewall"] { --stack-color: #d75281; }
+.stack-protocol[data-family="dns"], .stack-protocol[data-family="network"], .stack-protocol[data-family="camera"], .stack-protocol[data-family="clock"] { --stack-color: #159cab; }
+.stack-protocol .protocol-logo {
+  color: color-mix(in srgb, var(--stack-color) 72%, var(--text-strong));
+  background: var(--surface);
+  width: 25px;
+  height: 25px;
+  padding: 3px;
+  margin: 0;
+}
+.stack-protocol bdi, .service-stack .technology-badge bdi { font: 500 11px/1.3 monospace; }
+.stack-hint { border: 1px dashed currentColor; border-radius: 4px; padding: 1px 4px; font-size: 10px; }
+.stack-layer { --stack-color: #209acd; padding: 4px 6px; }
+.stack-layer[data-layer="system"] { --stack-color: #544acf; }
+.stack-label { font-size: 10px; color: var(--text); }
+.stack-chips { display: flex; flex-wrap: wrap; align-items: center; gap: 3px; min-width: 0; }
+.service-stack .technology-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  border: 0;
+  border-radius: 12px;
+  padding: 2px 7px 2px 3px;
+  background: var(--surface);
+  color: var(--text-strong);
+  line-height: 1.3;
+  white-space: normal;
+}
+.service-stack .technology-badge .technology-logo { width: 21px; height: 21px; padding: 3px; margin: 0; }
+.stack-monogram { padding: 3px; font: 700 10px/1.4 monospace; color: var(--accent-ink); }
+.stack-layer[data-layer="server"] { --stack-color: #00a9ae; }
+.stack-host { color: var(--muted); font: 500 11px/1.4 monospace; padding-inline: 6px; }

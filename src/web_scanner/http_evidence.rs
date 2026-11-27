@@ -92,6 +92,7 @@ pub(super) fn record(
     report: &mut Report,
     path: &str,
     response: &crate::native_http::WorkflowResponse,
+    config: &super::Config,
 ) {
     if response.request_wire.is_empty() || response.response_wire.is_empty() {
         return;
@@ -125,7 +126,15 @@ pub(super) fn record(
         .headers
         .get("content-encoding")
         .is_some_and(|encoding| !encoding.eq_ignore_ascii_case("identity"));
-    let body_note = if encoded {
+    let protected_path = config.field_policies.iter().any(|p| p.covers(path));
+    let reviewed = &config.reviewed_build_sha256;
+    let reviewed_build =
+        !reviewed.is_empty() && reviewed.contains(&crate::operations::hash(&response.body));
+    let body_note = if reviewed_build {
+        "Reviewed build artifact body omitted."
+    } else if protected_path {
+        "Response body omitted for a path with a personal field policy."
+    } else if encoded {
         "Content-encoded body omitted; decoding was not performed. The wire response hash remains available."
     } else if authenticated {
         "Authenticated body omitted; session credentials and private body values are not persisted."
@@ -136,14 +145,16 @@ pub(super) fn record(
     } else {
         "Text body retained after transfer decoding and credential redaction; JSON/form fields may be normalized and incomplete JSON omitted. Credential headers are redacted."
     };
-    let body = super::sensitive_evidence::redact_secrets(if !authenticated && !encoded && text {
-        std::str::from_utf8(&response.body).unwrap_or("")
-    } else {
-        ""
-    });
+    let body = super::sensitive_evidence::redact_secrets(
+        if !protected_path && !reviewed_build && !authenticated && !encoded && text {
+            std::str::from_utf8(&response.body).unwrap_or("")
+        } else {
+            ""
+        },
+    );
     let request = redacted_head(request_head)
         + "\r\n\r\n"
-        + &if authenticated {
+        + &if authenticated || protected_path {
             "[body omitted]".to_owned()
         } else {
             super::sensitive_evidence::redact_secrets(
@@ -248,7 +259,17 @@ mod tests {
                 ambiguous: Default::default(),
                 cookies: vec![],
             };
-            record(&mut report, "/", &response);
+            record(&mut report, "/", &response, &Default::default());
+            record(
+                &mut report,
+                "/reviewed",
+                &response,
+                &super::super::Config {
+                    reviewed_build_sha256: vec![crate::operations::hash(&response.body)],
+                    ..Default::default()
+                },
+            );
+            assert!(report.exchanges.last().unwrap().response_body.is_empty());
             let serialized = serde_json::to_string(&report.exchanges).unwrap();
             assert!(!serialized.contains("AUDIT_CANARY_VALUE"));
             assert!(report.exchanges[0].request.contains("ordinary evidence"));
@@ -300,12 +321,12 @@ mod tests {
             ambiguous: Default::default(),
             cookies: vec![],
         };
-        record(&mut report, "/", &response);
+        record(&mut report, "/", &response, &Default::default());
         let mut response = response;
         response.request_wire =
             b"POST /?code=private-query-code HTTP/1.1\r\nX-Api_Key: private-api-key\r\n\r\nprivate-password".to_vec();
         for _ in 0..MAX_EXCHANGES + 1 {
-            record(&mut report, "/", &response);
+            record(&mut report, "/", &response, &Default::default());
         }
         assert!(report.exchanges.len() <= MAX_EXCHANGES);
         let persisted = serde_json::to_string(&report.exchanges).unwrap();
