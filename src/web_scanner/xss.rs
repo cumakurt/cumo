@@ -8,7 +8,8 @@
 //! retained in the report.
 //!
 //! A confirmed row requires a stable marker-free baseline/control pair, both tests served as
-//! complete `200` HTML containing the exact payload in an executable markup context, and the
+//! complete non-redirect HTML with the baseline status (error pages included) containing the
+//! exact payload in an executable markup context, and the
 //! oracle observed for BOTH independent markers. A confirmed `dom_executed` row requires the
 //! same controls and both markers, but no server reflection: the unique marker executed in
 //! the scoped page state. CSP-blocked execution, escaped or attribute-only reflection,
@@ -451,8 +452,9 @@ pub fn evaluate(candidate: &CandidateObservation) -> Assessment {
     {
         return assessment(Outcome::Inconclusive, Confidence::Inconclusive);
     }
-    // A confirmation requires a complete 200 baseline response and matching test statuses.
-    if baseline.status != 200 {
+    // Error pages can reflect too; confirmation needs the baseline status on every test,
+    // never a redirect whose body a browser does not render.
+    if (300..400).contains(&baseline.status) {
         return assessment(Outcome::Unassessed, Confidence::Unassessed);
     }
     if candidate
@@ -1675,7 +1677,7 @@ mod tests {
     }
 
     #[test]
-    fn incomplete_encoded_or_non_200_observations_never_confirm() {
+    fn incomplete_encoded_or_status_mismatched_observations_never_confirm() {
         let plain = observation(200, true);
         for test in [
             Observation {
@@ -1695,21 +1697,41 @@ mod tests {
             });
             assert_ne!(result.confidence, Confidence::Confirmed);
         }
-        let non_200 = evaluate(&CandidateObservation {
-            baseline: Some(observation(500, true)),
-            control: Some(observation(500, true)),
-            tests: vec![
+    }
+
+    #[test]
+    fn executed_reflection_on_a_stable_error_page_confirms_but_redirects_never_do() {
+        let tests = |status| {
+            vec![
                 Observation {
-                    status: 500,
-                    ..test_observation(Context::ElementMarkup, true, false)
+                    status,
+                    ..test_observation(Context::Attribute, true, false)
                 },
                 Observation {
-                    status: 500,
+                    status,
                     ..test_observation(Context::ElementMarkup, true, false)
                 },
-            ],
+            ]
+        };
+        let not_found = evaluate(&CandidateObservation {
+            baseline: Some(observation(404, true)),
+            control: Some(observation(404, true)),
+            tests: tests(404),
         });
-        assert_ne!(non_200.confidence, Confidence::Confirmed);
+        assert_eq!(not_found.outcome, Outcome::Executed);
+        assert_eq!(not_found.confidence, Confidence::Confirmed);
+        let mismatched = evaluate(&CandidateObservation {
+            baseline: Some(observation(404, true)),
+            control: Some(observation(404, true)),
+            tests: tests(500),
+        });
+        assert_eq!(mismatched.confidence, Confidence::Inconclusive);
+        let redirect = evaluate(&CandidateObservation {
+            baseline: Some(observation(302, true)),
+            control: Some(observation(302, true)),
+            tests: tests(302),
+        });
+        assert_eq!(redirect.confidence, Confidence::Unassessed);
     }
 
     #[test]

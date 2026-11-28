@@ -417,7 +417,14 @@ const LISTING_MAX_HREF: usize = 512;
 /// scope, policy and budget for every returned reference.
 pub fn directory_listing(body: &[u8]) -> Option<Vec<String>> {
     let scan = &body[..body.len().min(LISTING_SCAN_BYTES)];
-    let text = std::str::from_utf8(scan).ok()?;
+    let text = match std::str::from_utf8(scan) {
+        Ok(text) => text,
+        // The scan window may split a trailing multibyte character; keep the whole prefix.
+        Err(error) if error.error_len().is_none() => {
+            std::str::from_utf8(&scan[..error.valid_up_to()]).ok()?
+        }
+        Err(_) => return None,
+    };
     let folded = text.to_ascii_lowercase();
     if !["index of /", "listing directory", "directory listing for"]
         .iter()
@@ -1307,6 +1314,21 @@ mod tests {
         let entries = directory_listing(listing.as_bytes()).expect("bounded index");
         assert_eq!(entries.len(), LISTING_MAX_ENTRIES);
         assert_eq!(directory_listing(&[0xff, 0xfe]), None);
+    }
+
+    #[test]
+    fn listing_scan_window_splitting_a_multibyte_character_still_matches() {
+        let mut listing = String::from(
+            "<title>Index of /</title><a href='.'>up</a><a href='a'>a</a><a href='b'>b</a>",
+        );
+        while listing.len() < LISTING_SCAN_BYTES - 1 {
+            listing.push('x');
+        }
+        listing.push_str("ééé");
+        assert!(!listing.is_char_boundary(LISTING_SCAN_BYTES));
+        let entries =
+            directory_listing(listing.as_bytes()).expect("index before a split character");
+        assert_eq!(entries, [".", "a", "b"]);
     }
 
     #[test]

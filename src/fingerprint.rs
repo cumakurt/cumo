@@ -103,15 +103,22 @@ pub fn enrich_on(
     let evidence = service.evidence.clone();
     let pages = service.web_pages.clone();
     let interface = interface.to_owned();
-    thread::spawn(move || {
+    // Inherit scan pacing so fingerprint TCP/HTTP work counts against the same
+    // rate and concurrency limits as the rest of the task. observe::run already
+    // bounds itself to ~9.5s; joining after the channel wait reaps that worker.
+    let pacing = crate::scan_runtime::live::current();
+    let worker = thread::spawn(move || {
+        let _pacing = crate::scan_runtime::live::enter(pacing);
         let _ = sender.send(observe::run(
             &host, &ip, port, &name, &evidence, &pages, &interface,
         ));
     });
-    receiver
+    let fingerprint = receiver
         .recv_timeout(Duration::from_secs(12))
         .unwrap_or_else(|_| Fingerprint {
             errors: vec!["Fingerprint observation exceeded 12 seconds".into()],
             ..Fingerprint::default()
-        })
+        });
+    let _ = worker.join();
+    fingerprint
 }

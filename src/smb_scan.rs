@@ -9,7 +9,7 @@
 mod asset_history;
 use crate::{
     digest,
-    native_smb_session::{Smb, SmbCredentials, SmbSecret},
+    native_smb_session::{ConnectError, Smb, SmbCredentials, SmbSecret},
     native_wire::{Endpoint, Error as WireError},
     scanner::SharedStore,
     store::now,
@@ -47,8 +47,13 @@ const OFFICE_PACKAGE_BYTES: usize = 8 * 1024 * 1024;
 const PDF_TEXT_LIMIT: usize = 1024 * 1024;
 /// Page bound for the external PDF text extractor.
 const PDF_MAX_PAGES: usize = 20;
-const HOST_TIMEOUT: Duration = Duration::from_secs(30);
-const READ_CHUNK: u32 = 8192;
+/// Wall-clock budget for one host: enumeration plus every share.
+const HOST_TIMEOUT: Duration = Duration::from_secs(10 * 60);
+/// Budget for share enumeration and for each share, within the host budget,
+/// so one slow share cannot consume the time of the others.
+const SHARE_TIMEOUT: Duration = Duration::from_secs(2 * 60);
+/// Wall-clock limit for one external PDF text extractor.
+const TEXT_TOOL_TIMEOUT: Duration = Duration::from_secs(10);
 const MAX_ACTIVE_SCANS: usize = 2;
 const DEFAULT_MAX_FILE_BYTES: u64 = 8 * 1024 * 1024;
 const DEFAULT_MAX_TOTAL_BYTES: u64 = 128 * 1024 * 1024;
@@ -334,11 +339,18 @@ struct ShareResult {
     /// Decoded rights from the TREE_CONNECT MaximalAccess mask.
     #[serde(default)]
     rights: Vec<String>,
-    /// Share DACL review: "observed", "denied", "unsupported" or "not_requested".
+    /// NTFS root folder DACL review: "observed", "denied", "unsupported" or
+    /// "not_requested".
     #[serde(default)]
     acl_status: String,
     #[serde(default)]
     aces: Vec<crate::smb_share_access::Ace>,
+    /// Share security descriptor review (NetrShareGetInfo level 502), with
+    /// the same status values as `acl_status`.
+    #[serde(default)]
+    share_acl_status: String,
+    #[serde(default)]
+    share_aces: Vec<crate::smb_share_access::Ace>,
     #[serde(default)]
     access_findings: Vec<crate::smb_share_access::AccessFinding>,
     directories: usize,
@@ -355,6 +367,10 @@ struct HostResult {
     /// Negotiated SMB dialect, e.g. "3.0.2". Empty when the session failed.
     #[serde(default)]
     dialect: String,
+    /// "guest" or "anonymous" when the server granted an unsigned guest or
+    /// null session; empty for a signed, authenticated session.
+    #[serde(default)]
+    session_kind: String,
     shares: Vec<ShareResult>,
 }
 
@@ -1589,6 +1605,7 @@ fn run_worker(directory: PathBuf, root: PathBuf, plan: Plan, id: String, resumed
                     status: "failed".into(),
                     error: Some(error),
                     dialect: String::new(),
+                    session_kind: String::new(),
                     shares: Vec::new(),
                 });
                 scan.recompute();
@@ -1611,6 +1628,7 @@ fn run_worker(directory: PathBuf, root: PathBuf, plan: Plan, id: String, resumed
                 status: "failed".into(),
                 error: Some(error),
                 dialect: String::new(),
+                session_kind: String::new(),
                 shares: Vec::new(),
             }),
         }
@@ -1654,7 +1672,7 @@ fn open_session<'a>(
                     "Kerberos session for {} against {} failed: {}",
                     context.client_principal(),
                     endpoint.host,
-                    wire_reason(error)
+                    connect_reason(error)
                 )
             })
         }
@@ -1664,7 +1682,7 @@ fn open_session<'a>(
                 domain: &plan.domain,
                 secret: SmbSecret::Password(password),
             };
-            Smb::connect_with(endpoint, &credentials, deadline, active).map_err(wire_reason)
+            Smb::try_connect_with(endpoint, &credentials, deadline, active).map_err(connect_reason)
         }
         Secret::NtHash(hash) => {
             let credentials = SmbCredentials {
@@ -1672,7 +1690,7 @@ fn open_session<'a>(
                 domain: &plan.domain,
                 secret: SmbSecret::NtHash(*hash),
             };
-            Smb::connect_with(endpoint, &credentials, deadline, active).map_err(wire_reason)
+            Smb::try_connect_with(endpoint, &credentials, deadline, active).map_err(connect_reason)
         }
     }
 }
@@ -1697,7 +1715,11 @@ fn scan_host(
     cancel: &AtomicBool,
 ) -> Result<HostResult, String> {
     let deadline = Instant::now() + HOST_TIMEOUT;
-    let mut active = || !cancel.load(Ordering::Relaxed);
+    // The transport polls `active` between bounded reads, so moving this
+    // per-share deadline stops a stalled share without ending the host.
+    let share_deadline = std::cell::Cell::new(next_share_deadline(deadline));
+    let mut active =
+        || !cancel.load(Ordering::Relaxed) && Instant::now() < share_deadline.get();
     let endpoint = Endpoint {
         address: SocketAddr::new(address, port),
         host,
@@ -1709,6 +1731,7 @@ fn scan_host(
         status: "completed".into(),
         error: None,
         dialect: String::new(),
+        session_kind: String::new(),
         shares: Vec::new(),
     };
     let mut findings_total = scan
@@ -1733,14 +1756,42 @@ fn scan_host(
     // Share advertisement enumeration and share traversal use separate sessions:
     // TREE_CONNECT replies are validated against the active tree id, and a denied
     // IPC$ advertisement must not make the traversal session unusable.
-    let advertised = {
+    let (advertised, share_security) = {
         let mut enumeration = open_session(endpoint, plan, deadline, &mut active)?;
-        let result = crate::native_smb_inventory::shares(&mut enumeration, host);
+        host_result.session_kind = session_kind(&enumeration).into();
+        let result = crate::native_smb_inventory::share_list(&mut enumeration, host);
+        // Share permissions come from the same srvsvc pipe; a denial or a
+        // failure leaves them unassessed without affecting traversal.
+        let security = match &result {
+            Ok(list) if plan.review_acl => {
+                let selected = list
+                    .names
+                    .iter()
+                    .filter(|share| {
+                        !share.eq_ignore_ascii_case("IPC$")
+                            && valid_share_name(share)
+                            && (plan.include_admin_shares || !administrative_share(share))
+                    })
+                    .cloned()
+                    .collect::<Vec<_>>();
+                crate::native_smb_inventory::share_security(&mut enumeration, host, &selected)
+                    .unwrap_or_default()
+            }
+            _ => BTreeMap::new(),
+        };
         enumeration.logout();
-        result
+        (result, security)
     };
     let share_names = match advertised {
-        Ok(names) => names,
+        Ok(list) => {
+            if list.truncated {
+                host_result.status = "partial".into();
+                host_result.error.get_or_insert_with(|| {
+                    "SMB share enumeration was truncated; further shares were not assessed".into()
+                });
+            }
+            list.names
+        }
         Err(_) if !plan.shares.is_empty() => plan.shares.clone(),
         Err(error) => return Err(wire_reason(error)),
     };
@@ -1749,6 +1800,11 @@ fn scan_host(
     let mut pending = std::collections::VecDeque::from(share_names);
     let mut session_failure: Option<String> = None;
     while !pending.is_empty() {
+        if Instant::now() >= deadline {
+            session_failure.get_or_insert_with(|| HOST_BUDGET_REASON.into());
+            break;
+        }
+        share_deadline.set(next_share_deadline(deadline));
         let mut smb = match open_session(endpoint, plan, deadline, &mut active) {
             Ok(session) => session,
             Err(error) => {
@@ -1764,6 +1820,10 @@ fn scan_host(
                 break;
             };
             if cancel.load(Ordering::Relaxed) {
+                break;
+            }
+            if Instant::now() >= deadline {
+                session_failure.get_or_insert_with(|| HOST_BUDGET_REASON.into());
                 break;
             }
             if share.eq_ignore_ascii_case("IPC$") || !valid_share_name(&share) {
@@ -1786,6 +1846,8 @@ fn scan_host(
                     rights: Vec::new(),
                     acl_status: String::new(),
                     aces: Vec::new(),
+                    share_acl_status: String::new(),
+                    share_aces: Vec::new(),
                     access_findings: Vec::new(),
                     directories: 0,
                     files: 0,
@@ -1794,6 +1856,7 @@ fn scan_host(
                 });
                 continue;
             }
+            share_deadline.set(next_share_deadline(deadline));
             let result = scan_share(
                 &mut smb,
                 host,
@@ -1801,6 +1864,8 @@ fn scan_host(
                 plan,
                 store,
                 cancel,
+                share_deadline.get(),
+                share_security.get(&share),
                 &mut host_result,
                 &mut findings_total,
                 &mut downloaded_total,
@@ -1809,10 +1874,22 @@ fn scan_host(
             );
             smb.disconnect();
             if let Err(error) = result {
+                let reason = if smb.share_requires_encryption() {
+                    ENCRYPTION_REQUIRED_REASON.into()
+                } else if error == WireError::Cancelled && !cancel.load(Ordering::Relaxed) {
+                    SHARE_BUDGET_REASON.into()
+                } else {
+                    wire_reason(error)
+                };
                 host_result.shares.push(ShareResult {
                     name: share,
-                    status: "failed".into(),
-                    error: Some(wire_reason(error)),
+                    status: if smb.share_requires_encryption() {
+                        "not_assessed"
+                    } else {
+                        "failed"
+                    }
+                    .into(),
+                    error: Some(reason),
                     share_type: String::new(),
                     share_flags: 0,
                     capabilities: 0,
@@ -1822,6 +1899,8 @@ fn scan_host(
                     rights: Vec::new(),
                     acl_status: String::new(),
                     aces: Vec::new(),
+                    share_acl_status: String::new(),
+                    share_aces: Vec::new(),
                     access_findings: Vec::new(),
                     directories: 0,
                     files: 0,
@@ -1847,6 +1926,23 @@ fn scan_host(
     Ok(host_result)
 }
 
+const HOST_BUDGET_REASON: &str = "SMB host time budget expired; remaining shares not assessed";
+const SHARE_BUDGET_REASON: &str = "SMB share time budget expired; share partially assessed";
+
+fn next_share_deadline(host_deadline: Instant) -> Instant {
+    host_deadline.min(Instant::now() + SHARE_TIMEOUT)
+}
+
+fn session_kind(smb: &Smb<'_>) -> &'static str {
+    if smb.is_anonymous() {
+        "anonymous"
+    } else if smb.is_guest() {
+        "guest"
+    } else {
+        ""
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn scan_share(
     smb: &mut Smb<'_>,
@@ -1855,6 +1951,8 @@ fn scan_share(
     plan: &Plan,
     store: &EvidenceStore<'_>,
     cancel: &AtomicBool,
+    share_deadline: Instant,
+    share_security: Option<&crate::native_smb_inventory::ShareSecurity>,
     host_result: &mut HostResult,
     findings_total: &mut usize,
     downloaded_total: &mut u64,
@@ -1863,19 +1961,32 @@ fn scan_share(
 ) -> Result<(), WireError> {
     let tree = smb.tree_connect_info(host, share)?;
     let rights = crate::smb_share_access::AccessRights::decode(tree.maximal_access);
-    let guest_session = plan.auth != "kerberos"
-        && (plan.username.eq_ignore_ascii_case("guest") || plan.auth == "guest");
+    let guest_session = smb.is_guest()
+        || smb.is_anonymous()
+        || (plan.auth != "kerberos"
+            && (plan.username.eq_ignore_ascii_case("guest") || plan.auth == "guest"));
     let mut access_findings = crate::smb_share_access::session_findings(&rights, guest_session);
-    // A share DACL is the only way to see grants for principals other than the
-    // session's own account. Denial is reported as unassessed, never as clean.
-    let mut acl_status = if plan.review_acl {
-        "denied"
-    } else {
-        "not_requested"
-    }
-    .to_string();
-    let mut aces = Vec::new();
+    // The share descriptor and the root folder DACL are the only way to see
+    // grants for principals other than the session's own account. Denial is
+    // reported as unassessed, never as clean.
+    let not_requested = || if plan.review_acl { "denied" } else { "not_requested" }.to_string();
+    let (mut acl_status, mut share_acl_status) = (not_requested(), not_requested());
+    let (mut aces, mut share_aces) = (Vec::new(), Vec::new());
     if plan.review_acl {
+        use crate::native_smb_inventory::ShareSecurity;
+        match share_security {
+            Some(ShareSecurity::Descriptor(descriptor)) => {
+                match crate::smb_share_access::parse_security_descriptor(descriptor) {
+                    Some(parsed) => {
+                        share_acl_status = "observed".into();
+                        share_aces = parsed;
+                    }
+                    None => share_acl_status = "unsupported".into(),
+                }
+            }
+            Some(ShareSecurity::Denied) => {}
+            Some(ShareSecurity::Unsupported) | None => share_acl_status = "unsupported".into(),
+        }
         let root = smb.open_for_security("");
         if let Ok(root) = root {
             match smb.query_security(root) {
@@ -1883,7 +1994,6 @@ fn scan_share(
                     smb.close(root);
                     match crate::smb_share_access::parse_security_descriptor(&descriptor) {
                         Some(parsed) => {
-                            access_findings.extend(crate::smb_share_access::acl_findings(&parsed));
                             acl_status = "observed".into();
                             aces = parsed;
                         }
@@ -1895,6 +2005,12 @@ fn scan_share(
                     acl_status = "unsupported".into();
                 }
             }
+        }
+        if acl_status == "observed" || share_acl_status == "observed" {
+            access_findings.extend(crate::smb_share_access::acl_findings(
+                (share_acl_status == "observed").then_some(share_aces.as_slice()),
+                (acl_status == "observed").then_some(aces.as_slice()),
+            ));
         }
     }
     let mut result = ShareResult {
@@ -1910,16 +2026,35 @@ fn scan_share(
         rights: rights.labels().into_iter().map(str::to_string).collect(),
         acl_status,
         aces,
+        share_acl_status,
+        share_aces,
         access_findings,
         directories: 0,
         files: 0,
         truncated: false,
         findings: Vec::new(),
     };
+    // A share-budget expiry surfaces as a transport cancellation.
+    let reason = |error: WireError| {
+        if error == WireError::Cancelled && !cancel.load(Ordering::Relaxed) {
+            SHARE_BUDGET_REASON.to_string()
+        } else {
+            directory_reason(error)
+        }
+    };
+    // Coverage lost to the depth, queue or page caps; traversal of the other
+    // directories continues.
+    let mut incomplete = false;
     let mut queue = vec![(String::new(), 0u8)];
     while let Some((path, depth)) = queue.pop() {
         if cancel.load(Ordering::Relaxed) {
             result.status = "cancelled".into();
+            break;
+        }
+        if Instant::now() >= share_deadline {
+            result.status = "partial".into();
+            result.error.get_or_insert_with(|| SHARE_BUDGET_REASON.into());
+            result.truncated = true;
             break;
         }
         if reserve_traversal(smb).is_err() {
@@ -1933,18 +2068,27 @@ fn scan_share(
             Ok(id) => id,
             Err(error) => {
                 result.status = if depth == 0 { "failed" } else { "partial" }.into();
-                result.error.get_or_insert_with(|| {
-                    format!(
-                        "SMB directory could not be opened: {}",
-                        directory_reason(error)
-                    )
-                });
+                result
+                    .error
+                    .get_or_insert_with(|| format!("SMB directory could not be opened: {}", reason(error)));
+                if !smb.is_healthy() {
+                    break;
+                }
                 continue;
             }
         };
         result.directories += 1;
         let mut seen = 0usize;
+        let mut listed = false;
+        let mut pages = 0usize;
         for index in 0..MAX_DIRECTORY_PAGES {
+            pages += 1;
+            if Instant::now() >= share_deadline {
+                result.status = "partial".into();
+                result.error.get_or_insert_with(|| SHARE_BUDGET_REASON.into());
+                result.truncated = true;
+                break;
+            }
             if reserve_traversal(smb).is_err() {
                 result.status = "partial".into();
                 result
@@ -1962,29 +2106,33 @@ fn scan_share(
                     }
                     .into();
                     result.error.get_or_insert_with(|| {
-                        format!(
-                            "SMB directory listing was incomplete: {}",
-                            directory_reason(error)
-                        )
+                        format!("SMB directory listing was incomplete: {}", reason(error))
                     });
                     break;
                 }
             };
             if page.is_empty() {
+                listed = true;
                 break;
             }
             seen += page.len();
             for entry in page {
                 if entry.attributes & 0x10 != 0 {
-                    if depth < plan.max_depth
-                        && entry.attributes & 0x400 == 0
-                        && result.directories + queue.len() < MAX_ENTRIES_PER_SHARE
-                    {
-                        let child = join_path(&path, &entry.name);
-                        if !plan.excluded(&child, &entry.name) {
-                            queue.push((child, depth + 1));
-                        }
+                    // Reparse points are not followed by design, not truncation.
+                    if entry.attributes & 0x400 != 0 {
+                        continue;
                     }
+                    let child = join_path(&path, &entry.name);
+                    if plan.excluded(&child, &entry.name) {
+                        continue;
+                    }
+                    if depth >= plan.max_depth
+                        || result.directories + queue.len() >= MAX_ENTRIES_PER_SHARE
+                    {
+                        incomplete = true;
+                        continue;
+                    }
+                    queue.push((child, depth + 1));
                     continue;
                 }
                 result.files += 1;
@@ -2221,14 +2369,27 @@ fn scan_share(
             }
             if seen >= MAX_ENTRIES_PER_SHARE {
                 result.truncated = true;
+            }
+            if result.truncated {
                 break;
             }
         }
+        if !listed && pages == MAX_DIRECTORY_PAGES {
+            incomplete = true;
+        }
         smb.close(directory_id);
+        if !smb.is_healthy() && !queue.is_empty() {
+            result.status = "partial".into();
+            result.error.get_or_insert_with(|| {
+                "SMB session became unusable; remaining directories were not listed".into()
+            });
+            result.truncated = true;
+        }
         if result.truncated {
             break;
         }
     }
+    result.truncated |= incomplete;
     smb.disconnect();
     host_result.shares.push(result);
     Ok(())
@@ -2290,6 +2451,15 @@ fn dialect_label(dialect: u16) -> String {
         _ => "",
     }
     .to_string()
+}
+
+const ENCRYPTION_REQUIRED_REASON: &str = "server requires SMB3 encryption; not assessed";
+
+fn connect_reason(error: ConnectError) -> String {
+    match error {
+        ConnectError::Wire(error) => wire_reason(error),
+        ConnectError::EncryptionRequired => ENCRYPTION_REQUIRED_REASON.into(),
+    }
 }
 
 fn wire_reason(error: WireError) -> String {
@@ -2373,7 +2543,7 @@ fn package_segments(
             })
             .map_err(str::to_string);
     }
-    office_text(extension, bytes)
+    office_text(office_kind(extension), bytes)
         .map(|segments| {
             Some(
                 segments
@@ -2383,6 +2553,15 @@ fn package_segments(
             )
         })
         .map_err(str::to_string)
+}
+
+/// Macro-enabled packages share the document and workbook part layout.
+fn office_kind(extension: &str) -> &str {
+    match extension {
+        "docm" => "docx",
+        "xlsm" => "xlsx",
+        other => other,
+    }
 }
 
 /// Extract bounded text from a PDF so the content classifier can read it.
@@ -2441,6 +2620,15 @@ fn pdf_text(package: &[u8]) -> Result<Vec<String>, &'static str> {
 
 /// Run one text extractor with a bounded, deadlock-free pipe exchange.
 fn run_text_tool(program: &str, args: &[&str], input: &[u8]) -> Option<String> {
+    run_text_tool_within(program, args, input, TEXT_TOOL_TIMEOUT)
+}
+
+fn run_text_tool_within(
+    program: &str,
+    args: &[&str],
+    input: &[u8],
+    timeout: Duration,
+) -> Option<String> {
     let mut child = Command::new(program)
         .args(args)
         .stdin(Stdio::piped())
@@ -2450,22 +2638,40 @@ fn run_text_tool(program: &str, args: &[&str], input: &[u8]) -> Option<String> {
         .ok()?;
     // The extractor can emit output before it has consumed the whole document,
     // so the write has to run on its own thread while stdout is drained.
-    let mut stdin = child.stdin.take()?;
+    let (Some(mut stdin), Some(stdout)) = (child.stdin.take(), child.stdout.take()) else {
+        let _ = child.kill();
+        let _ = child.wait();
+        return None;
+    };
     let payload = input.to_vec();
     let writer = std::thread::spawn(move || {
         let _ = stdin.write_all(&payload);
     });
-    let mut output = Vec::new();
-    if let Some(stdout) = child.stdout.take() {
+    let reader = std::thread::spawn(move || {
+        let mut output = Vec::new();
         let _ = stdout
             .take(PDF_TEXT_LIMIT as u64 + 1)
             .read_to_end(&mut output);
+        output
+    });
+    let deadline = Instant::now() + timeout;
+    let mut timed_out = false;
+    while !reader.is_finished() {
+        if Instant::now() >= deadline {
+            timed_out = true;
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(20));
     }
-    // A truncated read leaves the child blocked on a full pipe; stop it before
-    // waiting so an oversized document cannot hold the scan.
+    // A truncated read leaves the child blocked on a full pipe and a hung
+    // extractor never closes stdout; stop it so neither can hold the scan.
     let _ = child.kill();
     let _ = child.wait();
+    let output = reader.join().ok()?;
     let _ = writer.join();
+    if timed_out {
+        return None;
+    }
     String::from_utf8(output).ok()
 }
 
@@ -2655,7 +2861,7 @@ fn read_prefix(smb: &mut Smb<'_>, path: &str, limit: usize) -> Result<Vec<u8>, W
     let mut prefix = Vec::with_capacity(limit.min(8192) as usize);
     let mut offset = 0u64;
     while offset < limit {
-        let length = READ_CHUNK.min((limit - offset) as u32);
+        let length = smb.max_read().min((limit - offset) as u32);
         let chunk = match smb.read_file(file, offset, length) {
             Ok(chunk) => chunk,
             Err(error) => {
@@ -2697,7 +2903,7 @@ fn download_file(
     let mut stored = Vec::with_capacity(limit.min(1024 * 1024) as usize);
     let mut offset = 0u64;
     while offset < limit {
-        let length = READ_CHUNK.min((limit - offset) as u32);
+        let length = smb.max_read().min((limit - offset) as u32);
         let chunk = match smb.read_file(file, offset, length) {
             Ok(chunk) => chunk,
             Err(error) => {
@@ -4089,6 +4295,17 @@ pub(crate) fn dispatch(
     }
 }
 
+/// `Path::starts_with` is lexical, so `files/../x` would pass it; only plain
+/// components below `files` are accepted.
+fn evidence_file(directory: &Path, rel_path: &str) -> Option<PathBuf> {
+    let relative = Path::new(rel_path);
+    let plain = relative
+        .components()
+        .all(|component| matches!(component, std::path::Component::Normal(_)));
+    let path = directory.join(relative);
+    (plain && path.starts_with(directory.join("files"))).then_some(path)
+}
+
 /// Resolve one downloaded evidence file without allowing path traversal and
 /// return its bytes. Sealed evidence is decrypted in memory for the
 /// authenticated operator; envelopes written before at-rest protection existed
@@ -4113,10 +4330,8 @@ pub(crate) fn download_path(
         if finding.id != file_id {
             continue;
         }
-        let path = directory.join(&download.rel_path);
-        if !path.starts_with(directory.join("files")) {
-            return Err("Invalid SMB evidence path".into());
-        }
+        let path = evidence_file(&directory, &download.rel_path)
+            .ok_or("Invalid SMB evidence path")?;
         let bytes = fs::read(&path).map_err(|_| "SMB evidence file is unavailable")?;
         // Scans recorded before at-rest protection stored raw bytes and carry
         // `encrypted: false`, so older evidence keeps working.
@@ -4615,6 +4830,56 @@ endobj
     }
 
     #[test]
+    fn evidence_lookup_rejects_lexical_traversal() {
+        let directory = Path::new("/tmp/smb/scan");
+        assert_eq!(
+            evidence_file(directory, "files/host/share/a.txt"),
+            Some(directory.join("files/host/share/a.txt"))
+        );
+        for value in [
+            "files/../record.json",
+            "files/../../other/files/x",
+            "/tmp/smb/scan/files/x",
+            "./files/x",
+            "other/x",
+        ] {
+            assert!(evidence_file(directory, value).is_none(), "{value}");
+        }
+    }
+
+    #[test]
+    fn macro_enabled_office_packages_use_the_base_helper_kind() {
+        assert_eq!(office_kind("docm"), "docx");
+        assert_eq!(office_kind("xlsm"), "xlsx");
+        assert_eq!(office_kind("docx"), "docx");
+    }
+
+    #[test]
+    fn text_tool_is_killed_at_its_deadline_and_output_stays_bounded() {
+        let started = Instant::now();
+        assert!(
+            run_text_tool_within("/bin/sleep", &["30"], b"", Duration::from_millis(200)).is_none()
+        );
+        assert!(started.elapsed() < Duration::from_secs(5));
+        assert_eq!(
+            run_text_tool_within("/bin/cat", &[], b"plain text", Duration::from_secs(5)).as_deref(),
+            Some("plain text")
+        );
+        // A tool that never stops writing is cut at the byte bound, not hung.
+        let output =
+            run_text_tool_within("/usr/bin/yes", &[], b"", Duration::from_secs(5)).unwrap();
+        assert_eq!(output.len(), PDF_TEXT_LIMIT + 1);
+    }
+
+    #[test]
+    fn share_deadline_never_exceeds_the_host_deadline() {
+        let host = Instant::now() + Duration::from_secs(5);
+        assert_eq!(next_share_deadline(host), host);
+        let host = Instant::now() + HOST_TIMEOUT;
+        assert!(next_share_deadline(host) < host);
+    }
+
+    #[test]
     fn administrative_shares_are_detected() {
         for name in ["C$", "ADMIN$", "print$", "backup$"] {
             assert!(administrative_share(name));
@@ -4728,6 +4993,7 @@ endobj
                 status: "completed".into(),
                 error: None,
                 dialect: "2.1".into(),
+                session_kind: String::new(),
                 shares: vec![ShareResult {
                     name: "Public".into(),
                     status: "completed".into(),
@@ -4741,6 +5007,8 @@ endobj
                     rights: Vec::new(),
                     acl_status: String::new(),
                     aces: Vec::new(),
+                    share_acl_status: String::new(),
+                    share_aces: Vec::new(),
                     access_findings: Vec::new(),
                     directories: 1,
                     files: 1,
@@ -4810,6 +5078,7 @@ endobj
             status: "completed".into(),
             error: None,
             dialect: "2.1".into(),
+            session_kind: String::new(),
             shares: vec![ShareResult {
                 name: "Public".into(),
                 status: "completed".into(),
@@ -4823,6 +5092,8 @@ endobj
                 rights: Vec::new(),
                 acl_status: String::new(),
                 aces: Vec::new(),
+                share_acl_status: String::new(),
+                share_aces: Vec::new(),
                 access_findings: Vec::new(),
                 directories: 1,
                 files: 1,
@@ -4863,6 +5134,7 @@ endobj
             status: "completed".into(),
             error: None,
             dialect: "2.1".into(),
+            session_kind: String::new(),
             shares: Vec::new(),
         });
         scan.recompute();
@@ -5483,6 +5755,7 @@ aws_secret_access_key = fixture
             status: "completed".into(),
             error: None,
             dialect: "2.1".into(),
+            session_kind: String::new(),
             shares: vec![ShareResult {
                 name: "Public".into(),
                 status: "completed".into(),
@@ -5496,6 +5769,8 @@ aws_secret_access_key = fixture
                 rights: vec!["read".into()],
                 acl_status: "observed".into(),
                 aces: Vec::new(),
+                share_acl_status: String::new(),
+                share_aces: Vec::new(),
                 access_findings: vec![crate::smb_share_access::AccessFinding {
                     id: "smb-acl-world-writable".into(),
                     severity: "critical".into(),

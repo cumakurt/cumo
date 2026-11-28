@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 //! Deterministic loopback fixtures for differential SQL detection.
-use super::sql_diff::{Confidence, Family, Outcome, TIMING_DELAY_MS};
+use super::sql_diff::{Confidence, Family, Outcome};
 use super::*;
 use std::{
     io::{Read, Write},
@@ -12,6 +12,11 @@ use std::{
     thread,
     time::{Duration, Instant},
 };
+
+/// Simulated backend delay for timing fixtures. The real probe requests a multi-second delay,
+/// but the fixture only needs to clear the detection floor (baseline median plus
+/// `TIMING_THRESHOLD_MS`), so it stays small to keep the tests fast.
+const FIXTURE_DELAY_MS: u64 = 260;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Mode {
@@ -131,17 +136,17 @@ impl Server {
                     Mode::IdenticalBodies => "<html>identical</html>".into(),
                     Mode::TimingPositive | Mode::TimingOneRound => {
                         if is_delay && (mode == Mode::TimingPositive || first_round) {
-                            thread::sleep(Duration::from_millis(TIMING_DELAY_MS));
+                            thread::sleep(Duration::from_millis(FIXTURE_DELAY_MS));
                         }
                         "<html>stable timing</html>".into()
                     }
                     Mode::TimingJitter => {
                         let extra = if is_delay {
-                            TIMING_DELAY_MS
+                            FIXTURE_DELAY_MS
                         } else if is_tautology {
                             // No-delay probes sit far outside the jitter band while matched
                             // controls stay fast, so the median cannot absorb the gap.
-                            TIMING_DELAY_MS
+                            FIXTURE_DELAY_MS
                         } else {
                             0
                         };
@@ -151,10 +156,10 @@ impl Server {
                         "<html>stable timing</html>".into()
                     }
                     Mode::TimingOneSlow => {
-                        // Only the first delay shape sleeps; the second stays fast.
-                        if is_delay && value.contains(" and pg_sleep(") && !value.contains("select")
-                        {
-                            thread::sleep(Duration::from_millis(TIMING_DELAY_MS));
+                        // Only the first delay shape sleeps; the second (the `limit 1` subquery
+                        // form) stays fast, so the round can never clear both delay gates.
+                        if is_delay && !value.contains("limit") {
+                            thread::sleep(Duration::from_millis(FIXTURE_DELAY_MS));
                         }
                         "<html>stable timing</html>".into()
                     }
@@ -677,7 +682,7 @@ fn confirmed_row_becomes_a_web_finding_with_stable_identity_and_no_payload() {
     let finding = &first[0];
     assert_eq!(finding.finding_type, "web_sql_differential");
     assert_eq!(finding.confidence, "verified_sql_boolean_differential");
-    assert_eq!(finding.severity, "medium");
+    assert_eq!(finding.severity, "high");
     assert_eq!(
         finding.references,
         ["https://cwe.mitre.org/data/definitions/89.html"]

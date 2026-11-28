@@ -286,6 +286,9 @@ fn scope_cover(workspace: &Workspace, scope: ReportScope, tasks: &[&Task]) -> St
 
 const REPORT_PACK_LIMITATIONS: &str = "UDP discovery is opt-in; silence means unknown, not open. ICMP silence does not establish a down host. A conventional port name or version header is not proof of the service. Exposure findings are observations; only evidence classes recorded as verified are presented as independently confirmed. Absence of a finding does not establish absence of a vulnerability.";
 
+fn finding_is_open(status: &str) -> bool {
+    status.trim().eq_ignore_ascii_case("open")
+}
 fn severity_index(value: &str) -> usize {
     // Findings can arrive through JSON import or Nuclei output, where the
     // severity spelling is not normalised. Reports and SARIF must agree on the
@@ -308,7 +311,14 @@ fn hallmark(total: usize, label: &str) -> String {
 }
 
 fn executive_pack(tasks: &[&Task], baseline: Option<&Task>) -> String {
-    let findings: Vec<&Finding> = tasks.iter().flat_map(|task| &task.findings).collect();
+    let all_findings = tasks.iter().flat_map(|task| &task.findings);
+    let closed = all_findings
+        .clone()
+        .filter(|finding| !finding_is_open(&finding.status))
+        .count();
+    let findings: Vec<&Finding> = all_findings
+        .filter(|finding| finding_is_open(&finding.status))
+        .collect();
     let mut severity = [0usize; 5];
     let mut families: BTreeMap<&str, (usize, usize, usize)> = BTreeMap::new();
     for finding in &findings {
@@ -358,26 +368,32 @@ fn executive_pack(tasks: &[&Task], baseline: Option<&Task>) -> String {
     }
     let mut task_rows = String::new();
     for task in tasks {
+        let open: Vec<&Finding> = task
+            .findings
+            .iter()
+            .filter(|f| finding_is_open(&f.status))
+            .collect();
         let mut counts = [0usize; 5];
-        for finding in &task.findings {
+        for finding in &open {
             counts[severity_index(&finding.severity)] += 1;
         }
-        let task_verified = task.findings.iter().filter(|f| is_verified(f)).count();
+        let task_verified = open.iter().filter(|f| is_verified(f)).count();
         task_rows.push_str(&format!(
-            "<tr><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td></tr>",
+            "<tr><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td></tr>",
             esc(&task.name),
             esc(&task.status),
-            task.findings.len(),
+            open.len(),
             counts[0],
             counts[1],
             counts[2],
             counts[3],
+            counts[4],
             task_verified,
-            task.findings.len() - task_verified,
+            open.len() - task_verified,
         ));
     }
     if task_rows.is_empty() {
-        task_rows.push_str("<tr><td>No tasks</td><td>—</td><td>0</td><td>0</td><td>0</td><td>0</td><td>0</td><td>0</td><td>0</td></tr>");
+        task_rows.push_str("<tr><td>No tasks</td><td>—</td><td>0</td><td>0</td><td>0</td><td>0</td><td>0</td><td>0</td><td>0</td><td>0</td></tr>");
     }
     let completed = tasks
         .iter()
@@ -389,13 +405,14 @@ fn executive_pack(tasks: &[&Task], baseline: Option<&Task>) -> String {
         None => "<p class=\"note\">No baseline task was supplied. Pass <code>baseline=&lt;task-id&gt;</code> to add a trend.</p>".to_owned(),
     };
     format!(
-        "<section class=\"chapter\"><h2>Executive pack · risk summary</h2><div class=\"stats\">{tasks}{hosts}{services}{findings}{verified}{unconfirmed}</div><h3>Findings by severity</h3><table><thead><tr><th>Critical</th><th>High</th><th>Medium</th><th>Low</th><th>Info</th></tr></thead><tbody><tr><td>{c0}</td><td>{c1}</td><td>{c2}</td><td>{c3}</td><td>{c4}</td></tr></tbody></table><h3>Findings by family</h3><table><thead><tr><th>Family</th><th>Total</th><th>Verified</th><th>Unconfirmed</th></tr></thead><tbody>{family_rows}</tbody></table><h3>Findings by task</h3><table><thead><tr><th>Task</th><th>Status</th><th>Findings</th><th>Critical</th><th>High</th><th>Medium</th><th>Low</th><th>Verified</th><th>Unconfirmed</th></tr></thead><tbody>{task_rows}</tbody></table><h3>Coverage and limitations</h3><p>{completed} of {tasks_len} tasks completed or imported; {assessed} of {tasks_len} requested vulnerability assessment. A request flag records operator intent, not completed check evidence.</p><p class=\"note\">{limitations}</p>{trend}</section>",
+        "<section class=\"chapter\"><h2>Executive pack · risk summary</h2><div class=\"stats\">{tasks}{hosts}{services}{findings}{verified}{unconfirmed}{closed}</div><h3>Open findings by severity</h3><table><thead><tr><th>Critical</th><th>High</th><th>Medium</th><th>Low</th><th>Info</th></tr></thead><tbody><tr><td>{c0}</td><td>{c1}</td><td>{c2}</td><td>{c3}</td><td>{c4}</td></tr></tbody></table><h3>Open findings by family</h3><table><thead><tr><th>Family</th><th>Total</th><th>Verified</th><th>Unconfirmed</th></tr></thead><tbody>{family_rows}</tbody></table><h3>Open findings by task</h3><table><thead><tr><th>Task</th><th>Status</th><th>Findings</th><th>Critical</th><th>High</th><th>Medium</th><th>Low</th><th>Info</th><th>Verified</th><th>Unconfirmed</th></tr></thead><tbody>{task_rows}</tbody></table><h3>Coverage and limitations</h3><p>{completed} of {tasks_len} tasks completed or imported; {assessed} of {tasks_len} requested vulnerability assessment. A request flag records operator intent, not completed check evidence.</p><p class=\"note\">{limitations}</p>{trend}</section>",
         tasks = hallmark(tasks.len(), "Tasks"),
         hosts = hallmark(hosts, "Target evidence records"),
         services = hallmark(services, "Open services"),
-        findings = hallmark(findings.len(), "Findings"),
+        findings = hallmark(findings.len(), "Open findings"),
         verified = hallmark(verified, "Verified evidence classes"),
         unconfirmed = hallmark(unconfirmed, "Unconfirmed observations"),
+        closed = hallmark(closed, "Closed or accepted findings"),
         c0 = severity[0],
         c1 = severity[1],
         c2 = severity[2],
@@ -1675,26 +1692,41 @@ fn bounded_with_flag(text: &str, limit: usize) -> (String, bool) {
     (bounded, true)
 }
 
+const REMEDIATION_EVIDENCE_LIMIT: usize = 600;
+
 fn remediation_chapter(tasks: &[&Task]) -> String {
+    let mut open: Vec<&Finding> = tasks
+        .iter()
+        .flat_map(|task| &task.findings)
+        .filter(|finding| finding_is_open(&finding.status))
+        .collect();
+    open.sort_by(|a, b| {
+        severity_index(&a.severity)
+            .cmp(&severity_index(&b.severity))
+            .then_with(|| is_verified(b).cmp(&is_verified(a)))
+            .then_with(|| a.host.cmp(&b.host))
+            .then_with(|| a.port.cmp(&b.port))
+    });
     let mut rows = String::new();
-    for task in tasks {
-        for finding in &task.findings {
-            let recheck = finding.latest_recheck_summary().unwrap_or("Not rechecked");
-            rows.push_str(&format!(
+    for finding in open {
+        let recheck = finding.latest_recheck_summary().unwrap_or("Not rechecked");
+        rows.push_str(&format!(
                 "<tr><td>{}</td><td class=\"mono\">{}:{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td></tr>",
                 esc(&finding.severity),
                 esc(&finding.host),
                 finding.port,
                 esc(&finding.title),
                 esc(&finding.status),
-                esc(&finding.evidence),
+                esc(&bounded(&finding.evidence, REMEDIATION_EVIDENCE_LIMIT)),
                 esc(recheck),
                 esc(&finding.recommendation)
             ));
-        }
+    }
+    if rows.is_empty() {
+        rows.push_str("<tr><td colspan=\"7\">No open findings require remediation.</td></tr>");
     }
     format!(
-        "<section class=\"chapter\"><h2>Remediation plan</h2><p>Findings selected for operator follow-up. Passwords are never included. Recheck rows carry hashes and counters only.</p><table><thead><tr><th>Severity</th><th>Endpoint</th><th>Finding</th><th>Status</th><th>Evidence</th><th>Recheck</th><th>Recommended action</th></tr></thead><tbody>{rows}</tbody></table></section>"
+        "<section class=\"chapter\"><h2>Remediation plan</h2><p>Open findings ordered by severity, then verified evidence first. Passwords are never included. Recheck rows carry hashes and counters only.</p><table><thead><tr><th>Severity</th><th>Endpoint</th><th>Finding</th><th>Status</th><th>Evidence</th><th>Recheck</th><th>Recommended action</th></tr></thead><tbody>{rows}</tbody></table></section>"
     )
 }
 
@@ -1755,7 +1787,10 @@ fn percent_decode(value: &str) -> Result<String, String> {
     let mut decoded = Vec::new();
     let mut index = 0;
     while index < bytes.len() {
-        if bytes[index] == b'%' && index + 2 < bytes.len() {
+        if bytes[index] == b'%' && index + 3 <= bytes.len() {
+            if !bytes[index + 1..index + 3].iter().all(u8::is_ascii_hexdigit) {
+                return Err("Task selection is invalid".to_string());
+            }
             let hex = std::str::from_utf8(&bytes[index + 1..index + 3])
                 .map_err(|_| "Task selection is invalid".to_string())?;
             decoded.push(
@@ -1902,11 +1937,11 @@ fn assessment_summary(tasks: &[&Task], web_only: bool) -> String {
     }
     let open = findings
         .iter()
-        .filter(|finding| finding.status == "open")
+        .filter(|finding| finding_is_open(&finding.status))
         .count();
     let urgent = findings
         .iter()
-        .filter(|finding| finding.status == "open" && severity_index(&finding.severity) <= 1)
+        .filter(|finding| finding_is_open(&finding.status) && severity_index(&finding.severity) <= 1)
         .count();
     let verified = findings
         .iter()
@@ -1920,7 +1955,7 @@ fn assessment_summary(tasks: &[&Task], web_only: bool) -> String {
         .count();
     let actions = findings
         .iter()
-        .filter(|finding| finding.status == "open")
+        .filter(|finding| finding_is_open(&finding.status))
         .take(3)
         .map(|finding| {
             format!(
@@ -2436,7 +2471,7 @@ fn base64(data: &[u8]) -> String {
     out
 }
 
-const STYLE: &str = r#"<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Cumo · Security assessment report</title><style>
+const STYLE: &str = r#"<!doctype html><html lang="en"><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src data:"><title>Cumo · Security assessment report</title><style>
 body{margin:0;color:#1d2b26;font:12.5px/1.55 "Segoe UI",sans-serif;background:#fff}
 h1,h2,h3,h4,h5,p{margin:0 0 10px}h1{font-size:34px;line-height:1.15;letter-spacing:-.4px}h2{font-size:20px;margin-top:4px;padding-bottom:6px;border-bottom:2px solid #167861}h3{font-size:16px;margin-top:18px}h4{font-size:14px;margin-top:14px}h5{font-size:12px;margin-top:12px;color:#31584b}
 .cover{min-height:250mm;padding:18mm 8mm;background:#fff;color:#152d26;border-top:5px solid #167861;border-bottom:1px solid #c7d5ce;page-break-after:always}.cover-logo{display:block;max-height:28mm;max-width:70mm;margin:0 0 10mm;object-fit:contain}.cover-org{font-size:16px;font-weight:650;margin:0 0 8mm;color:#496258}
@@ -2470,6 +2505,15 @@ mod tests {
     use crate::model::*;
     use std::fs;
     use std::sync::{Arc, Mutex};
+
+    #[test]
+    fn percent_decode_handles_trailing_and_rejects_signed_escapes() {
+        assert_eq!(percent_decode("a%41").unwrap(), "aA");
+        assert_eq!(percent_decode("a+b").unwrap(), "a b");
+        assert_eq!(percent_decode("%4").unwrap(), "%4");
+        assert!(percent_decode("%+1").is_err());
+        assert!(percent_decode("%zz").is_err());
+    }
 
     fn snapshot(db: &Store) -> ReportSnapshot {
         ReportSnapshot::from_store(db, &[], true).unwrap()
@@ -3206,6 +3250,60 @@ mod tests {
             http_exchange: None,
             references: Vec::new(),
         }
+    }
+
+    #[test]
+    fn executive_pack_counts_only_open_findings_and_reports_info_per_task() {
+        let mut task = empty_task();
+        let open = web_finding("f1", "web_policy_indicator", "r1", "open", "e");
+        let mut info = web_finding("f2", "web_policy_indicator", "r2", "info", "e");
+        info.severity = "Unknown".into();
+        let mut fixed = web_finding("f3", "web_policy_indicator", "r3", "fixed", "e");
+        fixed.severity = "critical".into();
+        fixed.status = "fixed".into();
+        task.findings = vec![open, info, fixed];
+        let html = executive_pack(&[&task], None);
+        assert!(html.contains("<b>2</b><span>Open findings</span>"));
+        assert!(html.contains("<b>1</b><span>Closed or accepted findings</span>"));
+        assert!(html.contains("<tr><td>0</td><td>1</td><td>0</td><td>0</td><td>1</td></tr>"));
+        assert!(html.contains("<th>Low</th><th>Info</th><th>Verified</th>"));
+        assert!(html.contains(
+            "<td>2</td><td>0</td><td>1</td><td>0</td><td>0</td><td>1</td><td>2</td><td>0</td></tr>"
+        ));
+    }
+
+    #[test]
+    fn remediation_plan_orders_open_findings_and_bounds_evidence() {
+        let mut task = empty_task();
+        let mut low = web_finding("f1", "k", "r", "low-finding", "e");
+        low.severity = "low".into();
+        let mut unverified = web_finding("f2", "k", "r", "unverified-high", "e");
+        unverified.confidence = "observed".into();
+        let verified = web_finding("f3", "k", "r", "verified-high", &"x".repeat(5000));
+        let mut fixed = web_finding("f4", "k", "r", "fixed-critical", "e");
+        fixed.severity = "critical".into();
+        fixed.status = "fixed".into();
+        task.findings = vec![low, unverified, verified, fixed];
+        let html = remediation_chapter(&[&task]);
+        assert!(!html.contains("fixed-critical"));
+        let position = |needle: &str| html.find(needle).unwrap();
+        assert!(position("verified-high") < position("unverified-high"));
+        assert!(position("unverified-high") < position("low-finding"));
+        assert!(html.contains("… (truncated)"));
+        assert!(!html.contains(&"x".repeat(REMEDIATION_EVIDENCE_LIMIT + 1)));
+        assert!(
+            remediation_chapter(&[&empty_task()]).contains("No open findings require remediation.")
+        );
+    }
+
+    #[test]
+    fn report_document_declares_a_restrictive_content_security_policy() {
+        assert!(
+            STYLE.contains(
+                "content=\"default-src 'none'; style-src 'unsafe-inline'; img-src data:\""
+            )
+        );
+        assert!(!STYLE.contains("<script"));
     }
 
     #[test]

@@ -487,6 +487,7 @@ fn confirmed_row_becomes_a_web_finding_with_stable_identity_and_no_payload() {
     assert_eq!(first.len(), 1);
     let finding = &first[0];
     assert_eq!(finding.finding_type, "web_ssrf_fingerprint");
+    assert_eq!(finding.severity, "high");
     assert_eq!(finding.confidence, "verified_ssrf_fingerprint");
     assert_eq!(
         finding.references,

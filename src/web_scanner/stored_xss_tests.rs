@@ -477,7 +477,7 @@ fn one_stored_marker_is_partial_only() {
 }
 
 #[test]
-fn confirmed_row_becomes_a_low_severity_cwe79_web_finding() {
+fn confirmed_row_becomes_a_high_severity_cwe79_web_finding() {
     let _serial = crate::chromium::serial_test_guard();
     let server = Server::new(Mode::Stored);
     let port = server.address.port();
@@ -499,7 +499,7 @@ fn confirmed_row_becomes_a_low_severity_cwe79_web_finding() {
     let first = findings("127.0.0.1", &service);
     assert_eq!(first.len(), 1);
     assert_eq!(first[0].finding_type, "web_stored_xss");
-    assert_eq!(first[0].severity, "low");
+    assert_eq!(first[0].severity, "high");
     assert_eq!(
         first[0].references,
         ["https://cwe.mitre.org/data/definitions/79.html"]

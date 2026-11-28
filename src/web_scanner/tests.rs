@@ -116,6 +116,23 @@ impl Drop for Server {
     }
 }
 #[test]
+fn verified_detector_severities_follow_impact_ordering() {
+    assert_eq!(web_finding_severity("web_command_signature"), "critical");
+    for family in [
+        "web_sql_error_signature",
+        "web_template_evaluated",
+        "web_ssrf_fingerprint",
+        "web_xxe_expansion",
+        "web_stored_xss",
+    ] {
+        assert_eq!(web_finding_severity(family), "high", "{family}");
+    }
+    let rank = |family| severity_rank(web_finding_severity(family));
+    assert!(rank("web_stored_xss") >= rank("web_xss_execution"));
+    assert!(rank("web_sql_differential") >= rank("web_sql_error_signature"));
+    assert_eq!(web_finding_severity("web_reflected_markup"), "low");
+}
+#[test]
 fn scope_resolution_blocks_authority_tricks_and_preserves_exact_origin_subtree() {
     let scope = scope::Scope::new("example.test", 8443, true, "/app/", true).unwrap();
     assert_eq!(
@@ -173,12 +190,15 @@ fn html_surface_does_not_execute_scripts_submit_forms_or_retain_values() {
     assert_eq!(document.forms[0].fields, ["user", "note", "pass"]);
     assert!(document.forms[0].password);
     assert_eq!(document.scripts, 1);
-    for body in [
-        b"<base href='https://external.test'>".as_slice(),
-        b"<template><a href='/fake'></template>",
-        b"<form><form></form>",
-        b"<script>unclosed",
-    ] {
+    let based = surface::parse(b"<base href='https://external.test'><a href='x'>x</a>").unwrap();
+    assert_eq!(based.base.as_deref(), Some("https://external.test"));
+    assert_eq!(
+        surface::parse(b"<template><a href='/fake'></template><a href='/real'>r</a>")
+            .unwrap()
+            .links,
+        ["/real"]
+    );
+    for body in [b"<form><form></form>".as_slice(), b"<script>unclosed"] {
         assert!(surface::parse(body).is_none());
     }
 }

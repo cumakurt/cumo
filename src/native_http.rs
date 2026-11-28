@@ -249,16 +249,19 @@ fn parse_message_bounded(
     eof: bool,
     body_limit: usize,
 ) -> Option<Response> {
-    parse_message_bounded_with(bytes, header_only, eof, body_limit, false)
+    parse_message_bounded_with(bytes, header_only, eof, body_limit, false, false)
 }
 /// `accept_short_body` allows a bounded `Content-Length` shortfall at EOF for
 /// discovery page fetches; probes and protocol sessions stay strict.
+/// `truncate_body` keeps the first `body_limit` body bytes of a larger, otherwise
+/// well-framed response instead of rejecting it.
 fn parse_message_bounded_with(
     bytes: &[u8],
     header_only: bool,
     eof: bool,
     body_limit: usize,
     accept_short_body: bool,
+    truncate_body: bool,
 ) -> Option<Response> {
     let end = bytes.windows(4).position(|w| w == b"\r\n\r\n")?;
     if end > 16384 {
@@ -363,6 +366,11 @@ fn parse_message_bounded_with(
             }
             let size = usize::from_str_radix(size_text, 16).ok()?;
             input = &input[line + 2..];
+            let room = body_limit.saturating_sub(out.len());
+            if truncate_body && size > room {
+                out.extend_from_slice(input.get(..room)?);
+                break;
+            }
             if size == 0 {
                 let mut count = 0;
                 let mut total = 0;
@@ -415,17 +423,19 @@ fn parse_message_bounded_with(
             return None;
         }
         let length = length.parse::<usize>().ok()?;
-        if length > body_limit {
-            return None;
-        }
-        if body.len() != length
-            && !(accept_short_body
-                && eof
-                && body.len() < length
-                && length - body.len() <= MAX_CONTENT_LENGTH_SHORTFALL)
+        if truncate_body && length > body_limit && body.len() >= body_limit {
+            body.truncate(body_limit);
+        } else if length > body_limit
+            || (body.len() != length
+                && !(accept_short_body
+                    && eof
+                    && body.len() < length
+                    && length - body.len() <= MAX_CONTENT_LENGTH_SHORTFALL))
         {
             return None;
         }
+    } else if truncate_body && body.len() >= body_limit {
+        body.truncate(body_limit);
     } else if !eof || body.len() > body_limit {
         return None;
     }
@@ -480,6 +490,7 @@ fn request(
             connect_timeout: timeout,
             body_limit,
             accept_short_body,
+            truncate_body: false,
             extra_headers: String::new(),
         },
         active,
@@ -492,6 +503,8 @@ struct RequestBudget {
     /// Discovery pages tolerate a small `Content-Length` shortfall at EOF;
     /// probes use the default strict parsing.
     accept_short_body: bool,
+    /// Active scanner probes keep a bounded body prefix instead of failing.
+    truncate_body: bool,
     extra_headers: String,
 }
 fn request_with_budget(
@@ -765,8 +778,15 @@ fn request_with_budget(
         if method.head() && bytes.windows(4).any(|w| w == b"\r\n\r\n") {
             break;
         }
-        if parse_message_bounded_with(&bytes, false, false, body_limit, budget.accept_short_body)
-            .is_some()
+        if parse_message_bounded_with(
+            &bytes,
+            false,
+            false,
+            body_limit,
+            budget.accept_short_body,
+            budget.truncate_body,
+        )
+        .is_some()
         {
             break;
         }
@@ -780,6 +800,7 @@ fn request_with_budget(
         eof,
         body_limit,
         budget.accept_short_body,
+        budget.truncate_body,
     )
     .ok_or("HTTP response was incomplete or exceeded parser bounds")?;
     response.request_wire = wire;
@@ -1234,6 +1255,7 @@ pub(crate) fn capture_resource(
             connect_timeout: timeout.min(Duration::from_secs(1)),
             body_limit: 2097152,
             accept_short_body: false,
+            truncate_body: false,
             extra_headers: headers
                 .iter()
                 .map(|(n, v)| format!("{n}: {v}\r\n"))
@@ -1276,6 +1298,28 @@ pub(crate) fn browser_resource(
     deadline: Instant,
     active: &mut dyn FnMut() -> bool,
 ) -> Result<WorkflowResponse, crate::native_wire::Error> {
+    page_resource(endpoint, path, body_limit, false, deadline, active)
+}
+/// Active web-scanner probe: the strict browser-resource framing and
+/// [`CRAWL_TIMEOUT`] clamp, but an oversized body keeps its `body_limit` prefix
+/// instead of failing the exchange.
+pub(crate) fn probe_resource(
+    endpoint: crate::native_wire::Endpoint<'_>,
+    path: &str,
+    body_limit: usize,
+    deadline: Instant,
+    active: &mut dyn FnMut() -> bool,
+) -> Result<WorkflowResponse, crate::native_wire::Error> {
+    page_resource(endpoint, path, body_limit, true, deadline, active)
+}
+fn page_resource(
+    endpoint: crate::native_wire::Endpoint<'_>,
+    path: &str,
+    body_limit: usize,
+    probe: bool,
+    deadline: Instant,
+    active: &mut dyn FnMut() -> bool,
+) -> Result<WorkflowResponse, crate::native_wire::Error> {
     use crate::native_wire::Error;
     if !endpoint.is_unicast()
         || !(1024..=2097152).contains(&body_limit)
@@ -1308,9 +1352,10 @@ pub(crate) fn browser_resource(
         (Method::Get, path, false, false),
         RequestBudget {
             timeout,
-            connect_timeout: timeout.min(Duration::from_millis(250)),
+            connect_timeout: timeout.min(Duration::from_millis(if probe { 1000 } else { 250 })),
             body_limit,
             accept_short_body: false,
+            truncate_body: probe,
             extra_headers: String::new(),
         },
         active,
@@ -1375,7 +1420,7 @@ fn workflow_request(
 /// A discovery GET for a page the crawler intends to analyse. Page documents are
 /// generated dynamically and may be materially slower than a static asset; a
 /// directory index that performs blocking file-system work can take seconds.
-/// Probes keep the short 350 ms clamp, while discovery may use up to
+/// Protocol workflows keep the short 350 ms clamp, while discovery may use up to
 /// [`CRAWL_TIMEOUT`] or the remaining shared deadline, whichever is smaller.
 pub(crate) fn crawl_resource(
     endpoint: crate::native_wire::Endpoint<'_>,
@@ -1416,6 +1461,7 @@ pub(crate) fn crawl_resource(
             connect_timeout: timeout.min(Duration::from_millis(250)),
             body_limit,
             accept_short_body: true,
+            truncate_body: false,
             extra_headers: String::new(),
         },
         active,
@@ -3060,6 +3106,44 @@ mod tests {
         assert_eq!(r.body, b"test");
         assert!(
             parse(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\nffffffffff\r\n").is_none()
+        );
+    }
+    #[test]
+    fn probe_parser_keeps_a_bounded_prefix_of_oversized_bodies_without_relaxing_framing() {
+        let probe =
+            |bytes: &[u8], eof| parse_message_bounded_with(bytes, false, eof, 4, false, true);
+        let sized = b"HTTP/1.1 200 OK\r\nContent-Length: 10\r\n\r\nabcdef";
+        assert!(parse_message_bounded(sized, false, false, 4).is_none());
+        let response = probe(sized, false).unwrap();
+        assert_eq!(response.body, b"abcd");
+        assert_eq!(response.collected_bytes, 4);
+        assert!(probe(b"HTTP/1.1 200 OK\r\nContent-Length: 10\r\n\r\nab", true).is_none());
+        assert_eq!(
+            probe(b"HTTP/1.1 200 OK\r\nContent-Length: 3\r\n\r\nabc", true)
+                .unwrap()
+                .body,
+            b"abc"
+        );
+        let chunked =
+            b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n3\r\nabc\r\n3\r\ndef\r\n";
+        assert!(parse_message_bounded(chunked, false, false, 4).is_none());
+        assert_eq!(probe(chunked, false).unwrap().body, b"abcd");
+        assert!(
+            probe(
+                b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n9\r\nab",
+                false
+            )
+            .is_none()
+        );
+        let unframed = b"HTTP/1.1 200 OK\r\n\r\nabcdef";
+        assert!(parse_message_bounded(unframed, false, true, 4).is_none());
+        assert_eq!(probe(unframed, false).unwrap().body, b"abcd");
+        assert!(
+            probe(
+                b"HTTP/1.1 200 OK\r\nContent-Length: 10\r\nContent-Length: 11\r\n\r\nabcdef",
+                false
+            )
+            .is_none()
         );
     }
 }

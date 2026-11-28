@@ -672,7 +672,7 @@ fn analyze_records<'a>(
     best_by_cve.into_values().collect()
 }
 
-fn version_looks_distro_packaged(version: &str) -> bool {
+pub(crate) fn version_looks_distro_packaged(version: &str) -> bool {
     let lower = version.to_ascii_lowercase();
     let el_release = lower.as_bytes().windows(4).any(|window| {
         window[0] == b'.' && window[1] == b'e' && window[2] == b'l' && window[3].is_ascii_digit()
@@ -1204,15 +1204,17 @@ fn compare_versions(a: &str, b: &str) -> Option<std::cmp::Ordering> {
         let y = b.get(i);
         let ord = match (x, y) {
             (None, None) => std::cmp::Ordering::Equal,
+            // Bare letter suffixes (`a`, `b`) are OpenSSL-style post-releases, not
+            // pre-releases. Only spelled-out markers demote relative to the bare version.
             (None, Some((false, s)))
-                if ["alpha", "a", "beta", "b", "rc", "pre"]
+                if ["alpha", "beta", "rc", "pre"]
                     .contains(&s.to_ascii_lowercase().as_str()) =>
             {
                 std::cmp::Ordering::Greater
             }
             (None, Some(_)) => std::cmp::Ordering::Less,
             (Some((false, s)), None)
-                if ["alpha", "a", "beta", "b", "rc", "pre"]
+                if ["alpha", "beta", "rc", "pre"]
                     .contains(&s.to_ascii_lowercase().as_str()) =>
             {
                 std::cmp::Ordering::Less
@@ -1697,6 +1699,9 @@ mod tests {
         assert!(compare_versions("2.4.10", "2.4.9").unwrap().is_gt());
         assert!(compare_versions("1.2.0-rc1", "1.2.0").unwrap().is_lt());
         assert!(compare_versions("1.2.0", "1.2.0").unwrap().is_eq());
+        // OpenSSL letter releases sort after the bare version.
+        assert!(compare_versions("1.1.1a", "1.1.1").unwrap().is_gt());
+        assert!(compare_versions("1.1.1", "1.1.1w").unwrap().is_lt());
     }
 
     #[test]

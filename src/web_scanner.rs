@@ -2216,7 +2216,7 @@ pub fn findings(host: &str, service: &crate::model::Service) -> Vec<crate::model
                     port: service.port,
                     title: "Reflected HTML markup in a query input (script execution not verified)"
                         .into(),
-                    severity: "low".into(),
+                    severity: web_finding_severity("web_reflected_markup").into(),
                     evidence: format!(
                         "{}{} [query input: {}]: two independent benign markers were reflected verbatim as element markup; script execution was not verified",
                         report.origin, row.path, row.name
@@ -2259,7 +2259,7 @@ pub fn findings(host: &str, service: &crate::model::Service) -> Vec<crate::model
                     port: service.port,
                     title: "SQL error-signature reflection in a query input (injection not verified)"
                         .into(),
-                    severity: "low".into(),
+                    severity: web_finding_severity("web_sql_error_signature").into(),
                     evidence: format!(
                         "{}{} [query input: {}]: both independent probes produced a stable {} database error signature absent from the matched baseline/control pair; injection, exploitation and data access are not established",
                         report.origin, row.path, row.name, class
@@ -2314,7 +2314,7 @@ pub fn findings(host: &str, service: &crate::model::Service) -> Vec<crate::model
                     port: service.port,
                     title: "SQL differential behavior in a query input (injection behavior observed, data extraction not attempted)"
                         .into(),
-                    severity: "medium".into(),
+                    severity: web_finding_severity("web_sql_differential").into(),
                     evidence: format!(
                         "{}{} [query input: {} · {}]: {channel}; injection behavior observed, data extraction not attempted. Exploitation, data access and every other vulnerability are not established",
                         report.origin,
@@ -2364,7 +2364,7 @@ pub fn findings(host: &str, service: &crate::model::Service) -> Vec<crate::model
                     port: service.port,
                     title: "Sensitive-file signature after traversal-shaped query input (file access not verified)"
                         .into(),
-                    severity: "low".into(),
+                    severity: web_finding_severity("web_traversal_signature").into(),
                     evidence: format!(
                         "{}{} [query input: {}]: both independent traversal encodings produced a stable {} sensitive-file signature absent from the matched baseline/control pair; path traversal, exploitation and file access are not established",
                         report.origin, row.path, row.name, class
@@ -2401,7 +2401,7 @@ pub fn findings(host: &str, service: &crate::model::Service) -> Vec<crate::model
                     port: service.port,
                     title: "Evaluated template expression in a query input (injection not verified)"
                         .into(),
-                    severity: "low".into(),
+                    severity: web_finding_severity("web_template_evaluated").into(),
                     evidence: format!(
                         "{}{} [query input: {}]: both independent expression probes reflected the evaluated result while baseline/control contained neither raw nor evaluated tokens; template injection, exploitation and code execution are not established",
                         report.origin, row.path, row.name
@@ -2444,7 +2444,7 @@ pub fn findings(host: &str, service: &crate::model::Service) -> Vec<crate::model
                     port: service.port,
                     title: "NoSQL/XML error-signature reflection in a query input (injection not verified)"
                         .into(),
-                    severity: "low".into(),
+                    severity: web_finding_severity("web_nosql_error_signature").into(),
                     evidence: format!(
                         "{}{} [query input: {}]: both independent probes produced a stable {} database/driver error signature absent from the matched baseline/control pair; NoSQL injection, XML external entity processing, exploitation and data access are not established",
                         report.origin, row.path, row.name, class
@@ -2487,7 +2487,7 @@ pub fn findings(host: &str, service: &crate::model::Service) -> Vec<crate::model
                     port: service.port,
                     title: "Metadata-endpoint fingerprint after host-shaped query input (SSRF not verified)"
                         .into(),
-                    severity: "low".into(),
+                    severity: web_finding_severity("web_ssrf_fingerprint").into(),
                     evidence: format!(
                         "{}{} [query input: {}]: both independent host-shaped probes produced a stable {} metadata-endpoint fingerprint absent from the matched baseline/control pair; SSRF, exploitation and cloud credential access are not established. No request to any external host was sent",
                         report.origin, row.path, row.name, class
@@ -2535,7 +2535,7 @@ pub fn findings(host: &str, service: &crate::model::Service) -> Vec<crate::model
                     host: host.into(),
                     port: service.port,
                     title: "Script execution observed in an isolated browser (XSS verified)".into(),
-                    severity: "medium".into(),
+                    severity: web_finding_severity("web_xss_execution").into(),
                     evidence: format!(
                         "{}{} [query input: {}]: both independent inert payloads executed their unique markers in the isolated browser; {channel}; context {}. No cookies, storage values, DOM text or page data were read, and no data extraction or exploitation payload was used",
                         report.origin, row.path, row.name, context
@@ -2575,7 +2575,7 @@ pub fn findings(host: &str, service: &crate::model::Service) -> Vec<crate::model
                     port: service.port,
                     title: "Stored script execution observed in an isolated browser (stored XSS indicator)"
                         .into(),
-                    severity: "low".into(),
+                    severity: web_finding_severity("web_stored_xss").into(),
                     evidence: format!(
                         "{}{} [write path: {} · payload field: {}]: two independent approved writes each completed exactly once, both read-back pages carried their own unique markers verbatim, and both inert markers executed in the isolated browser; restoration: {}. This is a stored-XSS indicator, not proof of data access, account compromise or any other exploitation; no payload, body or marker is retained",
                         report.origin,
@@ -2622,7 +2622,7 @@ pub fn findings(host: &str, service: &crate::model::Service) -> Vec<crate::model
                     port: service.port,
                     title: "Command-engine output signature in a query input (injection not verified)"
                         .into(),
-                    severity: "low".into(),
+                    severity: web_finding_severity("web_command_signature").into(),
                     evidence: format!(
                         "{}{} [query input: {}]: both independent inert probes produced the same stable {} command-engine signature with one shared body hash while the matched baseline/control pair did not; command injection, command execution, exploitation and data access are not established",
                         report.origin, row.path, row.name, class
@@ -2663,7 +2663,7 @@ pub fn findings(host: &str, service: &crate::model::Service) -> Vec<crate::model
                     port: service.port,
                     title: "LDAP directory-filter signature in a query input (injection not verified)"
                         .into(),
-                    severity: "low".into(),
+                    severity: web_finding_severity("web_ldap_signature").into(),
                     evidence: format!(
                         "{}{} [query input: {}]: both independent filter-shaped probes produced the same stable {} directory signature absent from the matched baseline/control pair, reproduced on two independent rounds; LDAP injection, authentication bypass, directory enumeration and data access are not established",
                         report.origin, row.path, row.name, class
@@ -2704,7 +2704,7 @@ pub fn findings(host: &str, service: &crate::model::Service) -> Vec<crate::model
                     port: service.port,
                     title: "XPath expression signature in a query input (injection not verified)"
                         .into(),
-                    severity: "low".into(),
+                    severity: web_finding_severity("web_xpath_signature").into(),
                     evidence: format!(
                         "{}{} [query input: {}]: both independent predicate-shaped probes produced the same stable {} XPath signature absent from the matched baseline/control pair, reproduced on two independent rounds; XPath injection, authentication bypass, document disclosure and data access are not established",
                         report.origin, row.path, row.name, class
@@ -2741,7 +2741,7 @@ pub fn findings(host: &str, service: &crate::model::Service) -> Vec<crate::model
                     port: service.port,
                     title: "XML entity expansion observed in a declared fixture (XXE indicator)"
                         .into(),
-                    severity: "low".into(),
+                    severity: web_finding_severity("web_xxe_expansion").into(),
                     evidence: format!(
                         "{}{} [XML part: {}]: both approved XML documents expanded their own local non-network entity while the matched plain-XML controls did not; no external entity, network request or file path was sent, and external entity processing, file disclosure, SSRF and data access are not established",
                         report.origin, row.path, row.part
@@ -2778,7 +2778,7 @@ pub fn findings(host: &str, service: &crate::model::Service) -> Vec<crate::model
                     port: service.port,
                     title: "Injected response header after an encoded CRLF query input (exploitation not verified)"
                         .into(),
-                    severity: "low".into(),
+                    severity: web_finding_severity("web_crlf_injection").into(),
                     evidence: format!(
                         "{}{} [query input: {}]: both independent percent-encoded CRLF probes produced the same bounded injected response header while the matched baseline/control pair did not; response splitting, cache poisoning, exploitation and data access are not established",
                         report.origin, row.path, row.name
@@ -2815,7 +2815,7 @@ pub fn findings(host: &str, service: &crate::model::Service) -> Vec<crate::model
                     port: service.port,
                     title: "Query input redirects to an attacker-chosen host (open redirect indicator)"
                         .into(),
-                    severity: "low".into(),
+                    severity: web_finding_severity("web_open_redirect").into(),
                     evidence: format!(
                         "{}{} [query input: {}]: both independent absolute and scheme-relative probes received a redirect whose Location host was the reserved probe host, while the matched baseline/control pair did not; no probe destination was contacted, no redirect was followed and the Location value was discarded. Victim impact, authentication bypass and phishing success are not established",
                         report.origin, row.path, row.name
@@ -2932,7 +2932,7 @@ pub fn findings(host: &str, service: &crate::model::Service) -> Vec<crate::model
                     host: host.into(),
                     port: service.port,
                     title: "BFLA expectation violation: declared denied role reached the endpoint with its own marker (access not verified)".into(),
-                    severity: "medium".into(),
+                    severity: web_finding_severity("web_bfla_expectation").into(),
                     evidence: format!(
                         "{}{} [role: {}]: a declared denied role received a complete 200 carrying its own declared endpoint marker with a body different from the anonymous and any observed login/error baseline, while an allowed role proved the endpoint. This is an expectation violation for the declared role/method and does not prove data access, privilege escalation or BOLA/BFLA. No marker, body or secret is retained",
                         report.origin, row.path, row.role
@@ -2981,6 +2981,24 @@ fn finding_rule_base(rule_id: &str) -> &str {
             suffix.len() == 16 && suffix.bytes().all(|byte| byte.is_ascii_hexdigit())
         })
         .map_or(rule_id, |(base, _)| base)
+}
+
+/// Severity of a verified active-detector finding, keyed by `finding_type`.
+///
+/// Stored XSS must never rank below reflected XSS, and SQL differential
+/// behavior must never rank below an SQL error signature.
+fn web_finding_severity(finding_type: &str) -> &'static str {
+    match finding_type {
+        "web_command_signature" => "critical",
+        "web_sql_error_signature"
+        | "web_sql_differential"
+        | "web_template_evaluated"
+        | "web_ssrf_fingerprint"
+        | "web_xxe_expansion"
+        | "web_stored_xss" => "high",
+        "web_xss_execution" | "web_bfla_expectation" => "medium",
+        _ => "low",
+    }
 }
 
 fn severity_rank(severity: &str) -> u8 {

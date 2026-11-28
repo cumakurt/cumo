@@ -156,7 +156,9 @@ pub fn download(db: &Store, id: &str) -> Result<Vec<u8>, String> {
         crate::backup_crypto::MAX_BYTES + 52,
     )
 }
-pub fn create(db: &Store, pass: &str) -> Result<String, String> {
+/// Gather the plaintext archive and backup directory while the caller still holds the
+/// workspace lock. Key derivation and AES happen in [`seal_archive`] after the lock is dropped.
+pub fn prepare_archive(db: &Store) -> Result<(PathBuf, Vec<u8>), String> {
     let mut workspace = db.workspace.clone();
     for task in &mut workspace.tasks {
         task.audit.passwords.clear();
@@ -184,10 +186,20 @@ pub fn create(db: &Store, pass: &str) -> Result<String, String> {
         screenshots,
     })
     .map_err(|e| e.to_string())?;
-    let bytes = crate::backup_crypto::encrypt(&archive, pass)?;
+    Ok((directory(db)?, archive))
+}
+
+/// PBKDF2 + AES-GCM over a prepared archive. Safe to call without the workspace lock.
+pub fn seal_archive(dir: &Path, archive: &[u8], pass: &str) -> Result<String, String> {
+    let bytes = crate::backup_crypto::encrypt(archive, pass)?;
     let id = format!("{}.cumo.enc", crate::operations::id("backup"));
-    atomic(&directory(db)?.join(&id), &bytes)?;
+    atomic(&dir.join(&id), &bytes)?;
     Ok(id)
+}
+
+pub fn create(db: &Store, pass: &str) -> Result<String, String> {
+    let (dir, archive) = prepare_archive(db)?;
+    seal_archive(&dir, &archive, pass)
 }
 pub fn upload(db: &Store, bytes: &[u8]) -> Result<String, String> {
     if bytes.len() < 52
@@ -200,11 +212,9 @@ pub fn upload(db: &Store, bytes: &[u8]) -> Result<String, String> {
     atomic(&directory(db)?.join(&id), bytes)?;
     Ok(id)
 }
-fn decode(db: &Store, id: &str, pass: &str) -> Result<(Snapshot, Vec<u8>), String> {
-    let bytes = download(db, id)?;
-    let plain = crate::backup_crypto::decrypt(&bytes, pass)?;
+fn parse_snapshot(plain: &[u8]) -> Result<Snapshot, String> {
     let snapshot: Snapshot =
-        serde_json::from_slice(&plain).map_err(|e| format!("Invalid backup snapshot: {e}"))?;
+        serde_json::from_slice(plain).map_err(|e| format!("Invalid backup snapshot: {e}"))?;
     if snapshot.version != 1
         || snapshot.workspace.version != 1
         || snapshot.workspace.tasks.len() > 200
@@ -270,13 +280,34 @@ fn decode(db: &Store, id: &str, pass: &str) -> Result<(Snapshot, Vec<u8>), Strin
             }
         }
     }
-    Ok((snapshot, bytes))
+    Ok(snapshot)
 }
-pub fn preview(db: &Store, id: &str, pass: &str) -> Result<Value, String> {
-    let (snapshot, bytes) = decode(db, id, pass)?;
+
+fn decode(db: &Store, id: &str, pass: &str) -> Result<(Snapshot, Vec<u8>), String> {
+    let bytes = download(db, id)?;
+    let plain = crate::backup_crypto::decrypt(&bytes, pass)?;
+    Ok((parse_snapshot(&plain)?, bytes))
+}
+/// Read the ciphertext while the caller still holds the workspace lock.
+pub fn load_encrypted(db: &Store, id: &str) -> Result<Vec<u8>, String> {
+    download(db, id)
+}
+
+/// Decrypt and summarise a backup. Safe to call without the workspace lock once
+/// `current_tasks` has been captured under it.
+pub fn preview_bytes(id: &str, bytes: &[u8], pass: &str, current_tasks: usize) -> Result<Value, String> {
+    let plain = crate::backup_crypto::decrypt(bytes, pass)?;
+    let snapshot = parse_snapshot(&plain)?;
     Ok(
-        json!({"id":id,"sha256":crate::operations::hash(&bytes),"tasks":snapshot.workspace.tasks.len(),"current_tasks":db.workspace.tasks.len(),"screenshots":snapshot.screenshots.len(),"cases":snapshot.workspace.operations.cases.len(),"profiles":snapshot.workspace.operations.assets.len(),"monitors":snapshot.workspace.operations.monitors.len(),"integrity":"AES-256-GCM authentication verified","effect":"Replaces workspace after making an encrypted recovery checkpoint. Restored schedules, webhooks, SLA escalation and expected-state alerts are disabled. Current central scan policy is preserved."}),
+        json!({"id":id,"sha256":crate::operations::hash(bytes),"tasks":snapshot.workspace.tasks.len(),"current_tasks":current_tasks,"screenshots":snapshot.screenshots.len(),"cases":snapshot.workspace.operations.cases.len(),"profiles":snapshot.workspace.operations.assets.len(),"monitors":snapshot.workspace.operations.monitors.len(),"integrity":"AES-256-GCM authentication verified","effect":"Replaces workspace after making an encrypted recovery checkpoint. Restored schedules, webhooks, SLA escalation and expected-state alerts are disabled. Current central scan policy is preserved."}),
     )
+}
+
+/// Convenience wrapper used by tests and scheduled callers that already hold the store.
+#[cfg_attr(not(test), allow(dead_code))]
+pub fn preview(db: &Store, id: &str, pass: &str) -> Result<Value, String> {
+    let bytes = load_encrypted(db, id)?;
+    preview_bytes(id, &bytes, pass, db.workspace.tasks.len())
 }
 #[derive(Serialize, Deserialize)]
 struct RestoreJournal {

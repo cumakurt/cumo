@@ -480,7 +480,7 @@ fn forged_confirmed_rows_and_tampered_evidence_are_rejected_on_import() {
 }
 
 #[test]
-fn confirmed_row_becomes_a_low_severity_cwe78_web_finding() {
+fn confirmed_row_becomes_a_critical_severity_cwe78_web_finding() {
     let server = Server::new(Mode::ShellError);
     let port = server.address.port();
     let report = run(
@@ -502,7 +502,7 @@ fn confirmed_row_becomes_a_low_severity_cwe78_web_finding() {
     assert_eq!(first.len(), 1);
     let finding = &first[0];
     assert_eq!(finding.finding_type, "web_command_signature");
-    assert_eq!(finding.severity, "low");
+    assert_eq!(finding.severity, "critical");
     assert_eq!(
         finding.references,
         ["https://cwe.mitre.org/data/definitions/78.html"]

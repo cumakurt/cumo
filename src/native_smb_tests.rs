@@ -679,3 +679,15 @@ fn patch_age_comparison_requires_valid_uptime_and_stays_informational() {
             .all(|value| value.contains("patched status is not established"))
     );
 }
+#[test]
+fn smb_reply_with_signing_disabled_is_reported_not_rejected() {
+    let mut packet = response(0x0210);
+    packet[66] = 0;
+    let Ok(Reply::Accepted(value)) = parse(&packet, 0x0210) else {
+        panic!("signing-disabled negotiate response must parse");
+    };
+    assert_eq!(value.mode, 0);
+    assert!(signing_mode(value.mode).starts_with("Signing disabled"));
+    assert!(signing_mode(1).contains("not required"));
+    assert!(signing_mode(3).contains("required in negotiation"));
+}

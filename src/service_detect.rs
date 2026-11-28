@@ -45,10 +45,28 @@ pub fn greeting(bytes: &[u8]) -> Fingerprint {
         && bytes.contains(&b'\n')
     {
         let software = line.splitn(3, '-').nth(2).unwrap_or("");
-        let software = software.split_whitespace().next().unwrap_or("");
-        if let Some((product, version)) = software.rsplit_once('_') {
+        let (package, comment) = software
+            .split_once(|c: char| c.is_whitespace())
+            .map_or((software, ""), |(package, comment)| (package, comment));
+        if let Some((product, version)) = package.rsplit_once('_') {
             result.product = token(product);
-            result.version = token(version);
+            // Keep a `+ubuntu`/`+debian`/`+el` marker so distro-packaged demotion
+            // fires; compare_versions strips the `+…` suffix for range checks.
+            let lower = comment.to_ascii_lowercase();
+            let marker = if lower.contains("ubuntu") {
+                "+ubuntu"
+            } else if lower.contains("debian") {
+                "+debian"
+            } else if lower.contains("el")
+                && lower.as_bytes().windows(3).any(|w| {
+                    w[0] == b'e' && w[1] == b'l' && w[2].is_ascii_digit()
+                })
+            {
+                "+el"
+            } else {
+                ""
+            };
+            result.version = token(&format!("{version}{marker}"));
         }
         Some("SSH")
     } else if bytes.len() >= 12
@@ -196,6 +214,12 @@ mod tests {
             greeting(b"SSH-2.0-OpenSSH_9.9\r\n").service_name.as_deref(),
             Some("SSH")
         );
+        let ubuntu = greeting(b"SSH-2.0-OpenSSH_8.9p1 Ubuntu-3ubuntu0.10\r\n");
+        assert_eq!(ubuntu.product.as_deref(), Some("OpenSSH"));
+        assert_eq!(ubuntu.version.as_deref(), Some("8.9p1+ubuntu"));
+        assert!(crate::vuln_intel::version_looks_distro_packaged(
+            ubuntu.version.as_deref().unwrap()
+        ));
         assert_eq!(
             greeting(b"RFB 003.008\n").service_name.as_deref(),
             Some("VNC")

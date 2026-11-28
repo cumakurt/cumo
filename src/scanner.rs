@@ -2862,6 +2862,7 @@ fn audit_discovered_udp_snmp(
     store: &SharedStore,
     id: &str,
     host: &str,
+    pinned: IpAddr,
     probes: &[crate::advanced::UdpObservation],
     config: &crate::auth::AuditConfig,
     dictionaries: &std::collections::BTreeMap<String, String>,
@@ -2922,13 +2923,9 @@ fn audit_discovered_udp_snmp(
             && let Some(matched) = report.matches.iter().find(|m| m.protocol == "snmp")
             && let Some(community) = config.passwords.get(matched.password_index)
         {
-            let peer = match (host, probe.port).to_socket_addrs() {
-                Ok(mut addrs) => addrs.next(),
-                Err(_) => None,
-            };
-            let Some(peer) = peer else {
-                continue;
-            };
+            // Stay on the already exclusion-checked discovery address; never
+            // re-resolve `host` (DNS may return a different, excluded peer).
+            let peer = SocketAddr::new(pinned, probe.port);
             let timeout = Duration::from_millis(timeout_ms);
             let mut active = || wait_until_runnable(store, id);
             rows.extend(crate::native_snmp_hh3c_logins::run(
@@ -3180,14 +3177,24 @@ fn audit_discovered_services(
             }
             db.save()?;
         }
-        audit_discovered_udp_snmp(
-            store,
-            id,
-            &asset.host,
-            &asset.discovery.udp,
-            config,
-            &dictionaries,
-        )?;
+        // Secret modules must use the pinned discovery address; skip when absent
+        // rather than re-resolving a hostname that may land on an excluded peer.
+        if let Some(pinned) = asset
+            .discovery
+            .address
+            .as_deref()
+            .and_then(|address| address.parse::<IpAddr>().ok())
+        {
+            audit_discovered_udp_snmp(
+                store,
+                id,
+                &asset.host,
+                pinned,
+                &asset.discovery.udp,
+                config,
+                &dictionaries,
+            )?;
+        }
     }
     Ok(())
 }

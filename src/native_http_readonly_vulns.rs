@@ -17,7 +17,7 @@ const CF_TRAVERSAL: &str = "/CFIDE/administrator/enter.cfm?locale=..%2F..%2F..%2
 const FIELDS: &str = "/index.php?option=com_fields&view=fields&layout=modal";
 const MALWARE_MISSING: &str = "/cumo-missing-malware-host";
 const MALWARE_PATH: &str = "/ts/in.cgi?open2";
-const PROXY_MISSING: &str = "/cumo-missing-proxy-bypass.htm";
+const PROXY_MISSING: &str = "/@cumo-missing-host.invalid";
 const PROXY_REWRITES: [&str; 3] = ["/@localhost", "/:@localhost", "/:@localhost:80"];
 const MISFORTUNE_PHRASE: &str = "/cumo_misfortune_probe' was not found on the RomPager server.";
 const IIS_WEBDAV_MISSING: &str = "/cumo-missing-iis-webdav";
@@ -50,6 +50,11 @@ struct Probes<'a, 'b> {
     active: &'b mut dyn FnMut() -> bool,
 }
 impl Probes<'_, '_> {
+    /// Give the next check its own deadline so a slow earlier check cannot starve the rest.
+    /// The global request and byte caps still bound the whole run.
+    fn renew(&mut self, budget: Duration) {
+        self.deadline = Instant::now() + budget;
+    }
     fn exchange(&mut self, path: &str, method: &str) -> Result<Response, Error> {
         if !(self.active)() {
             return Err(Error::Cancelled);
@@ -293,7 +298,8 @@ fn apache_range(probes: &mut Probes<'_, '_>) -> ResultRow {
         return result;
     };
     result.status = "observed".into();
-    if simple.status != 206 {
+    // CVE-2011-3192 is Apache-specific; a 206 from another server is not applicable.
+    if simple.status != 206 || !server_is_apache(&simple) {
         return result;
     }
     let overlap = probes.exchange("/", "HEAD-range-overlap");
@@ -303,6 +309,12 @@ fn apache_range(probes: &mut Probes<'_, '_>) -> ResultRow {
         result.severity = "medium".into();
     }
     result
+}
+fn server_is_apache(response: &Response) -> bool {
+    response
+        .headers
+        .get("server")
+        .is_some_and(|value| value.to_ascii_lowercase().contains("apache"))
 }
 fn httpsys_range(probes: &mut Probes<'_, '_>) -> ResultRow {
     let mut result = row(
@@ -357,7 +369,7 @@ fn malware_host(probes: &mut Probes<'_, '_>) -> ResultRow {
     let mut result = row(
         "native-http-malware-host",
         "Known compromised-host path redirect comparison",
-        "A missing-path GET control that is not HTTP 302 gates one GET to /ts/in.cgi?open2. Only a 302 on the diagnostic after a non-302 missing control is a qualified malware-host risk indicator associated with a known compromised-server signature. Always-302 catchalls stay unassessed. Bodies, Location targets and cookies are discarded; no credentials, redirects followed or write methods.",
+        "A missing-path GET control that is not HTTP 302 gates one GET to /ts/in.cgi?open2. Only a 302 whose Location points at a host other than the target, after a non-302 missing control, is a qualified malware-host risk indicator associated with a known compromised-server signature. Same-host redirects (e.g. to a login page) and always-302 catchalls stay unassessed. Bodies and cookies are discarded; the Location host is compared then discarded; no credentials, redirects followed or write methods.",
     );
     let missing = probes.get(MALWARE_MISSING);
     note(&mut result, "Missing-path redirect control", &missing);
@@ -371,29 +383,47 @@ fn malware_host(probes: &mut Probes<'_, '_>) -> ResultRow {
         return result;
     };
     result.status = "observed".into();
-    if diagnostic.status == 302 {
+    // A same-host redirect (a login page, canonical slash) is normal routing; only an
+    // off-host redirect matches the compromised-host signature.
+    let target_host = probes.endpoint.host.to_ascii_lowercase();
+    if diagnostic.status == 302
+        && location_host(&diagnostic).is_some_and(|host| host != target_host)
+    {
         result.status = "risk_indicator".into();
         result.severity = "medium".into();
     }
     result
 }
+/// Host of an absolute `Location` header, lowercased and without userinfo or port. A relative
+/// redirect has no authority and stays on the same host, so it returns `None`.
+fn location_host(response: &Response) -> Option<String> {
+    let location = response.headers.get("location")?;
+    let authority = location.split_once("://").map(|(_, rest)| rest)?;
+    let host = authority.split(['/', '?', '#']).next()?;
+    let host = host.rsplit_once('@').map_or(host, |(_, after)| after);
+    let host = host.split(':').next()?;
+    (!host.is_empty()).then(|| host.to_ascii_lowercase())
+}
 fn proxy_loopback_bypass(probes: &mut Probes<'_, '_>) -> ResultRow {
     let mut result = row(
         "native-http-proxy-loopback-bypass",
         "Apache reverse-proxy loopback rewrite comparison",
-        "A missing-path GET control that is not HTTP 200 gates up to three fixed loopback rewrite GETs (/@localhost, /:@localhost, /:@localhost:80) against the selected endpoint only. Only a 200 on a rewrite after a non-200 missing control is a qualified CVE-2011-3368-associated risk indicator. No RFC1918 timing probes, no third-party hosts, no credentials, cookies, redirects or write methods; bodies are discarded after status classification.",
+        "A same-shape rewrite control (/@cumo-missing-host.invalid) gates up to three fixed loopback rewrite GETs (/@localhost, /:@localhost, /:@localhost:80) against the selected endpoint only. Only a 200 rewrite whose body differs from the same-shape control is a qualified CVE-2011-3368-associated risk indicator; a single-page-app catch-all returning the same body for both is not. No RFC1918 timing probes, no third-party hosts, no credentials, cookies, redirects or write methods; bodies are hashed then discarded.",
     );
-    let missing = probes.get(PROXY_MISSING);
-    note(&mut result, "Missing-path rewrite control", &missing);
-    if !matches!(&missing, Ok(r) if matches!(r.status, 400 | 403 | 404 | 410 | 500) && r.status != 200)
-    {
+    let control = probes.get(PROXY_MISSING);
+    note(&mut result, "Same-shape rewrite control", &control);
+    let Ok(control) = control else {
         return result;
-    }
+    };
     result.status = "observed".into();
+    // A catch-all route answers both the control and the rewrite with the same page; only a
+    // body that differs from the matched same-shape control indicates an actual proxy rewrite.
+    let control_hash = crate::operations::hash(&control.body);
     for path in PROXY_REWRITES {
         let rewrite = probes.get(path);
         note(&mut result, &format!("Loopback rewrite {path}"), &rewrite);
-        if matches!(&rewrite, Ok(r) if r.status == 200) {
+        if matches!(&rewrite, Ok(r) if r.status == 200 && crate::operations::hash(&r.body) != control_hash)
+        {
             result.status = "risk_indicator".into();
             result.severity = "medium".into();
             break;
@@ -500,23 +530,33 @@ pub fn run(
     timeout: Duration,
     active: &mut dyn FnMut() -> bool,
 ) -> Vec<ResultRow> {
+    // Each check gets its own deadline; a single 2 s cap for the whole run left later checks
+    // permanently not_assessed.
+    let per_check = timeout.saturating_mul(4).min(Duration::from_secs(2));
     let mut probes = Probes {
         endpoint,
-        deadline: Instant::now() + timeout.saturating_mul(4).min(Duration::from_secs(2)),
+        deadline: Instant::now() + per_check,
         requests: 0,
         bytes: 0,
         active,
     };
-    vec![
-        coldfusion(&mut probes),
-        joomla(&mut probes),
-        apache_range(&mut probes),
-        httpsys_range(&mut probes),
-        malware_host(&mut probes),
-        proxy_loopback_bypass(&mut probes),
-        misfortune_cookie(&mut probes),
-        iis_webdav(&mut probes),
-    ]
+    let checks: [fn(&mut Probes<'_, '_>) -> ResultRow; 8] = [
+        coldfusion,
+        joomla,
+        apache_range,
+        httpsys_range,
+        malware_host,
+        proxy_loopback_bypass,
+        misfortune_cookie,
+        iis_webdav,
+    ];
+    checks
+        .iter()
+        .map(|check| {
+            probes.renew(per_check);
+            check(&mut probes)
+        })
+        .collect()
 }
 #[cfg(test)]
 #[path = "native_http_readonly_vulns_tests.rs"]

@@ -7,20 +7,23 @@
 //!
 //! * the `MaximalAccess` returned by SMB2 TREE_CONNECT, which is what the
 //!   server says the *current* account may do on that share;
-//! * the share's security descriptor, when the account holds `READ_CONTROL`,
-//!   which is what the *configured DACL* grants to every principal.
+//! * the share's own security descriptor (SRVSVC NetrShareGetInfo level 502,
+//!   administrators only) and the NTFS DACL of the share root folder, which
+//!   are what the configured ACLs grant to every principal.
 //!
-//! Neither source describes NTFS permissions on the underlying files, so a
-//! permissive share is a real exposure while a restrictive one never proves the
-//! files are protected.
+//! Access over SMB is the intersection of the share and NTFS permissions, so a
+//! broad grant is reported at full severity only when both allow it; a grant
+//! seen in only one of them is labelled with its source and rated lower.
 use serde::{Deserialize, Serialize};
 
 /// Named ACCESS_MASK rights that matter for a share review.
 pub const FILE_READ_DATA: u32 = 0x0000_0001;
 pub const FILE_WRITE_DATA: u32 = 0x0000_0002;
 pub const FILE_APPEND_DATA: u32 = 0x0000_0004;
+pub const FILE_WRITE_EA: u32 = 0x0000_0010;
 pub const FILE_EXECUTE: u32 = 0x0000_0020;
 pub const FILE_DELETE_CHILD: u32 = 0x0000_0040;
+pub const FILE_WRITE_ATTRIBUTES: u32 = 0x0000_0100;
 pub const DELETE: u32 = 0x0001_0000;
 pub const READ_CONTROL: u32 = 0x0002_0000;
 pub const WRITE_DAC: u32 = 0x0004_0000;
@@ -74,20 +77,17 @@ impl AccessRights {
         }
     }
 
+    // MAXIMUM_ALLOWED is a request flag, never a granted right.
     pub fn can_read(&self) -> bool {
-        self.read_data || self.generic_read || self.generic_all || self.maximum_allowed
+        self.read_data || self.generic_read || self.generic_all
     }
 
     pub fn can_write(&self) -> bool {
-        self.write_data
-            || self.append_data
-            || self.generic_write
-            || self.generic_all
-            || self.maximum_allowed
+        self.write_data || self.append_data || self.generic_write || self.generic_all
     }
 
     pub fn can_delete(&self) -> bool {
-        self.delete || self.delete_child || self.generic_all || self.maximum_allowed
+        self.delete || self.delete_child || self.generic_all
     }
 
     /// Re-labelled names for the report, in a stable order.
@@ -131,6 +131,7 @@ pub struct Ace {
 }
 
 impl Ace {
+    #[cfg(test)]
     pub fn rights(&self) -> AccessRights {
         AccessRights::decode(self.mask)
     }
@@ -140,6 +141,7 @@ const ACE_ACCESS_ALLOWED: u8 = 0x00;
 const ACE_ACCESS_DENIED: u8 = 0x01;
 const ACE_ACCESS_ALLOWED_OBJECT: u8 = 0x05;
 const ACE_ACCESS_DENIED_OBJECT: u8 = 0x06;
+const ACE_INHERIT_ONLY: u8 = 0x08;
 const ACE_INHERITED: u8 = 0x10;
 
 /// Well-known principals that make a permissive share noteworthy. The list is
@@ -262,6 +264,11 @@ pub fn parse_security_descriptor(bytes: &[u8]) -> Option<Vec<Ace>> {
                 continue;
             }
         };
+        // An inherit-only ACE applies to children, never to the object itself.
+        if ace_flags & ACE_INHERIT_ONLY != 0 {
+            position += size;
+            continue;
+        }
         let Some(sid) = sid_string(sid_bytes) else {
             position += size;
             continue;
@@ -286,14 +293,6 @@ pub struct AccessFinding {
     pub severity: String,
     pub title: String,
     pub evidence: String,
-}
-
-/// Principals whose grant turns a share into a broad exposure.
-fn broad_principal(ace: &Ace) -> bool {
-    matches!(
-        ace.sid.as_str(),
-        "S-1-1-0" | "S-1-5-7" | "S-1-5-11" | "S-1-5-32-545" | "S-1-5-32-546"
-    )
 }
 
 fn principal_label(ace: &Ace) -> String {
@@ -348,48 +347,140 @@ pub fn session_findings(rights: &AccessRights, guest_session: bool) -> Vec<Acces
     findings
 }
 
-/// DACL exposure for every principal, not just the current account.
-pub fn acl_findings(aces: &[Ace]) -> Vec<AccessFinding> {
+/// Generic rights mapped to file and directory rights (MS-SMB2 2.2.13.1.1).
+fn file_mask(mask: u32) -> u32 {
+    let mut mapped = mask & !(GENERIC_ALL | GENERIC_READ | GENERIC_WRITE | GENERIC_EXECUTE);
+    mapped &= !MAXIMUM_ALLOWED;
+    for (generic, specific) in [
+        (GENERIC_READ, 0x0012_0089),
+        (GENERIC_WRITE, 0x0012_0116),
+        (GENERIC_EXECUTE, 0x0012_00a0),
+        (GENERIC_ALL, 0x001f_01ff),
+    ] {
+        if mask & generic != 0 {
+            mapped |= specific;
+        }
+    }
+    mapped
+}
+
+/// Broad principals in report order, each with the groups whose ACEs also
+/// apply to its members.
+const BROAD_PRINCIPALS: [(&str, &[&str]); 5] = [
+    ("S-1-1-0", &["S-1-1-0"]),
+    ("S-1-5-7", &["S-1-5-7", "S-1-1-0"]),
+    ("S-1-5-11", &["S-1-5-11", "S-1-1-0"]),
+    ("S-1-5-32-545", &["S-1-5-32-545", "S-1-5-11", "S-1-1-0"]),
+    ("S-1-5-32-546", &["S-1-5-32-546", "S-1-1-0"]),
+];
+
+/// Rights a member of `groups` holds after evaluating the DACL in order: a
+/// right denied before it is granted stays denied (MS-DTYP 2.5.3.2).
+fn effective_mask(aces: &[Ace], groups: &[&str]) -> u32 {
+    let (mut granted, mut denied) = (0u32, 0u32);
+    for ace in aces.iter().filter(|ace| groups.contains(&ace.sid.as_str())) {
+        let mask = file_mask(ace.mask);
+        if ace.allow {
+            granted |= mask & !denied;
+        } else {
+            denied |= mask & !granted;
+        }
+    }
+    granted
+}
+
+const MODIFY_RIGHTS: u32 = FILE_WRITE_DATA
+    | FILE_APPEND_DATA
+    | FILE_WRITE_EA
+    | FILE_WRITE_ATTRIBUTES
+    | FILE_DELETE_CHILD
+    | DELETE
+    | WRITE_DAC
+    | WRITE_OWNER;
+
+/// DACL exposure for every broad principal. `share` is the share security
+/// descriptor and `root` the NTFS DACL of the share root folder; either may
+/// be unreadable, which narrows what can be concluded.
+pub fn acl_findings(share: Option<&[Ace]>, root: Option<&[Ace]>) -> Vec<AccessFinding> {
     let mut findings = Vec::new();
-    for ace in aces.iter().filter(|ace| ace.allow && broad_principal(ace)) {
-        let rights = ace.rights();
+    let both = share.is_some() && root.is_some();
+    let source = match (share.is_some(), root.is_some()) {
+        (true, true) => "Share permissions and the NTFS root folder ACL both allow",
+        (true, false) => {
+            "Share permissions allow (the NTFS root folder ACL was not readable and may restrict this)"
+        }
+        _ => {
+            "NTFS root folder ACL allows (share permissions require administrative rights to read and may restrict this)"
+        }
+    };
+    for (sid, groups) in BROAD_PRINCIPALS {
+        let direct = share
+            .into_iter()
+            .chain(root)
+            .flatten()
+            .filter(|ace| ace.allow && ace.sid == sid)
+            .collect::<Vec<_>>();
+        let Some(first) = direct.first() else {
+            continue;
+        };
+        let mask = share.map_or(u32::MAX, |aces| effective_mask(aces, groups))
+            & root.map_or(u32::MAX, |aces| effective_mask(aces, groups));
+        let rights = AccessRights::decode(mask);
+        let label = principal_label(first);
+        // Only root ACEs can be inherited; a share descriptor has no parent.
+        let inherited = direct.iter().all(|ace| ace.inherited);
+        let evidence = |what: &str| {
+            format!(
+                "{source} {label} mask {mask:#010x} ({}){what}.",
+                rights.labels().join(", ")
+            )
+        };
+        let root_only = share.is_none();
+        let title_scope = if both {
+            "Share"
+        } else if root_only {
+            "NTFS root folder ACL"
+        } else {
+            "Share permissions"
+        };
         if rights.write_owner || rights.write_dac {
             findings.push(AccessFinding {
                 id: "smb-acl-permission-change".into(),
-                severity: "critical".into(),
-                title: format!("{} can change share permissions", principal_label(ace)),
-                evidence: format!(
-                    "DACL allows {} mask {:#010x} ({}). Share-level server configuration and NTFS permissions may restrict this further.",
-                    principal_label(ace),
-                    ace.mask,
-                    rights.labels().join(", ")
-                ),
+                severity: if both { "critical" } else { "high" }.into(),
+                title: format!("{title_scope} lets {label} change permissions"),
+                evidence: evidence(""),
             });
             continue;
         }
         if rights.can_write() {
+            // FILE_WRITE_DATA/FILE_APPEND_DATA alone on a directory only
+            // create entries; a folder under C:\ grants exactly that to Users
+            // by default, which is not write access to existing files.
+            let create_only = mask & MODIFY_RIGHTS & !(FILE_WRITE_DATA | FILE_APPEND_DATA) == 0;
+            if create_only && root_only && sid == "S-1-5-32-545" {
+                continue;
+            }
+            let severity = match (both, create_only, inherited) {
+                (false, _, _) | (true, true, _) => "medium",
+                (true, false, true) => "high",
+                (true, false, false) => "critical",
+            };
             findings.push(AccessFinding {
                 id: "smb-acl-world-writable".into(),
-                severity: if ace.inherited { "high" } else { "critical" }.into(),
-                title: format!("Share grants write access to {}", principal_label(ace)),
-                evidence: format!(
-                    "DACL allows {} mask {:#010x} ({}).{} Share-level server configuration and NTFS permissions may restrict this further.",
-                    principal_label(ace),
-                    ace.mask,
-                    rights.labels().join(", "),
-                    if ace.inherited { " Inherited ACE." } else { "" }
-                ),
+                severity: severity.into(),
+                title: if create_only {
+                    format!("{title_scope} lets {label} create files and folders")
+                } else {
+                    format!("{title_scope} grants write access to {label}")
+                },
+                evidence: evidence(if inherited { "; inherited ACE" } else { "" }),
             });
         } else if rights.can_delete() {
             findings.push(AccessFinding {
                 id: "smb-acl-world-delete".into(),
-                severity: "high".into(),
-                title: format!("Share grants delete access to {}", principal_label(ace)),
-                evidence: format!(
-                    "DACL allows {} mask {:#010x} with delete rights. Share-level server configuration and NTFS permissions may restrict this further.",
-                    principal_label(ace),
-                    ace.mask
-                ),
+                severity: if both { "high" } else { "medium" }.into(),
+                title: format!("{title_scope} grants delete access to {label}"),
+                evidence: evidence(" with delete rights"),
             });
         }
     }
@@ -449,7 +540,8 @@ mod tests {
         assert_eq!(rights.labels(), vec!["read", "write", "delete"]);
 
         assert!(AccessRights::decode(GENERIC_ALL).can_write());
-        assert!(AccessRights::decode(MAXIMUM_ALLOWED).can_read());
+        let maximum = AccessRights::decode(MAXIMUM_ALLOWED);
+        assert!(!maximum.can_read() && !maximum.can_write() && !maximum.can_delete());
         assert!(!AccessRights::decode(READ_CONTROL).can_read());
         assert!(AccessRights::decode(0).labels().is_empty());
     }
@@ -476,20 +568,91 @@ mod tests {
         assert!(!aces[0].rights().can_write());
         assert!(aces[1].rights().can_write());
 
-        let findings = acl_findings(&aces);
+        // Create-only rights for Users on the root alone are the Windows
+        // default for a folder under C:\ and not a write exposure.
+        assert!(acl_findings(None, Some(&aces)).is_empty());
+        let share = [everyone_full()];
+        let findings = acl_findings(Some(&share), Some(&aces));
+        assert_eq!(findings.len(), 1);
+        assert_eq!(findings[0].severity, "medium");
+        assert!(findings[0].title.contains("Users"));
+        assert!(findings[0].title.contains("create files"));
+
+        let modify = acl(&[allowed(0x0013_01bf, &USERS_ALIAS, 0)]);
+        let aces = parse_security_descriptor(&descriptor(Some(&modify), 0x8004)).unwrap();
+        let findings = acl_findings(Some(&share), Some(&aces));
         assert_eq!(findings.len(), 1);
         assert_eq!(findings[0].severity, "critical");
-        assert!(findings[0].title.contains("Users"));
+        assert_eq!(findings[0].title, "Share grants write access to Users");
+        let root_only = acl_findings(None, Some(&aces));
+        assert_eq!(root_only[0].severity, "medium");
+        assert!(root_only[0].title.starts_with("NTFS root folder ACL"));
+        // A read-only share narrows the NTFS grant to nothing writable.
+        let read_share = [Ace {
+            mask: 0x0012_00a9,
+            ..everyone_full()
+        }];
+        assert!(acl_findings(Some(&read_share), Some(&aces)).is_empty());
+    }
+
+    fn everyone_full() -> Ace {
+        Ace {
+            sid: "S-1-1-0".into(),
+            principal: "Everyone".into(),
+            mask: 0x001f_01ff,
+            allow: true,
+            inherited: false,
+        }
+    }
+
+    #[test]
+    fn default_child_of_system_drive_root_is_not_a_write_finding() {
+        // C:\Share inherits Users (OI)(CI)(RX), (CI)(AD) and (CI)(WD) plus an
+        // inherit-only CREATOR OWNER full-control entry.
+        let creator_owner = [1, 1, 0, 0, 0, 0, 0, 3, 0, 0, 0, 0];
+        let dacl = acl(&[
+            allowed(0x0012_00a9, &USERS_ALIAS, ACE_INHERITED | 0x03),
+            allowed(FILE_APPEND_DATA, &USERS_ALIAS, ACE_INHERITED | 0x02),
+            allowed(FILE_WRITE_DATA, &USERS_ALIAS, ACE_INHERITED | 0x02),
+            allowed(GENERIC_ALL, &creator_owner, ACE_INHERITED | ACE_INHERIT_ONLY | 0x03),
+        ]);
+        let aces = parse_security_descriptor(&descriptor(Some(&dacl), 0x8004)).unwrap();
+        assert_eq!(aces.len(), 3, "inherit-only ACEs do not apply to the root");
+        assert!(acl_findings(None, Some(&aces)).is_empty());
+    }
+
+    #[test]
+    fn inherit_only_and_denied_rights_are_not_reported() {
+        let mut deny = vec![ACE_ACCESS_DENIED, 0];
+        deny.extend((20u16).to_le_bytes());
+        deny.extend((FILE_WRITE_DATA | FILE_APPEND_DATA | WRITE_DAC).to_le_bytes());
+        deny.extend_from_slice(&EVERYONE);
+        let dacl = acl(&[
+            allowed(GENERIC_ALL, &EVERYONE, ACE_INHERIT_ONLY | 0x03),
+            deny,
+            allowed(0x0012_00a9 | FILE_WRITE_DATA | FILE_APPEND_DATA, &USERS_ALIAS, 0),
+        ]);
+        let aces = parse_security_descriptor(&descriptor(Some(&dacl), 0x8004)).unwrap();
+        assert_eq!(aces.len(), 2);
+        let share = [everyone_full()];
+        // Everyone's deny applies to Users members before the later allow.
+        assert!(acl_findings(Some(&share), Some(&aces)).is_empty());
+        let maximum = [Ace {
+            mask: MAXIMUM_ALLOWED,
+            ..everyone_full()
+        }];
+        assert!(acl_findings(Some(&share), Some(&maximum)).is_empty());
     }
 
     #[test]
     fn inherited_permission_change_is_critical() {
         let dacl = acl(&[allowed(WRITE_DAC, &EVERYONE, ACE_INHERITED)]);
         let aces = parse_security_descriptor(&descriptor(Some(&dacl), 0x8004)).unwrap();
-        let findings = acl_findings(&aces);
+        let findings = acl_findings(Some(&[everyone_full()]), Some(&aces));
         assert_eq!(findings.len(), 1);
         assert_eq!(findings[0].id, "smb-acl-permission-change");
         assert_eq!(findings[0].severity, "critical");
+        assert_eq!(acl_findings(None, Some(&aces))[0].severity, "high");
     }
 
     #[test]
@@ -506,7 +669,7 @@ mod tests {
         assert_eq!(aces.len(), 2);
         assert!(!aces[0].allow);
         assert!(
-            acl_findings(&aces).is_empty(),
+            acl_findings(None, Some(&aces)).is_empty(),
             "a deny ACE and a machine-local SID must not raise a share finding"
         );
     }
@@ -517,7 +680,7 @@ mod tests {
         assert_eq!(aces.len(), 1);
         assert_eq!(aces[0].sid, "S-1-1-0");
         assert!(aces[0].rights().generic_all);
-        let findings = acl_findings(&aces);
+        let findings = acl_findings(Some(&aces), Some(&aces));
         assert_eq!(findings.len(), 1);
         assert_eq!(findings[0].severity, "critical");
     }

@@ -181,6 +181,15 @@ fn contexts(packet: &[u8], security_end: usize) -> Result<Vec<String>, Error> {
     }
     Ok(values)
 }
+fn signing_mode(mode: u16) -> &'static str {
+    if mode & 2 != 0 {
+        "Signing required in negotiation"
+    } else if mode & 1 != 0 {
+        "Signing enabled; not required in negotiation (effective session policy untested)"
+    } else {
+        "Signing disabled in negotiation (effective session policy untested)"
+    }
+}
 fn parse(packet: &[u8], offered: u16) -> Result<Reply, Error> {
     if packet.len() < 72
         || packet.get(..4) != Some(b"\xfeSMB")
@@ -211,7 +220,8 @@ fn parse(packet: &[u8], offered: u16) -> Result<Reply, Error> {
         return Err(Error::InvalidResponse);
     }
     let mode = word(packet, 66)?;
-    if mode & !3 != 0 || mode & 1 == 0 {
+    // A clear SIGNING_ENABLED bit is a valid "signing disabled" advertisement.
+    if mode & !3 != 0 {
         return Err(Error::InvalidResponse);
     }
     let security_offset = usize::from(word(packet, 120)?);
@@ -597,7 +607,7 @@ fn run_transport_profile(
                     ];
                     values.extend(value.contexts);
                     caps.insert(format!("SMB {name}"), values);
-                    signing.insert(format!("SMB {name}"), vec![if value.mode & 2 != 0 { "Signing required in negotiation" } else { "Signing enabled; not required in negotiation (effective session policy untested)" }.into()]);
+                    signing.insert(format!("SMB {name}"), vec![signing_mode(value.mode).into()]);
                     let mut times = Vec::new();
                     if let Some(time) = clock(value.time) {
                         have_clock = true;

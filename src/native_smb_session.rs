@@ -19,6 +19,44 @@ pub struct Smb<'a> {
     preauth: Option<Preauth>,
     signing: Option<SigningKey>,
     healthy: bool,
+    /// SESSION_SETUP flags of the established session (guest or null).
+    session_flags: u16,
+    /// Negotiated MaxReadSize, bounded by `MAX_READ`.
+    max_read: u32,
+    established: bool,
+    /// The last TREE_CONNECT named a share that only accepts encrypted traffic.
+    share_encryption_required: bool,
+}
+/// MS-SMB2 2.2.6 SESSION_SETUP response flags.
+const SESSION_IS_GUEST: u16 = 1;
+const SESSION_IS_NULL: u16 = 2;
+const SESSION_ENCRYPT_DATA: u16 = 4;
+const SHARE_ENCRYPT_DATA: u32 = 0x8000;
+/// Largest READ issued: above 64 KiB SMB 2.1+ requires multi-credit requests.
+const MAX_READ: u32 = 65536;
+/// Largest accepted frame: one full READ plus its header and padding.
+const MAX_FRAME: usize = MAX_READ as usize + 1024;
+/// Unsolicited oplock/lease breaks skipped while waiting for one reply.
+const MAX_UNSOLICITED: usize = 8;
+/// Why a session could not be established. Mandatory SMB3 encryption is kept
+/// apart from wire failures: such a server is unassessed, not unreachable.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ConnectError {
+    Wire(Error),
+    EncryptionRequired,
+}
+impl From<Error> for ConnectError {
+    fn from(error: Error) -> Self {
+        Self::Wire(error)
+    }
+}
+impl From<ConnectError> for Error {
+    fn from(error: ConnectError) -> Self {
+        match error {
+            ConnectError::Wire(error) => error,
+            ConnectError::EncryptionRequired => Error::InvalidResponse,
+        }
+    }
 }
 /// SMB 2.x signs with HMAC-SHA256 over the session key; SMB 3.x signs with
 /// AES-128-CMAC over a key derived from it. Both produce a 16-byte signature.
@@ -270,6 +308,11 @@ fn pending(
     }
     Ok(asynchronous)
 }
+/// Oplock and lease break notifications carry MessageId 0xFFFFFFFFFFFFFFFF
+/// and never answer a request (MS-SMB2 3.2.5.19).
+fn unsolicited_break(packet: &[u8]) -> bool {
+    packet.len() >= 64 && packet[24..32] == [0xff; 8] && packet[12..14] == [18, 0]
+}
 fn completion_id(packet: &[u8], asynchronous: Option<u64>) -> Result<(), Error> {
     let flags = u32at(packet, 16)?;
     if flags & 2 != 0 {
@@ -283,6 +326,30 @@ fn completion_id(packet: &[u8], asynchronous: Option<u64>) -> Result<(), Error> 
         return Err(Error::InvalidResponse);
     }
     Ok(())
+}
+/// Anonymous NTLM AUTHENTICATE (MS-NLMP 3.1.5.1.2): LmChallengeResponse is
+/// Z(1) and every other field is empty, so no session key exists.
+fn anonymous_authenticate(type1: &[u8], challenge: &[u8]) -> Result<Vec<u8>, Error> {
+    let start = challenge
+        .windows(8)
+        .position(|window| window == b"NTLMSSP\x00")
+        .ok_or(Error::InvalidResponse)?;
+    if u32at(challenge, start + 8)? != 2 {
+        return Err(Error::InvalidResponse);
+    }
+    let mut message = vec![0u8; 73];
+    message[..8].copy_from_slice(b"NTLMSSP\x00");
+    message[8..12].copy_from_slice(&3u32.to_le_bytes());
+    for slot in (12..60).step_by(8) {
+        message[slot + 4..slot + 8].copy_from_slice(&73u32.to_le_bytes());
+    }
+    message[12..16].copy_from_slice(&[1, 0, 1, 0]);
+    message[16..20].copy_from_slice(&72u32.to_le_bytes());
+    // UNICODE | REQUEST_TARGET | NTLM | ANONYMOUS | ALWAYS_SIGN |
+    // EXTENDED_SESSIONSECURITY | VERSION | 128 | 56; never KEY_EXCH.
+    message[60..64].copy_from_slice(&0xA208_8A05u32.to_le_bytes());
+    message[64..72].copy_from_slice(type1.get(32..40).ok_or(Error::InvalidResponse)?);
+    Ok(message)
 }
 fn setup(token: &[u8]) -> Vec<u8> {
     let mut b = vec![0; 24];
@@ -392,6 +459,23 @@ impl Smb<'_> {
     pub fn dialect(&self) -> u16 {
         self.dialect
     }
+    /// True when the server mapped the session to its guest account.
+    pub fn is_guest(&self) -> bool {
+        self.session_flags & SESSION_IS_GUEST != 0
+    }
+    /// True for a null (anonymous) session.
+    pub fn is_anonymous(&self) -> bool {
+        self.session_flags & SESSION_IS_NULL != 0
+    }
+    /// Largest READ length this session issues.
+    pub fn max_read(&self) -> u32 {
+        self.max_read
+    }
+    /// True when the last TREE_CONNECT was refused because the share requires
+    /// SMB3 encryption, which this transport does not implement.
+    pub fn share_requires_encryption(&self) -> bool {
+        self.share_encryption_required
+    }
 
     /// Derive the signing key once authentication has produced a session key.
     ///
@@ -442,6 +526,16 @@ impl<'a> Smb<'a> {
         deadline: Instant,
         active: &'a mut dyn FnMut() -> bool,
     ) -> Result<Self, Error> {
+        Self::handshake(endpoint, credentials, deadline, active).map_err(Error::from)
+    }
+    /// `connect_with` that reports mandatory SMB3 encryption distinctly.
+    /// An empty username with an empty password requests a null session.
+    pub fn try_connect_with(
+        endpoint: Endpoint<'_>,
+        credentials: &SmbCredentials<'_>,
+        deadline: Instant,
+        active: &'a mut dyn FnMut() -> bool,
+    ) -> Result<Self, ConnectError> {
         Self::handshake(endpoint, credentials, deadline, active)
     }
 
@@ -450,33 +544,36 @@ impl<'a> Smb<'a> {
         credentials: &SmbCredentials<'_>,
         deadline: Instant,
         active: &'a mut dyn FnMut() -> bool,
-    ) -> Result<Self, Error> {
-        if credentials.username.is_empty()
+    ) -> Result<Self, ConnectError> {
+        let anonymous = credentials.username.is_empty()
+            && matches!(credentials.secret, SmbSecret::Password(""));
+        if (credentials.username.is_empty() && !anonymous)
             || credentials.username.len() > 256
             || credentials.domain.len() > 256
             || matches!(credentials.secret, SmbSecret::Password(password) if password.len() > 4096)
         {
-            return Err(Error::InvalidResponse);
+            return Err(Error::InvalidResponse.into());
         }
         let mut smb = Self::session_start(endpoint, deadline, active)?;
         let type1 = crate::auth_attempt::ntlm_type1();
         let challenge = smb.exchange(1, &setup(&type1))?;
         if u32at(&challenge, 8)? != 0xc0000016 || u16at(&challenge, 64)? != 9 {
-            return Err(Error::InvalidResponse);
+            return Err(Error::InvalidResponse.into());
         }
         smb.session = u64at(&challenge, 40)?;
         if smb.session == 0 {
-            return Err(Error::InvalidResponse);
+            return Err(Error::InvalidResponse.into());
         }
         let offset = u16at(&challenge, 68)? as usize;
         let count = u16at(&challenge, 70)? as usize;
         if offset < 72 || count > 8192 {
-            return Err(Error::InvalidResponse);
+            return Err(Error::InvalidResponse.into());
         }
         let token = challenge
             .get(offset..offset + count)
             .ok_or(Error::InvalidResponse)?;
         let (type3, key) = match &credentials.secret {
+            _ if anonymous => (anonymous_authenticate(&type1, token)?, [0; 16]),
             SmbSecret::Password(password) => crate::auth_attempt::smb_ntlm_authenticate(
                 credentials.username,
                 password,
@@ -497,20 +594,34 @@ impl<'a> Smb<'a> {
         // Derive the key only after the final request has entered the
         // pre-authorization transcript.
         let response = smb.exchange(1, &setup(&type3))?;
-        let signing = smb.signing_key(&key)?;
-        validate(
-            &response,
-            1,
-            2,
-            Some(smb.session),
-            None,
-            Some(signing.clone()),
-        )?;
-        if u32at(&response, 8)? != 0 || u16at(&response, 64)? != 9 || u16at(&response, 66)? & 7 != 0
-        {
-            return Err(Error::InvalidResponse);
+        validate(&response, 1, 2, Some(smb.session), None, None)?;
+        if u32at(&response, 8)? != 0 || u16at(&response, 64)? != 9 {
+            return Err(Error::InvalidResponse.into());
         }
-        smb.signing = Some(signing);
+        let flags = u16at(&response, 66)?;
+        if flags & SESSION_ENCRYPT_DATA != 0 {
+            return Err(ConnectError::EncryptionRequired);
+        }
+        smb.session_flags = flags & (SESSION_IS_GUEST | SESSION_IS_NULL);
+        if anonymous {
+            smb.session_flags |= SESSION_IS_NULL;
+        }
+        // Guest and null sessions have no usable session key (MS-SMB2
+        // 3.3.5.5.3): the server neither signs nor verifies, so their results
+        // are unsigned and tagged as such by the caller.
+        if smb.session_flags == 0 {
+            let signing = smb.signing_key(&key)?;
+            validate(
+                &response,
+                1,
+                2,
+                Some(smb.session),
+                None,
+                Some(signing.clone()),
+            )?;
+            smb.signing = Some(signing);
+        }
+        smb.established = true;
         Ok(smb)
     }
 
@@ -525,23 +636,23 @@ impl<'a> Smb<'a> {
         context: &mut crate::kerberos::Context,
         deadline: Instant,
         active: &'a mut dyn FnMut() -> bool,
-    ) -> Result<Self, Error> {
+    ) -> Result<Self, ConnectError> {
         let mut smb = Self::session_start(endpoint, deadline, active)?;
         let initial = context.initial_token();
         let setup_id = smb.next;
         let response = smb.exchange(1, &setup(&initial))?;
         let status = u32at(&response, 8)?;
         if !matches!(status, 0 | 0xc0000016) {
-            return Err(Error::InvalidResponse);
+            return Err(Error::InvalidResponse.into());
         }
         smb.session = u64at(&response, 40)?;
         if smb.session == 0 {
-            return Err(Error::InvalidResponse);
+            return Err(Error::InvalidResponse.into());
         }
         let offset = u16at(&response, 68)? as usize;
         let count = u16at(&response, 70)? as usize;
         if offset < 72 || count > 8192 {
-            return Err(Error::InvalidResponse);
+            return Err(Error::InvalidResponse.into());
         }
         let token = response
             .get(offset..offset + count)
@@ -550,14 +661,14 @@ impl<'a> Smb<'a> {
         // Kerberos always answers with an AP-REP: it is the only proof that the
         // peer holds the service key. Without it the session is not usable.
         if token.is_empty() {
-            return Err(Error::InvalidResponse);
+            return Err(Error::InvalidResponse.into());
         }
         context.accept(&token).map_err(|_| Error::InvalidResponse)?;
         let (response_id, response) = if status == 0xc0000016 {
             let response_id = smb.next;
             let response = smb.exchange(1, &setup(&context.completion_token()))?;
             if u32at(&response, 8)? != 0 {
-                return Err(Error::InvalidResponse);
+                return Err(Error::InvalidResponse.into());
             }
             (response_id, response)
         } else {
@@ -579,10 +690,15 @@ impl<'a> Smb<'a> {
                 Some(signing.clone()),
             )?;
         }
-        if u16at(&response, 64)? != 9 || u16at(&response, 66)? & 7 != 0 {
-            return Err(Error::InvalidResponse);
+        let flags = u16at(&response, 66)?;
+        if flags & SESSION_ENCRYPT_DATA != 0 {
+            return Err(ConnectError::EncryptionRequired);
+        }
+        if u16at(&response, 64)? != 9 || flags & (SESSION_IS_GUEST | SESSION_IS_NULL) != 0 {
+            return Err(Error::InvalidResponse.into());
         }
         smb.signing = Some(signing);
+        smb.established = true;
         Ok(smb)
     }
 
@@ -623,6 +739,10 @@ impl<'a> Smb<'a> {
             preauth: None,
             signing: None,
             healthy: true,
+            session_flags: 0,
+            max_read: 0,
+            established: false,
+            share_encryption_required: false,
         };
         if endpoint.address.port() == 139 {
             // NetBIOS session service: request the *SMBSERVER name first.
@@ -673,6 +793,7 @@ impl<'a> Smb<'a> {
             smb.preauth = None;
         }
         smb.dialect = dialect;
+        smb.max_read = u32at(&response, 96)?.min(MAX_READ);
         Ok(smb)
     }
 
@@ -713,9 +834,6 @@ impl<'a> Smb<'a> {
                 }
             }
             let asynchronous = if u32at(&response, 8)? == 0x103 {
-                if ![8, 11].contains(&command) || self.signing.is_none() {
-                    return Err(Error::InvalidResponse);
-                }
                 let value = pending(&response, command, id, self.session, self.signing.clone())?;
                 response = self.receive()?;
                 Some(value)
@@ -739,12 +857,18 @@ impl<'a> Smb<'a> {
         result
     }
     fn receive(&mut self) -> Result<Vec<u8>, Error> {
-        let frame = self.wire.exact(4)?;
-        let length = u32::from_be_bytes(frame.try_into().unwrap()) as usize;
-        if !(64..=16384).contains(&length) {
-            return Err(Error::ByteLimit);
+        for _ in 0..=MAX_UNSOLICITED {
+            let frame = self.wire.exact(4)?;
+            let length = u32::from_be_bytes(frame.try_into().unwrap()) as usize;
+            if !(64..=MAX_FRAME).contains(&length) {
+                return Err(Error::ByteLimit);
+            }
+            let packet = self.wire.exact(length)?;
+            if !unsolicited_break(&packet) {
+                return Ok(packet);
+            }
         }
-        self.wire.exact(length)
+        Err(Error::InvalidResponse)
     }
     pub fn tree_connect(&mut self, host: &str, share: &str) -> Result<(), Error> {
         self.tree_connect_info(host, share).map(|_| ())
@@ -757,11 +881,13 @@ impl<'a> Smb<'a> {
         let mut body = vec![9, 0, 0, 0, 72, 0];
         body.extend_from_slice(&(path.len() as u16).to_le_bytes());
         body.extend(path);
+        self.share_encryption_required = false;
         let response = self.exchange(3, &body)?;
-        if u32at(&response, 8)? != 0
-            || u16at(&response, 64)? != 16
-            || u32at(&response, 68)? & 0x8000 != 0
-        {
+        if u32at(&response, 8)? != 0 || u16at(&response, 64)? != 16 {
+            return Err(Error::InvalidResponse);
+        }
+        if u32at(&response, 68)? & SHARE_ENCRYPT_DATA != 0 {
+            self.share_encryption_required = true;
             return Err(Error::InvalidResponse);
         }
         self.tree = u32at(&response, 36)?;
@@ -877,15 +1003,15 @@ impl<'a> Smb<'a> {
             .unwrap();
         Ok((file, u64at(&response, 112)?))
     }
-    /// Bounded read-only data transfer. The transport frame limit caps each call
-    /// at 8 KiB and callers must stay within their own byte budget.
+    /// Bounded read-only data transfer. Each call is capped at the negotiated
+    /// `max_read` and callers must stay within their own byte budget.
     pub fn read_file(
         &mut self,
         file: [u8; 16],
         offset: u64,
         length: u32,
     ) -> Result<Vec<u8>, Error> {
-        if length == 0 || length > 8192 {
+        if length == 0 || length > self.max_read {
             return Err(Error::ByteLimit);
         }
         let mut body = vec![0u8; 49];
@@ -932,7 +1058,8 @@ impl<'a> Smb<'a> {
     }
     pub fn logout(&mut self) {
         self.disconnect();
-        if self.signing.is_some() {
+        if self.established {
+            self.established = false;
             let _ = self.exchange(2, &[4, 0, 0, 0]);
             if let Some(key) = &mut self.signing {
                 key.zeroize();
@@ -1510,6 +1637,168 @@ mod tests {
             ),
             Ok(0)
         );
+    }
+    /// Minimal SMB 2.1 peer: answers each request with the packets `respond` returns.
+    fn smb_peer(
+        respond: impl Fn(&[u8]) -> Vec<Vec<u8>> + Send + 'static,
+    ) -> (std::net::SocketAddr, std::thread::JoinHandle<()>) {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let handle = std::thread::spawn(move || {
+            let (mut socket, _) = listener.accept().unwrap();
+            socket
+                .set_read_timeout(Some(std::time::Duration::from_secs(5)))
+                .unwrap();
+            loop {
+                let mut header = [0u8; 4];
+                if socket.read_exact(&mut header).is_err() {
+                    return;
+                }
+                let mut request = vec![0; u32::from_be_bytes(header) as usize];
+                if socket.read_exact(&mut request).is_err() {
+                    return;
+                }
+                for packet in respond(&request) {
+                    let mut frame = (packet.len() as u32).to_be_bytes().to_vec();
+                    frame.extend(packet);
+                    if socket.write_all(&frame).is_err() {
+                        return;
+                    }
+                }
+            }
+        });
+        (address, handle)
+    }
+    fn reply(request: &[u8], status: u32, body: &[u8]) -> Vec<u8> {
+        let mut packet = request[..64].to_vec();
+        packet[8..12].copy_from_slice(&status.to_le_bytes());
+        packet[14..16].copy_from_slice(&1u16.to_le_bytes());
+        packet[16..20].copy_from_slice(&1u32.to_le_bytes());
+        packet[48..64].fill(0);
+        packet.extend_from_slice(body);
+        packet
+    }
+    /// Negotiates 2.1, grants an unsigned session with `session_flags`, then
+    /// answers CREATE asynchronously behind an unsolicited oplock break.
+    fn unsigned_session_peer(session_flags: u16) -> impl Fn(&[u8]) -> Vec<Vec<u8>> {
+        move |request| {
+            let command = u16::from_le_bytes([request[12], request[13]]);
+            match command {
+                0 => {
+                    let mut body = vec![0u8; 64];
+                    body[0] = 65;
+                    body[2] = 1;
+                    body[4..6].copy_from_slice(&0x0210u16.to_le_bytes());
+                    for (at, value) in [(28, 65536u32), (32, 1 << 20), (36, 65536)] {
+                        body[at..at + 4].copy_from_slice(&value.to_le_bytes());
+                    }
+                    vec![reply(request, 0, &body)]
+                }
+                1 if request[40..48] == [0; 8] => {
+                    let mut token = b"NTLMSSP\x00\x02\x00\x00\x00".to_vec();
+                    token.resize(48, 0);
+                    let mut body = vec![9, 0, 0, 0, 72, 0, token.len() as u8, 0];
+                    body.extend(token);
+                    let mut packet = reply(request, 0xc000_0016, &body);
+                    packet[40..48].copy_from_slice(&0x77u64.to_le_bytes());
+                    vec![packet]
+                }
+                1 => {
+                    // Anonymous AUTHENTICATE: LmChallengeResponse Z(1), empty NT response.
+                    let start = request
+                        .windows(9)
+                        .position(|window| window == b"NTLMSSP\x00\x03")
+                        .expect("NTLM AUTHENTICATE");
+                    assert_eq!(&request[start + 12..start + 14], &[1, 0]);
+                    assert_eq!(&request[start + 20..start + 22], &[0, 0]);
+                    let flags = session_flags.to_le_bytes();
+                    vec![reply(request, 0, &[9, 0, flags[0], flags[1], 72, 0, 0, 0])]
+                }
+                3 => {
+                    let mut body = vec![16, 0, 1, 0];
+                    body.extend([0u32, 0, 0x001f_01ff].into_iter().flat_map(u32::to_le_bytes));
+                    let mut packet = reply(request, 0, &body);
+                    packet[36..40].copy_from_slice(&5u32.to_le_bytes());
+                    vec![packet]
+                }
+                5 => {
+                    let mut notice = reply(request, 0, &[24, 0, 0, 0, 0, 0, 0, 0]);
+                    notice[12..14].copy_from_slice(&18u16.to_le_bytes());
+                    notice[24..32].fill(0xff);
+                    let mut interim = reply(request, 0x103, &[9, 0, 0, 0, 0, 0, 0, 0, 0]);
+                    interim[16] = 3;
+                    interim[32..40].copy_from_slice(&42u64.to_le_bytes());
+                    let mut body = vec![0u8; 88];
+                    body[0] = 89;
+                    body[64..80].fill(0x11);
+                    let mut done = reply(request, 0, &body);
+                    done[16] = 3;
+                    done[32..40].copy_from_slice(&42u64.to_le_bytes());
+                    vec![notice, interim, done]
+                }
+                _ => vec![reply(request, 0, &[4, 0, 0, 0])],
+            }
+        }
+    }
+    fn loopback(address: std::net::SocketAddr) -> Endpoint<'static> {
+        Endpoint {
+            address,
+            host: "127.0.0.1",
+            interface: "",
+            tls: false,
+        }
+    }
+    const ANONYMOUS: SmbCredentials<'static> = SmbCredentials {
+        username: "",
+        domain: "",
+        secret: SmbSecret::Password(""),
+    };
+    #[test]
+    fn null_session_is_unsigned_tagged_and_accepts_async_create_after_oplock_break() {
+        let (address, peer) = smb_peer(unsigned_session_peer(SESSION_IS_NULL));
+        let mut active = || true;
+        let deadline = Instant::now() + std::time::Duration::from_secs(5);
+        let mut smb = Smb::try_connect_with(loopback(address), &ANONYMOUS, deadline, &mut active)
+            .expect("anonymous session");
+        assert!(smb.is_anonymous());
+        assert!(smb.signing.is_none());
+        assert_eq!(smb.max_read(), MAX_READ);
+        smb.tree_connect("127.0.0.1", "Public").expect("tree connect");
+        assert_eq!(smb.open("", true).expect("async CREATE"), [0x11; 16]);
+        drop(smb);
+        peer.join().expect("peer assertions");
+    }
+    #[test]
+    fn mandatory_encryption_is_reported_distinctly() {
+        let (address, peer) = smb_peer(unsigned_session_peer(SESSION_ENCRYPT_DATA));
+        let mut active = || true;
+        let deadline = Instant::now() + std::time::Duration::from_secs(5);
+        let result = Smb::try_connect_with(loopback(address), &ANONYMOUS, deadline, &mut active);
+        assert_eq!(result.err(), Some(ConnectError::EncryptionRequired));
+        peer.join().expect("peer assertions");
+        // A named account without a password is not an anonymous request.
+        let named = SmbCredentials {
+            username: "",
+            domain: "",
+            secret: SmbSecret::NtHash([0; 16]),
+        };
+        let mut active = || true;
+        let endpoint = loopback("127.0.0.1:9".parse().unwrap());
+        assert_eq!(
+            Smb::try_connect_with(endpoint, &named, deadline, &mut active).err(),
+            Some(ConnectError::Wire(Error::InvalidResponse))
+        );
+    }
+    #[test]
+    fn oplock_break_notifications_are_recognised() {
+        let mut packet = vec![0u8; 88];
+        packet[12] = 18;
+        packet[24..32].fill(0xff);
+        assert!(unsolicited_break(&packet));
+        packet[24] = 0;
+        assert!(!unsolicited_break(&packet));
+        assert!(!unsolicited_break(&packet[..40]));
     }
     #[test]
     fn malformed_directory_offsets_and_unicode_fail() {

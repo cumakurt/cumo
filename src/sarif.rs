@@ -141,8 +141,21 @@ pub fn build(tasks: &[&Task]) -> Result<Value, String> {
                     "cumoFindingId/v1": finding.id,
                 },
             });
+            let status = finding.status.trim();
+            if !status.is_empty() && !status.eq_ignore_ascii_case("open") {
+                result["suppressions"] = json!([{
+                    "kind": "external",
+                    "status": "accepted",
+                    "justification": status,
+                }]);
+            }
             if !host.is_empty() {
                 result["locations"] = json!([{
+                    "physicalLocation": {
+                        "artifactLocation": {
+                            "uri": format!("tcp://{}:{}", uri_host(&host), finding.port),
+                        }
+                    },
                     "logicalLocations": [{
                         "fullyQualifiedName": host,
                         "kind": "host",
@@ -232,9 +245,31 @@ fn level(severity: &str) -> &'static str {
     match severity.trim().to_ascii_lowercase().as_str() {
         "critical" | "high" => "error",
         "medium" => "warning",
-        "low" | "info" => "note",
-        _ => "none",
+        _ => "note",
     }
+}
+
+/// Render a host as an RFC 3986 authority host: IPv6 literals are bracketed and
+/// other names are percent-encoded so they cannot alter the URI structure.
+pub(crate) fn uri_host(host: &str) -> String {
+    let bare = host.trim_start_matches('[').trim_end_matches(']');
+    if bare.parse::<std::net::Ipv6Addr>().is_ok() {
+        return format!("[{bare}]");
+    }
+    percent_encode_segment(host)
+}
+
+/// Percent-encode text as one RFC 3986 path segment, keeping only unreserved bytes.
+pub(crate) fn percent_encode_segment(text: &str) -> String {
+    let mut encoded = String::with_capacity(text.len());
+    for byte in text.bytes() {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_' | b'~') {
+            encoded.push(byte as char);
+        } else {
+            encoded.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    encoded
 }
 
 /// Stable rule identifier derived from recorded data only.
@@ -608,7 +643,7 @@ mod tests {
             .collect::<Vec<_>>();
         assert_eq!(
             levels,
-            vec!["error", "error", "warning", "note", "note", "none"]
+            vec!["error", "error", "warning", "note", "note", "note"]
         );
     }
 
@@ -671,6 +706,41 @@ mod tests {
             .unwrap();
         assert!(!text.chars().any(char::is_control));
         assert!(text.len() <= MAX_FIELD_BYTES + 64, "{}", text.len());
+    }
+
+    #[test]
+    fn sarif_suppresses_non_open_findings_and_records_endpoint_uri() {
+        let open = finding("a", "r", "high");
+        let mut fixed = finding("b", "r", "high");
+        fixed.status = "Fixed".into();
+        let mut ipv6 = finding("c", "r", "low");
+        ipv6.host = "2001:db8::1".into();
+        let document = build(&[&task("task", vec![open, fixed, ipv6])]).unwrap();
+        let results = document["runs"][0]["results"].as_array().unwrap();
+        assert!(results[0].get("suppressions").is_none());
+        assert_eq!(results[1]["suppressions"][0]["kind"], "external");
+        assert_eq!(results[1]["suppressions"][0]["status"], "accepted");
+        assert_eq!(results[1]["suppressions"][0]["justification"], "Fixed");
+        let uri = |index: usize| {
+            results[index]["locations"][0]["physicalLocation"]["artifactLocation"]["uri"].clone()
+        };
+        assert_eq!(uri(0), "tcp://192.0.2.1:443");
+        assert_eq!(uri(2), "tcp://[2001:db8::1]:443");
+        assert_eq!(
+            results[0]["locations"][0]["logicalLocations"][0]["kind"],
+            "host"
+        );
+    }
+
+    #[test]
+    fn sarif_uri_helpers_encode_structural_characters() {
+        assert_eq!(uri_host("[::1]"), "[::1]");
+        assert_eq!(uri_host("host.example"), "host.example");
+        assert_eq!(uri_host("a/b@c"), "a%2Fb%40c");
+        assert_eq!(
+            percent_encode_segment("Share Name/#?ü"),
+            "Share%20Name%2F%23%3F%C3%BC"
+        );
     }
 
     #[test]

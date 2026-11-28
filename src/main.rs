@@ -774,8 +774,12 @@ fn run() -> Result<(), String> {
                 let Ok(mut stream) = stream else {
                     return;
                 };
-                if let Err(error) = serve(&mut stream, &engine, &host, &token) {
-                    eprintln!("HTTP connection: {error}");
+                match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    serve(&mut stream, &engine, &host, &token)
+                })) {
+                    Ok(Ok(())) => {}
+                    Ok(Err(error)) => eprintln!("HTTP connection: {error}"),
+                    Err(payload) => eprintln!("HTTP connection panicked: {}", panic_message(&*payload)),
                 }
             }
         });
@@ -791,6 +795,37 @@ fn run() -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+fn panic_message(payload: &(dyn std::any::Any + Send)) -> &str {
+    payload
+        .downcast_ref::<&str>()
+        .copied()
+        .or_else(|| payload.downcast_ref::<String>().map(String::as_str))
+        .unwrap_or("non-string panic payload")
+}
+
+/// Only the backup upload may exceed MAX_BODY; non-POST requests carry no body.
+fn request_body_limit(method: &str, path_base: &str) -> usize {
+    match (method, path_base) {
+        ("POST", "/api/operations/backups/upload") => 96 * 1024 * 1024,
+        ("POST", _) => MAX_BODY,
+        _ => 0,
+    }
+}
+
+/// DNS-rebinding guard: Host must name the bound loopback socket, optionally as
+/// `localhost` for the canonical loopback addresses, and any Origin must match it.
+fn local_origin_allowed(bound: &str, host: Option<&str>, origin: Option<&str>) -> bool {
+    let Some(host) = host else {
+        return false;
+    };
+    let localhost_alias = ["127.0.0.1:", "[::1]:"]
+        .iter()
+        .find_map(|prefix| bound.strip_prefix(prefix))
+        .is_some_and(|port| host.strip_prefix("localhost:") == Some(port));
+    (host == bound || localhost_alias)
+        && origin.is_none_or(|origin| origin.strip_prefix("http://") == Some(host))
 }
 
 fn attachment_header(mime: &str, filename: &str, length: usize) -> String {
@@ -936,8 +971,7 @@ fn serve(
         }
         difference == 0
     };
-    if field("host") != Some(host)
-        || field("origin").is_some_and(|o| o != format!("http://{host}"))
+    if !local_origin_allowed(host, field("host"), field("origin"))
         || field("sec-fetch-site") == Some("cross-site")
     {
         return respond(
@@ -952,13 +986,13 @@ fn serve(
     {
         return respond(stream, 400, "text/plain", b"Unsupported request framing");
     }
-    let body_limit = if path == "/api/operations/backups/upload" {
-        96 * 1024 * 1024
-    } else {
-        MAX_BODY
-    };
+    let path_for_auth = path.split_once('?').map(|(base, _)| base).unwrap_or(path);
+    let body_limit = request_body_limit(method, path_for_auth);
     let length = match field("content-length").unwrap_or("0").parse::<usize>() {
         Ok(n) if n <= body_limit => n,
+        Ok(_) if body_limit == 0 => {
+            return respond(stream, 413, "text/plain", b"Request body is only accepted for POST");
+        }
         _ => {
             let message = format!(
                 "Invalid content length or body exceeds {} MiB",
@@ -980,7 +1014,6 @@ fn serve(
             b"JSON and a valid session token are required",
         );
     }
-    let path_for_auth = path.split_once('?').map(|(base, _)| base).unwrap_or(path);
     // Downloaded SMB evidence can contain credentials; anchors cannot carry a
     // header, so the client fetches it with the session token.
     if method == "GET"
@@ -1007,6 +1040,7 @@ fn serve(
             b"A valid session token is required for dictionary contents",
         );
     }
+    request.reserve_exact((header_end + length).saturating_sub(request.len()));
     while request.len() < header_end + length {
         if Instant::now() >= deadline {
             return respond(stream, 408, "text/plain", b"Request timed out");
@@ -1211,6 +1245,55 @@ fn parse_loopback_address(value: &str) -> Result<std::net::IpAddr, String> {
 
 #[cfg(test)]
 mod curl_config_tests;
+
+#[cfg(test)]
+mod request_gate_tests {
+    use super::{MAX_BODY, local_origin_allowed, panic_message, request_body_limit};
+
+    #[test]
+    fn large_body_limit_is_reserved_for_backup_upload_posts() {
+        let upload = "/api/operations/backups/upload";
+        assert_eq!(request_body_limit("POST", upload), 96 * 1024 * 1024);
+        assert_eq!(request_body_limit("POST", "/api/workspaces"), MAX_BODY);
+        assert_eq!(request_body_limit("GET", upload), 0);
+        assert_eq!(request_body_limit("PUT", upload), 0);
+        assert_eq!(request_body_limit("GET", "/api/state"), 0);
+    }
+
+    #[test]
+    fn host_must_name_the_bound_loopback_socket() {
+        let v4 = "127.0.0.1:8080";
+        assert!(local_origin_allowed(v4, Some(v4), None));
+        assert!(local_origin_allowed(v4, Some(v4), Some("http://127.0.0.1:8080")));
+        assert!(local_origin_allowed(v4, Some("localhost:8080"), None));
+        assert!(local_origin_allowed(v4, Some("localhost:8080"), Some("http://localhost:8080")));
+        assert!(!local_origin_allowed(v4, None, None));
+        assert!(!local_origin_allowed(v4, Some("localhost:8081"), None));
+        assert!(!local_origin_allowed(v4, Some("attacker.example:8080"), None));
+        assert!(!local_origin_allowed(v4, Some("localhost.attacker.example:8080"), None));
+        assert!(!local_origin_allowed(v4, Some("[::1]:8080"), None));
+        assert!(!local_origin_allowed(v4, Some("localhost:8080"), Some("http://127.0.0.1:8080")));
+        assert!(!local_origin_allowed(v4, Some(v4), Some("http://attacker.example")));
+        assert!(!local_origin_allowed(v4, Some(v4), Some("https://127.0.0.1:8080")));
+
+        let v6 = "[::1]:8080";
+        assert!(local_origin_allowed(v6, Some(v6), Some("http://[::1]:8080")));
+        assert!(local_origin_allowed(v6, Some("localhost:8080"), Some("http://localhost:8080")));
+        assert!(!local_origin_allowed(v6, Some("127.0.0.1:8080"), None));
+
+        let other = "127.0.0.2:8080";
+        assert!(local_origin_allowed(other, Some(other), None));
+        assert!(!local_origin_allowed(other, Some("localhost:8080"), None));
+    }
+
+    #[test]
+    fn panic_payloads_are_rendered_for_logging() {
+        let literal = std::panic::catch_unwind(|| panic!("boom")).unwrap_err();
+        assert_eq!(panic_message(&*literal), "boom");
+        let formatted = std::panic::catch_unwind(|| panic!("code {}", 7)).unwrap_err();
+        assert_eq!(panic_message(&*formatted), "code 7");
+    }
+}
 
 #[cfg(test)]
 mod attachment_header_tests {

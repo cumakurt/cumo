@@ -1102,7 +1102,7 @@ function smbScanAction(element) {
     ]);
     const accessFields = ['Host', 'Share', 'Severity', 'Finding', 'Evidence'];
     const accessRows = (scan.hosts || []).flatMap(host => (host.shares || []).flatMap(share => (share.access_findings || []).map(finding => [host.host, share.name, finding.severity, finding.title, finding.evidence])));
-    download('cumo-smb-scan-' + scan.id + '.csv', 'text/csv;charset=utf-8', [fields, ...rows, [], accessFields, ...accessRows].map(row => row.map(csvCell).join(',')).join('\r\n'));
+    download('cumo-smb-scan-' + scan.id + '.csv', 'text/csv;charset=utf-8', '\uFEFF' + [fields, ...rows, [], accessFields, ...accessRows].map(row => row.map(csvCell).join(',')).join('\r\n'));
     return true;
   }
   return false;

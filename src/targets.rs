@@ -298,7 +298,17 @@ impl Scope {
                 Ok(IpAddr::V4(ip)) => self
                     .v4
                     .push((u128::from(u32::from(ip)), u128::from(u32::from(ip)))),
-                Ok(IpAddr::V6(ip)) => self.v6.push((u128::from(ip), u128::from(ip))),
+                Ok(IpAddr::V6(ip)) => {
+                    // IPv4-mapped addresses reach the same IPv4 host on Linux.
+                    // Canonicalize into the V4 interval list so exclusions such as
+                    // `192.0.2.0/24` also remove `::ffff:192.0.2.1`.
+                    if let Some(mapped) = ip.to_ipv4_mapped() {
+                        let n = u128::from(u32::from(mapped));
+                        self.v4.push((n, n));
+                    } else {
+                        self.v6.push((u128::from(ip), u128::from(ip)));
+                    }
+                }
                 Err(_) => {
                     self.names.insert(target.key());
                 }
@@ -364,11 +374,25 @@ impl Scope {
         if self.names.contains(&target.host) {
             return true;
         }
-        let (number, intervals) = match target.host.parse::<IpAddr>() {
-            Ok(IpAddr::V4(ip)) => (u128::from(u32::from(ip)), &self.v4),
-            Ok(IpAddr::V6(ip)) => (u128::from(ip), &self.v6),
-            Err(_) => return false,
-        };
+        match target.host.parse::<IpAddr>() {
+            Ok(IpAddr::V4(ip)) => {
+                let number = u128::from(u32::from(ip));
+                Self::in_intervals(number, &self.v4)
+            }
+            Ok(IpAddr::V6(ip)) => {
+                if let Some(mapped) = ip.to_ipv4_mapped() {
+                    let number = u128::from(u32::from(mapped));
+                    if Self::in_intervals(number, &self.v4) {
+                        return true;
+                    }
+                }
+                Self::in_intervals(u128::from(ip), &self.v6)
+            }
+            Err(_) => false,
+        }
+    }
+
+    fn in_intervals(number: u128, intervals: &[(u128, u128)]) -> bool {
         let end = intervals.partition_point(|(first, _)| *first <= number);
         end > 0 && number <= intervals[end - 1].1
     }
@@ -571,5 +595,13 @@ mod scope_tests {
             "Exclusions remove every target"
         );
         assert!(expand_with_exclusions("::/0","::/1 8000::/2 c000::/3 e000::/4 f000::/5 f800::/6 fc00::/7 fe00::/8 ff00::/9 ff80::/10 ffc0::/11 ffe0::/12 fff0::/13 fff8::/14 fffc::/15 fffe::/16").unwrap_err().contains("65536"));
+        // IPv4-mapped literals must not bypass an IPv4 exclusion.
+        assert_eq!(
+            expand_with_exclusions("::ffff:192.0.2.1", "192.0.2.0/24").unwrap_err(),
+            "Exclusions remove every target"
+        );
+        assert!(NetworkScope::from_exclusions("192.0.2.0/24")
+            .unwrap()
+            .contains("::ffff:192.0.2.1"));
     }
 }

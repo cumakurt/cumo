@@ -13,12 +13,30 @@ pub struct Document {
     pub insecure_stylesheets: usize,
     pub meta_csp_frame_ancestors: usize,
     pub websocket_hints: usize,
+    /// The first `<base href>`, which anchors every relative reference in the document.
+    pub base: Option<String>,
 }
 pub struct Form {
     pub action: String,
     pub method: String,
     pub fields: Vec<String>,
     pub password: bool,
+}
+/// Byte offset just past the `</tag>` that closes a skipped container opened before `at`.
+fn closing_tag(body: &str, lower: &str, mut at: usize, tag: &str) -> Option<usize> {
+    let marker = format!("</{tag}");
+    loop {
+        at += lower[at..].find(&marker)?;
+        let after = at + marker.len();
+        if lower
+            .as_bytes()
+            .get(after)
+            .is_some_and(|b| b.is_ascii_whitespace() || *b == b'>')
+        {
+            return Some(after + crate::native_html::end_tag(&body[after..])? + 1);
+        }
+        at = after;
+    }
 }
 fn absolute_http_reference(source: &str) -> bool {
     source
@@ -29,16 +47,26 @@ fn absolute_http_reference(source: &str) -> bool {
             .is_some_and(|prefix| prefix.eq_ignore_ascii_case("http://"))
         || source.starts_with("//")
 }
-/// Conservative bounded HTML extraction. Ambiguous containers suppress traversal.
+/// Default-mode parse ceilings. Reaching one stops extraction but keeps what was found.
+const MAX_HTML_BYTES: usize = 1024 * 1024;
+const MAX_TAGS: usize = 20000;
+/// Conservative bounded HTML extraction. Foreign or inert containers are skipped.
 #[cfg(test)]
 pub fn parse(body: &[u8]) -> Option<Document> {
     parse_for_coverage(body, false)
 }
 pub fn parse_for_coverage(body: &[u8], full_site: bool) -> Option<Document> {
-    if !full_site && body.len() > 32768 {
-        return None;
-    }
-    let body = std::str::from_utf8(body).ok()?;
+    let mut truncated = !full_site && body.len() > MAX_HTML_BYTES;
+    let body = if truncated {
+        let prefix = &body[..MAX_HTML_BYTES];
+        &prefix[..prefix
+            .iter()
+            .rposition(|b| *b == b'>')
+            .map_or(0, |end| end + 1)]
+    } else {
+        body
+    };
+    let body = String::from_utf8_lossy(body);
     let lower = body.to_ascii_lowercase();
     let mut at = 0;
     let mut count = 0;
@@ -47,14 +75,27 @@ pub fn parse_for_coverage(body: &[u8], full_site: bool) -> Option<Document> {
     while let Some(offset) = lower[at..].find('<') {
         at += offset;
         count += 1;
-        if !full_site && count > 2048 {
-            return None;
+        if !full_site && count > MAX_TAGS {
+            truncated = true;
+            break;
         }
         if lower[at..].starts_with("<!--") {
-            at += lower[at + 4..].find("-->")? + 7;
+            let Some(close) = lower[at + 4..].find("-->") else {
+                if truncated {
+                    break;
+                }
+                return None;
+            };
+            at += close + 7;
             continue;
         }
-        let end = at + 1 + crate::native_html::end_tag(&body[at + 1..])?;
+        let Some(end) = crate::native_html::end_tag(&body[at + 1..]) else {
+            if truncated {
+                break;
+            }
+            return None;
+        };
+        let end = at + 1 + end;
         if !full_site && end - at > 8192 {
             return None;
         }
@@ -93,13 +134,28 @@ pub fn parse_for_coverage(body: &[u8], full_site: bool) -> Option<Document> {
         {
             document.meta_csp_frame_ancestors += 1;
         }
-        if !full_site
-            && matches!(
-                tag.as_str(),
-                "base" | "template" | "svg" | "math" | "plaintext" | "xmp" | "iframe"
-            )
+        if tag == "base"
+            && document.base.is_none()
+            && let Some(href) = attributes.get("href")
         {
-            return None;
+            document.base = Some(href.clone());
+        }
+        if !full_site && tag == "plaintext" {
+            truncated = true;
+            break;
+        }
+        if !full_site
+            && matches!(tag.as_str(), "template" | "svg" | "math" | "xmp" | "iframe")
+            && !raw.ends_with('/')
+        {
+            match closing_tag(&body, &lower, at, &tag) {
+                Some(end) => at = end,
+                None => {
+                    truncated = true;
+                    break;
+                }
+            }
+            continue;
         }
         if matches!(tag.as_str(), "a" | "link")
             && let Some(href) = attributes.get("href")
@@ -109,12 +165,10 @@ pub fn parse_for_coverage(body: &[u8], full_site: bool) -> Option<Document> {
                     token.eq_ignore_ascii_case("next") || token.eq_ignore_ascii_case("prev")
                 })
             });
-            if !full_site && document.links.len() + document.pagination.len() >= 128 {
-                return None;
-            }
-            if pagination {
+            let has_room = full_site || document.links.len() + document.pagination.len() < 128;
+            if has_room && pagination {
                 document.pagination.push(href.clone());
-            } else if tag == "a" {
+            } else if has_room && tag == "a" {
                 document.links.push(href.clone());
             }
         }
@@ -204,30 +258,20 @@ pub fn parse_for_coverage(body: &[u8], full_site: bool) -> Option<Document> {
             tag.as_str(),
             "script" | "style" | "textarea" | "title" | "noscript" | "noembed" | "noframes"
         ) {
-            let marker = format!("</{tag}");
-            let start = at;
-            loop {
-                at += lower[at..].find(&marker)?;
-                let after = at + marker.len();
-                if lower
-                    .as_bytes()
-                    .get(after)
-                    .is_some_and(|b| b.is_ascii_whitespace() || *b == b'>')
-                {
-                    let end = after + crate::native_html::end_tag(&body[after..])? + 1;
-                    if tag == "script" {
-                        document.scripts += 1;
-                        document.websocket_hints +=
-                            usize::from(body[start..at].contains("WebSocket("));
-                    }
-                    at = end;
+            let Some(end) = closing_tag(&body, &lower, at, &tag) else {
+                if truncated {
                     break;
                 }
-                at = after;
+                return None;
+            };
+            if tag == "script" {
+                document.scripts += 1;
+                document.websocket_hints += usize::from(body[at..end].contains("WebSocket("));
             }
+            at = end;
         }
     }
-    if current.is_some() {
+    if current.is_some() && !truncated {
         return None;
     }
     let mut seen = BTreeSet::new();
@@ -267,7 +311,9 @@ mod coverage_tests {
         let html = format!(
             "<!doctype html><html><body><svg><path d='{vector}'/></svg>{links}</body></html>"
         );
-        assert!(super::parse_for_coverage(html.as_bytes(), false).is_none());
+        let bounded = super::parse_for_coverage(html.as_bytes(), false)
+            .expect("Default mode skips inline vector graphics instead of dropping the page");
+        assert_eq!(bounded.links.len(), 128);
         let document = super::parse_for_coverage(html.as_bytes(), true)
             .expect("Inline vector graphics must not hide the site's links");
         assert_eq!(document.links.len(), 200);
@@ -276,6 +322,42 @@ mod coverage_tests {
                 .links
                 .iter()
                 .any(|path| path == "/catalog/item-199")
+        );
+    }
+    #[test]
+    fn default_html_skips_foreign_containers_and_keeps_large_or_non_utf8_pages() {
+        let html = b"<base href='/docs/'><svg><a href='/in-svg'>v</a></svg><iframe src='/frame'><a href='/fallback'>f</a></iframe><math><a href='/in-math'>m</a></math><svg/><a href='guide'>g</a><form action='/find'><input name='term'></form>\xff";
+        let document = super::parse_for_coverage(html, false).unwrap();
+        assert_eq!(document.base.as_deref(), Some("/docs/"));
+        assert_eq!(document.links, ["guide"]);
+        assert_eq!(document.forms[0].fields, ["term"]);
+        let filler = format!("<p>{}</p>", "row é ".repeat(200_000));
+        let large = format!(
+            "<a href='/first'>1</a><form action='/f'><input name='a'></form>{filler}<a href='/beyond'>2</a>"
+        );
+        assert!(large.len() > super::MAX_HTML_BYTES);
+        let document = super::parse_for_coverage(large.as_bytes(), false).unwrap();
+        assert_eq!(document.links, ["/first"]);
+        assert_eq!(document.forms.len(), 1);
+        let many = format!(
+            "<a href='/first'>1</a>{}<a href='/beyond'>2</a>",
+            "<i></i>".repeat(super::MAX_TAGS)
+        );
+        assert_eq!(
+            super::parse_for_coverage(many.as_bytes(), false)
+                .unwrap()
+                .links,
+            ["/first"]
+        );
+        let unclosed = format!("<a href='/kept'>k</a><form action='/f'>{filler}");
+        let document = super::parse_for_coverage(unclosed.as_bytes(), false).unwrap();
+        assert_eq!(document.links, ["/kept"]);
+        assert!(document.forms.is_empty());
+        assert_eq!(
+            super::parse_for_coverage(b"<a href='/a'>a</a><svg><a href='/b'>", false)
+                .unwrap()
+                .links,
+            ["/a"]
         );
     }
 }

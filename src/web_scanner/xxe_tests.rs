@@ -460,7 +460,7 @@ fn forged_confirmed_rows_and_tampered_evidence_are_rejected_on_import() {
 }
 
 #[test]
-fn confirmed_row_becomes_a_low_severity_cwe611_web_finding() {
+fn confirmed_row_becomes_a_high_severity_cwe611_web_finding() {
     let server = Server::new(Mode::Expanded);
     let port = server.address.port();
     let report = run(server.endpoint(), "/", true, "", &config(8), &mut || true);
@@ -474,7 +474,7 @@ fn confirmed_row_becomes_a_low_severity_cwe611_web_finding() {
     let first = findings("127.0.0.1", &service);
     assert_eq!(first.len(), 1);
     assert_eq!(first[0].finding_type, "web_xxe_expansion");
-    assert_eq!(first[0].severity, "low");
+    assert_eq!(first[0].severity, "high");
     assert_eq!(
         first[0].references,
         ["https://cwe.mitre.org/data/definitions/611.html"]

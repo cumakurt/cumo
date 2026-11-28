@@ -1,0 +1,285 @@
+{
+  "tasks": [
+    {
+      "id": "demo-network",
+      "name": "Demo · documentation network",
+      "targets": "192.0.2.10,192.0.2.20,192.0.2.30",
+      "exclusions": "192.0.2.254",
+      "ports": "22,80,443,445,3389",
+      "status": "completed",
+      "created_at": 1792051200,
+      "scheduled_at": 0,
+      "finished_at": 1792051800,
+      "checked": 15,
+      "total": 15,
+      "assessments": true,
+      "discovery_mode": "socket",
+      "error": null,
+      "phase": "completed",
+      "assets": [
+        {
+          "host": "192.0.2.10",
+          "tags": "demo, web, documentation",
+          "notes": "Synthetic fixture for README screenshots. No live scan was performed.",
+          "services": [
+            {
+              "port": 22,
+              "protocol": "TCP",
+              "name": "SSH",
+              "basis": "Synthetic fixture, not observed",
+              "evidence": "SAMPLE: SSH-2.0-OpenSSH_8.9p1 Ubuntu-3ubuntu0.10",
+              "fingerprint": {
+                "service_name": "SSH",
+                "product": "OpenSSH",
+                "version": "8.9p1+ubuntu",
+                "operating_system": "Linux"
+              }
+            },
+            {
+              "port": 80,
+              "protocol": "TCP",
+              "name": "HTTP",
+              "basis": "Synthetic fixture, not observed",
+              "evidence": "SAMPLE: HTTP/1.1 200 OK\r\nServer: nginx/1.24.0",
+              "fingerprint": {
+                "service_name": "HTTP",
+                "product": "nginx",
+                "version": "1.24.0",
+                "technologies": [{ "name": "nginx" }]
+              },
+              "web_pages": [
+                {
+                  "scheme": "http",
+                  "url": "http://192.0.2.10/",
+                  "status_code": 200,
+                  "title": "Demo · intranet portal",
+                  "content_type": "text/html"
+                }
+              ]
+            },
+            {
+              "port": 443,
+              "protocol": "TCP",
+              "name": "HTTPS",
+              "basis": "Synthetic fixture, not observed",
+              "evidence": "SAMPLE: TLS handshake completed",
+              "fingerprint": {
+                "service_name": "HTTPS",
+                "product": "nginx",
+                "version": "1.24.0",
+                "technologies": [{ "name": "nginx" }, { "name": "OpenSSL" }]
+              }
+            }
+          ]
+        },
+        {
+          "host": "192.0.2.20",
+          "tags": "demo, windows, file-share",
+          "notes": "Synthetic Windows file server fixture.",
+          "services": [
+            {
+              "port": 445,
+              "protocol": "TCP",
+              "name": "SMB",
+              "basis": "Synthetic fixture, not observed",
+              "evidence": "SAMPLE: SMB 3.1.1 negotiate",
+              "fingerprint": {
+                "service_name": "SMB",
+                "product": "Windows Server",
+                "version": "2019",
+                "operating_system": "Windows"
+              }
+            },
+            {
+              "port": 3389,
+              "protocol": "TCP",
+              "name": "RDP",
+              "basis": "Synthetic fixture, not observed",
+              "evidence": "SAMPLE: RDP security negotiation"
+            }
+          ]
+        },
+        {
+          "host": "192.0.2.30",
+          "tags": "demo, legacy",
+          "notes": "Synthetic exposure example for Telnet.",
+          "services": [
+            {
+              "port": 23,
+              "protocol": "TCP",
+              "name": "Telnet",
+              "basis": "Synthetic fixture, not observed",
+              "evidence": "SAMPLE: TCP connection established"
+            }
+          ]
+        }
+      ],
+      "findings": [
+        {
+          "id": "demo-telnet",
+          "host": "192.0.2.30",
+          "port": 23,
+          "title": "Demo · Telnet service exposed",
+          "severity": "medium",
+          "evidence": "Synthetic exposure observation for documentation screenshots. Not a real scan result.",
+          "recommendation": "Replace Telnet with SSH and restrict management access.",
+          "rule_id": "exposure-telnet",
+          "status": "open",
+          "finding_type": "exposure"
+        },
+        {
+          "id": "demo-rdp",
+          "host": "192.0.2.20",
+          "port": 3389,
+          "title": "Demo · Remote Desktop reachable",
+          "severity": "high",
+          "evidence": "Synthetic observation that RDP answered on the documented fixture host.",
+          "recommendation": "Require MFA, restrict source networks, and prefer a jump host.",
+          "rule_id": "exposure-rdp",
+          "status": "open",
+          "finding_type": "exposure"
+        },
+        {
+          "id": "demo-openssh-candidate",
+          "host": "192.0.2.10",
+          "port": 22,
+          "title": "Demo · OpenSSH version candidate",
+          "severity": "medium",
+          "evidence": "Synthetic version candidate. Distro packaging can change applicability; treat as a triage signal.",
+          "recommendation": "Confirm the exact package revision before planning remediation.",
+          "rule_id": "intel-openssh-demo",
+          "status": "open",
+          "finding_type": "version_match_candidate",
+          "confidence": "version_match_distro_ambiguous",
+          "vulnerability_id": "CVE-2024-6387",
+          "cvss_score": 8.1
+        }
+      ]
+    },
+    {
+      "id": "demo-web",
+      "name": "Demo · web assessment",
+      "targets": "http://192.0.2.10/",
+      "exclusions": "",
+      "ports": "80",
+      "status": "completed",
+      "created_at": 1792052000,
+      "scheduled_at": 0,
+      "finished_at": 1792052300,
+      "checked": 42,
+      "total": 42,
+      "assessments": true,
+      "web_scan": true,
+      "error": null,
+      "phase": "completed",
+      "web_finding_contexts": [
+        {
+          "finding_id": "demo-sql-diff",
+          "host": "192.0.2.10",
+          "port": 80,
+          "source": "cumo",
+          "category": "web_check"
+        },
+        {
+          "finding_id": "demo-header-policy",
+          "host": "192.0.2.10",
+          "port": 80,
+          "source": "cumo",
+          "category": "policy"
+        }
+      ],
+      "assets": [
+        {
+          "host": "192.0.2.10",
+          "tags": "demo, web-scan",
+          "notes": "Synthetic web assessment fixture.",
+          "services": [
+            {
+              "port": 80,
+              "protocol": "TCP",
+              "name": "HTTP",
+              "basis": "Synthetic fixture, not observed",
+              "evidence": "SAMPLE: native web scan completed",
+              "web_pages": [
+                {
+                  "scheme": "http",
+                  "url": "http://192.0.2.10/search",
+                  "status_code": 200,
+                  "title": "Demo · search",
+                  "content_type": "text/html"
+                }
+              ]
+            }
+          ]
+        }
+      ],
+      "findings": [
+        {
+          "id": "demo-sql-diff",
+          "host": "192.0.2.10",
+          "port": 80,
+          "title": "Demo · SQL boolean differential behavior",
+          "severity": "high",
+          "evidence": "Synthetic differential ledger for documentation. Confirmation is not exploitation.",
+          "recommendation": "Parameterize queries and review the affected search endpoint.",
+          "rule_id": "web-sql-differential",
+          "status": "open",
+          "finding_type": "web_sql_differential",
+          "confidence": "verified_sql_boolean_differential",
+          "http_exchange": {
+            "method": "GET",
+            "path": "/search?q=<redacted>",
+            "request_headers": [["User-Agent", "Cumo/demo"]],
+            "request_body_prefix": null,
+            "status": 200,
+            "response_headers": [["content-type", "text/html; charset=utf-8"]],
+            "response_body_prefix": "<html><!-- synthetic response --></html>",
+            "response_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "response_length": 42,
+            "truncated": false
+          }
+        },
+        {
+          "id": "demo-header-policy",
+          "host": "192.0.2.10",
+          "port": 80,
+          "title": "Demo · missing Content-Security-Policy",
+          "severity": "low",
+          "evidence": "Synthetic header-policy observation for README screenshots.",
+          "recommendation": "Add a restrictive Content-Security-Policy for the application origin.",
+          "rule_id": "web-header-csp",
+          "status": "open",
+          "finding_type": "web_header_policy"
+        }
+      ]
+    }
+  ],
+  "events": [
+    {
+      "timestamp": 1792051800,
+      "message": "Demo · documentation network completed (synthetic fixture)"
+    },
+    {
+      "timestamp": 1792052300,
+      "message": "Demo · web assessment completed (synthetic fixture)"
+    }
+  ],
+  "settings": {
+    "theme": "light",
+    "language": "en",
+    "timeout_ms": 600,
+    "workers": 16,
+    "scan_rate": 100,
+    "socket_concurrency": 16
+  },
+  "workspace": {
+    "id": "demo-readme",
+    "name": "README demo workspace"
+  },
+  "workspaces": [
+    {
+      "id": "demo-readme",
+      "name": "README demo workspace"
+    }
+  ]
+}

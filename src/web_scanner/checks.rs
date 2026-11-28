@@ -18,6 +18,24 @@ pub struct Insertion {
     pub placement: Placement,
 }
 
+/// Names a GET probe can carry in its query string: observed query parameters, plus the
+/// fields of a GET form, which browsers submit as query parameters. Password forms stay
+/// excluded so login fields are never replayed with probe values.
+pub fn get_query_names(surface: &super::Surface) -> impl Iterator<Item = &str> {
+    let get_form = surface.source == "form" && !surface.password;
+    surface
+        .insertions
+        .iter()
+        .filter(move |row| {
+            surface.method == "GET"
+                && match row.placement {
+                    Placement::Query => surface.source != "form" || get_form,
+                    Placement::Form => get_form,
+                }
+        })
+        .map(|row| row.name.as_str())
+}
+
 /// Build the bounded input-name list and its typed placements from one observed surface.
 /// Both lists share the same 64-entry ceiling so a typed row can never name an input that
 /// the retained, deduplicated surface does not contain.
@@ -110,6 +128,27 @@ mod tests {
             .map(|index| (format!("p{index}"), Placement::Query))
             .collect::<Vec<_>>();
         assert_eq!(typed(many).len(), 64);
+    }
+
+    #[test]
+    fn get_forms_expose_their_fields_as_query_names_but_post_and_password_forms_do_not() {
+        let surface = |source: &str, method: &str, password| super::super::Surface {
+            path: "/find".into(),
+            source: source.into(),
+            method: method.into(),
+            inputs: vec!["q".into(), "term".into()],
+            insertions: typed([("q", Placement::Query), ("term", Placement::Form)]),
+            password,
+        };
+        let names = |surface: super::super::Surface| {
+            get_query_names(&surface)
+                .map(str::to_owned)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(names(surface("form", "GET", false)), ["q", "term"]);
+        assert_eq!(names(surface("link", "GET", false)), ["q"]);
+        assert!(names(surface("form", "POST", false)).is_empty());
+        assert!(names(surface("form", "GET", true)).is_empty());
     }
 
     #[test]

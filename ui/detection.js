@@ -149,7 +149,8 @@ async function detectionRun(work){if(detectionRunning)return;detectionRunning=tr
 document.addEventListener('click',async event=>{
  const el=event.target.closest('[data-detection-action]');if(!el?.dataset?.detectionAction)return;event.preventDefault();if(el.disabled)return;el.disabled=true;
  if(el.dataset.detectionAction==='session-scan'){try{prepareNativeSessionDiscovery(el.dataset.session);}catch(error){toast(error.message);}finally{el.disabled=false;}return;}
- if(el.dataset.detectionAction==='session-revoke'){await revokeWebSession(el);return;}
+ if(el.dataset.detectionAction==='session-revoke'){el.disabled=false;confirmRevokeWebSession(el.dataset.session);return;}
+ if(el.dataset.detectionAction==='session-revoke-confirm'){dialog.close();await revokeWebSession(el);return;}
  if(el.dataset.detectionAction==='applicability'){
   const context=detectionContext(),generation=detectionRequestGeneration;
   try{
@@ -240,6 +241,10 @@ function useWebSession(id){
  const next=roles.filter(role=>role.name!==session.role);next.push({name:session.role,session_id:session.id});
  if(next.length>3)throw new Error(dt('Remove a role before adding another session.','Başka bir oturum eklemeden önce bir rolü kaldırın.'));
  input.value=JSON.stringify(next,null,2);return {selected_role:session.role,session_id:session.id,task_created:false,network_requests:0};
+}
+function confirmRevokeWebSession(id){
+ const session=(detectionData?.web_sessions||[]).find(session=>session.id===id);if(!session)return;
+ showDialog(dialogHeader(dt('Revoke web session','Web oturumunu iptal et'),esc(session.role)+' · '+esc(session.origin))+`<div class="dialog-body"><div class="notice">${icon('close')}<span>${dt('Scans using this session lose authentication at their next cancellation check. A revoked session cannot be restored.','Bu oturumu kullanan taramalar sonraki iptal kontrolünde kimlik doğrulamasını kaybeder. İptal edilen oturum geri yüklenemez.')}</span></div></div><div class="dialog-footer"><button class="button" type="button" data-action="close">${dt('Cancel','Vazgeç')}</button><button class="button primary" type="button" data-detection-action="session-revoke-confirm" data-session="${attr(session.id)}">${dt('Revoke session','Oturumu iptal et')}</button></div>`);
 }
 async function revokeWebSession(button){
  const context=detectionContext(),draft=captureDetectionDraft();

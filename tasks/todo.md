@@ -606,3 +606,45 @@ Credential-gated inventories never started: `src/scanner.rs` rebuilt the request
 - `cargo test --offline --bin cumo -- --test-threads=1`: 2845 passed, 0 failed.
 - `cumo-dev smoke all --binary target/debug/cumo`: every contract suite passed.
 - `node --check ui/app.js` and `node tests/ui_contract.cjs`: passed.
+
+# Deep quality audit and remediation (2026-11-28)
+
+Baseline: build clean, 1 clippy warning (fixed in `src/osv.rs`), 3351 tests passed, UI contract passed.
+
+## Plan
+
+- [ ] A. HTTP server hardening (`src/main.rs`, `src/api.rs`): worker panic isolation, method-aware body limit, percent-decode off-by-one, `localhost` Host alias, backup crypto outside the workspace lock.
+- [ ] B1. Web scanner probe pipeline: probe body/timeout limits, per-candidate failure instead of family abort, tolerant HTML surface parser, percent-encoded links, `<base href>`, robots skip per candidate, XSS on non-200 baselines, GET forms as insertion points.
+- [ ] B2. Web scanner detection quality: severity table, working boolean/time SQLi payloads, read-only HTTP vuln false positives, standalone SQLi stability.
+- [ ] C. Reports and GUI: open-only executive counts, sorted remediation plan, SARIF suppressions/physical locations/URI encoding/level consistency, report CSP, Info column, SMB remediation guidance, CSV hardening, destructive-action confirmations, contrast, banner redraw.
+- [ ] D. SMB/AD findings (pending audit).
+- [ ] E. Network core findings (pending audit).
+- [ ] F. Full validation: fmt, clippy, full test suite, UI contract, diff review.
+
+## Progress (2026-11-28 afternoon)
+
+- [x] A. HTTP server: panic isolation, method-aware body limit, percent-decode, localhost Host, backup crypto outside lock
+- [x] B1. Web probe pipeline (body/timeout, family abort, surface, %, base href, robots, XSS non-200, GET forms)
+- [x] B2. Web detection quality (severity table, SQLi timing/boolean payloads, readonly FP fixes, standalone SQLi)
+- [x] C. Reports + GUI (open counts, remediation sort, SARIF, SMB remediation, CSV/BOM, confirmations, contrast, banner)
+- [x] D. SMB/AD: reviewed uncommitted improvements; evidence_file traversal hardened; guest_session precedence clarified; 180 smb_* tests pass; no additional P0 found
+- [x] E. Network core P1 fixes landed:
+  - IPv4-mapped IPv6 exclusion bypass (`targets.rs`)
+  - SNMP secret extraction pinned to discovery IP (`scanner.rs`)
+  - OpenSSL letter-release ordering (`vuln_intel.rs`)
+  - SSH Ubuntu/Debian/+el distro demotion marker (`service_detect.rs`)
+  - Fingerprint worker inherits scan pacing + join (`fingerprint.rs`)
+  - TCP-RST-as-alive left intentional (documented design)
+- [x] F. Full validation (pre-P1 baseline): 3391 passed; post-P1 targeted regressions green (scope/vuln/service_detect/smb)
+
+## Review — deep audit continuation (2026-11-28)
+
+- Boolean context payloads remain staged: `Surface` stores no original query values; wiring deferred.
+- SMB HOST_TIMEOUT raised to 10m with per-share 2m budget; cancel path preserved.
+- Network P2 backlog (DNS pool, banner wait, trailing-zero versions, verify exclusions, HTTP interface bind) not fixed in this pass.
+
+## Review — README gallery (2026-11-28)
+
+- Updated `README.md` / `README.tr.md` with interface gallery, IPv4-mapped exclusion note, SMB share+NTFS ACL honesty.
+- Synthetic fixture: `docs/readme/synthetic-state.json`.
+- Screenshots regenerated via `tools/readme-screenshots.cjs` into `docs/readme/*.png`.

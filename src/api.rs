@@ -655,7 +655,9 @@ fn percent_decode(value: &str) -> String {
     let mut i = 0;
     while i < bytes.len() {
         if bytes[i] == b'%'
-            && i + 2 < bytes.len()
+            && i + 3 <= bytes.len()
+            // from_str_radix alone would also accept a leading '+' sign.
+            && bytes[i + 1..i + 3].iter().all(u8::is_ascii_hexdigit)
             && let Ok(v) =
                 u8::from_str_radix(std::str::from_utf8(&bytes[i + 1..i + 3]).unwrap_or(""), 16)
         {
@@ -2102,12 +2104,23 @@ pub fn dispatch(
     }
     if let Some(action) = path.strip_prefix("/api/operations/") {
         let value: Value = decode(body)?;
-        let pass = value["passphrase"].as_str().unwrap_or("");
+        let pass = value["passphrase"].as_str().unwrap_or("").to_owned();
+        // PBKDF2 (600k) + AES must not hold the workspace lock: gather under the lock,
+        // then derive/encrypt/decrypt after dropping it. Restore still needs the lock.
+        if action == "backups/create" {
+            let (dir, archive) = crate::backup::prepare_archive(&db)?;
+            drop(db);
+            return crate::backup::seal_archive(&dir, &archive, &pass)
+                .map(|id| json!({"id": id}));
+        }
+        if action == "backups/preview" {
+            let id = value["id"].as_str().ok_or("Missing backup id")?.to_owned();
+            let current_tasks = db.workspace.tasks.len();
+            let bytes = crate::backup::load_encrypted(&db, &id)?;
+            drop(db);
+            return crate::backup::preview_bytes(&id, &bytes, &pass, current_tasks);
+        }
         return match action {
-            "backups/create" => crate::backup::create(&db, pass).map(|id| json!({"id":id})),
-            "backups/preview" => {
-                crate::backup::preview(&db, value["id"].as_str().ok_or("Missing backup id")?, pass)
-            }
             "backups/restore" => {
                 if value["confirmation"] != "RESTORE" {
                     return Err("Type RESTORE after reviewing the backup preview".into());
@@ -2115,7 +2128,7 @@ pub fn dispatch(
                 crate::backup::restore(
                     &mut db,
                     value["id"].as_str().ok_or("Missing backup id")?,
-                    pass,
+                    &pass,
                     value["sha256"].as_str().ok_or("Preview the backup first")?,
                 )
             }
@@ -2784,6 +2797,18 @@ mod tests {
         let directory = std::env::temp_dir().join(format!("cumo-rule-api-{}", identifier()));
         let store = Arc::new(Mutex::new(Store::open(&directory).unwrap()));
         (directory, store)
+    }
+
+    #[test]
+    fn percent_decode_handles_trailing_and_malformed_escapes() {
+        assert_eq!(percent_decode("abc%41"), "abcA");
+        assert_eq!(percent_decode("%41%42"), "AB");
+        assert_eq!(percent_decode("a+b%20c"), "a b c");
+        assert_eq!(percent_decode("%+1"), "% 1");
+        assert_eq!(percent_decode("%-1"), "%-1");
+        assert_eq!(percent_decode("%4"), "%4");
+        assert_eq!(percent_decode("%"), "%");
+        assert_eq!(percent_decode("%zz"), "%zz");
     }
 
     #[test]

@@ -74,11 +74,25 @@ impl Server {
                 let parts: Vec<_> = first.split_ascii_whitespace().collect();
                 let method = parts[0];
                 let path = parts[1];
-                let (status, mime, server, body) = respond(method, path, &request);
+                let (status, mime, server, mut body) = respond(method, path, &request);
+                // A 302 carries a Location header; a body may prefix `LOC <url>\n` to pin the
+                // target, otherwise the fixture defaults to an off-host landing page.
+                let location = if status == 302 {
+                    if let Some(rest) = body.strip_prefix(b"LOC ") {
+                        let newline = rest.iter().position(|&b| b == b'\n').unwrap();
+                        let url = String::from_utf8(rest[..newline].to_vec()).unwrap();
+                        body = rest[newline + 1..].to_vec();
+                        format!("Location: {url}\r\n")
+                    } else {
+                        "Location: http://cumo-malware.example/landing\r\n".to_string()
+                    }
+                } else {
+                    String::new()
+                };
                 seen.lock().unwrap().push(request.clone());
                 let _ = write!(
                     socket,
-                    "HTTP/1.1 {status} Fixture\r\nServer: {server}\r\nContent-Type: {mime}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    "HTTP/1.1 {status} Fixture\r\nServer: {server}\r\n{location}Content-Type: {mime}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
                     body.len() + usize::from(mime.ends_with("fixture-truncated")) * 100
                 );
                 if method != "HEAD" {
@@ -482,7 +496,10 @@ fn malware_proxy_and_misfortune_controls_reject_ambiguous_shapes() {
     for mode in 0..4 {
         let server = Server::new(move |method, path, request| match mode {
             0 if path == MALWARE_MISSING => (302, "text/html", "fixture", b"always".to_vec()),
-            1 if path == PROXY_MISSING => (200, "text/html", "fixture", b"present".to_vec()),
+            // A single-page-app catch-all answers the control and every rewrite with one body.
+            1 if path == PROXY_MISSING || PROXY_REWRITES.contains(&path) => {
+                (200, "text/html", "fixture", b"spa-catchall".to_vec())
+            }
             2 if path == "/" && cookie_header(request).is_none() => (
                 200,
                 "text/html",
@@ -502,6 +519,58 @@ fn malware_proxy_and_misfortune_controls_reject_ambiguous_shapes() {
         }
         assert!(server.requests.lock().unwrap().len() <= MAX_REQUESTS);
     }
+}
+
+#[test]
+fn malware_same_host_redirect_is_not_proof() {
+    // A 302 whose Location stays on the target host (e.g. a login page) is normal routing.
+    let server = Server::new(|method, path, request| {
+        if path == MALWARE_PATH {
+            return (
+                302,
+                "text/html",
+                "fixture",
+                b"LOC http://pinned.invalid/login\nredirect".to_vec(),
+            );
+        }
+        positive(method, path, request)
+    });
+    let rows = run(server.endpoint(), Duration::from_secs(2), &mut || true);
+    assert_eq!(rows[4].id, "native-http-malware-host");
+    assert_eq!(rows[4].status, "observed");
+}
+
+#[test]
+fn proxy_catchall_with_matching_body_is_not_proof() {
+    // The control and every rewrite return one identical body, so no proxy rewrite is indicated.
+    let server = Server::new(|method, path, request| {
+        if path == PROXY_MISSING || PROXY_REWRITES.contains(&path) {
+            return (200, "text/html", "fixture", b"identical".to_vec());
+        }
+        positive(method, path, request)
+    });
+    let rows = run(server.endpoint(), Duration::from_secs(2), &mut || true);
+    assert_eq!(rows[5].id, "native-http-proxy-loopback-bypass");
+    assert_eq!(rows[5].status, "observed");
+}
+
+#[test]
+fn apache_range_requires_apache_server_header() {
+    // A 206 on both ranges from a non-Apache server is not CVE-2011-3192.
+    let server = Server::new(|method, path, request| {
+        if let Some(range) = range_header(request) {
+            if method == "HEAD" && path == "/" && range.starts_with("bytes=") {
+                return (206, "text/html", "nginx", Vec::new());
+            }
+        }
+        if path == "/cumo-missing-range-probe" {
+            return (404, "text/html", "fixture", b"missing".to_vec());
+        }
+        positive(method, path, request)
+    });
+    let rows = run(server.endpoint(), Duration::from_secs(2), &mut || true);
+    assert_eq!(rows[2].id, "native-http-apache-range-filter");
+    assert_eq!(rows[2].status, "observed");
 }
 
 #[test]

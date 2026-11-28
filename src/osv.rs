@@ -310,7 +310,7 @@ fn debian_revision(package: &PackageEvidence, advisory: &Value) -> Option<Revisi
                 if range["type"] != "ECOSYSTEM"
                     || events
                         .iter()
-                        .any(|e| !e.as_object().is_some_and(|o| o.len() == 1))
+                        .any(|e| e.as_object().is_none_or(|o| o.len() != 1))
                 {
                     decided = false;
                     continue;

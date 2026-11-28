@@ -551,7 +551,7 @@ fn encode_variant_value(value: &str) -> String {
     while index < bytes.len() {
         let byte = bytes[index];
         if byte == b'%'
-            && index + 2 < bytes.len()
+            && index + 3 <= bytes.len()
             && bytes[index + 1].is_ascii_hexdigit()
             && bytes[index + 2].is_ascii_hexdigit()
         {
@@ -578,7 +578,10 @@ fn decode_once(value: &str) -> String {
     let mut out = Vec::with_capacity(bytes.len());
     let mut index = 0;
     while index < bytes.len() {
-        if bytes[index] == b'%' && index + 2 < bytes.len() {
+        if bytes[index] == b'%'
+            && index + 3 <= bytes.len()
+            && bytes[index + 1..index + 3].iter().all(u8::is_ascii_hexdigit)
+        {
             let hex = std::str::from_utf8(&bytes[index + 1..index + 3]).unwrap_or("");
             if let Ok(byte) = u8::from_str_radix(hex, 16) {
                 out.push(byte);
@@ -2113,9 +2116,17 @@ impl State<'_> {
                 if let Some(document) =
                     surface::parse_for_coverage(&response.body, self.config.full_site)
                 {
+                    let base = document
+                        .base
+                        .as_deref()
+                        .and_then(|href| {
+                            self.scope
+                                .document_base(&job.path, href, self.config.full_site)
+                        })
+                        .unwrap_or_else(|| job.path.clone());
                     for reference in document.script_sources {
                         let Some(path) = self.scope.resolve_for_coverage(
-                            &job.path,
+                            &base,
                             &reference,
                             self.config.full_site,
                         ) else {
@@ -2135,7 +2146,7 @@ impl State<'_> {
                         }
                         self.script_assets.insert(path);
                         self.offer(
-                            &job.path,
+                            &base,
                             &reference,
                             job.depth.saturating_add(1),
                             "script",
@@ -2150,7 +2161,7 @@ impl State<'_> {
                     }
                     for reference in document.links {
                         self.offer(
-                            &job.path,
+                            &base,
                             &reference,
                             job.depth.saturating_add(1),
                             "link",
@@ -2159,7 +2170,7 @@ impl State<'_> {
                     }
                     for reference in document.pagination {
                         self.offer(
-                            &job.path,
+                            &base,
                             &reference,
                             job.depth.saturating_add(1),
                             "pagination",
@@ -2181,7 +2192,7 @@ impl State<'_> {
                             }
                         }
                         if let Some(action) = self.scope.resolve_for_coverage(
-                            &job.path,
+                            &base,
                             &form.action,
                             self.config.full_site,
                         ) {
@@ -2440,20 +2451,15 @@ impl State<'_> {
     ) {
         let mut eligible = std::collections::BTreeSet::new();
         for surface in &self.report.surfaces {
-            if surface.method != "GET" || surface.source == "form" {
-                continue;
-            }
-            for insertion in &surface.insertions {
-                let name = &insertion.name;
-                if insertion.placement != Placement::Query
-                    || policy::sensitive(name, self.config)
+            for name in super::checks::get_query_names(surface) {
+                if policy::sensitive(name, self.config)
                     || !policy::allows(self.config, &surface.path)
                     || !in_scope(&self.scope.root, &surface.path)
                     || verification::probe_path(&surface.path, name, "x").is_none()
                 {
                     continue;
                 }
-                eligible.insert((surface.path.clone(), name.clone()));
+                eligible.insert((surface.path.clone(), name.to_owned()));
             }
         }
         let eligible = if self.config.full_site {
@@ -2474,18 +2480,17 @@ impl State<'_> {
         let mut rows = Vec::new();
         let mut evaluated = 0;
         for (index, (route, name)) in selected.iter().enumerate() {
-            let remaining = selected.len() - index;
             if self
                 .robots
                 .as_ref()
                 .is_some_and(|robots| !robots.allows(route))
             {
-                omitted += remaining;
+                omitted += 1;
                 limit(
                     &mut self.report,
-                    "Robots policy excluded remaining query verification requests",
+                    "Robots policy excluded some query verification requests",
                 );
-                break;
+                continue;
             }
             let (baseline_marker, control_marker, test_marker) =
                 verification::markers(&nonce, index);
@@ -2507,9 +2512,8 @@ impl State<'_> {
                 {
                     limit(
                         &mut self.report,
-                        "Robots policy excluded remaining query verification requests",
+                        "Robots policy excluded some query verification requests",
                     );
-                    stopped = true;
                     break;
                 }
                 if let Some(reason) = self.probe_budget(deadline) {
@@ -2549,7 +2553,6 @@ impl State<'_> {
                                 &mut self.report,
                                 "Query verification request failed; transport errors were not blindly retried",
                             );
-                            stopped = true;
                         }
                         break;
                     }
@@ -2676,20 +2679,15 @@ impl State<'_> {
     ) {
         let mut eligible = std::collections::BTreeSet::new();
         for surface in &self.report.surfaces {
-            if surface.method != "GET" || surface.source == "form" {
-                continue;
-            }
-            for insertion in &surface.insertions {
-                let name = &insertion.name;
-                if insertion.placement != Placement::Query
-                    || policy::sensitive(name, self.config)
+            for name in super::checks::get_query_names(surface) {
+                if policy::sensitive(name, self.config)
                     || !policy::allows(self.config, &surface.path)
                     || !in_scope(&self.scope.root, &surface.path)
                     || markup::probe_path(&surface.path, name, "x").is_none()
                 {
                     continue;
                 }
-                eligible.insert((surface.path.clone(), name.clone()));
+                eligible.insert((surface.path.clone(), name.to_owned()));
             }
         }
         let eligible = if self.config.full_site {
@@ -2713,18 +2711,17 @@ impl State<'_> {
         let mut test_exchanges: Vec<Option<crate::model::HttpExchange>> = Vec::new();
         for (index, (route, name)) in selected.iter().enumerate() {
             test_exchanges.clear();
-            let remaining = selected.len() - index;
             if self
                 .robots
                 .as_ref()
                 .is_some_and(|robots| !robots.allows(route))
             {
-                omitted += remaining;
+                omitted += 1;
                 limit(
                     &mut self.report,
-                    "Robots policy excluded remaining reflected-markup requests",
+                    "Robots policy excluded some reflected-markup requests",
                 );
-                break;
+                continue;
             }
             let (baseline_marker, control_marker, _) = verification::markers(&nonce, index);
             let (first_payload, second_payload) = markup::payloads(&nonce, index);
@@ -2792,9 +2789,8 @@ impl State<'_> {
                 {
                     limit(
                         &mut self.report,
-                        "Robots policy excluded remaining reflected-markup requests",
+                        "Robots policy excluded some reflected-markup requests",
                     );
-                    stopped = true;
                     break;
                 }
                 if let Some(reason) = self.probe_budget(deadline) {
@@ -2834,7 +2830,6 @@ impl State<'_> {
                                 &mut self.report,
                                 "Reflected-markup request failed; transport errors were not blindly retried",
                             );
-                            stopped = true;
                         }
                         break;
                     }
@@ -2972,20 +2967,15 @@ impl State<'_> {
     ) {
         let mut eligible = std::collections::BTreeSet::new();
         for surface in &self.report.surfaces {
-            if surface.method != "GET" || surface.source == "form" {
-                continue;
-            }
-            for insertion in &surface.insertions {
-                let name = &insertion.name;
-                if insertion.placement != Placement::Query
-                    || policy::sensitive(name, self.config)
+            for name in super::checks::get_query_names(surface) {
+                if policy::sensitive(name, self.config)
                     || !policy::allows(self.config, &surface.path)
                     || !in_scope(&self.scope.root, &surface.path)
                     || sql::probe_path(&surface.path, name, "x").is_none()
                 {
                     continue;
                 }
-                eligible.insert((surface.path.clone(), name.clone()));
+                eligible.insert((surface.path.clone(), name.to_owned()));
             }
         }
         let eligible = if self.config.full_site {
@@ -3009,18 +2999,17 @@ impl State<'_> {
         let mut test_exchanges: Vec<Option<crate::model::HttpExchange>> = Vec::new();
         for (index, (route, name)) in selected.iter().enumerate() {
             test_exchanges.clear();
-            let remaining = selected.len() - index;
             if self
                 .robots
                 .as_ref()
                 .is_some_and(|robots| !robots.allows(route))
             {
-                omitted += remaining;
+                omitted += 1;
                 limit(
                     &mut self.report,
-                    "Robots policy excluded remaining SQL error-signature requests",
+                    "Robots policy excluded some SQL error-signature requests",
                 );
-                break;
+                continue;
             }
             let (baseline_marker, control_marker, _) = verification::markers(&nonce, index);
             let (first_payload, second_payload) = sql::payloads(&nonce, index);
@@ -3064,9 +3053,8 @@ impl State<'_> {
                 {
                     limit(
                         &mut self.report,
-                        "Robots policy excluded remaining SQL error-signature requests",
+                        "Robots policy excluded some SQL error-signature requests",
                     );
-                    stopped = true;
                     break;
                 }
                 if let Some(reason) = self.probe_budget(deadline) {
@@ -3106,7 +3094,6 @@ impl State<'_> {
                                 &mut self.report,
                                 "SQL error-signature request failed; transport errors were not blindly retried",
                             );
-                            stopped = true;
                         }
                         break;
                     }
@@ -3260,20 +3247,15 @@ impl State<'_> {
         }
         let mut eligible = BTreeSet::new();
         for surface in &self.report.surfaces {
-            if surface.method != "GET" || surface.source == "form" {
-                continue;
-            }
-            for insertion in &surface.insertions {
-                let name = &insertion.name;
-                if insertion.placement != Placement::Query
-                    || policy::sensitive(name, self.config)
+            for name in super::checks::get_query_names(surface) {
+                if policy::sensitive(name, self.config)
                     || !policy::allows(self.config, &surface.path)
                     || !in_scope(&self.scope.root, &surface.path)
                     || sql::probe_path(&surface.path, name, "x").is_none()
                 {
                     continue;
                 }
-                eligible.insert((surface.path.clone(), name.clone()));
+                eligible.insert((surface.path.clone(), name.to_owned()));
             }
         }
         let eligible = if self.config.full_site {
@@ -3301,16 +3283,16 @@ impl State<'_> {
                 .as_ref()
                 .is_some_and(|robots| !robots.allows(route))
             {
-                omitted += selected.len() - index;
+                omitted += 1;
                 limit(
                     &mut self.report,
-                    "Robots policy excluded remaining union marker requests",
+                    "Robots policy excluded some union marker requests",
                 );
-                break;
+                continue;
             }
             match self.verify_union_input(endpoint, deadline, active, route, name, index, &nonce) {
                 Ok(Some(row)) => rows.push(row),
-                Ok(None) => omitted += 1,
+                Ok(None) | Err(ProbeFailure::Skipped) => omitted += 1,
                 Err(ProbeFailure::Cancelled) => {
                     stopped = true;
                     omitted += selected.len() - index - 1;
@@ -3374,7 +3356,7 @@ impl State<'_> {
                 probe.exchange,
             ),
             Err(ProbeFailure::Cancelled) => return Err(ProbeFailure::Cancelled),
-            Err(ProbeFailure::Stopped) => {
+            Err(ProbeFailure::Stopped | ProbeFailure::Skipped) => {
                 return Ok(Some(union_unassessed_row(route, name, None)));
             }
         };
@@ -3387,7 +3369,7 @@ impl State<'_> {
                 match self.fetch_union_value(endpoint, deadline, active, route, name, &payload) {
                     Ok(probe) => probe,
                     Err(ProbeFailure::Cancelled) => return Err(ProbeFailure::Cancelled),
-                    Err(ProbeFailure::Stopped) => {
+                    Err(ProbeFailure::Stopped | ProbeFailure::Skipped) => {
                         discovery_stopped = true;
                         break;
                     }
@@ -3453,7 +3435,7 @@ impl State<'_> {
                 probe.exchange
             }
             Err(ProbeFailure::Cancelled) => return Err(ProbeFailure::Cancelled),
-            Err(ProbeFailure::Stopped) => {
+            Err(ProbeFailure::Stopped | ProbeFailure::Skipped) => {
                 let row = sql_union::Row::assess(route, name, Some(columns), &candidate);
                 limit(
                     &mut self.report,
@@ -3478,7 +3460,7 @@ impl State<'_> {
                     candidate.tests.push(observation);
                 }
                 Err(ProbeFailure::Cancelled) => return Err(ProbeFailure::Cancelled),
-                Err(ProbeFailure::Stopped) => {
+                Err(ProbeFailure::Stopped | ProbeFailure::Skipped) => {
                     tests_stopped = true;
                     break;
                 }
@@ -3533,7 +3515,7 @@ impl State<'_> {
             deadline,
             active,
             &path,
-            "Robots policy excluded remaining union marker requests",
+            "Robots policy excluded some union marker requests",
             "Union marker request failed; transport errors were not blindly retried",
         )
     }
@@ -3554,20 +3536,15 @@ impl State<'_> {
     ) {
         let mut eligible = std::collections::BTreeSet::new();
         for surface in &self.report.surfaces {
-            if surface.method != "GET" || surface.source == "form" {
-                continue;
-            }
-            for insertion in &surface.insertions {
-                let name = &insertion.name;
-                if insertion.placement != Placement::Query
-                    || policy::sensitive(name, self.config)
+            for name in super::checks::get_query_names(surface) {
+                if policy::sensitive(name, self.config)
                     || !policy::allows(self.config, &surface.path)
                     || !in_scope(&self.scope.root, &surface.path)
                     || sql::probe_path(&surface.path, name, "x").is_none()
                 {
                     continue;
                 }
-                eligible.insert((surface.path.clone(), name.clone()));
+                eligible.insert((surface.path.clone(), name.to_owned()));
             }
         }
         let eligible = if self.config.full_site {
@@ -3600,7 +3577,7 @@ impl State<'_> {
             {
                 limit(
                     &mut self.report,
-                    "Robots policy excluded remaining OOB verification requests",
+                    "Robots policy excluded some OOB verification requests",
                 );
                 break;
             }
@@ -3644,7 +3621,7 @@ impl State<'_> {
             {
                 limit(
                     &mut self.report,
-                    "Robots policy excluded remaining OOB verification requests",
+                    "Robots policy excluded some OOB verification requests",
                 );
                 break;
             }
@@ -3776,20 +3753,15 @@ impl State<'_> {
         };
         let mut eligible = std::collections::BTreeSet::new();
         for surface in &self.report.surfaces {
-            if surface.method != "GET" || surface.source == "form" {
-                continue;
-            }
-            for insertion in &surface.insertions {
-                let name = &insertion.name;
-                if insertion.placement != Placement::Query
-                    || policy::sensitive(name, self.config)
+            for name in super::checks::get_query_names(surface) {
+                if policy::sensitive(name, self.config)
                     || !policy::allows(self.config, &surface.path)
                     || !in_scope(&self.scope.root, &surface.path)
                     || sql_diff::probe_path(&surface.path, name, "x").is_none()
                 {
                     continue;
                 }
-                eligible.insert((surface.path.clone(), name.clone()));
+                eligible.insert((surface.path.clone(), name.to_owned()));
             }
         }
         let eligible = if self.config.full_site {
@@ -3816,18 +3788,17 @@ impl State<'_> {
         let mut evaluated = 0;
         let mut confirmed = 0;
         for (index, (route, name)) in selected.iter().enumerate() {
-            let remaining = selected.len() - index;
             if self
                 .robots
                 .as_ref()
                 .is_some_and(|robots| !robots.allows(route))
             {
-                omitted += remaining;
+                omitted += 1;
                 limit(
                     &mut self.report,
-                    "Robots policy excluded remaining SQL differential requests",
+                    "Robots policy excluded some SQL differential requests",
                 );
-                break;
+                continue;
             }
             let candidate_start = Instant::now();
             let mut candidate = SqlDiffCandidate {
@@ -3837,6 +3808,7 @@ impl State<'_> {
             let mut test_exchanges: Vec<Option<crate::model::HttpExchange>> = Vec::new();
             let mut stopped = false;
             let mut cancelled = false;
+            let mut skipped = false;
             for round_index in 0..maximum_rounds {
                 if timing {
                     let remaining_requests = self
@@ -3900,9 +3872,9 @@ impl State<'_> {
                     {
                         limit(
                             &mut self.report,
-                            "Robots policy excluded remaining SQL differential requests",
+                            "Robots policy excluded some SQL differential requests",
                         );
-                        stopped = true;
+                        skipped = true;
                         break;
                     }
                     if let Some(reason) = self.probe_budget(deadline) {
@@ -3945,7 +3917,7 @@ impl State<'_> {
                                     &mut self.report,
                                     "SQL differential request failed; transport errors were not blindly retried",
                                 );
-                                stopped = true;
+                                skipped = true;
                             }
                             break;
                         }
@@ -4006,7 +3978,7 @@ impl State<'_> {
                     }
                 }
                 candidate.rounds.push(round);
-                if stopped || cancelled {
+                if stopped || cancelled || skipped {
                     break;
                 }
             }
@@ -4093,7 +4065,7 @@ impl State<'_> {
         }
     }
 
-    /// Eligible typed GET query insertion points for indicator families. Forms, POST,
+    /// Eligible typed GET query insertion points for indicator families. POST and password forms,
     /// action-like names and out-of-scope routes are excluded exactly as in markup/sql.
     fn indicator_eligible(
         &self,
@@ -4101,20 +4073,15 @@ impl State<'_> {
     ) -> std::collections::BTreeSet<(String, String)> {
         let mut eligible = std::collections::BTreeSet::new();
         for surface in &self.report.surfaces {
-            if surface.method != "GET" || surface.source == "form" {
-                continue;
-            }
-            for insertion in &surface.insertions {
-                let name = &insertion.name;
-                if insertion.placement != Placement::Query
-                    || policy::sensitive(name, self.config)
+            for name in super::checks::get_query_names(surface) {
+                if policy::sensitive(name, self.config)
                     || !policy::allows(self.config, &surface.path)
                     || !in_scope(&self.scope.root, &surface.path)
                     || probe_path(&surface.path, name, "x").is_none()
                 {
                     continue;
                 }
-                eligible.insert((surface.path.clone(), name.clone()));
+                eligible.insert((surface.path.clone(), name.to_owned()));
             }
         }
         eligible
@@ -4150,18 +4117,17 @@ impl State<'_> {
         let mut evaluated = 0;
         let mut confirmed = 0;
         for (index, (route, name)) in selected.iter().enumerate() {
-            let remaining = selected.len() - index;
             if self
                 .robots
                 .as_ref()
                 .is_some_and(|robots| !robots.allows(route))
             {
-                omitted += remaining;
+                omitted += 1;
                 limit(
                     &mut self.report,
-                    "Robots policy excluded remaining traversal verification requests",
+                    "Robots policy excluded some traversal verification requests",
                 );
-                break;
+                continue;
             }
             let payloads = traversal::payloads(&nonce, index);
             let mut candidate = TraversalCandidate::default();
@@ -4189,9 +4155,8 @@ impl State<'_> {
                     if robots.is_some_and(|robots| !robots.allows(&path)) {
                         limit(
                             report,
-                            "Robots policy excluded remaining traversal verification requests",
+                            "Robots policy excluded some traversal verification requests",
                         );
-                        stopped = true;
                         break;
                     }
                     if let Some(reason) = probe_budget_static(report, config, deadline) {
@@ -4231,7 +4196,6 @@ impl State<'_> {
                                     report,
                                     "Traversal verification request failed; transport errors were not blindly retried",
                                 );
-                                stopped = true;
                             }
                             break;
                         }
@@ -4376,18 +4340,17 @@ impl State<'_> {
         let mut evaluated = 0;
         let mut confirmed = 0;
         for (index, (route, name)) in selected.iter().enumerate() {
-            let remaining = selected.len() - index;
             if self
                 .robots
                 .as_ref()
                 .is_some_and(|robots| !robots.allows(route))
             {
-                omitted += remaining;
+                omitted += 1;
                 limit(
                     &mut self.report,
-                    "Robots policy excluded remaining template verification requests",
+                    "Robots policy excluded some template verification requests",
                 );
-                break;
+                continue;
             }
             let payloads = template::payloads(&nonce, index);
             let mut candidate = TemplateCandidate::default();
@@ -4413,9 +4376,8 @@ impl State<'_> {
                     if robots.is_some_and(|robots| !robots.allows(&path)) {
                         limit(
                             report,
-                            "Robots policy excluded remaining template verification requests",
+                            "Robots policy excluded some template verification requests",
                         );
-                        stopped = true;
                         break;
                     }
                     if let Some(reason) = probe_budget_static(report, self.config, deadline) {
@@ -4455,7 +4417,6 @@ impl State<'_> {
                                     report,
                                     "Template verification request failed; transport errors were not blindly retried",
                                 );
-                                stopped = true;
                             }
                             break;
                         }
@@ -4608,18 +4569,17 @@ impl State<'_> {
         let mut evaluated = 0;
         let mut confirmed = 0;
         for (index, (route, name)) in selected.iter().enumerate() {
-            let remaining = selected.len() - index;
             if self
                 .robots
                 .as_ref()
                 .is_some_and(|robots| !robots.allows(route))
             {
-                omitted += remaining;
+                omitted += 1;
                 limit(
                     &mut self.report,
-                    "Robots policy excluded remaining NoSQL/XML verification requests",
+                    "Robots policy excluded some NoSQL/XML verification requests",
                 );
-                break;
+                continue;
             }
             let payloads = nosql::payloads(&nonce, index);
             let mut candidate = NoSqlCandidate::default();
@@ -4645,9 +4605,8 @@ impl State<'_> {
                     if robots.is_some_and(|robots| !robots.allows(&path)) {
                         limit(
                             report,
-                            "Robots policy excluded remaining NoSQL/XML verification requests",
+                            "Robots policy excluded some NoSQL/XML verification requests",
                         );
-                        stopped = true;
                         break;
                     }
                     if let Some(reason) = probe_budget_static(report, self.config, deadline) {
@@ -4687,7 +4646,6 @@ impl State<'_> {
                                     report,
                                     "NoSQL/XML verification request failed; transport errors were not blindly retried",
                                 );
-                                stopped = true;
                             }
                             break;
                         }
@@ -4833,18 +4791,17 @@ impl State<'_> {
         let mut evaluated = 0;
         let mut confirmed = 0;
         for (index, (route, name)) in selected.iter().enumerate() {
-            let remaining = selected.len() - index;
             if self
                 .robots
                 .as_ref()
                 .is_some_and(|robots| !robots.allows(route))
             {
-                omitted += remaining;
+                omitted += 1;
                 limit(
                     &mut self.report,
-                    "Robots policy excluded remaining SSRF verification requests",
+                    "Robots policy excluded some SSRF verification requests",
                 );
-                break;
+                continue;
             }
             let payloads = ssrf::payloads(&nonce, index);
             let mut candidate = SsrfCandidate::default();
@@ -4870,9 +4827,8 @@ impl State<'_> {
                     if robots.is_some_and(|robots| !robots.allows(&path)) {
                         limit(
                             report,
-                            "Robots policy excluded remaining SSRF verification requests",
+                            "Robots policy excluded some SSRF verification requests",
                         );
-                        stopped = true;
                         break;
                     }
                     if let Some(reason) = probe_budget_static(report, self.config, deadline) {
@@ -4912,7 +4868,6 @@ impl State<'_> {
                                     report,
                                     "SSRF verification request failed; transport errors were not blindly retried",
                                 );
-                                stopped = true;
                             }
                             break;
                         }
@@ -5123,20 +5078,15 @@ impl State<'_> {
     ) {
         let mut eligible = BTreeSet::new();
         for surface in &self.report.surfaces {
-            if surface.method != "GET" || surface.source == "form" {
-                continue;
-            }
-            for insertion in &surface.insertions {
-                let name = &insertion.name;
-                if insertion.placement != Placement::Query
-                    || policy::sensitive(name, self.config)
+            for name in super::checks::get_query_names(surface) {
+                if policy::sensitive(name, self.config)
                     || !policy::allows(self.config, &surface.path)
                     || !in_scope(&self.scope.root, &surface.path)
                     || verification::probe_path(&surface.path, name, "x").is_none()
                 {
                     continue;
                 }
-                eligible.insert((surface.path.clone(), name.clone()));
+                eligible.insert((surface.path.clone(), name.to_owned()));
             }
         }
         let eligible = if self.config.full_site {
@@ -5163,18 +5113,17 @@ impl State<'_> {
         let mut evaluated = 0;
         let mut confirmed = 0;
         for (index, (route, name)) in selected.iter().enumerate() {
-            let remaining = selected.len() - index;
             if self
                 .robots
                 .as_ref()
                 .is_some_and(|robots| !robots.allows(route))
             {
-                omitted += remaining;
+                omitted += 1;
                 limit(
                     &mut self.report,
-                    "Robots policy excluded remaining XSS execution probes",
+                    "Robots policy excluded some XSS execution probes",
                 );
-                break;
+                continue;
             }
             let (baseline_marker, control_marker, _) = verification::markers(&nonce, index);
             let (first, second) = xss::payloads(&nonce, index);
@@ -5182,6 +5131,7 @@ impl State<'_> {
             let mut test_exchanges: Vec<Option<crate::model::HttpExchange>> = Vec::new();
             let mut stopped = false;
             let mut cancelled = false;
+            let mut skipped = false;
             for (slot, marker) in [(0u8, &baseline_marker), (1, &control_marker)] {
                 let Some(path) = verification::probe_path(route, name, marker) else {
                     stopped = true;
@@ -5224,7 +5174,7 @@ impl State<'_> {
                                 &mut self.report,
                                 "XSS execution control request failed; transport errors were not blindly retried",
                             );
-                            stopped = true;
+                            skipped = true;
                         }
                         break;
                     }
@@ -5260,7 +5210,7 @@ impl State<'_> {
                     candidate.control = Some(observation);
                 }
             }
-            if !stopped && !cancelled {
+            if !stopped && !cancelled && !skipped {
                 // First reflection round: the legacy independent pair, retained whenever
                 // the targeted round is disabled or cannot classify an executable position.
                 match self.execute_xss_pair(
@@ -5281,6 +5231,7 @@ impl State<'_> {
             }
             if !stopped
                 && !cancelled
+                && !skipped
                 && self.config.xss_execution_checks
                 && targeted_remaining >= 2
                 && xss_controls_stable(&candidate)
@@ -5448,7 +5399,7 @@ impl State<'_> {
                         deadline,
                         active,
                         &path,
-                        "Robots policy excluded remaining command verification requests",
+                        "Robots policy excluded some command verification requests",
                         "Command verification request failed; transport errors were not blindly retried",
                     )
                 };
@@ -5462,6 +5413,7 @@ impl State<'_> {
                         stopped = true;
                         break;
                     }
+                    Err(ProbeFailure::Skipped) => break,
                 };
                 let payload_present = probe.complete
                     && [&first, &second].iter().any(|payload| {
@@ -5607,7 +5559,7 @@ impl State<'_> {
                         deadline,
                         active,
                         &path,
-                        "Robots policy excluded remaining CRLF verification requests",
+                        "Robots policy excluded some CRLF verification requests",
                         "CRLF verification request failed; transport errors were not blindly retried",
                     )
                 };
@@ -5621,6 +5573,7 @@ impl State<'_> {
                         stopped = true;
                         break;
                     }
+                    Err(ProbeFailure::Skipped) => break,
                 };
                 let payload_present = probe.complete
                     && [&first, &second].iter().any(|payload| {
@@ -5771,7 +5724,7 @@ impl State<'_> {
                         deadline,
                         active,
                         &path,
-                        "Robots policy excluded remaining open-redirect verification requests",
+                        "Robots policy excluded some open-redirect verification requests",
                         "Open-redirect verification request failed; transport errors were not blindly retried",
                     )
                 };
@@ -5785,6 +5738,7 @@ impl State<'_> {
                         stopped = true;
                         break;
                     }
+                    Err(ProbeFailure::Skipped) => break,
                 };
                 let observation = RedirectObservation {
                     status: probe.status,
@@ -5912,6 +5866,7 @@ impl State<'_> {
             let mut test_exchanges: Vec<Option<crate::model::HttpExchange>> = Vec::new();
             let mut stopped = false;
             let mut cancelled = false;
+            let mut skipped = false;
             for round_index in 0..2 {
                 let mut round = LdapRound::default();
                 let (baseline_marker, control_marker, _) =
@@ -5937,7 +5892,7 @@ impl State<'_> {
                             deadline,
                             active,
                             &path,
-                            "Robots policy excluded remaining LDAP verification requests",
+                            "Robots policy excluded some LDAP verification requests",
                             "LDAP verification request failed; transport errors were not blindly retried",
                         )
                     };
@@ -5949,6 +5904,10 @@ impl State<'_> {
                         }
                         Err(ProbeFailure::Stopped) => {
                             stopped = true;
+                            break;
+                        }
+                        Err(ProbeFailure::Skipped) => {
+                            skipped = true;
                             break;
                         }
                     };
@@ -5986,7 +5945,7 @@ impl State<'_> {
                     }
                 }
                 candidate.rounds.push(round);
-                if stopped || cancelled {
+                if stopped || cancelled || skipped {
                     break;
                 }
             }
@@ -6083,6 +6042,7 @@ impl State<'_> {
             let mut test_exchanges: Vec<Option<crate::model::HttpExchange>> = Vec::new();
             let mut stopped = false;
             let mut cancelled = false;
+            let mut skipped = false;
             for round_index in 0..2 {
                 let mut round = XpathRound::default();
                 let (baseline_marker, control_marker, _) =
@@ -6108,7 +6068,7 @@ impl State<'_> {
                             deadline,
                             active,
                             &path,
-                            "Robots policy excluded remaining XPath verification requests",
+                            "Robots policy excluded some XPath verification requests",
                             "XPath verification request failed; transport errors were not blindly retried",
                         )
                     };
@@ -6120,6 +6080,10 @@ impl State<'_> {
                         }
                         Err(ProbeFailure::Stopped) => {
                             stopped = true;
+                            break;
+                        }
+                        Err(ProbeFailure::Skipped) => {
+                            skipped = true;
                             break;
                         }
                     };
@@ -6157,7 +6121,7 @@ impl State<'_> {
                     }
                 }
                 candidate.rounds.push(round);
-                if stopped || cancelled {
+                if stopped || cancelled || skipped {
                     break;
                 }
             }
@@ -6304,7 +6268,7 @@ impl State<'_> {
                             omitted += 1;
                         }
                     }
-                    Ok(None) => omitted += 1,
+                    Ok(None) | Err(ProbeFailure::Skipped) => omitted += 1,
                     Err(ProbeFailure::Cancelled) => {
                         stopped = true;
                         break;
@@ -6377,9 +6341,9 @@ impl State<'_> {
         {
             limit(
                 &mut self.report,
-                "Robots policy excluded remaining typed input-probe requests",
+                "Robots policy excluded some typed input-probe requests",
             );
-            return Err(ProbeFailure::Stopped);
+            return Err(ProbeFailure::Skipped);
         }
         if let Some((name, value)) = request.header {
             header_probe(
@@ -6415,7 +6379,7 @@ impl State<'_> {
                 deadline,
                 active,
                 &request.path,
-                "Robots policy excluded remaining typed input-probe requests",
+                "Robots policy excluded some typed input-probe requests",
                 "Typed path probe failed; transport errors were not blindly retried",
             )
         }
@@ -6793,7 +6757,7 @@ impl State<'_> {
                         cancelled = true;
                         break;
                     }
-                    Err(ProbeFailure::Stopped) => {
+                    Err(ProbeFailure::Stopped | ProbeFailure::Skipped) => {
                         stopped = true;
                         break;
                     }
@@ -6937,7 +6901,7 @@ impl State<'_> {
              -> Result<Probe, ProbeFailure> {
                 let report = &mut state.report;
                 let robots = state.robots.as_ref();
-                fetch_probe(
+                fetch_probe_within(
                     report,
                     state.config,
                     endpoint,
@@ -6945,7 +6909,8 @@ impl State<'_> {
                     deadline,
                     active,
                     &fixture.read_path,
-                    "Robots policy excluded remaining stored-XSS read-back requests",
+                    STORED_XSS_READ_LIMIT,
+                    "Robots policy excluded some stored-XSS read-back requests",
                     reason,
                 )
             };
@@ -6960,7 +6925,7 @@ impl State<'_> {
                         cancelled = true;
                         break;
                     }
-                    Err(ProbeFailure::Stopped) => {
+                    Err(ProbeFailure::Stopped | ProbeFailure::Skipped) => {
                         stopped = true;
                         break;
                     }
@@ -7020,7 +6985,7 @@ impl State<'_> {
                             cancelled = true;
                             break;
                         }
-                        Err(ProbeFailure::Stopped) => {
+                        Err(ProbeFailure::Stopped | ProbeFailure::Skipped) => {
                             stopped = true;
                             break;
                         }
@@ -7035,7 +7000,7 @@ impl State<'_> {
                             cancelled = true;
                             break;
                         }
-                        Err(ProbeFailure::Stopped) => {
+                        Err(ProbeFailure::Stopped | ProbeFailure::Skipped) => {
                             stopped = true;
                             break;
                         }
@@ -7226,7 +7191,7 @@ impl State<'_> {
                     self.report.status = "cancelled".into();
                     return Restoration::NotRun;
                 }
-                Err(ProbeFailure::Stopped) => return Restoration::NotRun,
+                Err(ProbeFailure::Stopped | ProbeFailure::Skipped) => return Restoration::NotRun,
             }
         }
         Restoration::Succeeded
@@ -7272,8 +7237,10 @@ fn without_body_prefixes(mut exchange: crate::model::HttpExchange) -> crate::mod
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ProbeFailure {
-    /// Robots policy, budget, deadline or transport stopped the probe.
+    /// Budget, deadline or an unrepresentable request stopped the probe family.
     Stopped,
+    /// Robots policy or a transport error left only this candidate unassessed.
+    Skipped,
     /// The run was cancelled; the report status is already set.
     Cancelled,
 }
@@ -7944,6 +7911,9 @@ fn input_probe_request(
     }
 }
 
+const PROBE_BODY_LIMIT: usize = 1024 * 1024;
+/// Stored-XSS ledger observations are bounded to 32 KiB; read-backs keep that prefix.
+const STORED_XSS_READ_LIMIT: usize = 32768;
 /// One bounded GET probe through the pinned native transport with the shared policy gates,
 /// budget and maintenance accounting. Redirects are never followed.
 #[allow(clippy::too_many_arguments)]
@@ -7960,9 +7930,10 @@ fn response_allowance(report: &Report, config: &Config) -> usize {
         .saturating_sub(16384)
         .min(crate::native_http::CRAWL_BODY_LIMIT)
 }
-/// Injected-probe fetch. Probes stay on the short workflow timeout and keep the
-/// strict parser: a probe response that is short of its declared length or
-/// otherwise framed differently is `not_assessed`, never analysed.
+/// Injected-probe fetch. Probes keep the strict parser: a probe response that is
+/// short of its declared length or otherwise framed differently is
+/// `not_assessed`, never analysed. A body beyond the byte allowance keeps its
+/// bounded prefix so large pages remain assessable.
 fn fetch_probe_resource(
     report: &mut Report,
     config: &Config,
@@ -7971,15 +7942,23 @@ fn fetch_probe_resource(
     deadline: Instant,
     active: &mut dyn FnMut() -> bool,
 ) -> Result<Response, crate::native_wire::Error> {
-    let response = if !config.full_site {
-        crate::native_http::workflow_resource(endpoint, path, "GET", deadline, active)
-    } else {
-        let allowance = response_allowance(report, config).min(1024 * 1024);
-        if allowance < 1024 {
-            return Err(crate::native_wire::Error::ByteLimit);
-        }
-        crate::native_http::browser_resource(endpoint, path, allowance, deadline, active)
-    };
+    fetch_probe_resource_within(report, config, endpoint, path, PROBE_BODY_LIMIT, deadline, active)
+}
+fn fetch_probe_resource_within(
+    report: &mut Report,
+    config: &Config,
+    endpoint: Endpoint<'_>,
+    path: &str,
+    body_limit: usize,
+    deadline: Instant,
+    active: &mut dyn FnMut() -> bool,
+) -> Result<Response, crate::native_wire::Error> {
+    let allowance = response_allowance(report, config).min(body_limit);
+    if allowance < 1024 {
+        return Err(crate::native_wire::Error::ByteLimit);
+    }
+    let response =
+        crate::native_http::probe_resource(endpoint, path, allowance, deadline, active);
     if let Ok(response) = &response
         && config.retain_http_evidence
     {
@@ -8030,9 +8009,35 @@ fn fetch_probe(
     robots_reason: &'static str,
     failure_reason: &'static str,
 ) -> Result<Probe, ProbeFailure> {
+    fetch_probe_within(
+        report,
+        config,
+        endpoint,
+        robots,
+        deadline,
+        active,
+        path,
+        PROBE_BODY_LIMIT,
+        robots_reason,
+        failure_reason,
+    )
+}
+#[allow(clippy::too_many_arguments)]
+fn fetch_probe_within(
+    report: &mut Report,
+    config: &Config,
+    endpoint: Endpoint<'_>,
+    robots: Option<&Robots>,
+    deadline: Instant,
+    active: &mut dyn FnMut() -> bool,
+    path: &str,
+    body_limit: usize,
+    robots_reason: &'static str,
+    failure_reason: &'static str,
+) -> Result<Probe, ProbeFailure> {
     if robots.is_some_and(|robots| !robots.allows(path)) {
         limit(report, robots_reason);
-        return Err(ProbeFailure::Stopped);
+        return Err(ProbeFailure::Skipped);
     }
     if let Some(reason) = probe_budget_static(report, config, deadline) {
         limit(report, reason);
@@ -8044,7 +8049,8 @@ fn fetch_probe(
     }
     report.requests += 1;
     report.coverage.maintenance_requests += 1;
-    let response = fetch_probe_resource(report, config, endpoint, path, deadline, active);
+    let response =
+        fetch_probe_resource_within(report, config, endpoint, path, body_limit, deadline, active);
     let response = match response {
         Ok(response) => response,
         Err(_) => {
@@ -8055,7 +8061,7 @@ fn fetch_probe(
                 return Err(ProbeFailure::Cancelled);
             }
             limit(report, failure_reason);
-            return Err(ProbeFailure::Stopped);
+            return Err(ProbeFailure::Skipped);
         }
     };
     let collected = if report.version >= 4 {
@@ -9322,7 +9328,10 @@ mod waf_encoding_tests {
         let mut out = Vec::with_capacity(bytes.len());
         let mut index = 0;
         while index < bytes.len() {
-            if bytes[index] == b'%' && index + 2 < bytes.len() {
+            if bytes[index] == b'%'
+                && index + 3 <= bytes.len()
+                && bytes[index + 1..index + 3].iter().all(u8::is_ascii_hexdigit)
+            {
                 let hex = std::str::from_utf8(&bytes[index + 1..index + 3]).unwrap_or("");
                 if let Ok(byte) = u8::from_str_radix(hex, 16) {
                     out.push(byte);
@@ -9459,5 +9468,110 @@ mod progressive_tests {
         assert_eq!(section.rows[0].name, "q");
         assert_eq!(section.rows[1].name, "page");
         section.validate_for_coverage(|_| true, true).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod probe_continuation_tests {
+    use super::*;
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+    use std::sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    };
+    use std::thread;
+
+    const SEED: &str = "<html><body><svg><path d='M0 0'/></svg><a href='/blocked?q=1'>b</a><a href='/broken?q=1'>x</a><a href='/large?q=1'>l</a><form action='/find'><input name='term'></form></body></html>";
+
+    #[test]
+    fn one_disallowed_or_failed_candidate_does_not_end_the_family_and_large_slow_pages_are_assessed() {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("loopback bind");
+        let address = listener.local_addr().expect("fixture address");
+        let paths = Arc::new(Mutex::new(Vec::new()));
+        let recorded = paths.clone();
+        let done = Arc::new(AtomicBool::new(false));
+        let stop = done.clone();
+        let worker = thread::spawn(move || {
+            listener.set_nonblocking(true).expect("nonblocking listener");
+            let deadline = Instant::now() + Duration::from_secs(15);
+            while !stop.load(Ordering::Acquire) && Instant::now() < deadline {
+                let Ok((mut stream, _)) = listener.accept() else {
+                    thread::sleep(Duration::from_millis(2));
+                    continue;
+                };
+                stream.set_nonblocking(false).expect("blocking stream");
+                stream.set_read_timeout(Some(Duration::from_secs(2))).ok();
+                let mut head = Vec::new();
+                let mut byte = [0u8];
+                while !head.ends_with(b"\r\n\r\n") && stream.read(&mut byte).unwrap_or(0) == 1 {
+                    head.push(byte[0]);
+                }
+                let target = String::from_utf8_lossy(&head)
+                    .split_whitespace()
+                    .nth(1)
+                    .unwrap_or_default()
+                    .to_owned();
+                recorded.lock().expect("path log").push(target.clone());
+                let route = target.split('?').next().unwrap_or_default();
+                let (media, body) = match route {
+                    "/robots.txt" => ("text/plain", "User-agent: *\nDisallow: /blocked\n".into()),
+                    "/" => ("text/html", SEED.into()),
+                    "/broken" => continue,
+                    "/large" => {
+                        thread::sleep(Duration::from_millis(500));
+                        ("text/html", format!("<html>{}</html>", "x".repeat(40_000)))
+                    }
+                    _ => ("text/html", "<html>stable</html>".into()),
+                };
+                let _ = stream.write_all(
+                    format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: {media}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    )
+                    .as_bytes(),
+                );
+            }
+        });
+        let report = run(
+            Endpoint {
+                address,
+                host: "127.0.0.1",
+                interface: "",
+                tls: false,
+            },
+            "/",
+            false,
+            "",
+            &Config {
+                enabled: true,
+                max_pages: 2,
+                max_requests: 24,
+                discover_robots: true,
+                reflection_checks: true,
+                max_reflection_checks: 4,
+                ..Default::default()
+            },
+            &mut || true,
+        );
+        done.store(true, Ordering::Release);
+        worker.join().expect("fixture worker");
+        report.validate().expect("report contract");
+        let verification = report.verification.as_ref().expect("verification ledger");
+        let row = |path: &str, name: &str| {
+            verification
+                .rows
+                .iter()
+                .find(|row| row.path == path && row.name == name)
+        };
+        let large = row("/large", "q").expect("candidate after the disallowed and failed ones");
+        assert!(large.test.as_ref().is_some_and(|test| test.complete && test.length > 32768));
+        assert!(row("/find", "term").is_some(), "GET form field is a query insertion point");
+        assert!(row("/blocked", "q").is_none());
+        assert_eq!(verification.evaluated, 2);
+        assert_eq!(verification.rows.len() + verification.omitted, verification.candidates);
+        let requested = paths.lock().expect("path log").clone();
+        assert!(!requested.iter().any(|path| path.starts_with("/blocked")));
+        assert_eq!(requested.iter().filter(|path| path.starts_with("/broken")).count(), 1);
     }
 }

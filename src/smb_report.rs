@@ -34,11 +34,62 @@ fn esc(value: &str) -> String {
 }
 
 fn severity_rank(severity: &str) -> u8 {
-    match severity {
+    match severity.trim().to_ascii_lowercase().as_str() {
         "critical" => 3,
         "high" => 2,
         "medium" => 1,
         _ => 0,
+    }
+}
+
+/// Operator guidance for a share-permission finding, keyed by its rule identifier.
+fn access_action(rule_id: &str) -> &'static str {
+    match rule_id {
+        "smb-acl-world-writable" | "smb-share-write-access" => {
+            "Remove write access for Everyone, Guests and Authenticated Users; grant it only to the groups that need it."
+        }
+        "smb-acl-world-delete" | "smb-share-delete-access" => {
+            "Remove delete rights for broad principals; grant them only to the groups that need them."
+        }
+        "smb-acl-permission-change" | "smb-share-permission-rights" => {
+            "Restrict permission and ownership change rights to share administrators."
+        }
+        _ => "Review the share and NTFS ACLs and restrict access to the groups that need it.",
+    }
+}
+
+/// Operator guidance for a sensitive-file finding, keyed by its category.
+fn file_action(category: &str) -> &'static str {
+    match category {
+        "cloud_credentials"
+        | "container_credentials"
+        | "database_credentials"
+        | "deployment_credentials"
+        | "environment_secrets"
+        | "git_credentials"
+        | "kubernetes_config"
+        | "netrc_credentials"
+        | "package_registry_token"
+        | "credential_store"
+        | "password_database"
+        | "unix_credentials" => {
+            "Rotate the exposed credentials, then remove the file or restrict it to its owners."
+        }
+        "private_key"
+        | "private_key_material"
+        | "certificate_bundle"
+        | "ssh_material"
+        | "pgp_material"
+        | "vpn_profile" => {
+            "Revoke and reissue the key material, then remove the file or restrict it to its owners."
+        }
+        "sensitive_document" | "backup_archive" | "data_dump" | "database_export"
+        | "registry_hive" | "directory_database" | "domain_policy" => {
+            "Restrict the share and NTFS ACLs to the groups that need this data, or move it to a protected location."
+        }
+        _ => {
+            "Confirm whether the file is sensitive and restrict the share and NTFS ACLs to the groups that need it."
+        }
     }
 }
 
@@ -64,7 +115,7 @@ pub fn html(scan: &ScanSnapshot) -> String {
         for share in &host.shares {
             for finding in &share.findings {
                 rows.push(format!(
-                    "<tr><td><span class=\"sev {}\">{}</span></td><td class=\"mono\">{}</td><td class=\"mono\">{}</td><td class=\"mono\">{}</td><td>{}</td><td>{}</td><td class=\"mono\">{}</td></tr>",
+                    "<tr><td><span class=\"sev {}\">{}</span></td><td class=\"mono\">{}</td><td class=\"mono\">{}</td><td class=\"mono\">{}</td><td>{}</td><td>{}</td><td class=\"mono\">{}</td><td>{}</td></tr>",
                     esc(&finding.severity),
                     esc(&finding.severity),
                     esc(&host.host),
@@ -77,17 +128,19 @@ pub fn html(scan: &ScanSnapshot) -> String {
                     } else {
                         "not stored".to_string()
                     },
+                    esc(file_action(&finding.category)),
                 ));
             }
             for finding in &share.access_findings {
                 access_rows.push(format!(
-                    "<tr><td><span class=\"sev {}\">{}</span></td><td class=\"mono\">{}</td><td class=\"mono\">{}</td><td>{}</td><td class=\"mono\">{}</td></tr>",
+                    "<tr><td><span class=\"sev {}\">{}</span></td><td class=\"mono\">{}</td><td class=\"mono\">{}</td><td>{}</td><td class=\"mono\">{}</td><td>{}</td></tr>",
                     esc(&finding.severity),
                     esc(&finding.severity),
                     esc(&host.host),
                     esc(&share.name),
                     esc(&finding.title),
                     esc(&finding.evidence),
+                    esc(access_action(&finding.id)),
                 ));
             }
         }
@@ -252,7 +305,7 @@ Sensitive-file matching is content-based selection, not a data classification gu
             "<p class=\"meta\">No share-permission finding was observed. This is not proof that permissions are restrictive.</p>".to_string()
         } else {
             format!(
-                "<table><thead><tr><th>Severity</th><th>Host</th><th>Share</th><th>Finding</th><th>Evidence</th></tr></thead><tbody>{}</tbody></table>",
+                "<table><thead><tr><th>Severity</th><th>Host</th><th>Share</th><th>Finding</th><th>Evidence</th><th>Recommended action</th></tr></thead><tbody>{}</tbody></table>",
                 access_rows.join("")
             )
         },
@@ -260,7 +313,7 @@ Sensitive-file matching is content-based selection, not a data classification gu
             "<p class=\"meta\">No sensitive file matched the selected categories or custom terms.</p>".to_string()
         } else {
             format!(
-                "<table><thead><tr><th>Severity</th><th>Host</th><th>Share</th><th>Path</th><th>Size</th><th>Category</th><th>SHA-256</th></tr></thead><tbody>{}</tbody></table>",
+                "<table><thead><tr><th>Severity</th><th>Host</th><th>Share</th><th>Path</th><th>Size</th><th>Category</th><th>SHA-256</th><th>Recommended action</th></tr></thead><tbody>{}</tbody></table>",
                 rows.join("")
             )
         },
@@ -392,8 +445,8 @@ fn sarif_result(
     json!({
         "ruleId": rule_id,
         "level": match severity_rank(severity) {
-            3 => "error",
-            2 => "warning",
+            2.. => "error",
+            1 => "warning",
             _ => "note",
         },
         "message": {"text": truncate(message)},
@@ -403,7 +456,11 @@ fn sarif_result(
                 "kind": "host",
             }],
             "physicalLocation": {
-                "artifactLocation": {"uri": truncate(&format!("smb://{host}/{}", share.name))}
+                "artifactLocation": {"uri": truncate(&format!(
+                    "smb://{}/{}",
+                    crate::sarif::uri_host(host),
+                    crate::sarif::percent_encode_segment(&share.name)
+                ))}
             }
         }],
         "properties": {
@@ -759,6 +816,54 @@ mod tests {
     }
 
     #[test]
+    fn html_recommends_actions_for_access_and_file_findings() {
+        let html = html(&scan(
+            "s1",
+            "user",
+            vec![share(
+                "Data",
+                vec![
+                    finding("dir\\aws.txt", "critical", "cloud_credentials", 1),
+                    finding("dir\\other.bin", "low", "custom_match", 2),
+                ],
+                vec![access("smb-acl-world-writable", "critical")],
+            )],
+            false,
+        ));
+        assert_eq!(html.matches("<th>Recommended action</th>").count(), 2);
+        assert!(html.contains("Remove write access for Everyone, Guests and Authenticated Users"));
+        assert!(html.contains("Rotate the exposed credentials"));
+        assert!(html.contains("Confirm whether the file is sensitive"));
+    }
+
+    #[test]
+    fn sarif_levels_match_main_export_and_uris_are_encoded() {
+        let mut ipv6 = scan(
+            "s1",
+            "user",
+            vec![share(
+                "Team Share#1",
+                vec![finding("a", " HIGH ", "credential_store", 1)],
+                vec![access("smb-share-write-access", "Medium")],
+            )],
+            false,
+        );
+        ipv6.hosts[0].host = "2001:db8::10".into();
+        let document = sarif(&ipv6).unwrap();
+        let results = document["runs"][0]["results"].as_array().unwrap();
+        let mut levels: Vec<&str> = results
+            .iter()
+            .map(|r| r["level"].as_str().unwrap())
+            .collect();
+        levels.sort_unstable();
+        assert_eq!(levels, vec!["error", "warning"]);
+        assert_eq!(
+            results[0]["locations"][0]["physicalLocation"]["artifactLocation"]["uri"],
+            "smb://[2001:db8::10]/Team%20Share%231"
+        );
+    }
+
+    #[test]
     fn html_report_escapes_and_states_boundaries() {
         let html = html(&scan(
             "smb-1",
@@ -832,7 +937,7 @@ mod tests {
             .map(|result| result["level"].as_str().unwrap())
             .collect::<Vec<_>>();
         assert!(levels.contains(&"error"));
-        assert!(levels.contains(&"note"));
+        assert!(levels.contains(&"warning"));
         let rules = first["runs"][0]["tool"]["driver"]["rules"]
             .as_array()
             .unwrap();

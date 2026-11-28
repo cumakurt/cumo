@@ -12,7 +12,7 @@ const TITLE: &str = "HTTP boolean SQL injection indicator";
 const DEFAULT_PATH: &str = "/cumo_sqli_probe?id=1";
 const BODY_LIMIT: usize = 65536;
 const RECOMMENDATION: &str = "Use parameterized queries, reject unexpected boolean operators in identifiers, and independently verify application input handling";
-const EVIDENCE: &str = "One explicit absolute path/query (operator-supplied or fixed /cumo_sqli_probe?id=1) receives three bounded GETs on the selected host: baseline, boolean-true (AND 1=1), and boolean-false (AND 1=2). Only HTTP status and body-length advertisements are retained; response bodies are discarded and no result rows, table names or dumped data are kept. Differing true/false outcomes after a stable baseline are a boolean SQLi indicator only, not confirmed exploitability or data exposure. Time-based SLEEP/WAITFOR probes are never used";
+const EVIDENCE: &str = "One explicit absolute path/query (operator-supplied or fixed /cumo_sqli_probe?id=1) receives bounded GETs on the selected host: a baseline plus, for each of a numeric (AND 1=1 / AND 1=2) and a single-quote string ('AND'1'='1 / 'AND'1'='2) context, the boolean-true probe twice and the boolean-false probe once. Only HTTP status and a bounded body-prefix hash are compared; response bodies are discarded and no result rows, table names or dumped data are kept. A body larger than 64 KiB is compared on a truncated prefix hash rather than failing. A stable true matching the baseline while false differs, in either context, is a boolean SQLi indicator only, not confirmed exploitability or data exposure. Time-based SLEEP/WAITFOR probes are never used";
 
 pub fn validate_path(path: &str) -> Result<(), String> {
     if path.is_empty() {
@@ -50,20 +50,41 @@ fn with_suffix(path: &str, suffix: &str) -> Result<String, Error> {
     }
 }
 
-fn discard_body(session: &mut Session<'_>, metadata: &HeaderMetadata) -> Result<usize, Error> {
+/// Bounded summary of one probe response. The body itself is never retained: a stable prefix
+/// hash plus the advertised length is enough to compare true/false/baseline outcomes.
+#[derive(Clone, PartialEq, Eq)]
+struct Sample {
+    status: u16,
+    /// Advertised body length (content-length) or bytes read for EOF/chunked framing.
+    length: usize,
+    /// Hash of the body prefix actually read, bounded to `BODY_LIMIT`.
+    hash: String,
+    /// The advertised body exceeded `BODY_LIMIT`, so only a prefix was hashed.
+    truncated: bool,
+}
+
+/// Read and hash a bounded prefix of the body. A body larger than `BODY_LIMIT` is compared on a
+/// truncated prefix hash rather than failing the whole check.
+fn body_sample(
+    session: &mut Session<'_>,
+    metadata: &HeaderMetadata,
+) -> Result<(usize, String, bool), Error> {
     if matches!(metadata.status, 204 | 304) {
-        return Ok(0);
+        return Ok((0, crate::operations::hash(&[]), false));
     }
     if metadata.ambiguous.contains("content-length")
         || metadata.ambiguous.contains("transfer-encoding")
     {
         return Err(Error::InvalidResponse);
     }
+    // Guarantee enough transport budget to read a full prefix even on large bodies.
+    session.reserve(BODY_LIMIT + 32768, 2 * 1024 * 1024)?;
     if let Some(encoding) = metadata.headers.get("transfer-encoding") {
         if !encoding.eq_ignore_ascii_case("chunked") {
             return Err(Error::InvalidResponse);
         }
-        return Ok(session.until_eof(BODY_LIMIT)?.len());
+        let body = session.until_eof(BODY_LIMIT)?;
+        return Ok((body.len(), crate::operations::hash(&body), false));
     }
     if let Some(length) = metadata.headers.get("content-length") {
         if length.is_empty() || !length.bytes().all(|byte| byte.is_ascii_digit()) {
@@ -72,17 +93,17 @@ fn discard_body(session: &mut Session<'_>, metadata: &HeaderMetadata) -> Result<
         let length = length
             .parse::<usize>()
             .map_err(|_| Error::InvalidResponse)?;
-        if length > BODY_LIMIT {
-            return Err(Error::ByteLimit);
-        }
-        if length > 0 {
-            session.exact(length)?;
-        }
-        return Ok(length);
+        let prefix = length.min(BODY_LIMIT);
+        let body = if prefix > 0 {
+            session.exact(prefix)?
+        } else {
+            Vec::new()
+        };
+        return Ok((length, crate::operations::hash(&body), length > BODY_LIMIT));
     }
     match session.until_eof(BODY_LIMIT) {
-        Ok(body) => Ok(body.len()),
-        Err(Error::InvalidResponse) => Ok(0),
+        Ok(body) => Ok((body.len(), crate::operations::hash(&body), false)),
+        Err(Error::InvalidResponse) => Ok((0, crate::operations::hash(&[]), false)),
         Err(error) => Err(error),
     }
 }
@@ -92,7 +113,7 @@ fn exchange(
     path: &str,
     deadline: Instant,
     active: &mut dyn FnMut() -> bool,
-) -> Result<(u16, usize), Error> {
+) -> Result<Sample, Error> {
     if !path.starts_with('/') || path.contains(['\r', '\n', ' ']) {
         return Err(Error::InvalidResponse);
     }
@@ -108,8 +129,13 @@ fn exchange(
     session.send(wire.as_bytes())?;
     let head = crate::native_http::read_stream_head(&mut session)?;
     let metadata = crate::native_http::response_head(&head).ok_or(Error::InvalidResponse)?;
-    let length = discard_body(&mut session, &metadata)?;
-    Ok((metadata.status, length))
+    let (length, hash, truncated) = body_sample(&mut session, &metadata)?;
+    Ok(Sample {
+        status: metadata.status,
+        length,
+        hash,
+        truncated,
+    })
 }
 
 pub fn run(
@@ -144,14 +170,6 @@ pub fn run(
         .entry("Probe path".into())
         .or_default()
         .push(base.into());
-    let true_path = match with_suffix(base, "+AND+1%3D1") {
-        Ok(value) => value,
-        Err(_) => return vec![row],
-    };
-    let false_path = match with_suffix(base, "+AND+1%3D2") {
-        Ok(value) => value,
-        Err(_) => return vec![row],
-    };
     let baseline = match exchange(endpoint, base, deadline, active) {
         Ok(value) => value,
         Err(Error::Cancelled) => return Vec::new(),
@@ -163,43 +181,63 @@ pub fn run(
             return vec![row];
         }
     };
-    let truth = match exchange(endpoint, &true_path, deadline, active) {
-        Ok(value) => value,
-        Err(error) => {
-            row.details
-                .entry("Bounded exchanges".into())
-                .or_default()
-                .push(format!("boolean-true: not assessed: {}", error.reason()));
-            return vec![row];
+    record_sample(&mut row, "baseline", &baseline);
+    // Numeric and single-quote string contexts: a differential in either is an indicator. The
+    // true probe is repeated so a one-off difference cannot look like a boolean split.
+    let contexts = [
+        ("numeric", "+AND+1%3D1", "+AND+1%3D2"),
+        ("single-quote", "%27+AND+%271%27%3D%271", "%27+AND+%271%27%3D%272"),
+    ];
+    let mut indicator = false;
+    for (label, true_suffix, false_suffix) in contexts {
+        let (Ok(true_path), Ok(false_path)) =
+            (with_suffix(base, true_suffix), with_suffix(base, false_suffix))
+        else {
+            continue;
+        };
+        let samples = [
+            exchange(endpoint, &true_path, deadline, active),
+            exchange(endpoint, &true_path, deadline, active),
+            exchange(endpoint, &false_path, deadline, active),
+        ];
+        let mut resolved = Vec::with_capacity(3);
+        for (probe, sample) in [
+            (format!("{label} boolean-true #1"), &samples[0]),
+            (format!("{label} boolean-true #2"), &samples[1]),
+            (format!("{label} boolean-false"), &samples[2]),
+        ] {
+            match sample {
+                Ok(value) => {
+                    record_sample(&mut row, &probe, value);
+                    resolved.push(value.clone());
+                }
+                Err(Error::Cancelled) => return Vec::new(),
+                Err(error) => {
+                    row.details
+                        .entry("Bounded exchanges".into())
+                        .or_default()
+                        .push(format!("{probe}: not assessed: {}", error.reason()));
+                }
+            }
         }
-    };
-    let falsy = match exchange(endpoint, &false_path, deadline, active) {
-        Ok(value) => value,
-        Err(error) => {
-            row.details
-                .entry("Bounded exchanges".into())
-                .or_default()
-                .push(format!("boolean-false: not assessed: {}", error.reason()));
-            return vec![row];
+        let [true_a, true_b, falsy] = resolved.as_slice() else {
+            continue;
+        };
+        // Both true probes must be stable, match the baseline, and the false probe must differ.
+        let stable_true = outcome_matches(true_a, true_b);
+        let true_matches_base = outcome_matches(true_a, &baseline);
+        let false_differs = !outcome_matches(falsy, true_a);
+        if stable_true && true_matches_base && false_differs {
+            indicator = true;
+            row.details.entry("Outcome".into()).or_default().push(format!(
+                "{label} context: stable boolean-true matched baseline while boolean-false differed; SQLi indicator only"
+            ));
+            break;
         }
-    };
-    row.details
-        .entry("Bounded exchanges".into())
-        .or_default()
-        .extend([
-            format!("baseline: HTTP {} length={}", baseline.0, baseline.1),
-            format!("boolean-true: HTTP {} length={}", truth.0, truth.1),
-            format!("boolean-false: HTTP {} length={}", falsy.0, falsy.1),
-        ]);
-    let true_matches_base = truth.0 == baseline.0 && truth.1 == baseline.1;
-    let false_differs = falsy.0 != truth.0 || falsy.1 != truth.1;
-    if true_matches_base && false_differs {
+    }
+    if indicator {
         row.status = "risk_indicator".into();
         row.severity = "medium".into();
-        row.details.entry("Outcome".into()).or_default().push(
-            "Boolean-true matched baseline while boolean-false differed; SQLi indicator only"
-                .into(),
-        );
     } else {
         row.details
             .entry("Outcome".into())
@@ -207,6 +245,23 @@ pub fn run(
             .push("Boolean true/false responses did not establish a differential indicator".into());
     }
     vec![row]
+}
+
+/// Two outcomes are equal when their status and body-prefix hash match. Exact length is not
+/// compared so dynamic trailing content (timestamps, tokens) does not mask a real differential.
+fn outcome_matches(left: &Sample, right: &Sample) -> bool {
+    left.status == right.status && left.hash == right.hash
+}
+
+fn record_sample(row: &mut ResultRow, label: &str, sample: &Sample) {
+    let truncation = if sample.truncated { " (truncated)" } else { "" };
+    row.details
+        .entry("Bounded exchanges".into())
+        .or_default()
+        .push(format!(
+            "{label}: HTTP {} length={}{truncation}",
+            sample.status, sample.length
+        ));
 }
 
 #[cfg(test)]
